@@ -22,6 +22,7 @@ test('E4-03 and E4-12: one familiarization action, durable event history and rea
  for(let i=0;i<3;i++){const due_on=new Date(Date.parse(x.day)+(i+1)*86400000).toISOString().slice(0,10),r=mine();
   await s.setSopFamiliarizationDeadline(u.manager.id,1,{id:r.id,expected_revision:r.rev,due_on,note:'QA перенос '+i});
   assert.equal(feed('actions').length,1);assert.equal(feed('actions')[0].due_on,due_on);assert.equal(feed('all').length,i+2);assert.equal(feed('unread').length,i+2);
+  assert(feed('all').some(n=>n.kind==='familiarization_deadline'&&n.event_due_on===due_on));assert.equal(new Set(feed('all').filter(n=>n.kind==='familiarization_deadline').map(n=>n.event_due_on)).size,i+1);
  }
  const n=feed('all').find(n=>n.id===original);assert.equal(n.read_at,null);assert.equal(s.resolveNotification(u.author.id,1,original).route.id,id);
  assert.equal(feed('unread').length,4);assert.throws(()=>s.resolveNotification(u.observer.id,1,original),denied);
@@ -29,6 +30,24 @@ test('E4-03 and E4-12: one familiarization action, durable event history and rea
  const r=mine();await s.confirmSopFamiliarization(u.author.id,1,{id:r.id,expected_revision:r.rev,source_sha256:r.source_sha256,confirmed:true});
  assert.equal(feed('actions').length,0);assert.equal(feed('all').length,4);
  console.log('LC840_FAMILIARIZATION_SINGLE_ACTION_HISTORY_OK');
+});
+test('E4-02: new SOP revision offers the old draft without rebinding or creating another',async t=>{
+ const x=await setupApproval({workplaceQr:true});t.after(x.cleanup);
+ const {store:s,users:u,workplacePilot:w}=x;
+ const original={id:randomUUID(),kind:'step',revision_id:x.old,step:1,workplace_id:w.multi};
+ const old=await s.beginRemark(u.author.id,1,original,true);
+ const next=(await x.passport(await x.draft('QA revision changed during offline draft'))).revision_id;
+ await x.submit(next);for(const stage of ['safety','engineering','twi','director'])await x.change(stage,next,stage);
+ await x.impact(next);await x.change('director',next,'publish','publish');
+ const newContext={...original,id:randomUUID(),revision_id:next};
+ const choice=await s.beginRemark(u.author.id,1,newContext,true);
+ assert.equal(choice.resume_choice[0].id,old.id);assert.equal(choice.resume_choice[0].version_no,1);
+ assert.equal(s.remarkList(u.author.id,1).items.filter(r=>r.state==='draft').length,1);
+ const resumed=s.remarkDetail(u.author.id,1,old.id);assert.equal(resumed.revision_id,x.old);assert.equal(resumed.step,1);
+ const submitted=await s.submitRemark(u.author.id,1,{id:old.id,expected_revision:old.rev,description:'QA old exact step',photo:null});
+ assert.equal(submitted.revision_id,x.old);assert.equal(submitted.state,'new');
+ const fresh=await s.beginRemark(u.author.id,1,newContext,false);assert.equal(fresh.revision_id,next);assert.notEqual(fresh.id,old.id);
+ console.log('LC840_REVISION_CHANGED_DRAFT_EXPLICIT_CHOICE_OK');
 });
 test('E4-07: stable task request receipt, same title is not a deduplication key',async t=>{
  const x=await setupApproval();t.after(x.cleanup);const {store:s,users:u}=x;
@@ -94,9 +113,20 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
   await m.b('Создать мероприятие',m.c.locator('form')).click();await m.b('Проверить, сохранилось ли').waitFor();await m.ready();assert.equal(committed,200);
   const count=()=>s.listResources(u.manager.id,'task.read').filter(q=>q.title===title).length;assert.equal(count(),1);
   await m.p.reload();await m.p.locator('#workspace').waitFor();await m.go('task.read');await m.b('Создать мероприятие').first().click();await m.b('Проверить, сохранилось ли').click();await m.ready();await m.c.getByText(title,{exact:true}).first().waitFor();assert.equal(count(),1);
+  // Before commit and explicit 429: same request ID, no record until a successful retry.
+  for(const mode of ['before','429']){
+   await m.go('task.read');await m.b('Создать мероприятие').first().click();await m.h('Новое мероприятие').waitFor();
+   const title2='QA '+mode+' exact retry';await m.c.locator('input[name=title]').fill(title2);await m.c.locator('select[name=owner_id]').selectOption({index:1});await m.c.locator('select[name=kind]').selectOption('corrective');
+   let firstId=null,retryId=null;
+   await m.p.route('**/api/lc81/tasks/create',async route=>{firstId=route.request().postDataJSON().request_id;if(mode==='429')await route.fulfill({status:429,contentType:'application/json',headers:{'Retry-After':'1'},body:JSON.stringify({error:'QA очередь заполнена'})});else await route.abort('failed')},{times:1});
+   await m.b('Создать мероприятие',m.c.locator('form')).click();await m.b('Проверить, сохранилось ли').waitFor();await m.ready();assert(firstId);
+   assert.equal(s.listResources(u.manager.id,'task.read').filter(q=>q.title===title2).length,0);
+   await m.p.route('**/api/lc81/tasks/create',async route=>{retryId=route.request().postDataJSON().request_id;await route.continue()},{times:1});
+   await m.b('Проверить, сохранилось ли').click();await m.ready();assert.equal(retryId,firstId);assert.equal(s.listResources(u.manager.id,'task.read').filter(q=>q.title===title2).length,1);
+  }
   let release,hit;const started=new Promise(r=>hit=r),gate=new Promise(r=>release=r);
   await m.p.route('**/api/lc81/session',async route=>{hit();await gate;await route.continue()},{times:1});
-  const nav=m.p.locator('#nav [data-action="task.read"]');await nav.click();await started;await m.p.evaluate(h=>location.hash=h,qr.split('#')[1]);release();
+  const nav=m.p.locator('#nav [data-action="task.read"]');await nav.click();await started;await m.p.evaluate(([one,last])=>{location.hash=one;location.hash=last},['lc-workplace='+randomUUID(),qr.split('#')[1]]);release();
   await m.h('СОП рабочего места').waitFor();await m.ready();await m.ctx.close();console.log('LC840_TASK_LOST_RESPONSE_FILTER_QR_QUEUE_OK');
   const t=await s.createTask(u.manager.id,1,{source:null,title:'QA notice detail',owner_id:u.author.person_id,due_on:x.day,kind:'corrective',priority:'normal'});
   const feed=()=>s.notificationFeed(u.author.id,1,{filter:'unread',limit:50}).items,notice=feed().find(n=>n.route.id===t.id);assert(notice);
@@ -106,10 +136,23 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
   await n.b('Все',d).click();await n.b('Остаться',d).click();assert.equal(await field.isChecked(),!original);
   await n.p.keyboard.press('Escape');await n.b('Не сохранять',d).click();await d.waitFor({state:'detached'});
   await n.p.locator('#lc82-bell').click();await n.b('Настройки уведомлений',d).click();assert.equal(await field.isChecked(),original);
+  await field.setChecked(true);
+  await d.locator('input[name=window_start]').fill('');await d.locator('input[name=window_end]').fill('');
+  await n.b('Все',d).click();await n.b('Сохранить',d).click();assert(await field.isVisible());assert(await field.evaluate(e=>e.closest('form').lcIsDirty()));
+  await d.locator('input[name=window_start]').fill('08:00');await d.locator('input[name=window_end]').fill('16:00');await d.locator('input[name=day_1]').check();
+  await n.b('Сохранить',d).click();await field.waitFor({state:'detached'});
+  await n.b('Настройки уведомлений',d).click();assert(await field.isChecked());assert.equal(await d.locator('input[name=window_start]').inputValue(),'08:00');
   await n.b('Непрочитанные',d).click();const item=d.locator('[data-notice-id="'+notice.id+'"]');await item.waitFor();
   await n.p.route('**/api/lc81/tasks/detail?*',route=>route.abort('failed'),{times:1});
   await n.b('Открыть мероприятие',item).click();await item.getByText('Не удалось открыть карточку',{exact:false}).waitFor();assert(feed().some(v=>v.id===notice.id));
   await n.b('Открыть мероприятие',item).click();await d.waitFor({state:'detached'});await n.c.getByText('QA notice detail',{exact:true}).first().waitFor();await n.ready();assert(!feed().some(v=>v.id===notice.id));
+  const other=await s.createTask(u.manager.id,1,{source:null,title:'QA cancel notice',owner_id:u.author.person_id,due_on:x.day,kind:'corrective',priority:'normal'});
+  const notice2=feed().find(v=>v.route.id===other.id);assert(notice2);
+  await n.p.evaluate(h=>location.hash=h,qr.split('#')[1]);await n.h('СОП рабочего места').waitFor();await begin(n);await text(n).fill('QA stay in unsaved form');
+  n.p.removeAllListeners('dialog');let cancelled=0;n.p.on('dialog',async dialog=>{cancelled++;await dialog.dismiss()});
+  await n.p.locator('#lc82-bell').click();const dlg=n.p.getByRole('dialog',{name:'Личные уведомления'});await n.b('Непрочитанные',dlg).click();const card=dlg.locator('[data-notice-id="'+notice2.id+'"]');await card.waitFor();
+  await n.b('Открыть мероприятие',card).click();await n.ready();assert.equal(cancelled,1);assert.equal(await text(n).inputValue(),'QA stay in unsaved form');assert(feed().some(v=>v.id===notice2.id));
+  await n.b('Отметить прочитанным',card).click();await card.waitFor({state:'detached'});assert(!feed().some(v=>v.id===notice2.id));
   await n.ctx.close();console.log('LC840_NOTICE_SETTINGS_AND_READ_AFTER_OPEN_OK');
  }finally{await browser?.close();await close(proxy);await close(server);await x.cleanup()}
 });
