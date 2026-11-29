@@ -59,7 +59,7 @@ function owners(db,a,r){
 function detail(db,a,r){
  if(!canSee(db,a,r))throw missing();
  const s=summary(db,a,r),p=a.read('person.read_basic',r.person_id)||a.read('person.read_directory',r.person_id),t=nativeTask(db,a,r.task_id);
- return {...s,description:r.description,author:s.mine?'Вы':p?.data.display_name??'Сотрудник',history:history(db,a,r),task:r.task_id?{linked:true,...(t?{id:t.id,title:t.title,state:t.state,due_on:t.due_on}:{})}:null,owners:s.can_review?owners(db,a,r):[],day:a.day};
+ return {...s,...(s.mine?{source:{kind:r.kind,revision_id:r.revision_id,step:r.step,workplace_id:r.requested_place}}:{}),description:r.description,author:s.mine?'Вы':p?.data.display_name??'Сотрудник',history:history(db,a,r),task:r.task_id?{linked:true,...(t?{id:t.id,title:t.title,state:t.state,due_on:t.due_on}:{})}:null,owners:s.can_review?owners(db,a,r):[],day:a.day};
 }
 function event(db,a,r,command,note=null){
  const historyId=uuid();db.run('INSERT INTO '+H+' VALUES(?,?,?,?,?,?,?)',[historyId,r.id,r.rev,a.accountId,command,note,a.at]);a.audit('remark.'+command,r.id);captureRemarkTransition(db,a,r,command,historyId);

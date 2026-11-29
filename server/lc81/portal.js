@@ -8,6 +8,7 @@ import {createMobileAuditUI} from '/mobile-audit-ui.js';
 import {createFinalUI} from '/final-ui.js';
 import {createLibraryUI} from '/library-ui.js';
 import {createRemarksUI} from '/remarks-ui.js';
+import {createPrivateRecovery} from '/private-recovery.js';
 import {createApprovalUI} from '/sop-approval-ui.js';
 import {navGroups as baselineNavGroups} from '/shared/navigation.js';
 // Keep every authorized destination reachable while taking nonessential
@@ -23,6 +24,7 @@ let user=null,page='person.read_basic',busy=false,sequence=0,saving=false,checki
 let authGeneration=0,statusVersion=0,accessCheck=null,accessRefreshPending=false,provisionManager=false;
 let navigationStarted=false,historyReplay=false,navAccount=null,navOpen=new Map();
 let noticeCounterFetch=null,noticeCounterAt=0;
+const recovery=createPrivateRecovery();
 const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта','admin.remark-routing':'Ответственные за замечания'});
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const titleFor=key=>adminPages[key]||actions[key]||'Личное рабочее пространство';
@@ -80,7 +82,7 @@ async function run(fn){
  }finally{busy=false;refreshIndicator();if(accessRefreshPending&&user)void checkAccess(true)}
 }
 function closeProtectedViews(){if($('lc82-bell')){$('lc82-bell').textContent='🔔 Уведомления';$('lc82-bell').setAttribute('aria-label','Уведомления');noticeCounterAt=0}for(const d of document.querySelectorAll('dialog.lc81-password-dialog,dialog.lc72-context-dialog,dialog.lc82-notification-dialog')){if(d.open)d.close();else d.remove()}libraryUI?.clear();$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren()}
-function showLogin(){authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
+function showLogin(){recovery.clear();remarksUI?.reset();authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
 function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;$('identity').replaceChildren(el('span',a.display_name+' · '+a.login,'lc81-login-name'),button('Изменить пароль',ownPasswordDialog),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
 function panel(title,...children){const n=el('section',undefined,'panel');n.append(el('h2',title),...children);return n}
 function table(headers,values){const wrap=el('div',undefined,'tablewrap lc81-rows');const t=el('table'),h=el('thead'),tr=el('tr');for(const v of headers)tr.append(el('th',v));h.append(tr);t.append(h);const b=el('tbody');for(const row of values){const r=el('tr');for(const v of row){const d=el('td');d.append(v instanceof Node?v:el('span',v??'—'));r.append(d)}b.append(r)}t.append(b);wrap.append(t);return wrap}
@@ -576,8 +578,13 @@ function resourcePanel(items){
 }
 const approvalUI=createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved)});
 async function openFamiliarization(host,filter){if(discard())host.replaceChildren(await approvalUI.familiarizationPanel(filter))}
-const remarksUI=createRemarksUI({api,button,panel,table,el,input,select,form,value,note,discard,openLinked});
-libraryUI=createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh:refreshIndicator,render,discard,check,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),openLinked,twiReport:context=>finalUI.twiReport(context),assignRollout:(host,context,onSaved)=>trainingUI.rolloutAssignmentEditor(host,context,onSaved),downloadForm,openApproval:id=>approvalUI.detail($('content'),id),openFamiliarization,beginRemark:(host,source,back)=>remarksUI.begin(host,source,back),canRemark:()=>!!user?.person_id,openWork:(host,item,place)=>item.type==='audit'?centerUI.workplaceAudit(host,item.id,place):trainingUI.workplaceTraining(host,item.id,place)});
+function remarksSection(host){
+ if(host!==$('content')||!user)return;
+ page='remarks.read';buildNav();rememberPage();
+ const h=$('page-heading').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
+}
+const remarksUI=createRemarksUI({api,button,panel,table,el,input,select,form,value,note,discard,openLinked,recovery,refresh:refreshIndicator,section:remarksSection});
+libraryUI=createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh:refreshIndicator,render,discard,check,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),openLinked,twiReport:context=>finalUI.twiReport(context),assignRollout:(host,context,onSaved)=>trainingUI.rolloutAssignmentEditor(host,context,onSaved),downloadForm,openApproval:id=>approvalUI.detail($('content'),id),openFamiliarization,beginRemark:(host,source,back)=>{const previous=page;return remarksUI.begin(host,source,back?async()=>{const before=host.firstElementChild;await back();if(host===$('content')&&before!==host.firstElementChild){page=previous;buildNav();rememberPage()}}:null)},canRemark:()=>!!user?.person_id,openWork:(host,item,place)=>item.type==='audit'?centerUI.workplaceAudit(host,item.id,place):trainingUI.workplaceTraining(host,item.id,place)});
 async function downloadForm(kind,id=null,appendix=null,version=null){
  const generation=authGeneration;
  const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:{kind,id,appendix})});
@@ -649,7 +656,7 @@ async function importPanel(){
 assistantUI=createAssistantUI({api,button,panel,table,el,input,select,note,openLinked,permitted:()=>!!user?.permissions.includes('assistant.read')});
 mobileUI=createMobileAuditUI({api,button,panel,table,el,input,select,form,value,note,discard});
 finalUI=createFinalUI({api,button,panel,table,el,input,select,note,discard,openLinked});
-trainingUI=createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),mobilePanel:()=>mobileUI.panel(),personCalendar:(mode,id)=>centerUI.calendar(mode,id),twiReport:context=>finalUI.twiReport(context),openFamiliarization});
+trainingUI=createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),mobilePanel:()=>mobileUI.panel(),personCalendar:(mode,id)=>centerUI.calendar(mode,id),twiReport:context=>finalUI.twiReport(context),openFamiliarization,recovery});
 centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,workplaceAuditEditor:(host,context)=>trainingUI.workplaceAuditEditor(host,context),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
  if(!user?.workspace_actions.includes('metrics.read'))return fallback();
  if(!discard())return;centerUI.focusMetric(id,scope);page='metrics.read';await render();
@@ -735,7 +742,7 @@ async function render(){
  try{
   const fresh=await api('session');if(serial!==sequence)return;
   if(user&&user.access_stamp!==fresh.user.access_stamp){authGeneration++;closeProtectedViews();}
-  user=fresh.user;succeeded=true;
+  user=fresh.user;recovery.configure(fresh.recovery);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
   buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
   if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
@@ -848,6 +855,7 @@ async function checkAccess(mask=false){
    networkFailed=false;
    const fresh=data.user;
    if(fresh.id!==account||fresh.credential_revision!==user.credential_revision){showLogin();note('Учётная запись изменилась. Войдите снова.',true);return}
+   recovery.configure(data.recovery);
    if(fresh.access_stamp!==user.access_stamp||JSON.stringify(fresh.workspace_actions)!==JSON.stringify(user.workspace_actions)){
     const unsaved=dirty()||saving||saveFailed||!$('issued').hidden;
     authGeneration++;sequence++;closeProtectedViews();checking=false;saving=false;saveFailed=false;

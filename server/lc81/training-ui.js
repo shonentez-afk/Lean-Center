@@ -1,6 +1,6 @@
 // Protected forms and corporate fact tables. All authority, status, scores and
 // actor identities are determined by the server.
-export function createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant,mobilePanel,personCalendar,twiReport,openFamiliarization}){
+export function createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant,mobilePanel,personCalendar,twiReport,openFamiliarization,recovery}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=()=>el('p','Нет доступных записей','muted');
  const exportLabels={entry:'Приложение 1 · план ввода XLSX',adaptation:'Приложение 2 · адаптация XLSX',safety_program:'Приложение 3 · ОТ XLSX',internship_program:'Приложение 4 · стажировка XLSX',preparation_pack:'Комплект приложений 2–4, 17 ZIP',training_plan:'План / факт XLSX',journal:'Журнал инструктажа XLSX',matrix:'Матрица XLSX',practical:'Чек-лист практики XLSX',bank:'Банк вопросов XLSX',audit:'Выписка аудита XLSX',self:'Самооценка XLSX',order:'Копия приказа DOCX',supplement:'Ходатайство XLSX',preparation:'Структура подготовки XLSX'};
@@ -752,11 +752,40 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   n.append(sub);appendExports(n,d);n.append(assistant({type:kind,id}));setContent(host,n);
  }
  async function taskEditor(host,source=null){
-  if(!discard())return;const d=await api('tasks/options',source);
-  if(!d.owners.length){setContent(host,panel('Мероприятие',el('p','Нет доступных исполнителей')));return}
-  setContent(host,panel('Новое мероприятие',el('p','Источник: '+d.label),form([fill(input('title','Что необходимо выполнить'),source?d.label.slice(0,500):''),pick('owner_id','Ответственный',opts(d.owners)),pick('kind','Вид',d.kinds),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)],'Создать мероприятие',async f=>{
-   await api('tasks/create',{source,title:value(f,'title'),owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),kind:value(f,'kind'),priority:value(f,'priority')});note('Мероприятие зарегистрировано');await render()
-  })));
+  if(!discard())return;
+  const d=await api('tasks/options',source),key=source?[source.kind,source.id,source.criterion_id??''].join(':'):'standalone';
+  const restored=await recovery.load('task',key);
+  let attempt=restored&&typeof restored.request_id==='string'&&JSON.stringify(restored.source)===JSON.stringify(source)?restored:null;
+  if(!d.owners.length&&!attempt){setContent(host,panel('Мероприятие',el('p','Нет доступных исполнителей')));return}
+  const status=el('p','Мероприятие ещё не зарегистрировано.','muted');status.setAttribute('role','status');
+  const controls=[fill(input('title','Что необходимо выполнить'),source?d.label.slice(0,500):''),pick('owner_id','Ответственный',opts(d.owners)),pick('kind','Вид',d.kinds),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)];
+  const restoreFields=f=>{for(const k of ['title','owner_id','kind','priority','due_on']){
+   const n=f.elements.namedItem(k);if(n.tagName==='SELECT'&&![...n.options].some(o=>o.value===attempt[k]))n.append(new Option('Ранее выбранное значение (проверяется сервером)',attempt[k]));n.value=attempt[k];
+  }};
+  const lock=(f,locked)=>{for(const n of f.querySelectorAll('input,select,textarea'))n.disabled=locked;f.querySelector('button.primary').textContent=locked?'Проверить, сохранилось ли':'Создать мероприятие'};
+  const f=form([...controls,status],'Создать мероприятие',async f=>{
+   if(!attempt){attempt={request_id:crypto.randomUUID(),source,title:value(f,'title'),owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),kind:value(f,'kind'),priority:value(f,'priority')}}
+   const persisted=await recovery.save('task',key,attempt);
+   lock(f,true);status.textContent='Проверяется регистрация мероприятия…'+(persisted?'':' Не закрывайте вкладку: сохранение попытки на устройстве недоступно.');
+   let result;
+   try{result=await api('tasks/create',attempt)}catch(e){
+    if(!e.status||e.status>=500){status.textContent='Ответ не получен. Мероприятие могло быть зарегистрировано. Нажмите «Проверить, сохранилось ли» — будет проверена та же попытка, не создана новая.';note(status.textContent,true);return}
+    if(e.status===429){status.textContent='Сервер занят. Повторите проверку той же попытки после разрешённого интервала.';throw e}
+    // Definite validation/access errors are not an invitation to duplicate
+    // an uncertain operation. Keep its identifier until explicit discard.
+    status.textContent='Попытка не подтверждена: '+e.message+'. Сначала проверьте состояние в списке мероприятий.';throw e;
+   }
+   recovery.remove('task',key);attempt=null;f.lcResetForm?.();note(result.duplicate?'Сервер подтвердил ранее созданное мероприятие.':'Мероприятие зарегистрировано');await render()
+  });
+  const abandon=button('Отказаться от попытки',async()=>{
+   if(!attempt||!confirm('Сначала проверьте список мероприятий. Отказ от попытки не удаляет ранее созданное мероприятие. Разрешить создание отдельной новой записи?'))return;
+   recovery.remove('task',key);attempt=null;lock(f,false);status.textContent='Можно создать отдельное мероприятие.';abandon.hidden=true;
+  });
+  if(attempt){restoreFields(f);lock(f,true);status.textContent='Есть незавершённая попытка из этой сессии. Проверьте, сохранилось ли мероприятие.'}
+  else abandon.hidden=true;
+  // The explicit abandon control is also available after an uncertain result.
+  f.addEventListener('submit',()=>{abandon.hidden=false});
+  setContent(host,panel('Новое мероприятие',el('p','Источник: '+d.label),f,abandon));
  }
  async function taskCard(host,id){
   if(!discard())return;const d=await api('tasks/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+d.due_on),el('p','Ответственный: '+(d.owner||'—')+' · сотрудник: '+(d.subject||'—')),el('p','Источник: '+d.source));

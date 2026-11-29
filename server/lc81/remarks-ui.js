@@ -22,45 +22,87 @@ async function photoPayload(file){
   throw Error('Фото слишком большое после сжатия. Выберите другое фото или отправьте текст.');
  }finally{bitmap.close()}
 }
-export function createRemarksUI({api,button,panel,table,el,input,select,form,value,note,discard,openLinked}){
+export function createRemarksUI({api,button,panel,table,el,input,select,form,value,note,discard,openLinked,recovery,refresh,section}){
  const textarea=(name,label,max)=>{const l=el('label',label,'field'),n=el('textarea');n.name=name;n.required=true;n.maxLength=max;n.rows=4;l.append(n);return l};
  const title=d=>d.kind==='step'?'Замечание к шагу СОП':'Замечание к рабочему месту';
  const context=d=>panel('Контекст замечания',el('p',d.context),el('p',d.place||'Рабочее место не определено в привязке СОП','muted'));
  const change=(d,command,note=null,task=null)=>api('remarks/change',{id:d.id,expected_revision:d.rev,command,note,task});
- const pendingBegin=new Map();
+ const pendingBegin=new Map();let filter='all';
+ function reset(){pendingBegin.clear();filter='all'}
  const routingText=d=>!d.routing?'—':d.routing.state==='unassigned'?'Нет адресата · очередь участка':d.routing.mine?'Вы ответственны за разбор':d.routing.name?'Ответственный: '+d.routing.name:'Ответственный назначен';
- async function list(host){
-  if(!discard())return;
+ async function list(host,back=null,confirmed=false){
+  if(!confirmed&&!discard())return false;
   const d=await api('remarks'),n=panel('Замечания сотрудников',el('p','Свои замечания и доступные обращения участка. Рабочая инструкция не изменяется автоматически.'));
-  const controls=el('div',undefined,'row'),body=el('div');let filter='all';
+  const controls=el('div',undefined,'row'),body=el('div'),tabs=[];
   const draw=()=>{
+   for(const [key,b] of tabs){b.setAttribute('aria-pressed',String(key===filter));b.classList.toggle('primary',key===filter)}
    const items=d.items.filter(r=>filter==='all'||filter==='mine'&&r.mine||filter==='review'&&r.can_review&&['new','review','accepted'].includes(r.state)||filter==='assigned'&&r.routing?.mine);
-   body.replaceChildren(items.length?table(['Дата','Источник','Статус','Маршрутизация','Действие'],items.map(r=>[r.created_at.slice(0,10),r.context+(r.place?' · '+r.place:''),states[r.state]||r.state,routingText(r),button(r.state==='draft'?'Продолжить черновик':'Открыть замечание',()=>detail(host,r.id))])):el('p','Нет доступных замечаний','empty'));
+   body.replaceChildren(items.length?table(['Дата','Источник','Статус','Маршрутизация','Действие'],items.map(r=>[r.created_at.slice(0,10),r.context+(r.place?' · '+r.place:''),states[r.state]||r.state,routingText(r),button(r.state==='draft'?'Продолжить черновик':'Открыть замечание',()=>detail(host,r.id,back))])):el('p','Нет доступных замечаний','empty'));
   };
-  for(const [key,label] of [['all','Все доступные'],['mine','Мои замечания'],['review','Требуют рассмотрения'],['assigned','Назначены мне']])controls.append(button(label,()=>{filter=key;draw()}));
-  controls.append(button('Обновить',()=>list(host)));n.append(controls,body);draw();host.replaceChildren(n);
+  for(const [key,label] of [['all','Все доступные'],['mine','Мои замечания'],['review','Требуют рассмотрения'],['assigned','Назначены мне']]){
+   const b=button(label,()=>{filter=key;draw()});tabs.push([key,b]);controls.append(b);
+  }
+  controls.append(button('Обновить',()=>list(host,back)));
+  if(back)controls.append(button('Назад к инструкции / месту',back));
+  n.append(controls,body);draw();host.replaceChildren(n);section(host);refresh();return true;
  }
- async function begin(host,source,back){
-  if(!discard())return;
-  const key=JSON.stringify(source),id=pendingBegin.get(key)||crypto.randomUUID();pendingBegin.set(key,id);
-  try{const d=await api('remarks/begin',{id,...source});pendingBegin.delete(key);await detail(host,d.id,back)}catch(e){if(e.status&&e.status<500&&e.status!==429)pendingBegin.delete(key);throw e}
+ async function begin(host,source,back=null,{fresh=false,initialText=null}={}){
+  if(!discard())return false;
+  const key=JSON.stringify([source,fresh]),id=pendingBegin.get(key)||crypto.randomUUID();pendingBegin.set(key,id);
+  try{
+   const d=await api('remarks/begin'+(fresh?'':'?resume=1'),{id,...source});pendingBegin.delete(key);
+   return await detail(host,d.id,back,{confirmed:true,initialText});
+  }catch(e){if(e.status&&e.status<500&&e.status!==429)pendingBegin.delete(key);throw e}
  }
- async function detail(host,id,back=null){
-  if(!discard())return;
+ async function detail(host,id,back=null,{confirmed=false,initialText=null}={}){
+  if(!confirmed&&!discard())return false;
   const d=await api('remarks/detail?id='+encodeURIComponent(id)),n=panel(title(d),el('p',states[d.state]||d.state,'pill'),context(d));
-  n.append(button('Все замечания',()=>list(host)));
+  n.append(button('Все замечания',()=>list(host,back)));
   if(d.routing)n.append(el('p',routingText(d),d.routing.state==='unassigned'?'lc81-notice':'muted'));
   if(back)n.append(button('Вернуться к инструкции / месту',back));
   if(d.state==='draft'&&d.mine){
+   const recovered=await recovery.load('remark',d.id);
+   let needsPhoto=!!recovered?.photoSelected;
    const photo=el('input');photo.type='file';photo.accept='image/jpeg,image/png,image/webp';photo.setAttribute('capture','environment');photo.name='photo_file';
    const label=el('label','Фото (необязательно)','field');label.append(photo);
    const guard=el('input');guard.type='hidden';guard.name='photo_guard';
-   photo.addEventListener('change',()=>{guard.value=photo.files.length?crypto.randomUUID():'';guard.dispatchEvent(new Event('input',{bubbles:true}))});
-   const f=form([el('p','Контекст зафиксирован сервером. Если за время заполнения появилась новая редакция, замечание останется привязанным к исходному шагу. При потере связи не закрывайте страницу: введённые поля пока в памяти вкладки.','lc81-notice'),textarea('description','Опишите проблему или предложение',3000),label,guard,el('p','Фото уменьшится и сохранится без исходных метаданных. Не фотографируйте людей, пароли и конфиденциальные данные. При непосредственной опасности действуйте по установленному порядку предприятия, не ждите ответа в реестре.','muted')],'Отправить замечание',async f=>{
+   const description=textarea('description','Опишите проблему или предложение',3000),text=description.querySelector('textarea');
+   const localStatus=el('p','Текст пока не сохранён на устройстве.','muted');localStatus.setAttribute('role','status');
+   const conflict=el('div');conflict.hidden=true;conflict.tabIndex=-1;conflict.setAttribute('role','alert');conflict.className='lc81-notice lc81-inline-conflict';
+   let serial=0;
+   async function preserve(){
+    const seq=++serial,snapshot={description:text.value,photoSelected:needsPhoto||!!photo.files.length};
+    localStatus.textContent='Сохранение текста на устройстве…';
+    const ok=await recovery.save('remark',d.id,snapshot);
+    if(seq!==serial)return;
+    localStatus.textContent=(ok?'Текст защищённо сохранён на этом устройстве до окончания текущего сеанса.':'Текст пока только в этой вкладке. Не закрывайте её.')+(snapshot.photoSelected?' Фото хранится только в открытой вкладке; при восстановлении прикрепите его заново.':'');
+   }
+   const f=form([el('p','Контекст зафиксирован сервером. Если появилась новая редакция, замечание остаётся привязанным к исходному шагу. Черновое восстановление не является отправкой. Текст шифруется для текущего сеанса; при выходе, истечении сеанса или смене устройства восстановление недоступно. Фото не сохраняется на устройстве.','lc81-notice'),description,label,guard,localStatus,conflict,el('p','Фото уменьшится и сохранится без исходных метаданных. Не фотографируйте людей, пароли и конфиденциальные данные. При непосредственной опасности действуйте по установленному порядку предприятия, не ждите ответа в реестре.','muted')],'Отправить замечание',async f=>{
+    if(needsPhoto&&!photo.files.length&&!confirm('Фото из предыдущей вкладки не сохранено. Отправить замечание без фото?'))return;
     const payload={id:d.id,expected_revision:d.rev,description:value(f,'description'),photo:await photoPayload(photo.files[0])};
-    await api('remarks/submit',payload);f.lcResetForm?.();note('Замечание зарегистрировано');await detail(host,d.id,back);
+    try{await api('remarks/submit',payload)}catch(e){
+     if(e.status!==409)throw e;
+     let actual=null;try{actual=await api('remarks/detail?id='+encodeURIComponent(d.id))}catch(err){if(err.status===401)throw err}
+     conflict.hidden=false;conflict.replaceChildren(el('strong',actual&&actual.state!=='draft'?'Черновик уже изменён в другой вкладке.':'Не удалось сохранить: контекст изменился.'),el('p',e.message+' Ваш текст сохранён на экране. Не повторяйте отправку вслепую.'));
+     const copy=button('Скопировать мой текст',async()=>{try{await navigator.clipboard.writeText(text.value);note('Ваш текст скопирован')}catch{text.focus();text.select();note('Выделен ваш текст. Скопируйте его вручную.')}});
+     conflict.append(copy);
+     if(actual&&actual.state!=='draft'){
+      f.querySelector('button[type=submit],button.primary').disabled=true;cancel.disabled=true;photo.disabled=true;text.readOnly=true;
+      conflict.append(button('Открыть отправленное замечание',()=>detail(host,d.id,back)),button('Начать новое с моим текстом',()=>begin(host,d.source,back,{fresh:true,initialText:text.value})));
+     }else conflict.append(button('Сверить состояние',()=>detail(host,d.id,back)));
+     await preserve();note(e.message,true);conflict.focus();conflict.scrollIntoView({block:'center'});return;
+    }
+    serial++;recovery.remove('remark',d.id);f.lcResetForm?.();note('Замечание зарегистрировано');await detail(host,d.id,back,{confirmed:true});
    });
-   n.append(f,button('Отменить черновик',async()=>{if(!confirm('Отменить черновик замечания?'))return;await change(d,'discard');f.lcResetForm?.();note('Черновик отменён');await list(host)}));
+   const cancel=button('Отменить черновик',async()=>{if(!confirm('Отменить черновик замечания?'))return;await change(d,'discard');serial++;recovery.remove('remark',d.id);f.lcResetForm?.();note('Черновик отменён');await list(host,back,true)});
+   photo.addEventListener('change',()=>{needsPhoto=!!photo.files.length;guard.value=needsPhoto?crypto.randomUUID():'';guard.dispatchEvent(new Event('input',{bubbles:true}));void preserve()});
+   text.addEventListener('input',()=>void preserve());
+   if(typeof initialText==='string')text.value=initialText.slice(0,3000);
+   else if(typeof recovered?.description==='string')text.value=recovered.description.slice(0,3000);
+   if(needsPhoto){guard.value='reattach';localStatus.textContent='Восстановлен текст. Фото из закрытой вкладки не сохранено — прикрепите его снова.'}
+   else if(text.value)localStatus.textContent='Текст восстановлен. Проверьте и отправьте замечание.';
+   if(initialText!==null)void preserve();
+   n.append(f,cancel,button('Новый черновик',()=>begin(host,d.source,back,{fresh:true})));
   }else{
    n.append(el('p','Автор: '+d.author),el('p',d.description||'—'));
    if(d.has_photo){
@@ -84,7 +126,7 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
    }
   }
   n.append(panel('История',table(['Дата','Действие','Кто','Обоснование'],d.history.map(e=>[e.at.slice(0,19).replace('T',' '),commands[e.command]||e.command,e.actor,e.note||'—']))));
-  host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
+  host.replaceChildren(n);section(host);refresh();host.scrollIntoView({block:'nearest'});return true;
  }
- return {list,begin,detail};
+ return {list,begin,detail,reset};
 }
