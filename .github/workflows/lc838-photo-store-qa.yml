@@ -42,6 +42,12 @@ jobs:
         run: |
           set -euo pipefail
           node --test tests/lc838-photo-store.test.mjs
+      - name: E4.3 same-runner inline and file capacity comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc837-photo-capacity.test.mjs
+          LC837_PHOTO_FILES=1 node --test tests/lc837-photo-capacity.test.mjs
       - name: Legacy remark, scoped routing and QR work regression
         shell: bash
         run: |

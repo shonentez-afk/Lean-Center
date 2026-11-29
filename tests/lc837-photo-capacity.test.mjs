@@ -30,10 +30,16 @@ function makePhoto(i){
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const denied=e=>[403,404].includes(e?.status);
 const pct=(items,p)=>{const a=[...items].sort((a,b)=>a-b);return a.length?Math.round(a[Math.ceil(p*a.length)-1]*100)/100:null};
-test('LC837 E4.1 checkpoint photo budget under concurrent HTTP writes and verified restore',{timeout:600000},async()=>{
- const x=await setupApproval({annualHistory:true,workplaceWork:true});let server,restored;
- const {store:s,users:u,admin:a,workplacePilot:p}=x;
+const external=process.env.LC837_PHOTO_FILES==='1';
+test('LC837 '+(external?'E4.3 separate files':'E4.1 inline checkpoint')+' photo budget under concurrent HTTP writes and verified restore',{timeout:600000},async()=>{
+ const x=await setupApproval({annualHistory:true,workplaceWork:true});let server,restored,s=x.store,dataDir=x.target;
+ const {users:u,admin:a,workplacePilot:p}=x;
  try{
+  if(external){
+   await s.close();dataDir=path.join(x.root,'lc837-external');
+   await copySecureCheckpoint(x.target,dataDir,{externalizePhotos:true});
+   s=await openSecureQA({dataDir});
+  }
   assert.equal(x.history.tasks,600);
   const localNames=['author','observer','mentor'],otherName='outside',names=[...localNames,otherName];
   const ass=s.adminData(a.id).assignments.find(q=>q.id===x.people.leader.assignment);
@@ -42,7 +48,7 @@ test('LC837 E4.1 checkpoint photo budget under concurrent HTTP writes and verifi
   for(const name of ['leader','outsideLeader'])grants[name]=await s.grant(a.id,{account_id:u[name].id,assignment_id:x.people[name].assignment,scope:{kind:'unit_tree',unit_id:x.people[name].unit},valid_to:null});
   await s.setRemarkRouting(a.id,1,{unit_id:x.unit,expected_revision:0,account_id:u.leader.id,note:'QA ответственный участка'});
   await s.setRemarkRouting(a.id,1,{unit_id:x.unitB,expected_revision:0,account_id:u.outsideLeader.id,note:'QA ответственный другого участка'});
-  const file=path.join(x.target,'secure.lc81'),beforeBytes=(await fs.stat(file)).size;
+  const file=path.join(dataDir,'secure.lc81'),beforeBytes=(await fs.stat(file)).size;
   const inputs=names.flatMap((name,j)=>Array.from({length:6},(_,i)=>{
    const photo=makePhoto(j*6+i),safe=sanitizeRemarkPhoto(photo);
    assert(safe.size>128*1024&&safe.size<=REMARK_PHOTO_MAX);
@@ -132,9 +138,17 @@ test('LC837 E4.1 checkpoint photo budget under concurrent HTTP writes and verifi
   assert.equal((await send('leader','remarks/photo?id='+localPhoto.id)).status,404);
   assert.equal((await send(localPhoto.name,'remarks/photo?id='+localPhoto.id)).status,200);
   const afterBytes=(await fs.stat(file)).size;
+  let externalBytes=0;
+  if(external){
+   const dir=path.join(dataDir,'remark-photos'),names=await fs.readdir(dir);
+   assert.deepEqual(names.sort(),accepted.map(q=>q.safe.sha256+'.png').sort());
+   for(const q of accepted){const bytes=await fs.readFile(path.join(dir,q.safe.sha256+'.png'));assert.deepEqual(bytes,q.safe.bytes);externalBytes+=bytes.length}
+   assert.equal(externalBytes,used);
+   assert(afterBytes-beforeBytes<used/2,'Photo bytes must no longer inflate the checkpoint');
+  }
   await close(server);server=null;await s.close();
   const backup=path.join(x.root,'lc837-capacity-copy'),t=performance.now();
-  const copy=await copySecureCheckpoint(x.target,backup);const backupMs=performance.now()-t;
+  const copy=await copySecureCheckpoint(dataDir,backup);const backupMs=performance.now()-t;
   assert.equal((await fs.stat(path.join(backup,'secure.lc81'))).size,afterBytes);
   const restart=performance.now();restored=await openSecureQA({dataDir:backup});const restoreMs=performance.now()-restart;
   assert.equal(restored.remarkList(u.manager.id,1).items.length,24);
@@ -145,7 +159,7 @@ test('LC837 E4.1 checkpoint photo budget under concurrent HTTP writes and verifi
   assert.throws(()=>restored.remarkPhoto(u.outsideLeader.id,1,localPhoto.id),denied);
   assert.deepEqual(restored.remarkRoutingAdmin(a.id,1,x.unit),invalidRouting,'Revocation must survive restore without erasing the configured assignment');
   assert.equal(restored.remarkRoutingAdmin(a.id,1,x.unitB).account_id,u.outsideLeader.id);
-  const evidence={annualTasks:x.history.tasks,authors:names.length,units:2,requests:timings.length,attemptedPhotos:inputs.length,committedPhotos:accepted.length,quotaRejections:full.length,textOnlyFallback:full.length,photoBytes:used,photoBudget:REMARK_PHOTO_TOTAL,checkpointBefore:beforeBytes,checkpointAfter:afterBytes,checkpointGrowth:afterBytes-beforeBytes,statuses,p50_ms:pct(timings,.5),p95_ms:pct(timings,.95),max_ms:pct(timings,1),write200_p95_ms:pct(writes,.95),backup_ms:Math.round(backupMs),restore_ms:Math.round(restoreMs),elapsed_ms:Math.round(performance.now()-started),peakRSS_KiB:process.resourceUsage().maxRSS,checkpointSha:copy.sha256,externalDelivery:false,limitations:'Synthetic Linux CI, existing 4 MiB pilot, not VPS capacity or SLA'};
-  console.log('LC837_E41_CAPACITY_RESTORE_OK',JSON.stringify(evidence));
- }finally{await close(server);await restored?.close();await x.cleanup()}
+  const evidence={storageMode:external?'files':'inline',externalPhotoBytes:externalBytes,annualTasks:x.history.tasks,authors:names.length,units:2,requests:timings.length,attemptedPhotos:inputs.length,committedPhotos:accepted.length,quotaRejections:full.length,textOnlyFallback:full.length,photoBytes:used,photoBudget:REMARK_PHOTO_TOTAL,checkpointBefore:beforeBytes,checkpointAfter:afterBytes,checkpointGrowth:afterBytes-beforeBytes,statuses,p50_ms:pct(timings,.5),p95_ms:pct(timings,.95),max_ms:pct(timings,1),write200_p95_ms:pct(writes,.95),backup_ms:Math.round(backupMs),restore_ms:Math.round(restoreMs),elapsed_ms:Math.round(performance.now()-started),peakRSS_KiB:process.resourceUsage().maxRSS,checkpointSha:copy.sha256,externalDelivery:false,limitations:'Synthetic Linux CI, existing 4 MiB pilot, not VPS capacity or SLA'};
+  console.log(external?'LC839_E43_FILES_CAPACITY_RESTORE_OK':'LC837_E41_CAPACITY_RESTORE_OK',JSON.stringify(evidence));
+ }finally{await close(server);await restored?.close();await s?.close();await x.cleanup()}
 });
