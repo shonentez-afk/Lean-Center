@@ -44,7 +44,7 @@ test('LC829 deployment binding, address syntax, only safe profile and MIME proje
 });
 test('LC829 E1.2 explicit event routing, actual deadline, actionable text and private or detailed HTML',()=>{
  assert.deepEqual(RECOMMENDED_REMINDER_DAYS,{approval:2,familiarization:2,training:3,sop_review:30,audit:3,task:3,credential:30,admission:30});
- assert.equal(EMAIL_TIMING_RULES.length,9);
+ assert.equal(EMAIL_TIMING_RULES.length,10);
  const cases=[
  ['action_required','sop_approval','approval',true],['approval_due','sop_approval','approval',true],['returned','sop_approval','approval',true],['returned','sop_approval','information',false],
  ['effective','sop_approval','information',false],['withdrawn','sop_approval','information',false],['publication_scheduled','sop_approval','information',false],['publication_cancelled','sop_approval','approval',true],['publication_blocked','sop_approval','information',false],
@@ -52,7 +52,7 @@ test('LC829 E1.2 explicit event routing, actual deadline, actionable text and pr
  ['training_assigned','training','training',true],['training_changed','training','training',false],['training_due','training','training',true],['sop_review_due','sop','sop_review',true],
  ['schedule_assigned','schedule','audit',true],['schedule_cancelled','schedule','audit',false],['schedule_due','schedule','audit',true],['audit_result','audit','audit',false],['practical_result','assessment','audit',false],
  ['task_assigned','task','task',true],['task_result','task','task',true],['task_cancelled','task','task',false],['task_due','task','task',true],
- ['credential_due','credential','credential',true],['appointment_due','appointment','credential',true],['authorization_due','authorization','credential',true],['admission_due','training','admission',true]];
+ ['credential_due','credential','credential',true],['appointment_due','appointment','credential',true],['authorization_due','authorization','credential',true],['admission_due','training','admission',true],['remark_assigned','remark','remarks',true],['remark_review','remark','remarks',false],['remark_accepted','remark','remarks',false],['remark_rejected','remark','remarks',false],['remark_task','remark','remarks',false]];
  const notice={kind:'sop_review_due',label:'Приближается срок: актуализация СОП',title:'Учебный СОП <script>alert(1)</script>',reason:'Учебный',due_on:'2026-12-29',state:'Требуется пересмотр',pending:true,route:{type:'sop',id:randomUUID()}};
  for(const [kind,type,category,pending] of cases){
   const n={...notice,kind,pending,route:{type,id:randomUUID()}},r=emailNoticeRule(n);assert.equal(r?.category,category,kind);assert(r.action&&r.cta,kind);

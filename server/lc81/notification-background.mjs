@@ -1,3 +1,4 @@
+import {remarkNoticeWatermark} from './remark-routing.mjs';
 import {memoRead} from './read-memo.mjs';
 // LC8.2.2: local, durable, bounded reconciliation and reminder work.
 // No outbound network, no second workflow, no client-triggered worker.
@@ -20,7 +21,8 @@ const legacyKinds=['approval_due','familiarization_due','training_due','familiar
 const kinds=[...legacyKinds,...Object.keys(EXTRA_SOURCES)];
 const legacyCategories=['approval','familiarization','training'],legacyPushCategories=[...legacyCategories,'audit','task','information'];
 const categories=[...legacyCategories,...EXTRA_CATEGORIES];
-const pushCategories=[...categories,'information'];
+const previousPushCategories=[...categories,'information'];
+const pushCategories=[...previousPushCategories,'remarks'];
 const category=j=>EXTRA_KIND_CATEGORY[j.kind]??(j.kind==='approval_due'?'approval':j.kind==='training_due'?'training':'familiarization');
 const schema=[
  "CREATE TABLE IF NOT EXISTS lc822_notification_policy(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL CHECK(rev>0),settings_json TEXT NOT NULL CHECK(json_valid(settings_json)),updated_by TEXT NOT NULL REFERENCES lc81_account(id),updated_at TEXT NOT NULL);",
@@ -46,7 +48,7 @@ const defaultPreferences=()=>({reminders:Object.fromEntries(categories.map(k=>[k
 const validPolicy=p=>(exact(p,categories)||exact(p,legacyCategories))&&Object.keys(p).every(k=>p[k]===null||Number.isSafeInteger(p[k])&&p[k]>=0&&p[k]<=(legacyCategories.includes(k)?30:90));
 const bools=(v,ks)=>exact(v,ks)&&ks.every(k=>typeof v[k]==='boolean');
 const validWindow=w=>w===null||exact(w,['days','start','end'])&&Array.isArray(w.days)&&w.days.length>=1&&w.days.length<=7&&new Set(w.days).size===w.days.length&&w.days.every(d=>Number.isSafeInteger(d)&&d>=1&&d<=7)&&time(w.start)&&time(w.end)&&w.start!==w.end;
-const validPrefs=p=>exact(p,['reminders','push_types','delivery_window'])&&(bools(p.reminders,categories)||bools(p.reminders,legacyCategories))&&(bools(p.push_types,pushCategories)||bools(p.push_types,legacyPushCategories))&&validWindow(p.delivery_window);
+const validPrefs=p=>exact(p,['reminders','push_types','delivery_window'])&&(bools(p.reminders,categories)||bools(p.reminders,legacyCategories))&&(bools(p.push_types,pushCategories)||bools(p.push_types,previousPushCategories)||bools(p.push_types,legacyPushCategories))&&validWindow(p.delivery_window);
 const requireUser=a=>must(a.personId&&process.env.LC82_INBOX_ENABLED!=='0',404,'Настройки уведомлений недоступны');
 function policy(db){return memoRead(db,'notification.policy',[],()=>loadPolicy(db))}
 export function notificationReminderPolicy(db){return {...policy(db)}}
@@ -70,8 +72,13 @@ export function saveNotificationPreferences(db,a,f){
  must(validPrefs(input),400,'Проверьте типы уведомлений и окно доставки');
  const old=preferences(db,a.accountId);
  must(old.rev===expected_revision,409,'Настройки изменились; обновите форму');
- const p={reminders:{...old.reminders,...input.reminders},push_types:{...old.push_types,...input.push_types},delivery_window:input.delivery_window};
+ const p={reminders:{...old.reminders,...input.reminders},push_types:{...old.push_types,...input.push_types,remarks:input.push_types.remarks??false},delivery_window:input.delivery_window};
  ensureSchema(db);
+ // New opt-in starts at the current remark watermark, not yesterday's queue.
+ if(!old.push_types.remarks&&p.push_types.remarks&&exists(db,'lc823_push_device')){
+  if(!rows(db,'PRAGMA table_info(lc823_push_device)').some(c=>c.name==='remark_after'))db.run('ALTER TABLE lc823_push_device ADD COLUMN remark_after INTEGER NOT NULL DEFAULT 0 CHECK(remark_after>=0)');
+  db.run("UPDATE lc823_push_device SET remark_after=? WHERE account_id=? AND state='active'",[remarkNoticeWatermark(db),a.accountId]);
+ }
  db.run("INSERT INTO lc822_notification_preference VALUES(?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET rev=excluded.rev,settings_json=excluded.settings_json,updated_at=excluded.updated_at",[a.accountId,old.rev+1,JSON.stringify(p),a.at]);
  a.audit('notification.preferences',a.accountId);
  return notificationPreferences(db,a);

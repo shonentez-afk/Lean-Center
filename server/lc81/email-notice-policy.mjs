@@ -10,10 +10,16 @@ export const EMAIL_TIMING_RULES=Object.freeze([
  {category:'task',recipient:'Исполнитель мероприятия',events:'Назначение, результат проверки (в том числе доработка), отмена',days:3,destination:'Карточка мероприятия'},
  {category:'credential',recipient:'Владелец сертификата, приказа или полномочия',events:'Приближение окончания явно указанного срока',days:30,destination:'Карточка сертификата, приказа или полномочия'},
  {category:'admission',recipient:'Сотрудник с действующим решением о допуске',events:'Приближение окончания явно указанного срока; письмо не продлевает допуск',days:30,destination:'Карточка обучения и решения о допуске'},
+ {category:'remarks',recipient:'Назначенный ответственный подразделения; автор замечания',events:'Новое открытое замечание, взято в рассмотрение, решение или создано мероприятие',days:null,destination:'Карточка исходного замечания; текст и фото только внутри портала'},
  {category:'information',recipient:'Автор и участники, которым адресовано событие',events:'Возврат для сведения, ввод/вывод СОП, планирование/отмена/блокировка ввода без личного поручения',days:null,destination:'Карточка СОП · соответствующий раунд'}
 ]);
 const rule=(category,type,trigger,action,cta)=>({category,type,trigger,action,cta});
 const rules=Object.freeze({
+ remark_assigned:rule('remarks','remark','action','Откройте замечание, проверьте его и зарегистрируйте решение.','Открыть замечание'),
+ remark_review:rule('remarks','remark','info','Ваше замечание принято на рассмотрение. Проверьте состояние в портале.','Открыть замечание'),
+ remark_accepted:rule('remarks','remark','info','По вашему замечанию зарегистрировано решение.','Открыть замечание'),
+ remark_rejected:rule('remarks','remark','info','Решение и обоснование доступны в карточке замечания.','Открыть замечание'),
+ remark_task:rule('remarks','remark','info','По вашему замечанию зарегистрировано мероприятие.','Открыть замечание'),
  action_required:rule('approval','sop_approval','action','Откройте СОП, проверьте редакцию и выполните свой этап маршрута.','Открыть согласование СОП'),
  approval_due:rule('approval','sop_approval','reminder','Проверьте срок и выполните назначенный этап маршрута.','Открыть согласование СОП'),
  returned:rule('approval','sop_approval','conditional','Откройте раунд и ознакомьтесь с решением.','Открыть карточку СОП'),
@@ -64,5 +70,5 @@ export function emailNoticeInfo(n,day,includeTitle=false){
  const r=emailNoticeRule(n);if(!r)return null;
  const showDue=!!n.pending||n.kind==='publication_scheduled'||n.kind==='training_changed'&&n.state!=='Отменено';
  const due=showDue&&date(n.due_on)?n.due_on:null;
- return {label:clean(n.label,120),action:r.action,cta:r.cta,title:includeTitle?clean(n.title,180):'',due_on:due,day:due&&date(day)?day:null,pending:!!n.pending,planned:n.kind==='publication_scheduled',stage:['action_required','approval_due'].includes(n.kind)?clean(n.reason,100):''};
+ return {label:clean(n.label,120),action:r.action,cta:r.cta,title:includeTitle&&r.category!=='remarks'?clean(n.title,180):'',due_on:due,day:due&&date(day)?day:null,pending:!!n.pending,planned:n.kind==='publication_scheduled',stage:['action_required','approval_due'].includes(n.kind)?clean(n.reason,100):''};
 }

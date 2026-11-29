@@ -8,6 +8,7 @@ import {workplaceQrView,requireWorkplaceDocument,resolvePlacement} from './workp
 import {taskOptions,createTask} from './quality-commands.mjs';
 import {taskResource,personWorkResource} from './read-policy.mjs';
 import {sanitizeRemarkPhoto,photoDigest,REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
+import {remarkRoutingInfo,captureRemarkTransition,remarkReviewer} from './remark-routing.mjs';
 const T='lc834_remark',H='lc834_remark_history';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[T]);
 const schema=[
@@ -24,8 +25,7 @@ const missing=()=>new PilotError(404,'Замечание недоступно');
 const cols='id,rev,kind,person_id,employment_id,account_id,unit_id,workplace_id,requested_place,operation_id,document_id,revision_id,version_no,step,context_label,place_label,description,photo_sha256,photo_size,created_at,submitted_at,state,task_id';
 const record=(db,id)=>exists(db)&&isId(id)?one(db,'SELECT '+cols+' FROM '+T+' WHERE id=?',[id]):null;
 const own=(a,r)=>!!a.personId&&r.account_id===a.accountId&&r.person_id===a.personId&&r.employment_id===a.employmentId;
-const resource=r=>({data:{},self:null,units:[r.unit_id],assigned:[]});
-const review=(a,r)=>!!a.personId&&!!a.read('org.read',r.unit_id)&&a.allows('task.create',r.id,resource(r))&&a.allows('task.read',r.id,resource(r));
+const review=(a,r)=>remarkReviewer(a,r.unit_id);
 function nativeTask(db,a,id){
  if(!id)return null;
  const t=one(db,'SELECT * FROM action_item WHERE id=?',[id]),v=t&&a.read('task.read',id);
@@ -45,7 +45,7 @@ function history(db,a,r){
  });
 }
 function summary(db,a,r){
- return {id:r.id,rev:r.rev,kind:r.kind,context:r.context_label,place:r.place_label,revision_id:r.revision_id,version_no:r.version_no,step:r.step,state:r.state,created_at:r.created_at,submitted_at:r.submitted_at,mine:own(a,r),has_photo:r.photo_size>0,can_review:r.state!=='draft'&&r.person_id!==a.personId&&review(a,r)};
+ return {id:r.id,rev:r.rev,kind:r.kind,context:r.context_label,place:r.place_label,revision_id:r.revision_id,version_no:r.version_no,step:r.step,state:r.state,created_at:r.created_at,submitted_at:r.submitted_at,mine:own(a,r),has_photo:r.photo_size>0,routing:remarkRoutingInfo(db,a,r),can_review:r.state!=='draft'&&r.person_id!==a.personId&&review(a,r)};
 }
 function owners(db,a,r){
  if(!review(a,r)||r.person_id===a.personId||!['new','review','accepted'].includes(r.state))return [];
@@ -61,7 +61,7 @@ function detail(db,a,r){
  return {...s,description:r.description,author:s.mine?'Вы':p?.data.display_name??'Сотрудник',history:history(db,a,r),task:r.task_id?{linked:true,...(t?{id:t.id,title:t.title,state:t.state,due_on:t.due_on}:{})}:null,owners:s.can_review?owners(db,a,r):[],day:a.day};
 }
 function event(db,a,r,command,note=null){
- db.run('INSERT INTO '+H+' VALUES(?,?,?,?,?,?,?)',[uuid(),r.id,r.rev,a.accountId,command,note,a.at]);a.audit('remark.'+command,r.id);
+ const historyId=uuid();db.run('INSERT INTO '+H+' VALUES(?,?,?,?,?,?,?)',[historyId,r.id,r.rev,a.accountId,command,note,a.at]);a.audit('remark.'+command,r.id);captureRemarkTransition(db,a,r,command,historyId);
 }
 function startContext(db,a,f){
  if(f.kind==='workplace'){

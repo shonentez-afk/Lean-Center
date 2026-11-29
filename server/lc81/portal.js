@@ -23,7 +23,7 @@ let user=null,page='person.read_basic',busy=false,sequence=0,saving=false,checki
 let authGeneration=0,statusVersion=0,accessCheck=null,accessRefreshPending=false,provisionManager=false;
 let navigationStarted=false,historyReplay=false,navAccount=null,navOpen=new Map();
 let noticeCounterFetch=null,noticeCounterAt=0;
-const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта'});
+const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта','admin.remark-routing':'Ответственные за замечания'});
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const titleFor=key=>adminPages[key]||actions[key]||'Личное рабочее пространство';
 const landingPage=a=>a.admin?'admin':a.workspace_actions?.includes('center.read')?'center.read':a.permissions.includes('person.read_directory')?'person.read_directory':a.workspace_actions?.includes('sop.constructor')?'sop.constructor':'person.read_basic';
@@ -83,7 +83,7 @@ function input(name,label,type='text',required=true){const n=el('input');n.name=
 function select(name,label,items){const s=el('select');s.name=name;s.required=true;for(const [id,title] of items){const o=el('option',title);o.value=id;s.append(o)}const l=el('label',label,'field');l.append(s);return l}
 function check(name,label,checked=false){const l=el('label'),n=el('input');n.type='checkbox';n.name=name;n.checked=checked;l.append(n,el('span',label));return l}
 const value=(f,k)=>f.elements.namedItem(k).value;
-const emailLabels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Информационные статусы СОП'};
+const emailLabels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Информационные статусы СОП',remarks:'Замечания сотрудников'};
 function form(fields,submit,fn){const f=el('form',undefined,'lc81-form');f.append(...fields,el('button',submit,'primary'));f.addEventListener('submit',e=>{e.preventDefault();run(async()=>{if([...$('content').querySelectorAll('[data-lc-work-form]')].some(x=>x!==f&&x.lcIsDirty?.())&&!confirm('В другой форме есть изменения. Продолжить без их сохранения?'))return;await fn(f)})});return protectWorkForm(f)}
 const options=items=>items.map(x=>[x.id,x.name||x.display_name||x.login||x.id]);
 // Header count is an independent, read-only request; its failure must not
@@ -119,7 +119,7 @@ async function openNotifications(){
  });
  const prefs=button('Настройки уведомлений',async()=>{
   const v=await api('notifications/preferences');if(!d.isConnected)return;
-  const labels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Сертификаты и полномочия наставников',admission:'Допуски к работе',information:'Информационные события'};
+  const labels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Сертификаты и полномочия наставников',admission:'Допуски к работе',information:'Информационные события',remarks:'Замечания сотрудников'};
   const rkeys=Object.keys(v.reminders),pkeys=Object.keys(v.push_types);
   const reminders=el('fieldset');reminders.append(el('legend','Дополнительные напоминания внутри портала'),...rkeys.map(k=>check('reminder_'+k,labels[k]+(v.policy[k]===null?' · выключено предприятием':' · за '+v.policy[k]+' дн.'),v.reminders[k])));
   const push=el('fieldset');push.append(el('legend','Типы Web Push'),el('p','Настройки действуют только после явного подключения личного устройства. Все категории используют общую ленту, а срок берётся из исходной записи.'),...pkeys.map(k=>check('push_'+k,labels[k],v.push_types[k])));
@@ -172,7 +172,7 @@ async function openNotifications(){
     const c=el('article',undefined,'lc82-notice-card'),h=el('h3',n.label),row=el('div',undefined,'row');
     c.dataset.noticeId=n.id;c.classList.toggle('lc82-unread',!n.read_at);
     c.append(h,el('p',n.title),el('p',n.reason,'muted'),el('p',(n.overdue?'Просрочено · ':'')+n.state+(n.due_on?' · срок '+n.due_on:''),'lc83-state'),el('p',n.occurred_at.replace('T',' ').slice(0,19)+' UTC · '+(n.read_at?'Прочитано':'Не прочитано'),'muted'));
-    row.append(button(({sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',training:'Открыть обучение',sop:'Открыть СОП',credential:'Открыть сертификат',appointment:'Открыть приказ',authorization:'Открыть полномочия',schedule:'Открыть плановое событие',audit:'Открыть аудит',assessment:'Открыть оценку',task:'Открыть мероприятие'})[n.route.type]||'Открыть поручение',async()=>{
+    row.append(button(({sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',training:'Открыть обучение',sop:'Открыть СОП',credential:'Открыть сертификат',appointment:'Открыть приказ',authorization:'Открыть полномочия',schedule:'Открыть плановое событие',audit:'Открыть аудит',assessment:'Открыть оценку',task:'Открыть мероприятие',remark:'Открыть замечание'})[n.route.type]||'Открыть поручение',async()=>{
      const r=await api('notifications/read',{id:n.id});d.close();void refreshNoticeCounter(true);
      // The returned server route is reauthorized again by its own endpoint.
      await openLinked($('content'),r.route);
@@ -228,6 +228,21 @@ function notificationAdminPanel(v){
   await api('admin/push-policy',{expected_revision:pv.rev,enabled:!pv.enabled});await render();
  }));
  return panel('Фоновые уведомления',el('p',v.enabled&&!v.worker_disabled?'Внутренний обработчик разрешён':'Обработчик выключен настройкой размещения'),el('p','Часовой пояс: '+v.zone+(v.clock_configured?' · закреплён':' · не настроен')+' · лимит пакета: '+v.batch_limit),table(['Состояние задания','Количество'],Object.keys(state).map(k=>[state[k],v.counts[k]])),el('p','Готовы к обработке: '+v.ready+' · незавершённых ознакомлений без активного аккаунта: '+v.missing_accounts),el('p','СОП с контрольным сроком: '+v.sop_review.total+' · просрочено: '+v.sop_review.overdue+' · без ответственного: '+v.sop_review.unassigned+' · ответственный без доступного аккаунта: '+v.sop_review.without_account),el('p','Последнее завершение: '+(v.last_finished||'ещё нет')+' · внутренний обработчик.'),el('p','Последний проход текущего процесса: '+(v.last_scan?({running:'выполняется',ok:'завершён',deferred:'отложен из-за занятости хранилища',error:'ошибка'}[v.last_scan.state]||'—')+' · '+(v.last_scan.finished_at||v.last_scan.started_at):'ещё нет (сбрасывается при перезапуске)'),'muted'),button('Обновить состояние',()=>render()),el('h3','Политика напоминаний предприятия'),el('p','Сроки согласований, актуализации СОП, обучения, проверок, мероприятий и допусков берутся из исходных записей. Новые категории по умолчанию выключены. Неподтверждённые сроки не рассчитываются. Пока категория отключена, дополнительных напоминаний нет. Существующие обязательные уведомления продолжают работать.'),settings,pushBox);
+}
+async function remarkRoutingPanel(){
+ const v=await api('admin/remark-routing'),status={active:'Назначен',unassigned:'Не назначен',invalid:'Доступ / кадровое назначение изменилось'};
+ const n=panel('Ответственные за замечания',el('p','Назначьте одного ответственного на каждое подразделение. В список попадают только действующие пользователи с правом рассмотрения этого подразделения. Назначение не выдаёт новые права и не меняет маршруты согласования СОП.'),el('p','Без действующего ответственного замечание остаётся в очереди уполномоченных руководителей. Саморазбор не допускается. Переназначение адресует открытые замечания новому ответственному; старые уведомления перестают быть актуальными.','muted'));
+ const sub=el('div'),edit=async id=>{
+  if(!discard())return;
+  const d=await api('admin/remark-routing?unit_id='+encodeURIComponent(id)),choice=select('account_id','Ответственный',[['none','Не назначен'],...d.choices.map(x=>[x.account_id,x.name])]);choice.querySelector('select').value=d.account_id??'none';
+  const reason=input('reason','Основание назначения');reason.querySelector('input').maxLength=500;
+  const f=form([el('p','Открытых: '+d.pending+' · без адресата: '+d.unrouted),choice,reason],'Сохранить ответственного',async f=>{
+   const selected=value(f,'account_id');await api('admin/remark-routing',{unit_id:id,expected_revision:d.rev,account_id:selected==='none'?null:selected,note:value(f,'reason')});f.lcResetForm?.();note('Ответственный зарегистрирован');await render();
+  });f.lcResetForm?.();sub.replaceChildren(panel(d.code+' · '+d.name,el('p','Текущее назначение: '+status[d.state]+(d.configured_name?' · '+d.configured_name:'')+(d.note?' · '+d.note:'')),f));
+ };
+ const search=input('remark_unit_search','Поиск подразделения','text',false),body=el('div');
+ const draw=()=>{const q=search.querySelector('input').value.trim().toLocaleLowerCase('ru');body.replaceChildren(table(['Подразделение','Ответственный','Статус','Открытые','Без адресата','Действие'],v.items.filter(r=>(r.name+' '+r.code).toLocaleLowerCase('ru').includes(q)).map(r=>[r.code+' · '+r.name,r.configured_name||'—',status[r.state],r.pending,r.unrouted,button('Назначить',()=>edit(r.unit_id))])))};
+ search.querySelector('input').addEventListener('input',draw);draw();n.append(search,body,sub);return n;
 }
 function emailAdminPanel(v){
  const p=v.policy,states={pending:'В очереди',retry:'Повтор',sending:'Передача',accepted:'Принято SMTP',cancelled:'Отменено',expired:'Истекло',failed:'Ошибка',uncertain:'Результат не подтверждён'};
@@ -718,7 +733,7 @@ async function render(){
   user=fresh.user;succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
   buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
-  if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
+  if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
   if(!page){$('content').replaceChildren(panel('Личное рабочее пространство',el('p','Вам пока не назначены права на рабочие разделы. Обратитесь к администратору.')));return}
   if(page==='remarks.read'){await remarksUI.list($('content'));return;}
   if(page==='instruction.view'){

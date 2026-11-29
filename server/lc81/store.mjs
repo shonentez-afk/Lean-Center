@@ -14,6 +14,7 @@ import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './sh
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
 import {beginRemark,submitRemark,changeRemark,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
+import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
@@ -154,9 +155,18 @@ function workplaceAccess(db,a,d){
  const v=libraryAccess(db,a,d),site=config(db).site;
  return {read:v.read,directory:(action,id)=>readFor(db,a,action,id,d),siteRead:(action,id)=>readManagerProjection(db,site,action,id,d)};
 }
+function remarkReviewerAccess(db,id,d){
+ const a=account(db,id);if(!a?.person_id||a.bootstrap===1)return null;
+ const e=employment(db,a.person_id,d)[0];
+ return {...trainingAccess(db,a,d),employmentId:e.id,employmentUnit:e.unit_id};
+}
 function remarkAccess(db,a,d){
  const t=trainingAccess(db,a,d),e=a.person_id?employment(db,a.person_id,d)[0]:null;
- return {...t,employmentId:e?.id??null,employmentUnit:e?.unit_id??null,workplace:workplaceAccess(db,a,d)};
+ return {...t,employmentId:e?.id??null,employmentUnit:e?.unit_id??null,workplace:workplaceAccess(db,a,d),accessFor:id=>remarkReviewerAccess(db,id,d)};
+}
+function remarkAdminAccess(db,a){
+ const clock=siteClock(db),site=config(db).site;
+ return {accountId:a.id,at:clock.at,day:clock.day,siteRead:(action,id)=>readManagerProjection(db,site,action,id,clock.day),accessFor:id=>remarkReviewerAccess(db,id,clock.day),audit:(action,target)=>audit(db,a.id,action,target)};
 }
 function libraryAccess(db,a,d){
  const shared=sharedLibrary(db,a,config(db).site,d);
@@ -183,7 +193,7 @@ function approvalAccess(db,a,d){
   effective:id=>local(a)&&!!v.read('sop.read_effective',id),reviewTitle:id=>local(a)?v.read('sop.read_effective',id)?.data.title??null:null,
   employmentFor:id=>{const e=employment(db,id,d);return activePerson(db,id)&&e.length===1?e[0].id:null},
   accountFor:id=>{const q=one(db,'SELECT id FROM lc81_account WHERE person_id=?',[id]),v=q&&account(db,q.id);return local(v)?v.id:null},
-  coordinate:id=>siteRead(id)&&(shared.ownsSop(id)||v.fullAllows('sop.edit_draft','sop.read_history',id)),eligible,impactActor:id=>memoRead(db,'store.impactActor',[id,d],()=>{const other=account(db,id);return local(other)?trainingAccess(db,other,d):null}),audit:(action,target)=>audit(db,a.id,action,target)};
+  coordinate:id=>siteRead(id)&&(shared.ownsSop(id)||v.fullAllows('sop.edit_draft','sop.read_history',id)),eligible,remarkActor:id=>remarkReviewerAccess(db,id,d),impactActor:id=>memoRead(db,'store.impactActor',[id,d],()=>{const other=account(db,id);return local(other)?trainingAccess(db,other,d):null}),audit:(action,target)=>audit(db,a.id,action,target)};
 }
 // Narrow approvers may open ONLY their own derived SOP plan. This does not
 // grant calendar.read, training.read, or access to anyone else's plan.
@@ -350,6 +360,7 @@ function checkPrivate(db){
  checkDomainNoticeIntegrity(db);
  checkSopReviewOwnerIntegrity(db);
  checkRemarkIntegrity(db);
+ checkRemarkRoutingIntegrity(db);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -813,6 +824,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   taskOptions(actor,revision,source){return read(db=>taskOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),source))},
   createTask(actor,revision,input){return mutate(db=>createTask(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   taskDetail(actor,revision,id){return read(db=>{const a=checkedAccount(db,actor,revision),d=day(db),v=remarkAccess(db,a,d),t=taskDetail(db,v,id),source=remarkForTask(db,v,id);return source?{...t,source:'Замечание сотрудника',remark_id:source}:t})},
+  remarkRoutingAdmin(actor,revision,unit=null){return read(db=>remarkRoutingAdmin(db,remarkAdminAccess(db,requireAdmin(db,actor,revision)),unit))},
+  setRemarkRouting(actor,revision,f){return mutate(db=>setRemarkRouting(db,remarkAdminAccess(db,requireAdmin(db,actor,revision)),f))},
   remarkList(actor,revision){return read(db=>remarkList(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db))))},
   remarkDetail(actor,revision,id){return read(db=>remarkDetail(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   remarkPhoto(actor,revision,id){return read(db=>remarkPhoto(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},

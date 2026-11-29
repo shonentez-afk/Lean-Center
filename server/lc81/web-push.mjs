@@ -6,6 +6,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {pushNoticeWatermarks,pushNoticeCandidates} from './notifications.mjs';
 import {notificationPreferences} from './notification-background.mjs';
 import {domainNoticeOwner} from './domain-notices.mjs';
+import {remarkNoticeOwner} from './remark-routing.mjs';
 import {validatePushSubscription} from './web-push-transport.mjs';
 import {zoneOffset} from './site-clock.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
@@ -24,6 +25,7 @@ function ensureSchema(db){
  // LC8.2.3 checkpoints predate the third inbox source. New notices start
  // at ordinal 1, so old devices get a zero mark without historical replay.
  if(!rows(db,'PRAGMA table_info(lc823_push_device)').some(x=>x.name==='domain_after'))db.run('ALTER TABLE lc823_push_device ADD COLUMN domain_after INTEGER NOT NULL DEFAULT 0 CHECK(domain_after>=0)');
+ if(!rows(db,'PRAGMA table_info(lc823_push_device)').some(x=>x.name==='remark_after'))db.run('ALTER TABLE lc823_push_device ADD COLUMN remark_after INTEGER NOT NULL DEFAULT 0 CHECK(remark_after>=0)');
 }
 const MAX_DEVICES=5,MAX_GLOBAL=2000,MAX_JOBS=128,MAX_PER_SEND=32,MAX_AGE=86400000;
 const states=['pending','retry','sending','accepted','cancelled','expired','failed','uncertain'];
@@ -71,8 +73,8 @@ export function registerPushDevice(db,a,config,f){
  const mark=pushNoticeWatermarks(db),id=old?.id??uuid();
  if(old){
   cancelDeviceJobs(db,id,a.at,'device_reconnected');
-  db.run("UPDATE lc823_push_device SET credential_revision=?,binding=?,p256dh=?,auth=?,expiration_time=?,label=?,state='active',created_at=?,original_after=?,background_after=?,domain_after=?,revoked_at=NULL WHERE id=?",[a.credentialRevision,config.binding,s.p256dh,s.auth,s.expiration_time,f.label.trim(),a.at,mark.original,mark.background,mark.domain,id]);
- }else db.run("INSERT INTO lc823_push_device(id,account_id,person_id,credential_revision,binding,endpoint,p256dh,auth,expiration_time,label,state,created_at,original_after,background_after,revoked_at,last_test_at,domain_after) VALUES(?,?,?,?,?,?,?,?,?,?,'active',?,?,?,NULL,NULL,?)",[id,a.accountId,a.personId,a.credentialRevision,config.binding,s.endpoint,s.p256dh,s.auth,s.expiration_time,f.label.trim(),a.at,mark.original,mark.background,mark.domain]);
+  db.run("UPDATE lc823_push_device SET credential_revision=?,binding=?,p256dh=?,auth=?,expiration_time=?,label=?,state='active',created_at=?,original_after=?,background_after=?,domain_after=?,remark_after=?,revoked_at=NULL WHERE id=?",[a.credentialRevision,config.binding,s.p256dh,s.auth,s.expiration_time,f.label.trim(),a.at,mark.original,mark.background,mark.domain,mark.remark,id]);
+ }else db.run("INSERT INTO lc823_push_device(id,account_id,person_id,credential_revision,binding,endpoint,p256dh,auth,expiration_time,label,state,created_at,original_after,background_after,revoked_at,last_test_at,domain_after,remark_after) VALUES(?,?,?,?,?,?,?,?,?,?,'active',?,?,?,NULL,NULL,?,?)",[id,a.accountId,a.personId,a.credentialRevision,config.binding,s.endpoint,s.p256dh,s.auth,s.expiration_time,f.label.trim(),a.at,mark.original,mark.background,mark.domain,mark.remark]);
  a.audit('notification.push.register',id);return publicDevice(device(db,id),a,config);
 }
 export function revokePushDevice(db,a,config,f){
@@ -93,7 +95,7 @@ export function setPushPolicy(db,actor,clock,config,f,audit){
   // No replay of earlier history after centrally toggling transport.
   const mark=pushNoticeWatermarks(db);
   db.run("UPDATE lc823_push_job SET state='cancelled',finished_at=?,last_code='transport_policy' WHERE state IN('pending','retry')",[clock.at]);
-  db.run("UPDATE lc823_push_device SET original_after=?,background_after=?,domain_after=? WHERE state='active' AND binding=?",[mark.original,mark.background,mark.domain,binding]);
+  db.run("UPDATE lc823_push_device SET original_after=?,background_after=?,domain_after=?,remark_after=? WHERE state='active' AND binding=?",[mark.original,mark.background,mark.domain,mark.remark,binding]);
   if(f.enabled)for(const d of rows(db,"SELECT * FROM lc823_push_device WHERE state='active' AND binding<>?",[binding]))retire(db,d,clock.at,'revoked','deployment_changed');
  }
  audit('notification.push.policy',actor);return policy(db,config);
@@ -269,15 +271,15 @@ export function checkPushIntegrity(db){
  must(!p||hex(p.binding)&&instant(p.updated_at),503,'Повреждена политика Web Push');
  for(const d of rows(db,'SELECT d.*,a.person_id owner FROM lc823_push_device d JOIN lc81_account a ON a.id=d.account_id')){
   let valid=false;try{validatePushSubscription({endpoint:d.endpoint,expirationTime:d.expiration_time,keys:{p256dh:d.p256dh,auth:d.auth}});valid=true}catch{}
-  must(valid&&d.owner===d.person_id&&isId(d.id)&&hex(d.binding)&&instant(d.created_at)&&(!d.revoked_at||instant(d.revoked_at))&&(!d.last_test_at||instant(d.last_test_at))&&Number.isSafeInteger(d.original_after)&&d.original_after>=0&&Number.isSafeInteger(d.background_after)&&d.background_after>=0&&Number.isSafeInteger(d.domain_after??0)&&(d.domain_after??0)>=0&&typeof d.label==='string'&&d.label.length<=80,503,'Повреждено устройство Web Push');
+  must(valid&&d.owner===d.person_id&&isId(d.id)&&hex(d.binding)&&instant(d.created_at)&&(!d.revoked_at||instant(d.revoked_at))&&(!d.last_test_at||instant(d.last_test_at))&&Number.isSafeInteger(d.original_after)&&d.original_after>=0&&Number.isSafeInteger(d.background_after)&&d.background_after>=0&&Number.isSafeInteger(d.domain_after??0)&&(d.domain_after??0)>=0&&Number.isSafeInteger(d.remark_after??0)&&(d.remark_after??0)>=0&&typeof d.label==='string'&&d.label.length<=80,503,'Повреждено устройство Web Push');
  }
  for(const j of rows(db,'SELECT * FROM lc823_push_job')){
   const d=device(db,j.device_id);must(d,503,'Нет устройства для доставки');
   if(j.kind==='notice'){
    const n=exists(db,'lc83_sop_notice')&&one(db,'SELECT recipient_account_id account_id FROM lc83_sop_notice WHERE id=?',[j.notice_id]),b=exists(db,'lc822_notification_job')&&one(db,"SELECT account_id FROM lc822_notification_job WHERE id=? AND state='completed' AND kind<>'familiarization_catchup'",[j.notice_id]);
-   const domain=domainNoticeOwner(db,j.notice_id);
-   must((n||b)?.account_id===d.account_id||domain?.person_id===d.person_id,503,'Неверный получатель доставки');
+   const domain=domainNoticeOwner(db,j.notice_id),remark=remarkNoticeOwner(db,j.notice_id);
+   must((n||b)?.account_id===d.account_id||domain?.person_id===d.person_id||remark?.account_id===d.account_id&&remark.person_id===d.person_id,503,'Неверный получатель доставки');
   }
-  must(isId(j.id)&&instant(j.created_at)&&instant(j.expires_at)&&j.expires_at>j.created_at&&instant(j.next_attempt_at)&&(!j.finished_at||instant(j.finished_at))&&(!j.claim_id||isId(j.claim_id))&&(j.kind==='test'?j.category==='test'&&j.dedup==='test:'+j.id:isId(j.notice_id)&&j.dedup===j.notice_id&&['approval','training','familiarization','sop_review','audit','task','credential','admission','information'].includes(j.category)),503,'Повреждено задание Web Push');
+  must(isId(j.id)&&instant(j.created_at)&&instant(j.expires_at)&&j.expires_at>j.created_at&&instant(j.next_attempt_at)&&(!j.finished_at||instant(j.finished_at))&&(!j.claim_id||isId(j.claim_id))&&(j.kind==='test'?j.category==='test'&&j.dedup==='test:'+j.id:isId(j.notice_id)&&j.dedup===j.notice_id&&['approval','training','familiarization','sop_review','audit','task','credential','admission','information','remarks'].includes(j.category)),503,'Повреждено задание Web Push');
  }
 }

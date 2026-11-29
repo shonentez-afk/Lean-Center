@@ -290,6 +290,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/matrix/retire'){reply(res,200,await store.retireMatrix(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/person/card'){reply(res,200,store.personCard(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='GET'&&p==='/api/lc81/library/info'){reply(res,200,store.libraryInfo(a.id,url.searchParams.get('kind')));return}
+   if(req.method==='GET'&&p==='/api/lc81/admin/remark-routing'){reply(res,200,store.remarkRoutingAdmin(a.id,a.credential_revision,url.searchParams.get('unit_id')));return}
+   if(req.method==='POST'&&p==='/api/lc81/admin/remark-routing'){reply(res,200,await store.setRemarkRouting(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/email'){reply(res,200,store.emailAdminStatus(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/email/policy'){reply(res,200,await store.setEmailPolicy(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/email/contact'){reply(res,200,await store.saveEmailContact(a.id,a.credential_revision,await body(req)));return}

@@ -28,15 +28,16 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
  const context=d=>panel('Контекст замечания',el('p',d.context),el('p',d.place||'Рабочее место не определено в привязке СОП','muted'));
  const change=(d,command,note=null,task=null)=>api('remarks/change',{id:d.id,expected_revision:d.rev,command,note,task});
  const pendingBegin=new Map();
+ const routingText=d=>!d.routing?'—':d.routing.state==='unassigned'?'Нет адресата · очередь участка':d.routing.mine?'Вы ответственны за разбор':d.routing.name?'Ответственный: '+d.routing.name:'Ответственный назначен';
  async function list(host){
   if(!discard())return;
   const d=await api('remarks'),n=panel('Замечания сотрудников',el('p','Свои замечания и доступные обращения участка. Рабочая инструкция не изменяется автоматически.'));
   const controls=el('div',undefined,'row'),body=el('div');let filter='all';
   const draw=()=>{
-   const items=d.items.filter(r=>filter==='all'||filter==='mine'&&r.mine||filter==='review'&&r.can_review&&['new','review','accepted'].includes(r.state));
-   body.replaceChildren(items.length?table(['Дата','Источник','Статус','Действие'],items.map(r=>[r.created_at.slice(0,10),r.context+(r.place?' · '+r.place:''),states[r.state]||r.state,button(r.state==='draft'?'Продолжить черновик':'Открыть замечание',()=>detail(host,r.id))])):el('p','Нет доступных замечаний','empty'));
+   const items=d.items.filter(r=>filter==='all'||filter==='mine'&&r.mine||filter==='review'&&r.can_review&&['new','review','accepted'].includes(r.state)||filter==='assigned'&&r.routing?.mine);
+   body.replaceChildren(items.length?table(['Дата','Источник','Статус','Маршрутизация','Действие'],items.map(r=>[r.created_at.slice(0,10),r.context+(r.place?' · '+r.place:''),states[r.state]||r.state,routingText(r),button(r.state==='draft'?'Продолжить черновик':'Открыть замечание',()=>detail(host,r.id))])):el('p','Нет доступных замечаний','empty'));
   };
-  for(const [key,label] of [['all','Все доступные'],['mine','Мои замечания'],['review','Требуют рассмотрения']])controls.append(button(label,()=>{filter=key;draw()}));
+  for(const [key,label] of [['all','Все доступные'],['mine','Мои замечания'],['review','Требуют рассмотрения'],['assigned','Назначены мне']])controls.append(button(label,()=>{filter=key;draw()}));
   controls.append(button('Обновить',()=>list(host)));n.append(controls,body);draw();host.replaceChildren(n);
  }
  async function begin(host,source,back){
@@ -48,6 +49,7 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
   if(!discard())return;
   const d=await api('remarks/detail?id='+encodeURIComponent(id)),n=panel(title(d),el('p',states[d.state]||d.state,'pill'),context(d));
   n.append(button('Все замечания',()=>list(host)));
+  if(d.routing)n.append(el('p',routingText(d),d.routing.state==='unassigned'?'lc81-notice':'muted'));
   if(back)n.append(button('Вернуться к инструкции / месту',back));
   if(d.state==='draft'&&d.mine){
    const photo=el('input');photo.type='file';photo.accept='image/jpeg,image/png,image/webp';photo.setAttribute('capture','environment');photo.name='photo_file';
