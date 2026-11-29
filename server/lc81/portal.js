@@ -685,7 +685,7 @@ centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,n
 async function openLinked(host,r){
  if(!discard())return false;
  const before=[...host.childNodes],generation=authGeneration;
- leaveApproved++;try{await openLinkedRecord(host,r);return generation===authGeneration&&host.isConnected&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
+ leaveApproved++;try{await openLinkedRecord(host,r);const live=host.querySelector('[data-lc833-state]');return generation===authGeneration&&host.isConnected&&(!live||live.dataset.lc833State==='current')&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
 }
 async function openLinkedRecord(host,r){
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);

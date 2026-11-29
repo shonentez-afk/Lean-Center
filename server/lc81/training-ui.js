@@ -284,7 +284,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const prevP=button('← Сотрудники',()=>{pp--;return draw()}),nextP=button('Сотрудники →',()=>{pp++;return draw()}),prevS=button('← Навыки',()=>{sp--;return draw()}),nextS=button('Навыки →',()=>{sp++;return draw()});
    prevP.disabled=pp===0;nextP.disabled=(pp+1)*40>=x.person_count;prevS.disabled=sp===0;nextS.disabled=(sp+1)*20>=x.skill_count;
    pageButtons.append(prevP,nextP,prevS,nextS);
-   out.replaceChildren(el('p','Срез '+x.day+' · доступно сотрудников: '+x.person_count+' · навыков: '+x.skill_count+' · факт / цель. Не оценено ≠ 0.','muted'),x.people.length&&x.skills.length?table(headers,lines):empty(),pageButtons);
+   out.replaceChildren(el('p','Срез '+x.day+' · доступно сотрудников: '+x.person_count+' · навыков: '+x.skill_count+' · факт / цель. Не оценено ≠ 0.','muted'),x.people.length&&x.skills.length?table(headers,lines,{wide:true}):empty(),pageButtons);
   }
   n.append(el('p','Фактические уровни и действующие требования из единой базы. Ограниченные источники не считаются нулями. Допуск проверяется отдельно.'),...Object.values(fields),gaps,transpose,button('Обновить матрицу',async()=>{if(discard()){pp=sp=0;detail.replaceChildren();await draw()}},'primary'),out,detail);
   setContent(host,n);await draw();

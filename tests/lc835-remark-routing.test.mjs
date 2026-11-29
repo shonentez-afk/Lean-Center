@@ -157,7 +157,7 @@ test('LC835 admin appointment and mobile notification deep link after login',asy
   async function profile(name,fragment='',mobile=false){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),p=await ctx.newPage();
    p.on('pageerror',e=>errors.push(String(e)));p.on('dialog',d=>d.dismiss());
-   const noticeResponses=[];p.on('response',r=>{if(new URL(r.url()).pathname==='/api/lc81/notifications/read')noticeResponses.push(r.status())});
+   const noticeResponses=[];p.on('response',r=>{if(new URL(r.url()).pathname==='/api/lc81/notifications/resolve')noticeResponses.push(r.status())});
    await p.goto(site+'/'+fragment);
    await p.locator('#login input[name=login]').waitFor();
    if(fragment){await p.reload();assert.equal(new URL(p.url()).hash,fragment)}

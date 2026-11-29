@@ -46,7 +46,8 @@ export function notificationFeed(db,a,{filter='all',cursor=null,limit=30}={}){
  const representatives=new Map();
  for(const x of all.filter(x=>x.v.pending&&x.v.action_receipt)){
   const prev=representatives.get(x.v.action_receipt);
-  if(!prev||newest(x,prev)<0)representatives.set(x.v.action_receipt,x);
+  const primary=v=>v.v.kind==='familiarization_required'?1:0;
+  if(!prev||primary(x)>primary(prev)||primary(x)===primary(prev)&&newest(x,prev)<0)representatives.set(x.v.action_receipt,x);
  }
  const actionable=x=>x.v.pending&&(!x.v.action_receipt||representatives.get(x.v.action_receipt)===x);
  const actionCount=all.filter(actionable).length;
