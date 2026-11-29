@@ -9,9 +9,11 @@ import {prepareSnapshot,uuid} from '../src/core/db.js';
 import {copyPilotCheckpoint} from '../server/lc74-store.mjs';
 import {migratePilotCopy} from '../server/lc81/maintenance.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
+import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
+import {currentStandard} from '../src/modules/training/training-facts.js';
 export const context=(command,operation_id,id=null,revision_id=null)=>({kind:'sop',command,id,revision_id,operation_id,origin_id:null,origin_revision:null});
 export const request=(context,expected_revision,title,text)=>({request_id:uuid(),context,expected_revision,title,code:null,observed_at:null,text});
-export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false}={}){
+export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false,workplaceWork=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc83-approval-'));
  let f,store;
  try{
@@ -33,7 +35,8 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   const cert=(await f.save('mentor_credential',{person_id:people.twi.person,kind:'certificate',role:'internal_trainer',number:'LC83-VT',issuer:'Учебный центр',issued_on:'2020-01-01',valid_until:null,evidence:'Учебный сертификат',registered_by:f.actor})).entity_id;
   await f.save('mentor_appointment',{person_id:people.twi.person,credential_id:cert,role:'internal_trainer',order_number:'LC83-ORDER',order_on:'2020-01-01',approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,acknowledged_on:'2020-01-01',evidence:'Учебный приказ'});
   const assignment=await f.addAssignment();
-  const workplacePilot=workplaceQr?await seedWorkplaceQr(f,unitB):null;
+  const workplacePilot=workplaceQr||workplaceWork?await seedWorkplaceQr(f,unitB):null;
+  const workplaceWorkPilot=workplaceWork?await seedWorkplaceWork(f,assignment,workplacePilot,people.twi.person):null;
   let history=null,modules=null,preparations=null;
   if(annualModules||annualPreparation)assign(f.actor,roles.twi);
   if(annualModules)modules=await seedAnnualModules(f,months);
@@ -65,7 +68,7 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   const admin=store.authenticate('admin',password),users={};
   const account=async(name,person_id)=>users[name]={...await store.createAccount(admin.id,{person_id,login:name,password,generate:false}),person_id};
   const grant=async(name,assignment_id,unit_id)=>store.grant(admin.id,{account_id:users[name].id,assignment_id,scope:{kind:'unit_tree',unit_id},valid_to:null});
-  await account('author',f.trainee);await account('observer',f.other);await account('manager',f.actor);await grant('manager',managerAssignment,site);
+  await account('author',f.trainee);await account('observer',f.other);if(workplaceWork)await account('mentor',f.mentor);await account('manager',f.actor);await grant('manager',managerAssignment,site);
   for(const [k,def] of Object.entries(defs))await store.setPolicy(admin.id,{role_id:roles[k],revision:0,permissions:k==='leader'?['training.approve_head','training.read','training.detail','sop.read_history','sop.read_effective','person.read_basic','org.read','operation.read','skill.read','calendar.read','center.read','analytics.read','metrics.read']:def[2].map(x=>'sop.approval.'+x)});
   for(const [name,p] of Object.entries(people)){await account(name,p.person);p.grant=await grant(name,p.assignment,p.unit)}
   const day=store.adminData(admin.id).clock.day;
@@ -91,7 +94,7 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   };
   const effective=(name='observer')=>store.listResources(users[name].id,'sop.read_effective').map(x=>x.revision_id);
   const cleanup=async()=>{await store.close();f.w.close();await fs.rm(root,{recursive:true,force:true})};
-  return {root,target,store,admin,users,people,password,day,history,modules,preparations,workplacePilot,old,document,operation,assignment,skill:f.skill,scale:f.scale,unit:f.unit,unitB,detail,draft,passport,edit,route,submit,decision,change,impact,effective,cleanup};
+  return {root,target,store,admin,users,people,password,day,history,modules,preparations,workplacePilot,workplaceWorkPilot,old,document,operation,assignment,skill:f.skill,scale:f.scale,unit:f.unit,unitB,detail,draft,passport,edit,route,submit,decision,change,impact,effective,cleanup};
  }catch(e){if(store)await store.close();if(f)f.w.close();await fs.rm(root,{recursive:true,force:true});throw e}
 }
 
@@ -110,4 +113,19 @@ async function seedWorkplaceQr(f,unitB){
  }
  const a=await publish(f.operation,'QR-SOP-A','Вторая инструкция первой операции'),b=await publish(secondOp,'QR-SOP-B','Инструкция второй операции'),c=await publish(singleOp,'QR-SOP-C','Инструкция одиночного поста'),d=await publish(otherOp,'QR-SOP-D','Инструкция другого участка');
  return {multi,single,empty,other,secondOp,singleOp,otherOp,docs:[a,b,c,d]};
+}
+
+async function seedWorkplaceWork(f,assignment,p,auditor){
+ const method=(await f.save('checklist_version',{format:'lean-audit-checklist-v1',title:'QA RC1 · 20 критериев',source_sha256:'d'.repeat(64),criteria:RC1_CRITERIA.map(({rc1_id,...q})=>q)})).entity_id;
+ await f.approve(assignment);
+ const plan=async(id,due_on)=>(await f.save('schedule_event',{assignment_id:id,owner_id:auditor,due_on})).entity_id;
+ const audit=await plan(assignment,'2026-01-21'),secondAudit=await plan(assignment,'2026-01-22');
+ const session=(await f.stage(assignment,'prepare')).entity_id;
+ const category=f.w.edit('skill_category',null,{name:'QA навыки одиночного поста'}),skill=f.w.edit('skill',null,{category_id:category,operation_id:p.singleOp,name:'QA навык одиночного поста'});
+ const authorization=(await f.save('mentor_authorization',{person_id:f.mentor,operation_id:p.singleOp,approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,credential_id:f.certificate,appointment_id:f.appointment})).entity_id;
+ const revision=p.docs[2].revision_id,source=currentStandard(f.w.working,revision).source;
+ const singleAssignment=await f.addAssignment({revision_id:revision,source,authorization_id:authorization,skill_id:skill});
+ await f.approve(singleAssignment);
+ const singleAudit=await plan(singleAssignment,'2026-01-23');
+ return {method,assignment,audit,secondAudit,session,singleAssignment,singleAudit,singleRevision:revision};
 }

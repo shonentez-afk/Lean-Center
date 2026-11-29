@@ -45,7 +45,10 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  }
  async function scheduleCard(host,id,place=null){
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
-  const cmd=(command,fields)=>save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');
+  const cmd=async(command,fields)=>{
+   if(!place)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');
+   await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});note('План обновлён');await render();
+  };
   const n=panel(d.label+' · '+d.title,el('p',d.date+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
   if(place){
    const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая'),'lc81-notice'));
