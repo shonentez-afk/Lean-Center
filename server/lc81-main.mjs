@@ -27,6 +27,8 @@ const storageReasons=new Map([
  ['Нарушена целостность начального администратора','STORAGE_ADMIN_INVALID'],
  ['Повреждены данные авторизации','STORAGE_CREDENTIALS_INVALID'],
  ['Отсутствует или повреждён исходник','STORAGE_DOCUMENT_INVALID'],
+ ['Отсутствует или повреждена фотография замечания','STORAGE_REMARK_PHOTO_INVALID'],
+ ['Набор загруженных фотографий не совпадает','IMPORT_PHOTOS_INVALID'],
  ['Загрузка QA не совпадает с существующим хранилищем','IMPORT_TARGET_MISMATCH'],
  ['Контрольная сумма загрузки QA не совпадает','IMPORT_CHECKSUM_INVALID'],
  ['Неверный формат загрузки QA','IMPORT_FORMAT_INVALID'],
@@ -34,7 +36,7 @@ const storageReasons=new Map([
  ['Неверный файл загрузки QA','IMPORT_FILE_INVALID']
 ]);
 function report(e){
- const step=phase==='STORAGE_OPEN'&&['LOCK','CHECKPOINT','MARKER','DOCUMENTS'].includes(e?.lc81StorageStep)?'STORAGE_'+e.lc81StorageStep:phase;
+ const step=phase==='STORAGE_OPEN'&&['LOCK','CHECKPOINT','MARKER','DOCUMENTS','PHOTOS'].includes(e?.lc81StorageStep)?'STORAGE_'+e.lc81StorageStep:phase;
  const reason=e instanceof StartupError?e.code:['STORAGE_OPEN','IMPORT'].includes(phase)&&storageReasons.has(e?.message)?storageReasons.get(e.message):errno.has(e?.code)?step+'_'+e.code:step+'_FAILED';
  console.error('LC8.1 QA startup refused: '+reason+'. No secrets logged.');
 }

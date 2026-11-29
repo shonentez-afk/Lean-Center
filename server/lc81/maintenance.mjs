@@ -19,10 +19,10 @@ export async function migratePilotCopy({source,target,siteId,adminRoleId=null,ma
   return {database_id:legacy.head().database_id,source_sha256:legacy.head().snapshot_sha256};
  }finally{try{await migrated?.close()}finally{await legacy.close()}}
 }
-export async function copySecureCheckpoint(source,target){
+export async function copySecureCheckpoint(source,target,{externalizePhotos=false}={}){
  await separate(source,target);
  const store=await openSecureQA({dataDir:source});
- try{return await store.copyCheckpoint(target)}finally{await store.close()}
+ try{return await store.copyCheckpoint(target,{externalizePhotos})}finally{await store.close()}
 }
 
 export async function recoverCopy(source,target,{confirmedOffline=false}={}){
