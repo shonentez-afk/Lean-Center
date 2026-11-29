@@ -6,7 +6,7 @@ import {editorFrame} from './editor-frame.mjs';
 import {askEditorCloud,validateEditorCloud} from './editor-cloud.mjs';
 import {askCenterCloud,CENTER_MODELS} from '../../src/modules/assistant/cloud.js';
 import {PilotError} from '../lc74-store.mjs';
-import {sopQrLink,sopQrSvg} from './sop-qr.mjs';
+import {sopQrLink,sopQrSvg,workplaceQrLink,workplaceQrSvg} from './sop-qr.mjs';
 import {normalizeLogin,tokenDigest} from './credentials.mjs';
 const COOKIE='__Host-lc81',SESSION_MS=8*60*60*1000,MAX_SESSIONS=256;
 const sourceCommit=JSON.parse(await fs.readFile(new URL('../../tools/cloud-source.json',import.meta.url),'utf8')).sourceCommit;
@@ -337,8 +337,23 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{const result=await store.approvalMaterial(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('round_id')||null,pos===null?null:Number(pos),url.searchParams.get('side')||'current');if(pos===null)reply(res,200,result);else reply(res,200,result.bytes,result.type);return}finally{libraryBusy--}
    }
+   if(req.method==='GET'&&p==='/api/lc81/library/workplaces'){reply(res,200,store.workplaceQrCatalog(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/library/workplace'){
+    reply(res,200,store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id')));return
+   }
+   if(req.method==='GET'&&p==='/api/lc81/library/workplace-qr'){
+    const v=store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id'));
+    reply(res,200,{workplace:v.workplace,url:workplaceQrLink(origin,v.workplace.id)});return
+   }
+   if(req.method==='GET'&&p==='/api/lc81/library/workplace-qr-svg'){
+    const format=url.searchParams.get('format')||'label',download=url.searchParams.get('download');
+    must(['label','code'].includes(format)&&(download===null||download==='1'),400,'Неверный формат QR');
+    const v=store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id')),w=v.workplace;
+    const bytes=Buffer.from(workplaceQrSvg(origin,w.id,format==='label'?w:null),'utf8');
+    reply(res,200,bytes,'image/svg+xml; charset=utf-8',download?{'Content-Disposition':'attachment; filename="WORKPLACE-QR-'+w.id+'.svg"'}:{});return
+   }
    if(req.method==='GET'&&p==='/api/lc81/library/current-card'){
-    reply(res,200,store.libraryCard(a.id,a.credential_revision,url.searchParams.get('document_id'),{currentDocument:true}));return
+    reply(res,200,store.libraryCard(a.id,a.credential_revision,url.searchParams.get('document_id'),{currentDocument:true,workplaceId:url.searchParams.get('workplace_id')}));return
    }
    if(req.method==='GET'&&p==='/api/lc81/library/qr'){
     const r=store.sopQrTarget(a.id,a.credential_revision,url.searchParams.get('document_id'));

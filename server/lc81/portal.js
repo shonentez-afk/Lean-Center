@@ -904,10 +904,28 @@ async function openScannedSop(){
   else note('Не удалось открыть СОП. Ссылка сохранена; повторите переход.',true);
  }
 }
+const workplaceFromHash=()=>/^#lc-workplace=([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.exec(location.hash)?.[1]??null;
+let scannedWorkplace=workplaceFromHash();
+function clearScannedWorkplace(id){
+ if(scannedWorkplace!==id)return;scannedWorkplace=null;
+ if(workplaceFromHash()===id)history.replaceState(history.state,'',location.pathname+location.search);
+}
+async function openScannedWorkplace(){
+ if(!scannedWorkplace||!user)return;
+ if(dirty()){note('Ссылка на рабочее место сохранена. Сохраните изменения и откройте её повторно.',true);return}
+ const id=scannedWorkplace;
+ try{await libraryUI.workplace($('content'),id,{autoOpen:true});clearScannedWorkplace(id)}
+ catch(e){
+  if(e.status===401)throw e;
+  if(e.name==='AbortError')return;
+  if([403,404].includes(e.status)){clearScannedWorkplace(id);$('content').replaceChildren(panel('Рабочее место недоступно',el('p','Проверьте ссылку или обратитесь к ответственному.')));note('Рабочее место недоступно. Проверьте ссылку или обратитесь к ответственному.',true)}
+  else note('Не удалось открыть рабочее место. Ссылка сохранена; повторите переход.',true);
+ }
+}
 async function afterNotificationLogin(){
  try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
- if(scannedSop)await openScannedSop();else await openClickedNotice();
+ if(scannedWorkplace)await openScannedWorkplace();else if(scannedSop)await openScannedSop();else await openClickedNotice();
 }
-window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();if(user&&!busy){if(scannedSop)void run(openScannedSop);else if(clickedNotice)void run(openClickedNotice)}});
+window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();scannedWorkplace=workplaceFromHash();if(user&&!busy){if(scannedWorkplace)void run(openScannedWorkplace);else if(scannedSop)void run(openScannedSop);else if(clickedNotice)void run(openClickedNotice)}});
 $('login').addEventListener('submit',e=>{e.preventDefault();run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
 run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}});

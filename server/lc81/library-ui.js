@@ -234,11 +234,12 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   if(d.versions.length)n.append(panel('История состава',table(['Версия','Создан','Причина','Принят','Выгрузка'],d.versions.map(x=>[x.version,x.created_on,x.reason,x.accepted_on??'—',x.can_export&&downloadForm?button('XLSX v'+x.version,()=>downloadForm('rollout_report',id,null,x.version)):'—']))));
   n.append(editor,nested);host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
  }
- async function card(host,id,initial='steps',trail=[],currentDocument=false){
+ async function card(host,id,initial='steps',trail=[],currentDocument=false,place=null){
   if(!discard())return;
-  const d=await api((currentDocument?'library/current-card?document_id=':'library/card?id=')+encodeURIComponent(id)),r=d.revision;
+  const d=await api((currentDocument?'library/current-card?document_id=':'library/card?id=')+encodeURIComponent(id)+(currentDocument&&place?'&workplace_id='+encodeURIComponent(place.id):'')),r=d.revision;
   if(currentDocument)id=r.revision_id;
   const n=panel('Карточка СОП · '+r.code+' · v'+r.version_no,el('h3',r.title),el('p',(r.approval?.status||stateLabel[r.state]||r.state)+' · '+(r.effective_at?'Введён: '+r.effective_at.slice(0,10):'Редакция '+r.version_no),'muted'));
+  if(place)n.prepend(button('← Все СОП рабочего места',place.back));
   if(r.approval&&openApproval)n.append(button('Согласование СОП',()=>openApproval(id)));
   if(d.can_familiarization)n.append(button('Ознакомление и адресное обучение',()=>openFamiliarization(nested,{kind:'visible',revision_id:id})));
   if(d.can_rollout)n.append(button('Внедрение новой операции / редакции',()=>rolloutPanel(host,id,()=>card(host,id,initial,trail))));
@@ -312,12 +313,54 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   await show(keys.some(x=>x[0]===initial&&x[2])?initial:'passport',false);
   if(host.isConnected)host.scrollIntoView({block:'nearest'});
  }
+ const placementReasons={conflicting_places:'Место паспорта не совпадает с местом операции',unassigned:'Место не указано',invalid_place:'Место архивировано или не соответствует участку',multiple_effective:'Неоднозначная действующая редакция',legacy_fallback:'Место взято из операции: паспорт без привязки'};
+ const placeLabel=p=>!p?'Не указано':p.unavailable?'Недоступно или архивировано':p.code+' · '+p.name;
+ async function workplaceCatalog(host){
+  if(!discard())return;
+  const v=await api('library/workplaces'),n=panel('СОП по рабочим местам',el('p','Основной QR для нового размещения — одна этикетка на рабочее место. QR отдельной СОП остаётся в каталоге.','muted'));
+  const search=input('workplace_filter','Поиск по месту, коду или участку','text',false),list=el('div'),draw=()=>{
+   const q=search.querySelector('input').value.trim().toLocaleLowerCase('ru'),items=v.items.filter(w=>(w.unit.name+' '+w.unit.code+' '+w.name+' '+w.code).toLocaleLowerCase('ru').includes(q));
+   list.replaceChildren(items.length?table(['Подразделение','Рабочее место','Код','Доступные СОП','Действия'],items.map(w=>[w.unit.name,w.name,w.code,w.total,(()=>{const b=el('div',undefined,'row');b.append(button('Все СОП',()=>workplace(host,w.id)),button('QR рабочего места',()=>workplace(host,w.id,{showLabel:true})));return b})()])):el('p','Нет доступных рабочих мест','empty'));
+  };search.querySelector('input').addEventListener('input',draw);draw();n.append(search,list);
+  if(v.diagnostics.length)n.append(panel('Проверка привязок СОП',el('p','Только записи, доступные по явным полномочиям. Конфликтные инструкции не размещаются автоматически. Исправление выполняется штатным порядком, не через QR.'),table(['СОП','Операция','Место паспорта','Место операции','Причина'],v.diagnostics.map(d=>[d.code+' · v'+d.version_no+' · '+d.title,d.operation,placeLabel(d.passport_place),placeLabel(d.operation_place),placementReasons[d.reason]||d.reason]))));
+  host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
+ }
+ async function workplace(host,id,{autoOpen=false,showLabel=false}={}){
+  if(!discard())return;
+  const v=await api('library/workplace?workplace_id='+encodeURIComponent(id)),w=v.workplace;
+  const back=()=>workplace(host,id),open=doc=>card(host,doc.document_id,'steps',[],true,{id,back});
+  if(autoOpen&&v.total===1){await open(v.groups[0].items[0]);return}
+  const n=panel('СОП рабочего места',el('h3',w.name),el('p',w.unit.name+' · '+w.code,'muted'),el('p','Только доступные действующие редакции. Выберите нужную операцию и инструкцию.'));
+  n.classList.add('lc832-workplace');
+  const tools=el('div',undefined,'row');
+  tools.append(button('Все рабочие места',()=>workplaceCatalog(host)),button('Обновить список',back),button('QR рабочего места',()=>workplace(host,id,{showLabel:true})));n.append(tools);
+  if(showLabel){
+   const q=await api('library/workplace-qr?workplace_id='+encodeURIComponent(id)),src='/api/lc81/library/workplace-qr-svg?workplace_id='+encodeURIComponent(id);
+   const img=el('img',undefined,'lc831-qr-preview lc832-qr-preview');img.alt='QR рабочего места '+w.code;img.src=src+'&format=label';
+   const link=input('workplace_qr_link','Постоянная ссылка рабочего места','url',false),field=link.querySelector('input');field.value=q.url;field.readOnly=true;
+   const download=(title,format)=>{const a=el('a',title,'lc831-qr-download');a.href=src+'&format='+format+'&download=1';a.download='WORKPLACE-QR-'+id+'.svg';return a};
+   const copy=button('Копировать ссылку',async()=>{try{await navigator.clipboard.writeText(q.url);note('Постоянная ссылка скопирована')}catch{field.focus();field.select();note('Выделена ссылка. Скопируйте её вручную.')}});
+   const actions=el('div',undefined,'row');actions.append(copy,download('Скачать этикетку рабочего места SVG','label'),download('Скачать QR рабочего места SVG','code'));
+   n.append(panel('Этикетка рабочего места',img,link,actions,el('p','Ширина 60 мм, масштаб 100 %. Не обрезайте белые поля. Печатайте только для постоянного HTTPS-адреса; проверьте сканирование.','muted')));
+  }
+  if(!v.total)n.append(el('p','Нет доступных действующих СОП для этого рабочего места. Обратитесь к ответственному.','empty'));
+  for(const g of v.groups){
+   const section=el('section',undefined,'lc832-operation');section.append(el('h3',g.name));
+   for(const doc of g.items){
+    const row=el('div',undefined,'lc832-sop-row');
+    const description=el('div');description.append(el('strong',doc.title),el('p',doc.code+' · Редакция '+doc.version_no,'muted'));
+    row.append(description,button('Открыть СОП',()=>open(doc)));section.append(row);
+   }
+   n.append(section);
+  }
+  host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
+ }
  function effective(items){
-  const search=input('sop_filter','Поиск по коду или названию','text',false),list=el('div'),host=el('div'),root=panel('Каталог действующих СОП предприятия',el('p','Действующие редакции для ознакомления. Проекты изменений не заменяют действующий документ.','muted'),search,list,host);
+  const search=input('sop_filter','Поиск по коду или названию','text',false),list=el('div'),host=el('div'),root=panel('Каталог действующих СОП предприятия',el('p','Действующие редакции для ознакомления. Проекты изменений не заменяют действующий документ.','muted'),button('СОП по рабочим местам',()=>workplaceCatalog(host)),search,list,host);
   const draw=()=>{
    const q=search.querySelector('input').value.trim().toLocaleLowerCase('ru'),visible=items.filter(r=>(r.code+' '+r.title).toLocaleLowerCase('ru').includes(q));
    list.replaceChildren(el('p','Показано '+visible.length+' из '+items.length,'muted'),visible.length?table(['Код','Название','Редакция','Действия'],visible.map(r=>[r.code,r.title,'v'+r.version_no,(()=>{const b=el('div',undefined,'row');b.append(button('Открыть СОП',()=>card(host,r.revision_id)),button('QR-код',()=>card(host,r.document_id,'qr',[],true)));return b})()])):el('p','Нет подходящих СОП','empty'));
   };search.querySelector('input').addEventListener('input',draw);draw();return root;
  }
- return {active:()=>!!active,clear,close,launch,createPanel,history,frv,linked,effective,card};
+ return {active:()=>!!active,clear,close,launch,createPanel,history,frv,linked,effective,card,workplace,workplaceCatalog};
 }

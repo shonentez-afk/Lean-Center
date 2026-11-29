@@ -11,7 +11,7 @@ import {migratePilotCopy} from '../server/lc81/maintenance.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
 export const context=(command,operation_id,id=null,revision_id=null)=>({kind:'sop',command,id,revision_id,operation_id,origin_id:null,origin_revision:null});
 export const request=(context,expected_revision,title,text)=>({request_id:uuid(),context,expected_revision,title,code:null,observed_at:null,text});
-export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false}={}){
+export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc83-approval-'));
  let f,store;
  try{
@@ -33,6 +33,7 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   const cert=(await f.save('mentor_credential',{person_id:people.twi.person,kind:'certificate',role:'internal_trainer',number:'LC83-VT',issuer:'Учебный центр',issued_on:'2020-01-01',valid_until:null,evidence:'Учебный сертификат',registered_by:f.actor})).entity_id;
   await f.save('mentor_appointment',{person_id:people.twi.person,credential_id:cert,role:'internal_trainer',order_number:'LC83-ORDER',order_on:'2020-01-01',approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,acknowledged_on:'2020-01-01',evidence:'Учебный приказ'});
   const assignment=await f.addAssignment();
+  const workplacePilot=workplaceQr?await seedWorkplaceQr(f,unitB):null;
   let history=null,modules=null,preparations=null;
   if(annualModules||annualPreparation)assign(f.actor,roles.twi);
   if(annualModules)modules=await seedAnnualModules(f,months);
@@ -90,6 +91,23 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   };
   const effective=(name='observer')=>store.listResources(users[name].id,'sop.read_effective').map(x=>x.revision_id);
   const cleanup=async()=>{await store.close();f.w.close();await fs.rm(root,{recursive:true,force:true})};
-  return {root,target,store,admin,users,people,password,day,history,modules,preparations,old,document,operation,assignment,skill:f.skill,scale:f.scale,unit:f.unit,unitB,detail,draft,passport,edit,route,submit,decision,change,impact,effective,cleanup};
+  return {root,target,store,admin,users,people,password,day,history,modules,preparations,workplacePilot,old,document,operation,assignment,skill:f.skill,scale:f.scale,unit:f.unit,unitB,detail,draft,passport,edit,route,submit,decision,change,impact,effective,cleanup};
  }catch(e){if(store)await store.close();if(f)f.w.close();await fs.rm(root,{recursive:true,force:true});throw e}
+}
+
+// Isolated opt-in native-event fixture; no modifications to normal regression data.
+async function seedWorkplaceQr(f,unitB){
+ const w=f.w,place=(unit_id,code,name)=>w.edit('workplace',null,{unit_id,code,name}),
+  op=(unit_id,workplace_id,code,name)=>w.edit('operation',null,{unit_id,workplace_id,equipment_id:null,code,name,criticality:'normal'});
+ const multi=f.workplace,single=place(f.unit,'QR-ONE','Пост одиночной операции'),empty=place(f.unit,'QR-EMPTY','Свободный стол'),other=place(unitB,'QA-WP','Стенд');
+ const secondOp=op(f.unit,multi,'QR-OP-2','Вторая операция стенда'),singleOp=op(f.unit,single,'QR-OP-3','Одиночная операция'),otherOp=op(unitB,other,'QR-OP-4','Операция другого участка');
+ async function publish(operation_id,code,title){
+  const s=await makeSop(title);f.sources.set(s.source.sha256,s);
+  const e=await f.save('document',{command:'create',code,title,operation_id,source:s.source,projection:s.projection});
+  await f.save('document',{command:'passport',revision_id:e.id,print_format:'portrait',changed_on:'2026-01-20'},e.entity_id);
+  for(const command of ['submit','approve','effect'])await f.save('document',{command,revision_id:e.id,actor_id:f.actor,note:''},e.entity_id);
+  return {document_id:e.entity_id,revision_id:e.id,operation_id,code,title};
+ }
+ const a=await publish(f.operation,'QR-SOP-A','Вторая инструкция первой операции'),b=await publish(secondOp,'QR-SOP-B','Инструкция второй операции'),c=await publish(singleOp,'QR-SOP-C','Инструкция одиночного поста'),d=await publish(otherOp,'QR-SOP-D','Инструкция другого участка');
+ return {multi,single,empty,other,secondOp,singleOp,otherOp,docs:[a,b,c,d]};
 }

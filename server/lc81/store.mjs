@@ -12,6 +12,7 @@ import {workspaceActions} from './workspace-access.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
+import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
@@ -148,6 +149,10 @@ function directoryView(db,a,action,data,d){
  return {...data,can_update:directoryAllowed(db,a,def.update,action,data.id,d),can_archive:!!def.archive&&directoryAllowed(db,a,def.archive,action,data.id,d)};
 }
 function photoAllowed(db,a,id,d){return !!sharedLibrary(db,a,config(db).site,d).read('sop.read_steps',id)||!!readFor(db,a,'sop.read_steps',id,d)&&(a.bootstrap===1||canReadSopPhoto(db,security(db,a.id),a.id,id,d))}
+function workplaceAccess(db,a,d){
+ const v=libraryAccess(db,a,d),site=config(db).site;
+ return {read:v.read,directory:(action,id)=>readFor(db,a,action,id,d),siteRead:(action,id)=>readManagerProjection(db,site,action,id,d)};
+}
 function libraryAccess(db,a,d){
  const shared=sharedLibrary(db,a,config(db).site,d);
  const fullAllows=(action,anchor,id)=>(LIBRARY_COMMANDS.includes(action)||DETAIL_ACTIONS.includes(action))&&!!readFor(db,a,anchor,id,d)&&(a.bootstrap===1?action!=='frv.finalize':canUseLibrary(db,security(db,a.id),a.id,action,anchor,id,d));
@@ -1192,15 +1197,22 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    }
    return read(db=>{const next=context(db);must(next.sha===ctx.sha&&next.round_id===ctx.round_id,409,'Материал изменился');return result});
   },
+  workplaceQrCatalog(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision);return workplaceQrCatalog(db,workplaceAccess(db,a,day(db)))})},
+  workplaceQrView(actor,revision,id){return read(db=>{const a=checkedAccount(db,actor,revision);return workplaceQrView(db,workplaceAccess(db,a,day(db)),id)})},
   sopQrTarget(actor,revision,documentId){return read(db=>{
    const a=checkedAccount(db,actor,revision),d=day(db),r=currentSopRevision(db,libraryAccess(db,a,d),documentId);
    return {document_id:r.document_id,revision_id:r.revision_id,code:r.code,version_no:r.version_no};
   })},
-  libraryCard(actor,revision,id,{currentDocument=false}={}){
+  libraryCard(actor,revision,id,{currentDocument=false,workplaceId=null}={}){
    return read(db=>{
     const a=checkedAccount(db,actor,revision),d=day(db),v=libraryAccess(db,a,d),access=trainingAccess(db,a,d);
     // Resolve the stable document and build its card against one committed snapshot.
-    if(currentDocument)id=currentSopRevision(db,v,id).revision_id;
+    if(currentDocument){
+     // A document selected from a workplace must still belong to it at
+     // the instant the card is built. No stale list or client IDs authorize it.
+     if(workplaceId!==null)requireWorkplaceDocument(db,workplaceAccess(db,a,d),workplaceId,id);
+     id=currentSopRevision(db,v,id).revision_id;
+    }
     const history=isId(id)&&v.read('sop.read_history',id),effective=isId(id)&&v.read('sop.read_effective',id),entry=history||effective;
     must(entry,404,'Карточка СОП недоступна');
     const doc=entry.data.document_id;
