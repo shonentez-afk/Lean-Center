@@ -116,9 +116,24 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
   await a.p.close();await a.ctx.setOffline(false);
   a=await profile(null,qr,390,a.ctx);await begin(a);assert.equal(await text(a).inputValue(),description);assert.deepEqual(own().map(r=>r.id),[id]);
   await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();assert(await preview(a).isVisible());assert.deepEqual(await pixel(a),[34,102,170,255]);assert.equal(await a.c.locator('input[name=photo_file]').evaluate(e=>e.files.length),0);
+  // Force an earlier normalization to finish AFTER the replacement.
+  // Its completion must not publish the older payload or its text pointer.
+  await a.p.evaluate(()=>{
+   const real=window.createImageBitmap.bind(window);let gate,entered=false,finished=false;
+   window.lc840Race={get entered(){return entered},get finished(){return finished},release:()=>gate?.()};
+   window.createImageBitmap=async (...args)=>{
+    if(!entered&&args[0] instanceof File){
+     entered=true;await new Promise(ok=>gate=ok);const b=await real(...args);finished=true;return b;
+    }
+    return real(...args);
+   };
+  });
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(originalPhoto));await a.p.waitForFunction(()=>window.lc840Race.entered);
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(replacement));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
+  await a.p.evaluate(()=>window.lc840Race.release());await a.p.waitForFunction(()=>window.lc840Race.finished);
+  assert.deepEqual(await pixel(a),[187,34,68,255]);
   // Replace, close/reopen, delete, close/reopen. The older attachment must
   // not reappear and the draft ID must stay fixed.
-  await a.c.locator('input[name=photo_file]').setInputFiles(file(replacement));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
   await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);
   await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();assert.deepEqual(await pixel(a),[187,34,68,255]);assert.deepEqual(own().map(r=>r.id),[id]);
   await a.b('Удалить').click();await a.c.getByText('Фото удалено из черновика.',{exact:true}).waitFor();assert.equal((await rows(a)).length,0);
