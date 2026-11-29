@@ -12,6 +12,7 @@ export function createPrivateRecovery(){
  const versions=new Map(),photoVersions=new Map();
  const DB='lc81-private-attachments-v1',STORE='attachments',MAX=24,MAX_BYTES=256*1024;
  const active=()=>!!current&&current.expires>Date.now();
+ const scope=()=>active()?current.id+':'+current.account:null;
  const enqueue=fn=>{const job=photoQueue.then(fn,fn);photoQueue=job.catch(()=>{});return job};
  function openPhotos(){
   return new Promise((resolve,reject)=>{
@@ -120,5 +121,5 @@ export function createPrivateRecovery(){
    const data=JSON.parse(decode.decode(bytes));if(!Number.isFinite(data.expires)||data.expires<Date.now()){remove(kind,id);return null}return data.value;
   }catch{return null}
  }
- return {configure,clear,save,load,remove,active,savePhoto,loadPhoto,removePhoto};
+ return {configure,clear,save,load,remove,active,scope,savePhoto,loadPhoto,removePhoto};
 }
