@@ -1,5 +1,13 @@
 # LC8.2 E3.3 — QR рабочего места, назначенные L1 и TWI
 
+## 29.11.2026 — E3.3.2 принят; E4.1.1 исходный замер подтверждён; E4.2 кандидат
+
+[Полный Actions E3.3.2 №46244648863](https://github.com/shonentez-afk/Lean-Center/actions/runs/46244648863) SUCCESS на 210c9a40d567b20708c0614d28d1db2a39409ab2: защищённая регрессия, E2/E3, D4/D4.2, SMTP mock, Ubuntu package/restore. E3.3 принято по CI; физическая UAT на VPS остаётся F.
+
+[Actions E4.1.1 №46244707106](https://github.com/shonentez-afk/Lean-Center/actions/runs/46244707106) SUCCESS. 600 годовых задач, 4 автора/2 участка, 147 запросов, 21 из 24 фото, 3 отказа квоты с текстовой отправкой, 48 admission 429, 22 запрета 404 и один CAS 409. Фото 4 136 832 байта, checkpoint 2 056 265 → 6 500 425 байт; p95 674,41 мс, успешная запись p95 737,59 мс, peak RSS 283 312 КиБ, копия 145 мс, восстановление 48 мс. Все фото и права восстановлены. Linux CI, не SLA/VPS.
+
+[E4.2 отдельная ветка](https://github.com/shonentez-afk/Lean-Center/tree/feature/lc83-e42-photo-store), [документация](https://github.com/shonentez-afk/Lean-Center/blob/feature/lc83-e42-photo-store/docs/LC838_PHOTO_STORAGE_RU.md), кандидат 6e40f26d8320f933114d0874c321893dc1f5ba1a. Файлы SHA-256 вне checkpoint, staged write, отдельная миграция на копию, backup/recover/QA upload v1/v2, проверки отсутствия/подмены и сбоев. [CI №46245207355](https://github.com/shonentez-afk/Lean-Center/actions/runs/46245207355) ещё не подтверждён. Дальше E4.3 сравнение нагрузки, полная регрессия, F VPS. Лимиты и сроки хранения не изменялись. main, Amvera, VPS и реальные данные не затронуты.
+
 ## 29.11.2026 — E3.3.2 SUCCESS; интегрированный кандидат полной приёмки
 
 [Изолированный Actions E3.3.2 №46244448133](https://github.com/shonentez-afk/Lean-Center/actions/runs/46244448133) SUCCESS на 3aee4ca56a4f460a131de7e5c4c87bb52a72a541: сборка, все 3 функциональных сценария LC836 (сервер, мобильная регистрация TWI и L1, запрет переноса и вывод СОП), E2/E3 regression. E3.2.1 ранее полностью принят (46241982256). Проверенный пакет переносится fast-forward из отдельной ветки в feature/lc83-sop-approval для полного защищённого CI с D4/D4.2, SMTP mock, Ubuntu package/restore; пока этот запуск не завершён, не считать E3.3 принятой на активной ветке. Рабочий сервер/main/Amvera не менялись.
