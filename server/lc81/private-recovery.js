@@ -14,18 +14,21 @@ export function createPrivateRecovery(){
  const active=()=>!!current&&current.expires>Date.now();
  const scope=()=>active()?current.id+':'+current.account:null;
  const enqueue=fn=>{const job=photoQueue.then(fn,fn);photoQueue=job.catch(()=>{});return job};
- function openPhotos(){
+ async function openPhotos(create=true){
+  // Cleanup, load and deletion must never create storage for editor-only
+  // accounts. The fallback aborts the version-zero upgrade on older engines.
+  if(!create&&typeof indexedDB.databases==='function'&&!(await indexedDB.databases()).some(x=>x.name===DB))return null;
   return new Promise((resolve,reject)=>{
    let r;try{r=indexedDB.open(DB,1)}catch(e){reject(e);return}
-   let blocked=false;
-   r.onupgradeneeded=()=>{r.result.createObjectStore(STORE,{keyPath:'id'})};
+   let blocked=false,absent=false;
+   r.onupgradeneeded=()=>{if(!create){absent=true;r.transaction.abort();return}r.result.createObjectStore(STORE,{keyPath:'id'})};
    r.onblocked=()=>{blocked=true;reject(Error('Хранилище фото заблокировано'))};
-   r.onerror=()=>reject(r.error);
+   r.onerror=()=>absent?resolve(null):reject(r.error);
    r.onsuccess=()=>{if(blocked)r.result.close();else resolve(r.result)};
   });
  }
- async function photoTx(mode,work){
-  const db=await openPhotos();
+ async function photoTx(mode,work,create=true){
+  const db=await openPhotos(create);if(!db)return undefined;
   try{return await new Promise((resolve,reject)=>{
    const tx=db.transaction(STORE,mode),store=tx.objectStore(STORE);let result;
    tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(tx.error||Error('Хранилище фото недоступно'));
@@ -35,7 +38,7 @@ export function createPrivateRecovery(){
  function prunePhotos(keep){
   void enqueue(()=>photoTx('readwrite',store=>{
    const r=store.openCursor();r.onsuccess=()=>{const c=r.result;if(!c)return;if(!keep||!c.value.id.startsWith(keep+':')||c.value.expires<=Date.now())c.delete();c.continue()};
-  })).catch(()=>{});
+  },false)).catch(()=>{});
  }
  const photoKey=id=>active()&&typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)?current.id+':'+current.account+':'+id:null;
  const photoAAD=(k,context,token)=>utf8.encode(JSON.stringify(['lc81-attachment-v1',k,context,token]));
@@ -65,7 +68,7 @@ export function createPrivateRecovery(){
   const k=photoKey(id),g=epoch;if(!k||!token)return null;
   try{
    const key=await keyPromise;if(!key)return null;
-   const r=await enqueue(()=>photoTx('readonly',(store,set)=>{const q=store.get(k);q.onsuccess=()=>set(q.result)}));
+   const r=await enqueue(()=>photoTx('readonly',(store,set)=>{const q=store.get(k);q.onsuccess=()=>set(q.result)},false));
    if(g!==epoch||!active()||!r||r.expires<=Date.now()||r.cipher.byteLength>MAX_BYTES+16)return null;
    const b=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:r.iv,additionalData:photoAAD(k,context,token)},key,r.cipher));
    if(g!==epoch||!active()||b.length>MAX_BYTES)return null;
@@ -78,7 +81,7 @@ export function createPrivateRecovery(){
   const v=(photoVersions.get(k)||0)+1;photoVersions.set(k,v);
   try{return await enqueue(async()=>{
    if(photoVersions.get(k)!==v)return false;
-   return photoTx('readwrite',(store,set)=>{store.delete(k);set(true)});
+   return (await photoTx('readwrite',(store,set)=>{store.delete(k);set(true)},false))??true;
   })}catch{return false}
  }
  function prune(keep=null){
