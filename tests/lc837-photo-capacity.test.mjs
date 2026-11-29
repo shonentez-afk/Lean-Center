@@ -126,7 +126,9 @@ test('LC837 E4.1 checkpoint photo budget under concurrent HTTP writes and verifi
   assert.equal(s.remarkDetail(u[oneLocal.name].id,1,oneLocal.id).state,'review');
   assert.equal(s.remarkDetail(u[oneLocal.name].id,1,oneLocal.id).history.length,3);
   const localPhoto=accepted.find(q=>localNames.includes(q.name));assert(localPhoto);
+  const priorRouting=s.remarkRoutingAdmin(a.id,1,x.unit);assert.equal(priorRouting.account_id,u.leader.id);assert.equal(priorRouting.state,'active');
   await s.revoke(a.id,grants.leader.id);
+  const invalidRouting=s.remarkRoutingAdmin(a.id,1,x.unit);assert.equal(invalidRouting.account_id,null);assert.equal(invalidRouting.state,'invalid');assert.equal(invalidRouting.rev,priorRouting.rev);assert.equal(invalidRouting.configured_name,priorRouting.configured_name);
   assert.equal((await send('leader','remarks/photo?id='+localPhoto.id)).status,404);
   assert.equal((await send(localPhoto.name,'remarks/photo?id='+localPhoto.id)).status,200);
   const afterBytes=(await fs.stat(file)).size;
@@ -141,7 +143,8 @@ test('LC837 E4.1 checkpoint photo budget under concurrent HTTP writes and verifi
   assert.equal(restored.remarkDetail(u[oneLocal.name].id,1,oneLocal.id).state,'review');
   assert.throws(()=>restored.remarkPhoto(u.leader.id,1,localPhoto.id),denied);
   assert.throws(()=>restored.remarkPhoto(u.outsideLeader.id,1,localPhoto.id),denied);
-  assert.equal(restored.remarkRoutingAdmin(a.id,1,x.unit).account_id,u.leader.id);
+  assert.deepEqual(restored.remarkRoutingAdmin(a.id,1,x.unit),invalidRouting,'Revocation must survive restore without erasing the configured assignment');
+  assert.equal(restored.remarkRoutingAdmin(a.id,1,x.unitB).account_id,u.outsideLeader.id);
   const evidence={annualTasks:x.history.tasks,authors:names.length,units:2,requests:timings.length,attemptedPhotos:inputs.length,committedPhotos:accepted.length,quotaRejections:full.length,textOnlyFallback:full.length,photoBytes:used,photoBudget:REMARK_PHOTO_TOTAL,checkpointBefore:beforeBytes,checkpointAfter:afterBytes,checkpointGrowth:afterBytes-beforeBytes,statuses,p50_ms:pct(timings,.5),p95_ms:pct(timings,.95),max_ms:pct(timings,1),write200_p95_ms:pct(writes,.95),backup_ms:Math.round(backupMs),restore_ms:Math.round(restoreMs),elapsed_ms:Math.round(performance.now()-started),peakRSS_KiB:process.resourceUsage().maxRSS,checkpointSha:copy.sha256,externalDelivery:false,limitations:'Synthetic Linux CI, existing 4 MiB pilot, not VPS capacity or SLA'};
   console.log('LC837_E41_CAPACITY_RESTORE_OK',JSON.stringify(evidence));
  }finally{await close(server);await restored?.close();await x.cleanup()}
