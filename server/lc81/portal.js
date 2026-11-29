@@ -37,8 +37,9 @@ for(const [action,type] of Object.entries(directoryActions)){
  for(const [op,label] of [['create','Создание'],['update','Изменение'],['archive','Архивирование']])actionLabels[prefix+'.'+op]=label+': '+actions[action];
 }
 const pageActions={person:['person.read_directory','person.read_basic'],home:['center.read'],ai:['assistant.read'],my_plan:['plan.read'],calendar:['calendar.read'],actions:['task.read','remarks.read'],sop:['sop.read_effective','sop.read_steps','sop.read_history','sop.approvals'],sop_constructor:['sop.constructor'],frv:['frv.read','sop.read_linked_frv'],twi_plans:['sop.read_twi'],twi:['training.read'],instruction:['instruction.view'],internship:['internship.view'],mentoring:['mentoring.view'],journal:['journal.view'],retraining:['retraining.view'],sop_evaluation:['sop.evaluation.read'],skills:['matrix.read','requirement.read','coverage.read'],practical:['assessment.read'],skill:['skill.read'],programs:['program.read','training.enrollment.read'],preparation:['preparation.read'],knowledge_bank:['bank.read'],development:['development.read'],certification:['credential.read'],appointments:['appointment.read','order.read','authorization.read'],audit:['audit.read','audit.history.read'],self_eval:['self.read'],supplements:['supplement.read'],analytics:['analytics.read'],metrics:['metrics.read'],roi:['roi.read'],org_unit:['org.read'],workplace:['workplace.read'],operation:['operation.read'],equipment:['equipment.read'],profession:['profession.read'],position:['position.read'],work_shift:['shift.read'],skill_category:['category.read'],rating_scale:['scale.read'],business_role:['role.read'],person_assignment:['employment.read'],role_assignment:['role_assignment.read'],forms:['forms.read'],import_xlsx:['import.view'],storage:['admin']};
-const dirty=()=>hasUnsavedForms($('content'))||libraryUI?.active()===true;
-const discard=()=>{if(libraryUI?.active()&&!libraryUI.close())return false;return !hasUnsavedForms($('content'))||confirm('Есть несохранённые изменения. Продолжить без сохранения?')};
+let leaveApproved=0,hashQueued=false;
+const dirty=()=>hasUnsavedForms($('content'))||libraryUI?.active()===true||[...document.querySelectorAll('dialog[open]')].some(hasUnsavedForms);
+const discard=()=>{if(leaveApproved)return true;if(libraryUI?.active()&&!libraryUI.close())return false;return !hasUnsavedForms($('content'))||confirm('Есть несохранённые изменения. Продолжить без сохранения?')};
 function refreshIndicator(){
  if(!user)return;
  const value=cloudSaveState({dirty:dirty(),saving,checking,offline:navigator.onLine===false||networkFailed,saveFailed});
@@ -79,19 +80,30 @@ async function run(fn){
    const retry=e.write&&e.status===429;
    note(retry?'Не сохранено: '+e.message+'. '+(e.retryAfter?'Повторите вручную не ранее чем через '+e.retryAfter+' сек. ':'Повторите вручную после освобождения сервера. ')+'Введённые поля не сбрасываются. Автоматического повтора записи нет.':e.message||'Ошибка',true);
   }
- }finally{busy=false;refreshIndicator();if(accessRefreshPending&&user)void checkAccess(true)}
+ }finally{busy=false;refreshIndicator();if(accessRefreshPending&&user)void checkAccess(true);queueMicrotask(drainHash)}
 }
 function closeProtectedViews(){if($('lc82-bell')){$('lc82-bell').textContent='🔔 Уведомления';$('lc82-bell').setAttribute('aria-label','Уведомления');noticeCounterAt=0}for(const d of document.querySelectorAll('dialog.lc81-password-dialog,dialog.lc72-context-dialog,dialog.lc82-notification-dialog')){if(d.open)d.close();else d.remove()}libraryUI?.clear();$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren()}
 function showLogin(){recovery.clear();remarksUI?.reset();authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
 function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;$('identity').replaceChildren(el('span',a.display_name+' · '+a.login,'lc81-login-name'),button('Изменить пароль',ownPasswordDialog),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
 function panel(title,...children){const n=el('section',undefined,'panel');n.append(el('h2',title),...children);return n}
-function table(headers,values){const wrap=el('div',undefined,'tablewrap lc81-rows');const t=el('table'),h=el('thead'),tr=el('tr');for(const v of headers)tr.append(el('th',v));h.append(tr);t.append(h);const b=el('tbody');for(const row of values){const r=el('tr');for(const v of row){const d=el('td');d.append(v instanceof Node?v:el('span',v??'—'));r.append(d)}b.append(r)}t.append(b);wrap.append(t);return wrap}
+function table(headers,values,{wide=false}={}){
+ const wrap=el('div',undefined,'tablewrap lc81-rows'),t=el('table'),h=el('thead'),tr=el('tr');
+ wrap.setAttribute('role','region');wrap.setAttribute('aria-label',wide?'Матрица — прокручивается по горизонтали':'Таблица записей');wrap.tabIndex=0;
+ for(const v of headers){const th=el('th',v);th.scope='col';tr.append(th)}h.append(tr);t.append(h);
+ const b=el('tbody');let interactive=false;
+ for(const row of values){const r=el('tr');for(const [i,v] of row.entries()){
+  const d=el('td');d.dataset.label=headers[i]??'';
+  if(v instanceof Element&&(v.matches('button,a')||v.querySelector('button,a'))){interactive=true;d.classList.add('lc81-action-cell')}
+  d.append(v instanceof Node?v:el('span',v??'—'));r.append(d)
+ }b.append(r)}
+ t.append(b);wrap.append(t);if(interactive&&!wide)wrap.classList.add('lc81-action-table');if(wide)wrap.classList.add('lc81-wide-table');return wrap
+}
 function input(name,label,type='text',required=true){const n=el('input');n.name=name;n.type=type;n.required=required;if(type==='password')n.autocomplete='new-password';const l=el('label',label,'field');l.append(n);return l}
 function select(name,label,items){const s=el('select');s.name=name;s.required=true;for(const [id,title] of items){const o=el('option',title);o.value=id;s.append(o)}const l=el('label',label,'field');l.append(s);return l}
 function check(name,label,checked=false){const l=el('label'),n=el('input');n.type='checkbox';n.name=name;n.checked=checked;l.append(n,el('span',label));return l}
 const value=(f,k)=>f.elements.namedItem(k).value;
 const emailLabels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Информационные статусы СОП',remarks:'Замечания сотрудников'};
-function form(fields,submit,fn){const f=el('form',undefined,'lc81-form');f.append(...fields,el('button',submit,'primary'));f.addEventListener('submit',e=>{e.preventDefault();run(async()=>{if([...$('content').querySelectorAll('[data-lc-work-form]')].some(x=>x!==f&&x.lcIsDirty?.())&&!confirm('В другой форме есть изменения. Продолжить без их сохранения?'))return;await fn(f)})});return protectWorkForm(f)}
+function form(fields,submit,fn){const f=el('form',undefined,'lc81-form');f.append(...fields,el('button',submit,'primary'));f.addEventListener('submit',e=>{e.preventDefault();run(async()=>{if(!f.closest('dialog')&&[...$('content').querySelectorAll('[data-lc-work-form]')].some(x=>x!==f&&x.lcIsDirty?.())&&!confirm('В другой форме есть изменения. Продолжить без их сохранения?'))return;await fn(f)})});return protectWorkForm(f)}
 const options=items=>items.map(x=>[x.id,x.name||x.display_name||x.login||x.id]);
 // Header count is an independent, read-only request; its failure must not
 // change the save indicator or interfere with a domain mutation.
@@ -116,15 +128,21 @@ async function openNotifications(){
  if(!user?.notifications_enabled)return;
  const trigger=$('lc82-bell'),d=el('dialog',undefined,'lc82-notification-dialog'),head=el('div',undefined,'lc82-notice-head'),body=el('div',undefined,'lc82-notice-list'),tools=el('div',undefined,'row');
  d.setAttribute('aria-label','Личные уведомления');
- const close=button('Закрыть',()=>d.close()),summary=el('p','Загрузка…','muted');
+ let pendingLeave=null,settingsSave=null;
+ const prompt=el('div',undefined,'lc81-settings-guard');prompt.hidden=true;prompt.setAttribute('role','alert');
+ const promptText=el('p','Есть несохранённые настройки уведомлений. Что сделать?');
+ function hidePrompt(){pendingLeave=null;prompt.hidden=true;refreshIndicator()}
+ function guard(next){if(!hasUnsavedForms(body)){hidePrompt();return next()}pendingLeave=next;prompt.hidden=false;promptText.textContent='Есть несохранённые настройки уведомлений. Что сделать?';prompt.querySelector('button')?.focus();refreshIndicator()}
+ prompt.append(promptText,button('Сохранить',async()=>{const next=pendingLeave,f=body.querySelector('form');if(!next||!settingsSave||!f?.reportValidity())return;try{await settingsSave(f);hidePrompt();await next()}catch(e){promptText.textContent=e.message||'Настройки не сохранены. Исправьте данные и повторите.';refreshIndicator();if(e.status===401)throw e}}),button('Не сохранять',async()=>{const next=pendingLeave;body.querySelector('form')?.lcResetForm?.();hidePrompt();if(next)await next()}),button('Остаться',()=>{hidePrompt();body.querySelector('input,select,button')?.focus()}));
+ const close=button('Закрыть',()=>guard(()=>d.close())),summary=el('p','Загрузка…','muted');
  head.append(el('h2','Уведомления'),close);
  const tabs=el('div',undefined,'row');let filter='all',snapshot=null,next=null;
- const allRead=button('Отметить все прочитанными',async()=>{await api('notifications/read-all',{snapshot});await load()});
- const reload=button('Обновить',()=>load());
+ const allRead=button('Отметить все прочитанными',()=>guard(async()=>{await api('notifications/read-all',{snapshot});await load()}));
+ const reload=button('Обновить',()=>guard(()=>load()));
  const tabButtons=[['actions','Требуют действия'],['unread','Непрочитанные'],['all','Все']].map(([key,title])=>{
-  const b=button(title,async()=>{filter=key;await load()});tabs.append(b);return [key,b];
+  const b=button(title,()=>guard(async()=>{filter=key;await load()}));tabs.append(b);return [key,b];
  });
- const prefs=button('Настройки уведомлений',async()=>{
+ const prefs=button('Настройки уведомлений',()=>guard(async()=>{
   const v=await api('notifications/preferences');if(!d.isConnected)return;
   const labels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Сертификаты и полномочия наставников',admission:'Допуски к работе',information:'Информационные события',remarks:'Замечания сотрудников'};
   const rkeys=Object.keys(v.reminders),pkeys=Object.keys(v.push_types);
@@ -134,39 +152,39 @@ async function openNotifications(){
   start.querySelector('input').required=false;end.querySelector('input').required=false;
   start.querySelector('input').value=v.delivery_window?.start??'';end.querySelector('input').value=v.delivery_window?.end??'';
   window.append(el('legend','Разрешённое окно доставки Web Push и Email'),check('window_enabled','Ограничить доставку временем и днями',!!v.delivery_window),start,end,el('p','Часовой пояс предприятия: '+v.zone+'. Если окончание раньше начала, окно продолжается после полуночи. Дни относятся к началу окна. Реальный график вводится вручную.'),...[ 'Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((l,i)=>check('day_'+(i+1),l,v.delivery_window?.days.includes(i+1)??false)));
-  const f=form([el('p','Обязательные события и рабочие поручения остаются доступны. Можно отключить дополнительные напоминания, не закрывая задания.'),reminders,push,window],'Сохранить настройки',async f=>{
+  const save=async f=>{
    const checked=k=>f.elements.namedItem(k).checked;
    const delivery_window=checked('window_enabled')?{days:[1,2,3,4,5,6,7].filter(n=>checked('day_'+n)),start:value(f,'window_start'),end:value(f,'window_end')}:null;
    await api('notifications/preferences',{expected_revision:v.rev,reminders:Object.fromEntries(rkeys.map(k=>[k,checked('reminder_'+k)])),push_types:Object.fromEntries(pkeys.map(k=>[k,checked('push_'+k)])),delivery_window});
-   f.lcResetForm?.();summary.textContent='Настройки сохранены';await load();
-  });
+   f.lcResetForm?.();summary.textContent='Настройки сохранены';refreshIndicator();
+  };
+  const f=form([el('p','Обязательные события и рабочие поручения остаются доступны. Можно отключить дополнительные напоминания, не закрывая задания.'),reminders,push,window],'Сохранить настройки',async f=>{await save(f);hidePrompt();await load()});settingsSave=save;
   const enable=f.elements.namedItem('window_enabled'),update=()=>{for(const n of [f.elements.namedItem('window_start'),f.elements.namedItem('window_end'),...[1,2,3,4,5,6,7].map(i=>f.elements.namedItem('day_'+i))])n.disabled=!enable.checked;f.elements.namedItem('window_start').required=enable.checked;f.elements.namedItem('window_end').required=enable.checked};
   enable.addEventListener('change',update);update();f.lcResetForm?.();
   body.replaceChildren(el('h3','Настройки уведомлений'),f);summary.textContent='Настройки пользователя';allRead.disabled=true;
- });
- const devices=button('Устройства Web Push',async()=>{
+ }));
+ const devices=button('Устройства Web Push',()=>guard(async()=>{settingsSave=null;
   if(!d.isConnected)return;
   body.replaceChildren(el('p','Подготовка устройств…','muted'));
   allRead.disabled=true;summary.textContent='Устройства';
   await renderPushDevices(body,{api,el,button,input,table,run});
- });
- const email=button('Электронная почта',async()=>{
+ }));
+ const email=button('Электронная почта',()=>guard(async()=>{
   const v=await api('notifications/email');if(!d.isConnected)return;
   const fields=Object.keys(emailLabels).map(k=>{
    const l=check('mail_'+k,emailLabels[k]+(v.allowed_categories[k]?'':' · выключено предприятием'),!!(v.available&&v.allowed_categories[k]&&v.categories[k]));
    l.querySelector('input').disabled=!v.available||!v.allowed_categories[k];return l;
   });
-  const f=form([el('p',v.available?'Получатель: '+v.address:v.address?'Рабочий адрес: '+v.address+' · доставка пока недоступна':'Рабочий адрес не подтверждён. Обратитесь к администратору.'),el('p','Письма отправляются только по выбранным категориям. Окно доставки задаётся в общих настройках уведомлений; часовой пояс '+v.zone+'. Внутренняя лента продолжает работать.'),...fields],'Сохранить предпочтения Email',async f=>{
-   await api('notifications/email',{expected_revision:v.rev,categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('mail_'+k).checked]))});f.lcResetForm?.();summary.textContent='Предпочтения Email сохранены';await load();
-  });f.lcResetForm?.();
+  const f=form([el('p',v.available?'Получатель: '+v.address:v.address?'Рабочий адрес: '+v.address+' · доставка пока недоступна':'Рабочий адрес не подтверждён. Обратитесь к администратору.'),el('p','Письма отправляются только по выбранным категориям. Окно доставки задаётся в общих настройках уведомлений; часовой пояс '+v.zone+'. Внутренняя лента продолжает работать.'),...fields],'Сохранить предпочтения Email',async f=>{await settingsSave(f);hidePrompt();await load()});settingsSave=async f=>{await api('notifications/email',{expected_revision:v.rev,categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('mail_'+k).checked]))});f.lcResetForm?.();summary.textContent='Предпочтения Email сохранены';refreshIndicator()};f.lcResetForm?.();
   body.replaceChildren(el('h3','Электронная почта'),f);summary.textContent='Настройки пользователя';allRead.disabled=true;
- });
- tools.append(reload,allRead,prefs,devices,email);d.append(head,summary,tabs,tools,body);document.body.append(d);
- d.addEventListener('close',()=>{d.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true})},{once:true});
+ }));
+ tools.append(reload,allRead,prefs,devices,email);d.append(head,summary,tabs,tools,prompt,body);document.body.append(d);
+ d.addEventListener('cancel',e=>{e.preventDefault();if(!busy)void run(()=>guard(()=>d.close()))});
+ d.addEventListener('close',()=>{d.remove();refreshIndicator();if(trigger?.isConnected)trigger.focus({preventScroll:true})},{once:true});
  d.showModal();
  async function load(cursor=null){
   if(!d.isConnected)return;
-  body.replaceChildren(el('p','Загрузка…','muted'));allRead.disabled=true;
+  settingsSave=null;hidePrompt();body.replaceChildren(el('p','Загрузка…','muted'));allRead.disabled=true;
   for(const [key,b] of tabButtons){b.setAttribute('aria-pressed',String(key===filter));b.classList.toggle('primary',key===filter)}
   try{
    const q=new URLSearchParams({filter,limit:'30',...(cursor?{cursor}:{})}),v=await api('notifications?'+q);
@@ -180,9 +198,12 @@ async function openNotifications(){
     c.dataset.noticeId=n.id;c.classList.toggle('lc82-unread',!n.read_at);
     c.append(h,el('p',n.title),el('p',n.reason,'muted'),el('p',(n.overdue?'Просрочено · ':'')+n.state+(n.due_on?' · срок '+n.due_on:''),'lc83-state'),el('p',n.occurred_at.replace('T',' ').slice(0,19)+' UTC · '+(n.read_at?'Прочитано':'Не прочитано'),'muted'));
     row.append(button(({sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',training:'Открыть обучение',sop:'Открыть СОП',credential:'Открыть сертификат',appointment:'Открыть приказ',authorization:'Открыть полномочия',schedule:'Открыть плановое событие',audit:'Открыть аудит',assessment:'Открыть оценку',task:'Открыть мероприятие',remark:'Открыть замечание'})[n.route.type]||'Открыть поручение',async()=>{
-     const r=await api('notifications/read',{id:n.id});d.close();void refreshNoticeCounter(true);
-     // The returned server route is reauthorized again by its own endpoint.
-     await openLinked($('content'),r.route);
+     try{
+      const r=await api('notifications/resolve?id='+encodeURIComponent(n.id));
+      if(!await openLinked($('content'),r.route))return;
+      d.close();
+      await api('notifications/read',{id:n.id});void refreshNoticeCounter(true);
+     }catch(e){if(d.isConnected){c.querySelector('.lc81-notice-open-error')?.remove();const error=el('p','Не удалось открыть карточку. Уведомление остаётся непрочитанным. '+e.message,'status error lc81-notice-open-error');c.append(error);error.tabIndex=-1;error.focus()}throw e}
     },'primary'));
     if(!n.read_at)row.append(button('Отметить прочитанным',async()=>{await api('notifications/read',{id:n.id});await load()}));
     c.append(row);body.append(c);
@@ -662,7 +683,11 @@ centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,n
  if(!discard())return;centerUI.focusMetric(id,scope);page='metrics.read';await render();
 }});
 async function openLinked(host,r){
- if(!discard())return;
+ if(!discard())return false;
+ const before=[...host.childNodes],generation=authGeneration;
+ leaveApproved++;try{await openLinkedRecord(host,r);return generation===authGeneration&&host.isConnected&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
+}
+async function openLinkedRecord(host,r){
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);
  if(r.type==='frv_report')return finalUI.frvDetail(host,r.id);
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);
@@ -884,14 +909,14 @@ async function checkAccess(mask=false){
    $('access-check-notice').textContent='Не удалось подтвердить права доступа. Данные скрыты до восстановления связи.';
   }
  })();
- try{await accessCheck}finally{accessCheck=null;if(accessRefreshPending&&user&&!busy)queueMicrotask(()=>{if(!accessCheck&&!busy&&accessRefreshPending)void checkAccess(true)});if(!accessRefreshPending&&user&&!document.documentElement.classList.contains('lc81-access-check')){$('access-check-notice').textContent='Проверка действующих прав доступа…';void refreshNoticeCounter()}}
+ try{await accessCheck}finally{accessCheck=null;if(accessRefreshPending&&user&&!busy)queueMicrotask(()=>{if(!accessCheck&&!busy&&accessRefreshPending)void checkAccess(true)});if(!accessRefreshPending&&user&&!document.documentElement.classList.contains('lc81-access-check')){$('access-check-notice').textContent='Проверка действующих прав доступа…';void refreshNoticeCounter()}queueMicrotask(drainHash)}
 }
 
 $('menu').addEventListener('click',()=>setMobileMenu(!$('nav').classList.contains('lc53-menu-open'),$('nav').classList.contains('lc53-menu-open')));
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('nav').classList.contains('lc53-menu-open')&&!document.querySelector('dialog[open]')){e.preventDefault();setMobileMenu(false,true)}
 });
-$('content').addEventListener('input',refreshIndicator,true);$('content').addEventListener('change',refreshIndicator,true);
+document.addEventListener('input',refreshIndicator,true);document.addEventListener('change',refreshIndicator,true);
 window.addEventListener('offline',()=>{if(user)maskAccess(true);refreshIndicator()});window.addEventListener('online',()=>{if(user)void checkAccess(true);else refreshIndicator()});
 // Timers in background tabs may be throttled. Visibility/focus and BFCache
 // restoration always trigger verification before cached data become visible.
@@ -916,7 +941,7 @@ async function openClickedNotice(){
  // Do not discard an active editor or unsaved form on same-tab links.
  if(dirty()){note('Ссылка сохранена в адресной строке. Сохраните изменения и откройте ссылку повторно.',true);return}
  const id=clickedNotice;
- try{const r=await api('notifications/read',{id});await openLinked($('content'),r.route);clearClickedNotice(id);void refreshNoticeCounter(true)}
+ try{const r=await api('notifications/resolve?id='+encodeURIComponent(id));if(!await openLinked($('content'),r.route))return;await api('notifications/read',{id});clearClickedNotice(id);void refreshNoticeCounter(true)}
  catch(e){
   if(e.status===401)throw e;
   if(e.name==='AbortError')return;
@@ -968,6 +993,17 @@ async function afterNotificationLogin(){
  try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
  if(scannedWorkplace)await openScannedWorkplace();else if(scannedSop)await openScannedSop();else await openClickedNotice();
 }
-window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();scannedWorkplace=workplaceFromHash();if(user&&!busy){if(scannedWorkplace)void run(openScannedWorkplace);else if(scannedSop)void run(openScannedSop);else if(clickedNotice)void run(openClickedNotice)}});
+const pendingHash=el('div',undefined,'lc81-pending-hash');pendingHash.hidden=true;pendingHash.append(el('span','Есть ожидающая ссылка. Сохраните изменения, затем откройте её.'),button('Открыть ожидающую ссылку',()=>{if(dirty()){note('Сначала сохраните или закройте текущую форму.',true);return}hashQueued=true;queueMicrotask(drainHash)}));$('status').after(pendingHash);
+function drainHash(){
+ if(!user){pendingHash.hidden=true;return}
+ if(!hashQueued)return;
+ if(busy||checking||accessCheck||accessRefreshPending||document.documentElement.classList.contains('lc81-access-check'))return;
+ const fn=scannedWorkplace?openScannedWorkplace:scannedSop?openScannedSop:clickedNotice?openClickedNotice:null;
+ if(!fn){hashQueued=false;pendingHash.hidden=true;return}
+ if(dirty()){pendingHash.hidden=false;return}
+ hashQueued=false;pendingHash.hidden=true;
+ void run(async()=>{await fn();if(scannedWorkplace||scannedSop||clickedNotice)pendingHash.hidden=false});
+}
+window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();scannedWorkplace=workplaceFromHash();hashQueued=!!(clickedNotice||scannedSop||scannedWorkplace);if(!hashQueued)pendingHash.hidden=true;drainHash()});
 $('login').addEventListener('submit',e=>{e.preventDefault();run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
 run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}});
