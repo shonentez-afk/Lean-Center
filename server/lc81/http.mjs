@@ -144,8 +144,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/training/plans'){reply(res,200,store.productionPlans(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/training/plan-create'){reply(res,200,await store.createProductionPlan(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/training/plan-approve'){reply(res,200,await store.approveProductionPlan(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&p==='/api/lc81/training/protocol'){reply(res,200,await store.recordInstructionProtocol(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&p==='/api/lc81/training/result'){reply(res,200,await store.recordAssessmentResult(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/training/protocol'){reply(res,200,await store.recordInstructionProtocol(a.id,a.credential_revision,await body(req),url.searchParams.get('workplace_id')));return}
+   if(req.method==='POST'&&p==='/api/lc81/training/result'){reply(res,200,await store.recordAssessmentResult(a.id,a.credential_revision,await body(req),url.searchParams.get('workplace_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/training/options'){reply(res,200,store.trainingOptions(a.id,a.credential_revision,url.searchParams.get('operation_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/training/detail'){reply(res,200,store.trainingDetail(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/training/sop'){reply(res,200,store.trainingSop(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
@@ -153,7 +153,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{reply(res,200,await store.createTraining(a.id,a.credential_revision,await body(req)));return}finally{libraryBusy--}
    }
-   if(req.method==='POST'&&p==='/api/lc81/training/change'){reply(res,200,await store.changeTraining(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/training/change'){reply(res,200,await store.changeTraining(a.id,a.credential_revision,await body(req),url.searchParams.get('workplace_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/program/options'){reply(res,200,store.programOptions(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/program/detail'){reply(res,200,store.programDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/program/save'){reply(res,200,await store.saveProgram(a.id,a.credential_revision,await body(req)));return}
@@ -249,7 +249,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/calendar/options'){reply(res,200,store.calendarOptions(a.id,a.credential_revision,url.searchParams.get('type'),url.searchParams.get('source_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/calendar/detail'){reply(res,200,store.calendarDetail(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/calendar/create'){reply(res,200,await store.createSchedule(a.id,a.credential_revision,await body(req,128*1024)));return}
-   if(req.method==='POST'&&p==='/api/lc81/calendar/change'){reply(res,200,await store.changeSchedule(a.id,a.credential_revision,await body(req,128*1024)));return}
+   if(req.method==='POST'&&p==='/api/lc81/calendar/change'){reply(res,200,await store.changeSchedule(a.id,a.credential_revision,await body(req,128*1024),url.searchParams.get('workplace_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/history/options'){reply(res,200,store.historyOptions(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/history/list'){reply(res,200,store.historyList(a.id,a.credential_revision,Number(url.searchParams.get('offset')||0)));return}
    if(req.method==='GET'&&p==='/api/lc81/history/detail'){reply(res,200,store.historyDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}

@@ -156,6 +156,12 @@ function workplaceAccess(db,a,d){
  const v=libraryAccess(db,a,d),site=config(db).site;
  return {read:v.read,directory:(action,id)=>readFor(db,a,action,id,d),siteRead:(action,id)=>readManagerProjection(db,site,action,id,d)};
 }
+// Optional QR context never grants authority. Recheck in the same mutation.
+function checkWorkplaceWrite(db,account,a,place,type,id,{current=false}={}){
+ if(place===null)return;
+ const item=requireWorkplaceWork(db,workplaceAccess(db,account,a.day),a,place,type,id);
+ if(current)must(item.current,409,'Редакция обучения не является действующей. Требуется штатный пересмотр назначения.');
+}
 function remarkReviewerAccess(db,id,d){
  const a=account(db,id);if(!a?.person_id||a.bootstrap===1)return null;
  const e=employment(db,a.person_id,d)[0];
@@ -771,12 +777,12 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     return created;
    });
   },
-  changeTraining(actor,revision,input){return mutate(db=>changeTraining(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
+  changeTraining(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'training',input?.id,{current:!['cancel','reschedule'].includes(input?.command)});return changeTraining(db,input,a)})},
   productionPlans(actor,revision){return read(db=>productionPlans(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   createProductionPlan(actor,revision,input){return mutate(db=>createProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   approveProductionPlan(actor,revision,input){return mutate(db=>approveProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  recordInstructionProtocol(actor,revision,input){return mutate(db=>recordInstructionProtocol(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  recordAssessmentResult(actor,revision,input){return mutate(db=>recordAssessmentResult(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  recordInstructionProtocol(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'training',input?.id,{current:true});return recordInstructionProtocol(db,a,input)})},
+  recordAssessmentResult(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'training',input?.id,{current:true});return recordAssessmentResult(db,a,input)})},
   trainingDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'training',id):null;return {...trainingDetail(db,a,id),forms:documentLinks(db,a,id,["training_plan","journal"]),...(item?{workplace_work:item}:{})}})},
   trainingSop(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d);if(workplaceId!==null)requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'training',id);return trainingSop(db,a,id)})},
   programOptions(actor,revision){return read(db=>programOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
@@ -859,7 +865,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
   createSchedule(actor,revision,input){return mutate(db=>createSchedule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  changeSchedule(actor,revision,input){return mutate(db=>changeSchedule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  changeSchedule(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'audit',input?.id);return changeSchedule(db,a,input)})},
   centerOptions(actor,revision,kind){return read(db=>centerOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
   historyOptions(actor,revision){return read(db=>historyOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   historyList(actor,revision,offset){return read(db=>historyList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),offset))},

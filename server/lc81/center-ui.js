@@ -45,9 +45,10 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  }
  async function scheduleCard(host,id,place=null){
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
-  const cmd=async(command,fields)=>{
+  const cmd=async(command,fields,f=null)=>{
    if(!place)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');
-   await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});note('План обновлён');await render();
+   await api(query('calendar/change',{workplace_id:place.id}),{id:d.id,expected_revision:d.rev,command,fields});
+   f?.lcResetForm?.();note('План обновлён');await place.back();
   };
   const n=panel(d.label+' · '+d.title,el('p',d.date+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
   if(place){
@@ -56,8 +57,8 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   }
   if(d.source)n.append(route(sub,d.source,'Открыть источник планирования'));
   if(d.fact)n.append(route(sub,d.fact,'Открыть зарегистрированный факт'));
-  if(d.cap.complete)n.append(d.candidates.length?section('Подтвердить выполнение',[pick('fact_id','Фактическая запись',opts(d.candidates,'label'))],'Связать факт и завершить',f=>cmd('complete',{fact_id:value(f,'fact_id')})):empty('Для завершения нужен зарегистрированный после планирования факт того же источника и ответственного.'));
-  if(d.cap.replan)n.append(section('Перепланировать аудит',[date('due_on','Новая дата',d.day)],'Перепланировать',f=>cmd('replan',{due_on:value(f,'due_on')})));
+  if(d.cap.complete)n.append(d.candidates.length?section('Подтвердить выполнение',[pick('fact_id','Фактическая запись',opts(d.candidates,'label'))],'Связать факт и завершить',f=>cmd('complete',{fact_id:value(f,'fact_id')},f)):empty('Для завершения нужен зарегистрированный после планирования факт того же источника и ответственного.'));
+  if(d.cap.replan)n.append(section('Перепланировать аудит',[date('due_on','Новая дата',d.day)],'Перепланировать',f=>cmd('replan',{due_on:value(f,'due_on')},f)));
   if(d.cap.cancel)n.append(button('Отменить план',async()=>{if(confirm('Отменить этот план? Фактическая история останется.'))await cmd('cancel',{})}));
   n.append(sub);hostSet(host,n);
  }

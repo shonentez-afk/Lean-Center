@@ -72,8 +72,10 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   if(d.scenario_label)n.append(el('p','Основание: '+d.scenario_label));
   if(d.plan_pending)n.append(el('p','Назначение входит в общий план. Согласование — в плане производственного обучения.','muted'));
-  const command=(cmd,fields)=>async f=>{await api('training/change',{id:d.id,expected_revision:d.rev,command:cmd,fields:fields(f)});note('Действие подтверждено сервером');await render()};
-  const cap=d.cap,open=['planned','in_progress'].includes(d.state),valid=d.state!=='cancelled';
+  const writePath=path=>path+(place?'?workplace_id='+encodeURIComponent(place.id):'');
+  const afterSave=async(f,message)=>{if(place)f.lcResetForm?.();note(message);if(place)await place.back();else await render()};
+  const command=(cmd,fields)=>async f=>{await api(writePath('training/change'),{id:d.id,expected_revision:d.rev,command:cmd,fields:fields(f)});await afterSave(f,'Действие подтверждено сервером')};
+  const cap=d.cap,open=['planned','in_progress'].includes(d.state),valid=d.state!=='cancelled'&&(!place||d.workplace_work.current);
   const isRapid=d.scenario==='rapid';
   const rapidFields=()=>isRapid?[el('h3','Контроль исполнения: 3–5 хронометражей'),el('p','Норматив СОП: '+(d.standard_seconds??'не задан')+' с. Оцените соответствие по фактическому качеству и времени, без автоматически выдуманных допусков.','muted'),...Array.from({length:5},(_,i)=>{
    const sec=num('seconds_'+i,'Замер '+(i+1)+' · секунд',0.001,86400,'',0.001);sec.querySelector('input').required=i<3;
@@ -108,7 +110,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
      const grid=table(['Этап','Факт','Дата и время','Мин.','Результат','Примечание','Демонстратор'],rows);
      const protocol=groups('Протокол инструктажа — несколько фактов за один раз',[el('p','Отметьте фактически выполненные этапы и внесите их реальные время и длительность. Пустые этапы не сохраняются. Порядок и требования безопасности проверяются сервером.','muted'),grid,check('mentor_ack','Инструктор подтвердил отмеченные факты'),check('trainee_ack','Обучаемый подтвердил отмеченные факты')],'Сохранить протокол',async f=>{
       const facts=pending.flatMap((s,i)=>checked(f,'include_'+i)?[{stage_code:s.code,held_at:value(f,'time_'+i),duration_minutes:Number(value(f,'minutes_'+i)),result:value(f,'result_'+i),notes:value(f,'note_'+i),witness_id:value(f,'witness_'+i)||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:checked(f,'trainee_ack')}]:[]);
-      await api('training/protocol',{id:d.id,expected_revision:d.rev,facts});note('Протокол сохранён');await render();
+      await api(writePath('training/protocol'),{id:d.id,expected_revision:d.rev,facts});await afterSave(f,'Протокол сохранён');
      });
      if(focus==='instruction')protocol.open=true;n.append(protocol);
     }
@@ -124,8 +126,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     const m=d.methods[0],answers=m.criteria.flatMap((q,i)=>[select('answer_'+i,q.section+' · '+q.question,[['','— Выберите —'],['1','Да'],['0','Нет']]),input('note_'+i,'Примечание','text',false)]);
     n.append(groups('Практическая оценка и уровень матрицы',[dt('assessed_on','Дата оценки',d.day),...answers,...rapidFields(),select('conclusion','Заключение',Object.entries(d.conclusions)),select('observation_state','Результат наблюдения',[['rated','Оценено'],['not_observed','Не наблюдалось'],['not_applicable','Неприменимо']]),select('level','Уровень',d.levels.map(x=>[x.value,x.label])),input('valid_until','Срок оценки (если установлен)','date',false),input('evidence','Подтверждающее основание'),input('feedback','Обратная связь и рекомендация')],'Сохранить оценку и уровень',async f=>{
      const obs=value(f,'observation_state');
-     await api('training/result',{id:d.id,expected_revision:d.rev,practical:{assessed_on:value(f,'assessed_on'),method_id:m.id,responses:m.criteria.map((q,i)=>({criterion_id:q.id,value:Number(value(f,'answer_'+i)),note:value(f,'note_'+i)})),conclusion:value(f,'conclusion'),feedback:value(f,'feedback'),...rapidValue(f)},qualification:{observation_state:obs,level:obs==='rated'?Number(value(f,'level')):null,valid_until:obs==='rated'?value(f,'valid_until')||null:null,evidence:value(f,'evidence')}});
-     note('Практическая оценка и уровень матрицы сохранены');await render();
+     await api(writePath('training/result'),{id:d.id,expected_revision:d.rev,practical:{assessed_on:value(f,'assessed_on'),method_id:m.id,responses:m.criteria.map((q,i)=>({criterion_id:q.id,value:Number(value(f,'answer_'+i)),note:value(f,'note_'+i)})),conclusion:value(f,'conclusion'),feedback:value(f,'feedback'),...rapidValue(f)},qualification:{observation_state:obs,level:obs==='rated'?Number(value(f,'level')):null,valid_until:obs==='rated'?value(f,'valid_until')||null:null,evidence:value(f,'evidence')}});
+     await afterSave(f,'Практическая оценка и уровень матрицы сохранены');
     }));
    }
    if(cap.practical&&d.methods.length){
