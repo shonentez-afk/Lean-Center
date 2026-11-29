@@ -12,6 +12,7 @@ import {evaluationAccess} from './sop-evaluation-commands.mjs';
 import {ACTION_VERIFY_DATE_BASIS} from '../../src/modules/training/action-calendar.js';
 import {auditResource,selfResource,developmentResource,practicalResource,taskResource,trainingAssignmentResource,enrollmentResource,personWorkResource,programResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {getReceipt,addReceipt} from './library-receipts.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -132,10 +133,25 @@ export function taskOptions(db,a,source){
  return {day:a.day,owners,label:s.label,kinds:s.kinds.map(k=>[k,ACTION_KINDS[k]])};
 }
 export function createTask(db,a,f){
- must(a.personId&&exact(f,['source','title','owner_id','due_on','kind','priority'])&&txt(f.title,500)&&isId(f.owner_id)&&date(f.due_on)&&f.due_on>=a.day&&Object.hasOwn(ACTION_KINDS,f.kind)&&['normal','major','critical'].includes(f.priority),400,'Неверная задача');
+ const fields=['source','title','owner_id','due_on','kind','priority'],hasId=!!f&&Object.hasOwn(f,'request_id');
+ must(a.personId&&exact(f,hasId?[...fields,'request_id']:fields)&&(!hasId||isId(f.request_id))&&txt(f.title,500)&&isId(f.owner_id)&&date(f.due_on)&&Object.hasOwn(ACTION_KINDS,f.kind)&&['normal','major','critical'].includes(f.priority),400,'Неверная задача');
+ // Stable operation receipt, committed in the same transaction as the native
+ // event. The hash is domain-separated; identical titles are NOT duplicates.
+ const digest=hasId?createHash('sha256').update(canonical({operation:'task.create',request:f})).digest('hex'):null;
+ if(hasId){
+  const previous=getReceipt(db,a.accountId,f.request_id,digest);
+  if(previous){
+   const t=find(db,'action_item',previous.id),r=t&&taskResource(db,t,a.day);
+   must(t&&r&&a.read('task.read',t.id)&&allowed(a,'task.read',t.id,r),404,'Ранее созданное мероприятие недоступно');
+   return {...previous,duplicate:true};
+  }
+ }
+ must(f.due_on>=a.day,400,'Срок мероприятия уже прошёл');
  const s=sourceFor(db,a,f.source),r=taskCreateResource(db,a,s,f.owner_id);
  must(s.kinds.includes(f.kind)&&who(a,f.owner_id)&&allowed(a,'task.create',f.owner_id,r)&&allowed(a,'task.read',f.owner_id,r),403,'Задача выходит за область полномочий');
- return emit(db,a,'action_item',uuid(),'create',0,{response_id:s.response_id,title:f.title,owner_id:f.owner_id,subject_id:s.subject_id,due_on:f.due_on,kind:f.kind,priority:f.priority,...(s.link?{source_link:s.link}:{})},'task.create');
+ const result=emit(db,a,'action_item',uuid(),'create',0,{response_id:s.response_id,title:f.title,owner_id:f.owner_id,subject_id:s.subject_id,due_on:f.due_on,kind:f.kind,priority:f.priority,...(s.link?{source_link:s.link}:{})},'task.create');
+ if(hasId)addReceipt(db,a.accountId,f.request_id,digest,result,a.at);
+ return result;
 }
 function linkedCandidates(db,a,t,r){
  const typ={trainee_training:'assignment',instructor_training:'enrollment',development:'plan'}[t.kind];if(!typ||!t.subject_id)return {type:null,items:[]};

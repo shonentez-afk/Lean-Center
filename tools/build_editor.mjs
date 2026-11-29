@@ -77,6 +77,9 @@ export function buildEditor(bridge,editorCSS='',{checkout=false}={}){
   ws.getRow(r).height=30;
   ws.pageSetup.printArea='A1:M'+r;
   return photoCount;`);
+ // E4-01: delegate only the native A3 workbook to the protected parent.
+ // The pinned artifact and its offline download path remain unchanged.
+ replace("    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);\n    status.innerHTML=excludedFrv.length?", "    if(window.LC_EDITOR_CONTEXT?.protectedMemory===true){URL.revokeObjectURL(url);if(typeof window.LC_EDITOR_XLSX_DOWNLOAD!=='function')throw Error('Выгрузка XLSX недоступна');await window.LC_EDITOR_XLSX_DOWNLOAD(blob,a.download);status.textContent='Файл СОП A3 передан браузеру. Проверьте загрузки.'+(excludedFrv.length?' ФРВ требует проверки.':'');saveDraft();return}\n    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);\n    status.innerHTML=excludedFrv.length?");
  replace('</head>','<style id="lc-editor-style">'+editorCSS+'</style>\n</head>');
  replace('</body>','<script>\n'+bridge.replace(/<\/script/gi,'<\\/script')+'\n</script>\n</body>');
  return html

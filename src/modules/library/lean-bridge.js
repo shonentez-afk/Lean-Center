@@ -19,7 +19,7 @@
   aiNotice.title=enabled?'При явном запуске ИИ данные текущей задачи отправляются во внешний сервис. Только учебные данные.':'Локальная работа доступна. Для внешнего ИИ требуется разрешение владельца стенда.';
   if(!enabled){if(aiTest)aiTest.disabled=true;if(aiModel)aiModel.disabled=true}
  }aiPanel.append(aiNotice);bar.append(aiPanel);
- if(context.protectedMemory===true&&context.cloudAiEnabled!==true){for(const control of [aiTest,aiModel,document.getElementById('generateBtn')])if(control){control.inert=true;control.title='Недоступно в защищённом QA';control.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation()},true)}}
+ if(context.protectedMemory===true&&context.cloudAiEnabled!==true){for(const control of [aiTest,aiModel])if(control){control.inert=true;control.title='Недоступно в защищённом QA';control.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation()},true)}}
  // Stage43 notifications are fixed inside the iframe, not the outer page.
  // Keep them below the actual sticky toolbar, including wrapped rows.
  function syncToastPosition(){const bottom=bar.getBoundingClientRect().bottom;document.documentElement.style.setProperty('--lc-toast-top',Math.max(12,Math.ceil(bottom)+12)+'px')}
@@ -315,6 +315,20 @@
  // parent, which verifies the current editor session and shows the exact
  // outgoing text before non-healthcheck requests. Never pass auth cookies.
  if(context.protectedMemory===true){
+  let xlsxSerial=0,pendingXlsx=null;
+  window.LC_EDITOR_XLSX_DOWNLOAD=async(blob,filename)=>{
+   if(!loaded||pendingXlsx||!(blob instanceof Blob)||blob.type!=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'||blob.size<4||blob.size>30*1024*1024)throw Error('Выгрузка XLSX недоступна или превышен лимит 30 МБ');
+   const bytes=await blob.arrayBuffer(),request=++xlsxSerial;
+   return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{if(pendingXlsx?.request===request){pendingXlsx=null;reject(Error('Браузер не подтвердил запуск загрузки'))}},15000);
+    pendingXlsx={request,resolve,reject,timer};host.postMessage({protocol:'lean-editor-v1',session,type:'xlsx-download',request,filename,bytes},'*',[bytes]);
+   });
+  };
+  window.addEventListener('message',e=>{
+   const m=e.data,p=pendingXlsx;
+   if(e.source!==host||m?.protocol!=='lean-editor-v1'||m.session!==session||m.type!=='xlsx-download-result'||!p||m.request!==p.request)return;
+   pendingXlsx=null;clearTimeout(p.timer);if(m.ok===true)p.resolve();else p.reject(Error(String(m.error||'Выгрузка недоступна')));
+  });
   let aiSerial=0,pendingAi=null;
   window.LC_EDITOR_AI_REQUEST=payload=>new Promise((resolve,reject)=>{
    if(context.cloudAiEnabled!==true){reject(Error('Внешний ИИ конструктора отключён администратором'));return}

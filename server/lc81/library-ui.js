@@ -184,6 +184,19 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    s.loading=true;s.frame.contentWindow.postMessage({protocol:'lean-editor-v1',session:s.session,type:'load',text:s.open.text,defaults:{operation:s.open.operation.name,unit:s.open.operation.unit,people:s.open.people,theme:'light'}},'*');
   }else if(m.type==='loaded'&&s.loading){
    clearTimeout(s.timeout);s.loaded=true;s.loading=false;s.note.textContent='Редактор готов · рабочая копия в памяти';s.open.text=null;refresh();
+  }else if(m.type==='xlsx-download'&&s.loaded){
+   const answer=extra=>{if(active===s&&s.frame)s.frame.contentWindow.postMessage({protocol:'lean-editor-v1',session:s.session,type:'xlsx-download-result',request:m.request,...extra},'*')};
+   try{
+    if(s.open.context.kind!=='sop'||s.attempted||!s.preview.hidden||document.documentElement.classList.contains('lc81-access-check')||!Number.isSafeInteger(m.request)||m.request<=0||m.request<=(s.lastXlsx||0))throw Error('Выгрузка рабочей копии недоступна');
+    const b=m.bytes;if(!(b instanceof ArrayBuffer)||b.byteLength<4||b.byteLength>max||typeof m.filename!=='string'||!m.filename.endsWith('.xlsx'))throw Error('Неверный файл XLSX или превышен лимит 30 МБ');
+    const head=new Uint8Array(b,0,4);if(head[0]!==80||head[1]!==75||head[2]!==3||head[3]!==4)throw Error('Неверный формат XLSX');
+    s.lastXlsx=m.request;
+    const filename=m.filename.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,'_').slice(0,220).replace(/\.xlsx$/,'')+'.xlsx';
+    const url=URL.createObjectURL(new Blob([b],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),link=el('a');
+    link.href=url;link.download=filename;document.body.append(link);
+    try{link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+    answer({ok:true});
+   }catch(e){answer({error:e.message||'Не удалось начать загрузку'})}
   }else if(m.type==='ai-request'&&s.loaded&&!s.attempted){void requestEditorAI(s,m)
   }else if(m.type==='ai-cancel'&&s.ai?.request===m.request){const pending=s.ai;s.ai=null;s.cancelAI.hidden=true;pending.controller.abort();if(pending.dialog?.open)pending.dialog.close();pending.dialog?.remove()
   }else if(m.type==='source'&&s.loaded&&!s.attempted){
