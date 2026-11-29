@@ -56,9 +56,12 @@ test('LC831 one independently decoded printable QR across SOP publication, login
   const origin='https://127.0.0.1:'+proxy.address().port;
   server=createSecureQAServer({store,origin});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   browser=await chromium.launch({headless:true});const errors=[];
-  const qrApi='/api/lc81/library/qr?document_id=',svgApi='/api/lc81/library/qr-svg?document_id=',currentApi='/api/lc81/library/current-card?document_id=';
+  const qrApi='/api/lc81/library/qr?document_id=',svgApi='/api/lc81/library/qr-svg?document_id=',currentApi='/api/lc81/library/current-card?document_id=',statusApi='/api/lc81/library/current-status?document_id=';
   const target=store.sopQrTarget(uid,1,document);
   assert.equal(target.revision_id,old);assert.equal(target.document_id,document);
+  const initialStatus=store.sopCurrentStatus(uid,1,document);assert.equal(initialStatus.revision_id,old);assert.equal(initialStatus.can_steps,true);
+  assert.deepEqual(Object.keys(initialStatus).sort(),['can_steps','checked_at','document_id','revision_id','version_no'].sort());
+  assert.throws(()=>store.sopCurrentStatus(uid,1,old),unavailable);
   const oldCard=store.libraryCard(uid,1,document,{currentDocument:true});
   assert.equal(oldCard.revision.revision_id,old);
   assert.throws(()=>store.sopQrTarget(uid,1,old),unavailable);
@@ -92,7 +95,7 @@ test('LC831 one independently decoded printable QR across SOP publication, login
    return {ctx,p,content,ready,go};
   }
   const guest=await browser.newContext({ignoreHTTPSErrors:true});
-  for(const endpoint of [qrApi,svgApi,currentApi]){
+  for(const endpoint of [qrApi,svgApi,currentApi,statusApi]){
    const r=await guest.request.get(origin+endpoint+document);assert.equal(r.status(),401);assert.equal(r.headers()['cache-control'],'no-store');
    assert(!(await r.text()).includes(target.code));
   }
@@ -134,16 +137,78 @@ test('LC831 one independently decoded printable QR across SOP publication, login
   await heading(target.version_no).waitFor();await mobile.ready();
   await mobile.content.getByRole('button',{name:'Шаги',exact:true}).waitFor();
   assert.equal(new URL(mobile.p.url()).hash,'');
+  const live=mobile.content.locator('.lc833-current-view');
+  await live.locator('[role=status]').getByRole('heading',{name:'Действующая редакция v'+target.version_no+' подтверждена',exact:true}).waitFor();
+  assert.equal(await live.getAttribute('data-lc833-revision'),old);
+  const check=()=>mobile.content.getByRole('button',{name:'Проверить актуальность',exact:true}).click();
+  const status=async state=>mobile.content.locator('.lc833-current-view[data-lc833-state='+state+']').waitFor({state:'visible',timeout:22000});
+  const readyNav=()=>mobile.p.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});
+  const apiStatus=await mobile.ctx.request.get(origin+statusApi+document);
+  assert.equal(apiStatus.status(),200);assert.equal(apiStatus.headers()['cache-control'],'no-store');assert.equal((await apiStatus.json()).revision_id,old);
+  // A working session does not prove that the document-status request
+  // succeeded. Fail just that endpoint; the old work instruction is hidden.
+  const statusRoute='**/api/lc81/library/current-status?*';
+  await mobile.p.route(statusRoute,route=>route.abort('failed'));
+  await check();await status('unconfirmed');await readyNav();
+  assert.equal(await heading(target.version_no).count(),0);
+  assert.equal(await mobile.content.getByRole('button',{name:'Шаги',exact:true}).count(),0);
+  await mobile.p.unroute(statusRoute);await check();await status('current');await mobile.ready();await heading(target.version_no).waitFor();
+  // True network loss, not an archived-cache fallback. The established
+  // session mask prevents interaction until both live checks succeed.
+  await mobile.ctx.setOffline(true);
+  await mobile.p.evaluate(()=>window.dispatchEvent(new Event('offline')));
+  await mobile.p.locator('html.lc81-access-check').waitFor({state:'attached'});
+  assert.equal(await heading(target.version_no).count(),0);
+  await mobile.ctx.setOffline(false);
+  await mobile.p.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await mobile.ready();await status('current');await heading(target.version_no).waitFor();
+  console.log('LC833_STATUS_FAILURE_OFFLINE_RECOVERY_OK');
   const title='QR новая редакция после утверждения',next=(await x.passport(await x.draft(title))).revision_id;
   assert.equal(store.sopQrTarget(uid,1,document).revision_id,old);
   await x.submit(next);for(const stage of ['safety','engineering','twi','director'])await x.change(stage,next,stage);
   assert.equal(store.sopQrTarget(uid,1,document).revision_id,old,'Approved is not yet effective');
   assert.equal(store.libraryCard(uid,1,document,{currentDocument:true}).revision.revision_id,old);
+  await check();await status('current');await mobile.ready();assert.equal(await live.getAttribute('data-lc833-revision'),old);
+  // A real unsaved form must survive a failed/changed live check in memory.
+  // This is the existing responsible-owner form, not a future E3 remark.
+  const manager=await profile('manager',new URL(decoded).hash);
+  await manager.content.getByRole('heading',{name:'Карточка СОП · '+target.code+' · v'+target.version_no,exact:true}).waitFor();await manager.ready();
+  await manager.content.getByRole('button',{name:'Паспорт',exact:true}).click();
+  const note=manager.content.locator('input[name=review_note]');await note.waitFor({state:'visible'});
+  await note.fill('Несохранённое учебное замечание E2.3');
+  assert.equal(await note.inputValue(),'Несохранённое учебное замечание E2.3');
+  await manager.p.locator('#save-indicator[data-kind="dirty"]').waitFor();
+  await mobile.p.bringToFront();await mobile.ready();
   await x.impact(next);await x.change('director',next,'publish','publish');
   const current=store.sopQrTarget(uid,1,document);assert.equal(current.revision_id,next);assert.notEqual(current.version_no,target.version_no);
   assert.equal(sopQrLink(origin,current.document_id),decoded);
   const afterSvg=await mobile.ctx.request.get(origin+svgApi+document+'&format=label');assert.equal(afterSvg.status(),200);assert.equal(await afterSvg.text(),beforeSvg,'No replacement label needed');
-  await mobile.p.goto(decoded);await heading(current.version_no).waitFor();await mobile.content.getByRole('heading',{name:title,exact:true}).waitFor();await mobile.ready();
+  // No rescan, reload or manual status request here: the active visible tab
+  // must detect publication on its existing periodic session check.
+  await status('changed');await readyNav();
+  assert.equal(await live.getAttribute('data-lc833-revision'),old);
+  assert.equal(await heading(target.version_no).count(),0);
+  assert.equal(await heading(current.version_no).count(),0);
+  assert.match(await live.locator('[role=status]').innerText(),/Открыта v1, действует v2/);
+  await mobile.content.getByRole('button',{name:'Открыть действующую редакцию',exact:true}).click();
+  await status('current');await heading(current.version_no).waitFor();await mobile.content.getByRole('heading',{name:title,exact:true}).waitFor();await mobile.ready();
+  assert.equal(await live.getAttribute('data-lc833-revision'),next);
+  assert.equal(store.sopCurrentStatus(uid,1,document).revision_id,next);
+  // Returning to a different authenticated tab verifies BEFORE unmasking.
+  await manager.p.bringToFront();await manager.p.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await manager.content.locator('.lc833-current-view[data-lc833-state=changed]').waitFor({state:'visible',timeout:22000});
+  await manager.p.locator('html:not(.lc81-access-check)').waitFor({state:'attached'});
+  assert.equal(await note.isVisible(),false);assert.equal(await note.inputValue(),'Несохранённое учебное замечание E2.3');
+  assert.equal(await manager.content.getByRole('button',{name:'Сохранить ответственного',exact:true}).count(),0);
+  await manager.p.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});
+  // Dialog handler dismisses the discard confirmation; old values stay
+  // hidden, never copied into a new revision or silently saved.
+  await manager.content.getByRole('button',{name:'Открыть действующую редакцию',exact:true}).click();
+  assert.equal(await manager.content.locator('.lc833-current-view').getAttribute('data-lc833-revision'),old);
+  assert.equal(await note.inputValue(),'Несохранённое учебное замечание E2.3');
+  await manager.ctx.close();
+  await mobile.p.bringToFront();await mobile.ready();
+  console.log('LC833_PUBLICATION_NO_SILENT_SWITCH_DIRTY_FORM_OK');
   assert.equal((await (await mobile.ctx.request.get(origin+currentApi+document)).json()).revision.revision_id,next);
   // Merely opening a QR is not a familiarization acknowledgement.
   const receiptBefore=store.familiarizationList(users.author.id,1,{kind:'mine',revision_id:next}).items;
@@ -156,8 +221,14 @@ test('LC831 one independently decoded printable QR across SOP publication, login
   assert.equal((await worker.ctx.request.get(origin+svgApi+document)).status(),401);
   await worker.ctx.close();
   await x.change('director',next,null,'withdraw','Учебный вывод из действия QR');
-  for(const endpoint of [qrApi,svgApi,currentApi])assert.equal((await mobile.ctx.request.get(origin+endpoint+document)).status(),404);
+  for(const endpoint of [qrApi,svgApi,currentApi,statusApi])assert.equal((await mobile.ctx.request.get(origin+endpoint+document)).status(),404);
   assert.throws(()=>store.sopQrTarget(users.outsideLeader.id,1,document),unavailable);
+  // Withdrawal while already open is detected on return/focus as well.
+  await mobile.p.bringToFront();await mobile.p.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await status('unavailable');await readyNav();
+  assert.equal(await heading(current.version_no).count(),0);
+  assert.equal(await mobile.content.getByRole('button',{name:'Открыть действующую редакцию',exact:true}).count(),0);
+  console.log('LC833_WITHDRAWAL_WHILE_OPEN_OK');
   await mobile.p.goto(decoded);
   await mobile.content.getByRole('heading',{name:'Действующий СОП недоступен',exact:true}).waitFor();
   assert.equal(await mobile.content.getByRole('heading',{name:title,exact:true}).count(),0);

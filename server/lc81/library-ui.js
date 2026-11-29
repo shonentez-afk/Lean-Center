@@ -5,6 +5,63 @@ const stateLabel={draft:'Черновик',review:'На согласовании
 const max=30*1024*1024;
 export function createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh,render,discard,check,assistant,openLinked,twiReport,assignRollout,downloadForm,openApproval,openFamiliarization}){
  let active=null;
+ const liveViews=new Set();
+ function pruneLiveViews(){for(const v of liveViews)if(!v.root.isConnected)liveViews.delete(v)}
+ // Existing session/visibility timer owns polling. No extra permanent
+ // timer, automatic writes, or network activity for historical cards.
+ async function checkCurrentViews(){
+  pruneLiveViews();
+  for(const v of [...liveViews])if(v.ready&&v.root.isConnected)await v.probe();
+ }
+ function liveView(n,r,canSteps,place,reopen){
+  pruneLiveViews();
+  const root=el('div',undefined,'lc833-current-view'),banner=el('section',undefined,'lc833-current-status'),message=el('div'),tools=el('div',undefined,'row');
+  const v={root,ready:false,pending:null,state:'checking',probe:null};
+  root.dataset.lc833Revision=r.revision_id;
+  message.setAttribute('role','status');message.setAttribute('aria-live','polite');
+  const recheck=button('Проверить актуальность',()=>v.probe(true));
+  const openNew=button('Открыть действующую редакцию',reopen,'primary');
+  tools.append(recheck,openNew);if(place)tools.append(button('Все СОП рабочего места',place.back));
+  banner.append(message,tools);root.append(banner,n);
+  function paint(state,fresh=null){
+   if(!root.isConnected&&v.ready)return false;
+   v.state=state;root.dataset.lc833State=state;
+   const good=state==='current'&&v.ready;
+   n.hidden=!good;n.inert=!good;
+   openNew.hidden=state!=='changed';
+   const titles={checking:'Проверяется актуальность СОП',current:'Действующая редакция v'+r.version_no+' подтверждена',changed:'Редакция больше не действует',unavailable:'Действующий СОП недоступен',unconfirmed:'Актуальность СОП не подтверждена'};
+   let detail='';
+   if(state==='current')detail='Проверено сервером: '+new Date(fresh.checked_at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+' (время устройства). Автопроверка каждые 10 секунд и при возвращении на страницу.';
+   if(state==='changed')detail='Открыта v'+r.version_no+', действует v'+fresh.version_no+'. Старые шаги и материалы скрыты. Откройте новую редакцию перед выполнением работы. Несохранённые поля не переносятся автоматически.';
+   if(state==='unavailable')detail=place?'СОП больше не доступен для этого рабочего места. Вернитесь к списку места или обратитесь к ответственному. Не используйте ранее открытую инструкцию.':'Нет подтверждённой доступной действующей редакции. Обратитесь к ответственному. Не используйте ранее открытую инструкцию.';
+   if(state==='unconfirmed')detail='Не удалось подтвердить действующую редакцию. Шаги и материалы скрыты до успешной проверки. Восстановите связь и повторите проверку.';
+   if(state==='checking')detail='Шаги откроются после проверки действующей редакции.';
+   message.replaceChildren(el('h3',titles[state]),el('p',detail));
+   return good;
+  }
+  v.probe=async(manual=false)=>{
+   if(!root.isConnected||!v.ready)return false;
+   if(v.pending)return v.pending;
+   if(manual)paint('checking');
+   v.pending=(async()=>{
+    try{
+     const fresh=await api('library/current-status?document_id='+encodeURIComponent(r.document_id)+(place?'&workplace_id='+encodeURIComponent(place.id):''),undefined,AbortSignal.timeout(8000));
+     if(!root.isConnected)return false;
+     if(!fresh||fresh.document_id!==r.document_id||typeof fresh.revision_id!=='string'||!Number.isSafeInteger(fresh.version_no)||typeof fresh.can_steps!=='boolean'||!Number.isFinite(Date.parse(fresh.checked_at)))return paint('unconfirmed');
+     if(fresh.revision_id!==r.revision_id)return paint('changed',fresh);
+     if(canSteps&&!fresh.can_steps)return paint('unavailable');
+     return paint('current',fresh);
+    }catch(e){
+     if(!root.isConnected)return false;
+     if(e.status===401)throw e;
+     if(e.name==='AbortError'&&!root.isConnected)return false;
+     return paint([403,404].includes(e.status)?'unavailable':'unconfirmed');
+    }
+   })();
+   try{return await v.pending}finally{v.pending=null}
+  };
+  paint('checking');liveViews.add(v);return v;
+ }
  function clear(){
   const s=active;active=null;
   if(s){clearTimeout(s.timeout);if(s.ai){s.ai.controller.abort();if(s.ai.dialog?.open)s.ai.dialog.close();s.ai.dialog?.remove()}s.host.remove();document.body.classList.remove('editor-active');document.querySelector('main')?.removeAttribute('inert')}
@@ -239,10 +296,13 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const d=await api((currentDocument?'library/current-card?document_id=':'library/card?id=')+encodeURIComponent(id)+(currentDocument&&place?'&workplace_id='+encodeURIComponent(place.id):'')),r=d.revision;
   if(currentDocument)id=r.revision_id;
   const n=panel('Карточка СОП · '+r.code+' · v'+r.version_no,el('h3',r.title),el('p',(r.approval?.status||stateLabel[r.state]||r.state)+' · '+(r.effective_at?'Введён: '+r.effective_at.slice(0,10):'Редакция '+r.version_no),'muted'));
+  if(r.state!=='effective')n.append(el('p','Эта редакция не действует. Не используйте её как рабочую инструкцию.','lc81-notice'));
+  let live=null;
   if(place)n.prepend(button('← Все СОП рабочего места',place.back));
   if(r.approval&&openApproval)n.append(button('Согласование СОП',()=>openApproval(id)));
   if(d.can_familiarization)n.append(button('Ознакомление и адресное обучение',()=>openFamiliarization(nested,{kind:'visible',revision_id:id})));
-  if(d.can_rollout)n.append(button('Внедрение новой операции / редакции',()=>rolloutPanel(host,id,()=>card(host,id,initial,trail))));
+  const reopenCard=tab=>currentDocument||live?card(host,r.document_id,tab,[],true,place):card(host,id,tab,trail);
+  if(d.can_rollout)n.append(button('Внедрение новой операции / редакции',()=>rolloutPanel(host,id,()=>reopenCard(initial))));
   if(trail.length)n.append(button('Назад к редакции v'+trail[trail.length-1].version,()=>card(host,trail[trail.length-1].id,'versions',trail.slice(0,-1))));
   const tabs=el('div',undefined,'lc81-card-tabs row'),body=el('div'),nested=el('div');let selected=null,serial=0;
   const keys=[['steps','Шаги',d.can_steps],['passport','Паспорт',true],['versions','Версии',true],['frv','ФРВ',d.can_linked_frv||d.measured.length>0||!!d.origin],['twi','План TWI',d.can_twi],['effect','Эффективность TWI',d.can_effectiveness],['evaluation','Оценка СОП',d.can_evaluation],['materials','Материалы',d.can_public||d.measured.length>0||!!d.origin],['qr','QR-код',d.can_public&&r.state==='effective']];
@@ -261,6 +321,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const photo=(s,can)=>{const cell=el('div');if(can){const b=button('Показать фото',()=>{if(cell.querySelector('img'))return;const im=el('img',undefined,'lc81-image');im.alt='Фото шага '+s.position;im.addEventListener('error',()=>{im.remove();cell.append(el('span','Фото отсутствует','muted'));b.disabled=false},{once:true});im.src='/api/lc81/sop/photo?revision_id='+encodeURIComponent(id)+'&position='+s.position;cell.append(im);b.disabled=true});cell.append(b)}return cell};
   async function show(key,guard=true){
    const spec=keys.find(x=>x[0]===key&&x[2]);if(!spec||guard&&!discard())return;
+   if(guard&&live&&!await live.probe())return;
    selected=key;const request=++serial;for(const b of tabs.querySelectorAll('button')){b.classList.toggle('active',b.dataset.tab===key);b.setAttribute('aria-pressed',String(b.dataset.tab===key))}
    body.replaceChildren(el('p','Загрузка доступных материалов…','muted'));nested.replaceChildren();
    const content=panel(spec[1]);
@@ -277,7 +338,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
     if(review){
      content.append(el('p','Актуализация: один календарный год от окончательного согласования действующей редакции. Исторический паспорт без даты согласования отмечен отдельно. Прочтение уведомления или создание черновика не закрывает действующий срок.','muted'));
      if(review.can_assign){const owner=select('review_person','Ответственный за актуализацию',[['','Выберите сотрудника'],...review.choices.map(p=>[p.id,p.name])]);owner.querySelector('select').value=review.person_id||'';
-      content.append(panel('Назначение ответственного за актуализацию',form([owner,input('review_note','Основание назначения')],'Сохранить ответственного',async f=>{await api('library/review-owner',{revision_id:id,expected_revision:review.rev,person_id:value(f,'review_person'),note:value(f,'review_note')});f.lcResetForm?.();note('Ответственный сохранён');await card(host,id,'passport',trail)})));
+      content.append(panel('Назначение ответственного за актуализацию',form([owner,input('review_note','Основание назначения')],'Сохранить ответственного',async f=>{await api('library/review-owner',{revision_id:id,expected_revision:review.rev,person_id:value(f,'review_person'),note:value(f,'review_note')});f.lcResetForm?.();note('Ответственный сохранён');await reopenCard('passport')})));
      }
     }
    }else if(key==='versions'){
@@ -307,10 +368,24 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
     content.append(el('h3','Исследования, связанные с редакцией'),measured());
    }
    if(request!==serial)return;body.replaceChildren(content);
+   if(guard&&live)await live.probe();
   }
   for(const [key,label,allowed] of keys){if(!allowed)continue;const b=button(label,()=>show(key),'lc81-card-tab');b.dataset.tab=key;b.setAttribute('aria-pressed','false');tabs.append(b)}
-  n.append(tabs,body,nested,assistant({type:'sop',id},'ИИ-помощник СОП'));host.replaceChildren(n);
-  await show(keys.some(x=>x[0]===initial&&x[2])?initial:'passport',false);
+  n.append(tabs,body,nested,assistant({type:'sop',id},'ИИ-помощник СОП'));
+  // An explicitly selected historical revision remains a historical view.
+  // Normal current SOP cards (QR, catalog and exact current links) use
+  // a fail-closed wrapper without silently replacing the loaded revision.
+  if(r.state==='effective'&&(currentDocument||!trail.length)){
+   live=liveView(n,r,d.can_steps,place,()=>card(host,r.document_id,'steps',[],true,place));
+   host.replaceChildren(live.root);
+  }else host.replaceChildren(n);
+  try{await show(keys.some(x=>x[0]===initial&&x[2])?initial:'passport',false)}
+  catch(e){
+   if(!live||e.status===401)throw e;
+   live.ready=true;if(await live.probe())throw e;
+   return;
+  }
+  if(live){live.ready=true;await live.probe()}
   if(host.isConnected)host.scrollIntoView({block:'nearest'});
  }
  const placementReasons={conflicting_places:'Место паспорта не совпадает с местом операции',unassigned:'Место не указано',invalid_place:'Место архивировано или не соответствует участку',multiple_effective:'Неоднозначная действующая редакция',legacy_fallback:'Место взято из операции: паспорт без привязки'};
@@ -359,8 +434,8 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const search=input('sop_filter','Поиск по коду или названию','text',false),list=el('div'),host=el('div'),root=panel('Каталог действующих СОП предприятия',el('p','Действующие редакции для ознакомления. Проекты изменений не заменяют действующий документ.','muted'),button('СОП по рабочим местам',()=>workplaceCatalog(host)),search,list,host);
   const draw=()=>{
    const q=search.querySelector('input').value.trim().toLocaleLowerCase('ru'),visible=items.filter(r=>(r.code+' '+r.title).toLocaleLowerCase('ru').includes(q));
-   list.replaceChildren(el('p','Показано '+visible.length+' из '+items.length,'muted'),visible.length?table(['Код','Название','Редакция','Действия'],visible.map(r=>[r.code,r.title,'v'+r.version_no,(()=>{const b=el('div',undefined,'row');b.append(button('Открыть СОП',()=>card(host,r.revision_id)),button('QR-код',()=>card(host,r.document_id,'qr',[],true)));return b})()])):el('p','Нет подходящих СОП','empty'));
+   list.replaceChildren(el('p','Показано '+visible.length+' из '+items.length,'muted'),visible.length?table(['Код','Название','Редакция','Действия'],visible.map(r=>[r.code,r.title,'v'+r.version_no,(()=>{const b=el('div',undefined,'row');b.append(button('Открыть СОП',()=>card(host,r.document_id,'steps',[],true)),button('QR-код',()=>card(host,r.document_id,'qr',[],true)));return b})()])):el('p','Нет подходящих СОП','empty'));
   };search.querySelector('input').addEventListener('input',draw);draw();return root;
  }
- return {active:()=>!!active,clear,close,launch,createPanel,history,frv,linked,effective,card,workplace,workplaceCatalog};
+ return {active:()=>!!active,clear,close,launch,createPanel,history,frv,linked,effective,card,workplace,workplaceCatalog,checkCurrentViews};
 }

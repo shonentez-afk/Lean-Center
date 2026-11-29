@@ -1199,6 +1199,13 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   },
   workplaceQrCatalog(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision);return workplaceQrCatalog(db,workplaceAccess(db,a,day(db)))})},
   workplaceQrView(actor,revision,id){return read(db=>{const a=checkedAccount(db,actor,revision);return workplaceQrView(db,workplaceAccess(db,a,day(db)),id)})},
+  sopCurrentStatus(actor,revision,documentId,workplaceId=null){return read(db=>{
+   const a=checkedAccount(db,actor,revision),d=day(db),v=libraryAccess(db,a,d);
+   if(workplaceId!==null)requireWorkplaceDocument(db,workplaceAccess(db,a,d),workplaceId,documentId);
+   const r=currentSopRevision(db,v,documentId);
+   // No document content, hidden revision history or additional permissions.
+   return {document_id:r.document_id,revision_id:r.revision_id,version_no:r.version_no,can_steps:!!v.read('sop.read_steps',r.revision_id),checked_at:at()};
+  })},
   sopQrTarget(actor,revision,documentId){return read(db=>{
    const a=checkedAccount(db,actor,revision),d=day(db),r=currentSopRevision(db,libraryAccess(db,a,d),documentId);
    return {document_id:r.document_id,revision_id:r.revision_id,code:r.code,version_no:r.version_no};

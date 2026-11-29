@@ -66,6 +66,9 @@ test('LC832 workplace pilot: 5 native SOPs, 4 locations, independent label decod
   assert.equal(store.workplaceQrView(aid,1,p.empty).total,0);assert.throws(()=>store.workplaceQrView(uid,1,p.empty),unavailable);
   assert.throws(()=>store.libraryCard(uid,1,p.docs[2].document_id,{currentDocument:true,workplaceId:p.multi}),unavailable);
   assert.equal(store.libraryCard(uid,1,x.document,{currentDocument:true,workplaceId:p.multi}).revision.revision_id,x.old);
+  assert.equal(store.sopCurrentStatus(uid,1,x.document,p.multi).revision_id,x.old);
+  assert.throws(()=>store.sopCurrentStatus(uid,1,p.docs[2].document_id,p.multi),unavailable);
+  assert.throws(()=>store.sopCurrentStatus(uid,1,x.document,p.other),unavailable);
   const key=path.join(x.root,'wp-key.pem'),cert=path.join(x.root,'wp-cert.pem');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-days','1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
   proxy=https.createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},(req,res)=>{
@@ -119,6 +122,26 @@ test('LC832 workplace pilot: 5 native SOPs, 4 locations, independent label decod
   await mobile.content.locator('.lc832-sop-row').filter({hasText:'QA-LC4'}).getByRole('button',{name:'Открыть СОП',exact:true}).click();
   await mobile.content.getByRole('heading',{name:'Карточка СОП · QA-LC4 · v1',exact:true}).waitFor();await mobile.ready();
   assert.deepEqual(store.familiarizationList(users.outsideLeader.id,1,{kind:'mine',revision_id:x.old}).items,before);
+  const oldLive=mobile.content.locator('.lc833-current-view[data-lc833-state=current]');
+  await oldLive.waitFor();assert.equal(await oldLive.getAttribute('data-lc833-revision'),x.old);
+  // A native publication on one of three SOPs does not select another
+  // document in the workplace. Re-open only the successor of this document.
+  const title='Актуализированная инструкция рабочего места',next=(await x.passport(await x.draft(title))).revision_id;
+  await x.submit(next);for(const stage of ['safety','engineering','twi','director'])await x.change(stage,next,stage);
+  assert.equal(store.sopCurrentStatus(uid,1,x.document,p.multi).revision_id,x.old);
+  await x.impact(next);await x.change('director',next,'publish','publish');
+  const response=mobile.p.waitForResponse(r=>r.url().includes('/library/current-status?')&&r.url().includes('workplace_id='+p.multi));
+  await mobile.p.evaluate(()=>window.dispatchEvent(new Event('focus')));assert.equal((await response).status(),200);
+  await mobile.content.locator('.lc833-current-view[data-lc833-state=changed]').waitFor({state:'visible',timeout:22000});
+  await mobile.p.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});
+  assert.equal(await mobile.content.getByRole('heading',{name:'Карточка СОП · QA-LC4 · v1',exact:true}).count(),0);
+  await mobile.content.getByRole('button',{name:'Открыть действующую редакцию',exact:true}).click();
+  await mobile.content.getByRole('heading',{name:title,exact:true}).waitFor();await mobile.ready();
+  assert.equal(await mobile.content.locator('.lc833-current-view').getAttribute('data-lc833-revision'),next);
+  assert.equal(store.sopCurrentStatus(uid,1,x.document,p.multi).revision_id,next);
+  assert.equal(store.workplaceQrView(uid,1,p.multi).total,3);
+  assert.equal(store.workplaceQrView(uid,1,p.multi).groups.flatMap(g=>g.items).find(r=>r.document_id===x.document).revision_id,next);
+  console.log('LC833_WORKPLACE_RECHECK_CURRENT_REVISION_OK');
   await mobile.content.getByRole('button',{name:'← Все СОП рабочего места',exact:true}).click();await mobile.content.locator('.lc832-sop-row').first().waitFor();assert.equal(await mobile.content.locator('.lc832-sop-row').count(),3);
   await mobile.p.goto(workplaceQrLink(origin,p.single));await mobile.content.getByRole('heading',{name:'Карточка СОП · QR-SOP-C · v1',exact:true}).waitFor();await mobile.ready();
   await mobile.content.getByRole('button',{name:'← Все СОП рабочего места',exact:true}).click();await mobile.content.locator('.lc832-sop-row').waitFor();assert.equal(await mobile.content.locator('.lc832-sop-row').count(),1);

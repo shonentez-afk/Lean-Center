@@ -833,9 +833,19 @@ async function checkAccess(mask=false){
     if(!busy){accessRefreshPending=false;try{await render()}catch(e){if(e.status===401)showLogin();if(e.name!=='AbortError')note(e.message||'Ошибка',true)}}
    }else if(accessRefreshPending&&!busy){
     accessRefreshPending=false;maskAccess(false);try{await render()}catch(e){if(e.status===401)showLogin();if(e.name!=='AbortError')note(e.message||'Ошибка',true)}
-   }else{if(!accessRefreshPending)maskAccess(false);refreshIndicator()}
+   }else{
+    // Verify live SOP cards before returning to cached instructions. The
+    // same 10-second session poll also checks current revision/placement.
+    if(!accessRefreshPending){
+     await libraryUI?.checkCurrentViews();
+     if(generation!==authGeneration||user?.id!==account)return;
+     maskAccess(false);
+    }
+    refreshIndicator();
+   }
   }catch(e){
    if(generation!==authGeneration||user?.id!==account)return;
+   if(e.status===401){showLogin();note('Сеанс завершён. Для доступа войдите снова.',true);return}
    networkFailed=true;maskAccess(true);refreshIndicator();
    // Keep unsaved data in memory, but do not display or allow interaction
    // until the same live session has been verified.

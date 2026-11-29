@@ -352,6 +352,9 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     const bytes=Buffer.from(workplaceQrSvg(origin,w.id,format==='label'?w:null),'utf8');
     reply(res,200,bytes,'image/svg+xml; charset=utf-8',download?{'Content-Disposition':'attachment; filename="WORKPLACE-QR-'+w.id+'.svg"'}:{});return
    }
+   if(req.method==='GET'&&p==='/api/lc81/library/current-status'){
+    reply(res,200,store.sopCurrentStatus(a.id,a.credential_revision,url.searchParams.get('document_id'),url.searchParams.get('workplace_id')));return
+   }
    if(req.method==='GET'&&p==='/api/lc81/library/current-card'){
     reply(res,200,store.libraryCard(a.id,a.credential_revision,url.searchParams.get('document_id'),{currentDocument:true,workplaceId:url.searchParams.get('workplace_id')}));return
    }

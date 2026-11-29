@@ -5,7 +5,7 @@ import {PilotError} from '../lc74-store.mjs';
 export const WORKPLACE_UNAVAILABLE='Рабочее место недоступно. Проверьте ссылку или обратитесь к ответственному.';
 const unavailable=()=>new PilotError(404,WORKPLACE_UNAVAILABLE);
 const cmp=(a,b)=>String(a).localeCompare(String(b),'ru-RU');
-const candidates=(db,place=null)=>rows(db,"SELECT r.id AS revision_id,r.workplace_id AS passport_place,r.version_no,d.id AS document_id,o.id AS operation_id,o.workplace_id AS operation_place,o.unit_id,o.name AS operation_name,(SELECT count(*) FROM document_revision v WHERE v.document_id=d.id AND v.state='effective') AS effective_count FROM document_revision r JOIN document d ON d.id=r.document_id JOIN operation o ON o.id=d.operation_id WHERE r.state='effective' AND d.kind='sop' AND d.archived=0 AND o.archived=0"+(place?" AND (r.workplace_id=? OR o.workplace_id=?)":"")+" ORDER BY o.name,o.id,d.code,d.id,r.id",place?[place,place]:[]);
+const candidates=(db,place=null,doc=null)=>rows(db,"SELECT r.id AS revision_id,r.workplace_id AS passport_place,r.version_no,d.id AS document_id,o.id AS operation_id,o.workplace_id AS operation_place,o.unit_id,o.name AS operation_name,(SELECT count(*) FROM document_revision v WHERE v.document_id=d.id AND v.state='effective') AS effective_count FROM document_revision r JOIN document d ON d.id=r.document_id JOIN operation o ON o.id=d.operation_id WHERE r.state='effective' AND d.kind='sop' AND d.archived=0 AND o.archived=0"+(place?" AND (r.workplace_id=? OR o.workplace_id=?)":"")+(doc?" AND d.id=?":"")+" ORDER BY o.name,o.id,d.code,d.id,r.id",[...(place?[place,place]:[]),...(doc?[doc]:[])]);
 
 // siteRead is a trusted active-site projection, not a user-supplied scope.
 // A mismatch is never resolved by choosing whichever place happens to exist.
@@ -75,7 +75,14 @@ export function workplaceQrCatalog(db,a){
  return {items,diagnostics};
 }
 export function requireWorkplaceDocument(db,a,place,doc){
- const view=workplaceQrView(db,a,place),match=view.groups.flatMap(g=>g.items).find(r=>r.document_id===doc);
- if(!match)throw unavailable();
- return match.revision_id;
+ if(!isId(place)||!isId(doc))throw unavailable();
+ // Frequent live-status checks only inspect the requested document, not
+ // every SOP at the workplace. Same placement and authorization contract.
+ const matches=candidates(db,place,doc);
+ if(matches.length!==1)throw unavailable();
+ const r=matches[0],permitted=a.read('sop.read_effective',r.revision_id)?.data;
+ if(!permitted||permitted.state!=='effective'||permitted.document_id!==doc||permitted.revision_id!==r.revision_id||permitted.operation_id!==r.operation_id)throw unavailable();
+ const p=resolvePlacement(r,a.siteRead);
+ if(p.reason||p.id!==place||!context(a,place,[permitted]))throw unavailable();
+ return r.revision_id;
 }
