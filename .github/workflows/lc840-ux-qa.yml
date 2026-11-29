@@ -1,0 +1,56 @@
+name: LC8.3 E4 UX review fixes
+on:
+  push:
+    branches: [feature/lc83-e4-ux-fixes]
+    paths:
+      - '.github/workflows/lc840-ux-qa.yml'
+      - 'server/**'
+      - 'src/**'
+      - 'tools/**'
+      - 'tests/**'
+permissions:
+  contents: read
+concurrency:
+  group: lc840-ux-qa
+  cancel-in-progress: false
+jobs:
+  ux:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc83-e4-ux-fixes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Pinned build and syntax
+        run: |
+          set -euo pipefail
+          node deploy/cloudcore/pin-source.mjs
+          node --check tests/lc840-ux-regression.test.mjs
+          node --check tests/lc840-a3-browser.mjs
+          find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
+          node tools/build_folder.mjs --cloud
+          git diff --exit-code -- package-lock.json
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Actual A3 downloads AI off and on
+        run: |
+          set -euo pipefail
+          TEST_EDITOR_AI=0 node tests/lc840-a3-browser.mjs
+          TEST_EDITOR_AI=1 node tests/lc840-a3-browser.mjs
+      - name: E4 UX audit acceptance
+        run: node --test tests/lc840-ux-regression.test.mjs
+      - name: Existing protected E2 E3 and approval regression
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends zbar-tools
+          node --test tests/lc831-sop-qr.test.mjs tests/lc832-workplace-qr.test.mjs tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs tests/lc836-workplace-work.test.mjs tests/lc83-sop-approval.test.mjs tests/lc81-secure-qa.test.mjs
+      - name: Existing editor and parity browser regression
+        run: |
+          set -euo pipefail
+          node tests/lc81-browser.mjs
+          node tests/lc81-parity-r2-browser.mjs
+          node tests/lc53-mobile-browser.mjs
