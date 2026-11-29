@@ -227,10 +227,44 @@ test('LC829 durable email consent, authorized inbox, SOP deadline, retries and r
   await restored.setEmailPolicy(aid,1,{...policy(3,true),include_title:true});assert.equal(restored.emailAdminStatus(aid,1).policy.include_title,true);
   const freshPrefs=restored.emailPreferences(uid,1);await restored.saveEmailPreferences(uid,1,{expected_revision:freshPrefs.rev,categories});
   outcome={status:'accepted',code:'smtp_accepted'};assert.equal((await restored.runEmailDelivery()).enqueued,0);
-  const detailed=await restored.createTask(manager,1,{source:null,title:'Учебное подробное письмо <метка>',owner_id:person,due_on:day,kind:'corrective',priority:'normal'});
+  // createTask returns {id,rev}; the title belongs to the saved card.
+  // Use an independent expected value and compare every authorized projection.
+  const expectedTitle='Учебное подробное письмо <метка>';
+  const detailed=await restored.createTask(manager,1,{source:null,title:expectedTitle,owner_id:person,due_on:day,kind:'corrective',priority:'normal'});
+  const card=restored.taskDetail(uid,1,detailed.id);
+  assert.equal(card.title,expectedTitle);
   const live=restored.notificationFeed(uid,1,{limit:50}).items.find(n=>n.kind==='task_assigned'&&n.route.id===detailed.id);assert(live);
-  assert.equal((await restored.runEmailDelivery()).finished,1);assert.equal(sent.at(-1).notice_id,live.id);assert(part(sent.at(-1).mime).includes(detailed.title));assert(part(sent.at(-1).mime,'html').includes('&lt;метка&gt;'));
+  assert.equal(live.title,expectedTitle);
+  assert.equal((await restored.runEmailDelivery()).finished,1);
+  const delivered=sent.at(-1);assert.equal(delivered.notice_id,live.id);
+  const plain=part(delivered.mime),html=part(delivered.mime,'html');
+  assert(plain.includes('Объект: '+expectedTitle),'Detailed text must contain the saved task title');
+  assert(html.includes('Учебное подробное письмо &lt;метка&gt;'),'Detailed HTML must contain the escaped saved title');
+  assert(!html.includes('<метка>'),'Raw markup must not appear in HTML');
+  assert(html.includes('href="'+expectedLink(live.id)+'"'));
+  assert(plain.includes(expectedLink(live.id)));
+  assert(!restored.notificationFeed(uid,1,{limit:50}).items.find(n=>n.id===live.id).read_at);
   assert.equal(restored.taskDetail(uid,1,detailed.id).state,'open');
+  // Return to the private mode: do not disclose the next title in either
+  // MIME alternative, while preserving the exact route and actionable text.
+  await restored.setEmailPolicy(aid,1,{...policy(4,true),include_title:false});
+  assert.equal(restored.emailAdminStatus(aid,1).policy.include_title,false);
+  const privateTitle='Учебное скрытое название <конфиденциально>';
+  const privateTask=await restored.createTask(manager,1,{source:null,title:privateTitle,owner_id:person,due_on:day,kind:'corrective',priority:'normal'});
+  assert.equal(restored.taskDetail(uid,1,privateTask.id).title,privateTitle);
+  const privateNotice=restored.notificationFeed(uid,1,{limit:50}).items.find(n=>n.kind==='task_assigned'&&n.route.id===privateTask.id);assert(privateNotice);
+  assert.equal(privateNotice.title,privateTitle);
+  assert.equal((await restored.runEmailDelivery()).finished,1);
+  const privateMail=sent.at(-1);assert.equal(privateMail.notice_id,privateNotice.id);
+  for(const type of ['plain','html']){
+   const content=part(privateMail.mime,type);
+   assert(!content.includes('Учебное скрытое название'));
+   assert(content.includes(expectedLink(privateNotice.id)));
+   assert(content.includes('Открыть мероприятие'));
+  }
+  assert.equal(restored.taskDetail(uid,1,privateTask.id).state,'open');
+  assert.equal((await restored.runEmailDelivery()).enqueued,0);
+  console.log('LC829_E121_PERSISTED_TITLE_AND_PRIVACY_SWITCH_OK');
  }finally{await restored.close()}
- console.log('LC829_EMAIL_OUTBOX_SOP_SECURITY_RESTORE_OK',JSON.stringify({accepted:4,uncertain:1,external:false}));
+ console.log('LC829_EMAIL_OUTBOX_SOP_SECURITY_RESTORE_OK',JSON.stringify({accepted:5,uncertain:1,external:false}));
 });
