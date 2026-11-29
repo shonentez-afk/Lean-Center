@@ -96,6 +96,12 @@ export function beginRemark(db,a,f,resume=false){
   // Never reuse a draft across people, employment, place, revision or step.
   const existing=one(db,'SELECT '+cols+' FROM '+T+" WHERE account_id=? AND person_id=? AND employment_id=? AND state='draft' AND kind=? AND revision_id IS ? AND step IS ? AND requested_place IS ? AND unit_id=? AND workplace_id IS ? ORDER BY created_at DESC,id LIMIT 1",[a.accountId,a.personId,a.employmentId,f.kind,f.revision_id,f.step,f.workplace_id,c.unit_id,c.workplace_id]);
   if(existing)return detail(db,a,existing);
+  // A new revision may renumber or replace steps. Do not silently attach
+  // an old draft to the new instruction or create an empty duplicate.
+  if(f.kind==='step'){
+   const older=rows(db,'SELECT '+cols+' FROM '+T+" WHERE account_id=? AND person_id=? AND employment_id=? AND state='draft' AND kind='step' AND document_id=? AND revision_id<>? AND unit_id=? AND workplace_id IS ? AND requested_place IS ? ORDER BY created_at DESC,id LIMIT 20",[a.accountId,a.personId,a.employmentId,c.document_id,f.revision_id,c.unit_id,c.workplace_id,f.workplace_id]);
+   if(older.length)return {resume_choice:older.map(r=>({id:r.id,context:r.context_label,version_no:r.version_no,step:r.step})),current_context:c.context_label};
+  }
  }
  must(one(db,'SELECT count(*) n FROM '+T).n<5000,413,'Лимит реестра замечаний; обратитесь к администратору');
  must(one(db,"SELECT count(*) n FROM "+T+" WHERE account_id=? AND employment_id=? AND state='draft'",[a.accountId,a.employmentId]).n<20,409,'Сначала отправьте или отмените открытые черновики замечаний');

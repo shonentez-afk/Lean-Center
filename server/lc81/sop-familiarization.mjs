@@ -117,9 +117,9 @@ function itemFor(db,a,t,x,training){
 // Read the original recipient event; don't make a second business record.
 export function familiarizationNoticeView(db,a,n){
  if(!a.personId||n.recipient_account_id!==a.accountId||!exists(db))return null;
- let x=null;
+ let x=null,eventDue=null;
  if(['familiarization_required','familiarization_confirmed'].includes(n.kind))x=find(db,n.event_key);
- if(!x&&n.kind==='familiarization_deadline'){const d=one(db,'SELECT receipt_id FROM lc83_sop_familiarization_deadline WHERE id=?',[n.event_key]);if(d)x=find(db,d.receipt_id)}
+ if(!x&&n.kind==='familiarization_deadline'){const d=one(db,'SELECT receipt_id,due_on FROM lc83_sop_familiarization_deadline WHERE id=?',[n.event_key]);if(d){x=find(db,d.receipt_id);eventDue=d.due_on}}
  if(!x&&['familiarization_required','familiarization_scope_changed'].includes(n.kind)&&exists(db,'lc834_sop_scope_change')){
   const c=one(db,'SELECT receipt_id FROM lc834_sop_scope_change WHERE id=?',[n.event_key]);if(c)x=find(db,c.receipt_id);
  }
@@ -133,7 +133,7 @@ export function familiarizationNoticeView(db,a,n){
  if(!label)return null;
  const pending=own&&v.can_ack&&n.kind!=='familiarization_confirmed';
  const email_current=n.kind==='familiarization_confirmed'?v.current&&v.state==='confirmed':pending&&(n.kind!=='familiarization_deadline'||lastDeadline(db,x.id)?.id===n.event_key)&&(n.kind!=='familiarization_scope_changed'||liveScope(db,x).changes.at(-1)?.id===n.event_key);
- return {label,title:v.code+' · v'+v.version_no+' · '+v.title,reason:own?'Вам назначено персональное ознакомление':'Вы отвечаете за оценку влияния',due_on:v.due_on,pending,overdue:pending&&v.overdue,state:v.state_label,email_current,action_receipt:v.id,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
+ return {label,title:v.code+' · v'+v.version_no+' · '+v.title,reason:own?'Вам назначено персональное ознакомление':'Вы отвечаете за оценку влияния',due_on:v.due_on,...(eventDue?{event_due_on:eventDue}:{}),pending,overdue:pending&&v.overdue,state:v.state_label,email_current,action_receipt:v.id,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
 }
 // Reconciliation uses only live personal receipts. Never create historical
 // assignments for legacy revisions or replay earlier informational notices.

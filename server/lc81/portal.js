@@ -128,12 +128,13 @@ async function openNotifications(){
  if(!user?.notifications_enabled)return;
  const trigger=$('lc82-bell'),d=el('dialog',undefined,'lc82-notification-dialog'),head=el('div',undefined,'lc82-notice-head'),body=el('div',undefined,'lc82-notice-list'),tools=el('div',undefined,'row');
  d.setAttribute('aria-label','Личные уведомления');
- let pendingLeave=null,settingsSave=null;
+ let pendingLeave=null,settingsSave=null,settingsDiscard=null;
+ const captureSettings=(f,update=()=>{})=>{const values=[...f.elements].filter(n=>n.name&&['INPUT','SELECT','TEXTAREA'].includes(n.tagName)).map(n=>({n,value:n.value,checked:n.checked}));return ()=>{for(const x of values){x.n.value=x.value;if(x.n.type==='checkbox'||x.n.type==='radio')x.n.checked=x.checked}update();f.lcResetForm?.();refreshIndicator()}};
  const prompt=el('div',undefined,'lc81-settings-guard');prompt.hidden=true;prompt.setAttribute('role','alert');
  const promptText=el('p','Есть несохранённые настройки уведомлений. Что сделать?');
  function hidePrompt(){pendingLeave=null;prompt.hidden=true;refreshIndicator()}
  function guard(next){if(!hasUnsavedForms(body)){hidePrompt();return next()}pendingLeave=next;prompt.hidden=false;promptText.textContent='Есть несохранённые настройки уведомлений. Что сделать?';prompt.querySelector('button')?.focus();refreshIndicator()}
- prompt.append(promptText,button('Сохранить',async()=>{const next=pendingLeave,f=body.querySelector('form');if(!next||!settingsSave||!f?.reportValidity())return;try{await settingsSave(f);hidePrompt();await next()}catch(e){promptText.textContent=e.message||'Настройки не сохранены. Исправьте данные и повторите.';refreshIndicator();if(e.status===401)throw e}}),button('Не сохранять',async()=>{const next=pendingLeave;body.querySelector('form')?.lcResetForm?.();hidePrompt();if(next)await next()}),button('Остаться',()=>{hidePrompt();body.querySelector('input,select,button')?.focus()}));
+ prompt.append(promptText,button('Сохранить',async()=>{const next=pendingLeave,f=body.querySelector('form');if(!next||!settingsSave||!f?.reportValidity())return;try{await settingsSave(f)}catch(e){promptText.textContent=e.message||'Настройки не сохранены. Исправьте данные и повторите.';refreshIndicator();if(e.status===401)throw e;return}hidePrompt();await next()}),button('Не сохранять',async()=>{const next=pendingLeave;settingsDiscard?.();hidePrompt();if(next)await next()}),button('Остаться',()=>{hidePrompt();body.querySelector('input,select,button')?.focus()}));
  const close=button('Закрыть',()=>guard(()=>d.close())),summary=el('p','Загрузка…','muted');
  head.append(el('h2','Уведомления'),close);
  const tabs=el('div',undefined,'row');let filter='all',snapshot=null,next=null;
@@ -155,15 +156,15 @@ async function openNotifications(){
   const save=async f=>{
    const checked=k=>f.elements.namedItem(k).checked;
    const delivery_window=checked('window_enabled')?{days:[1,2,3,4,5,6,7].filter(n=>checked('day_'+n)),start:value(f,'window_start'),end:value(f,'window_end')}:null;
-   await api('notifications/preferences',{expected_revision:v.rev,reminders:Object.fromEntries(rkeys.map(k=>[k,checked('reminder_'+k)])),push_types:Object.fromEntries(pkeys.map(k=>[k,checked('push_'+k)])),delivery_window});
-   f.lcResetForm?.();summary.textContent='Настройки сохранены';refreshIndicator();
+   const saved=await api('notifications/preferences',{expected_revision:v.rev,reminders:Object.fromEntries(rkeys.map(k=>[k,checked('reminder_'+k)])),push_types:Object.fromEntries(pkeys.map(k=>[k,checked('push_'+k)])),delivery_window});
+   v.rev=saved.rev;f.lcResetForm?.();settingsDiscard=captureSettings(f,update);summary.textContent='Настройки сохранены';refreshIndicator();
   };
   const f=form([el('p','Обязательные события и рабочие поручения остаются доступны. Можно отключить дополнительные напоминания, не закрывая задания.'),reminders,push,window],'Сохранить настройки',async f=>{await save(f);hidePrompt();await load()});settingsSave=save;
   const enable=f.elements.namedItem('window_enabled'),update=()=>{for(const n of [f.elements.namedItem('window_start'),f.elements.namedItem('window_end'),...[1,2,3,4,5,6,7].map(i=>f.elements.namedItem('day_'+i))])n.disabled=!enable.checked;f.elements.namedItem('window_start').required=enable.checked;f.elements.namedItem('window_end').required=enable.checked};
-  enable.addEventListener('change',update);update();f.lcResetForm?.();
+  enable.addEventListener('change',update);update();f.lcResetForm?.();settingsDiscard=captureSettings(f,update);
   body.replaceChildren(el('h3','Настройки уведомлений'),f);summary.textContent='Настройки пользователя';allRead.disabled=true;
  }));
- const devices=button('Устройства Web Push',()=>guard(async()=>{settingsSave=null;
+ const devices=button('Устройства Web Push',()=>guard(async()=>{settingsSave=null;settingsDiscard=null;
   if(!d.isConnected)return;
   body.replaceChildren(el('p','Подготовка устройств…','muted'));
   allRead.disabled=true;summary.textContent='Устройства';
@@ -175,7 +176,7 @@ async function openNotifications(){
    const l=check('mail_'+k,emailLabels[k]+(v.allowed_categories[k]?'':' · выключено предприятием'),!!(v.available&&v.allowed_categories[k]&&v.categories[k]));
    l.querySelector('input').disabled=!v.available||!v.allowed_categories[k];return l;
   });
-  const f=form([el('p',v.available?'Получатель: '+v.address:v.address?'Рабочий адрес: '+v.address+' · доставка пока недоступна':'Рабочий адрес не подтверждён. Обратитесь к администратору.'),el('p','Письма отправляются только по выбранным категориям. Окно доставки задаётся в общих настройках уведомлений; часовой пояс '+v.zone+'. Внутренняя лента продолжает работать.'),...fields],'Сохранить предпочтения Email',async f=>{await settingsSave(f);hidePrompt();await load()});settingsSave=async f=>{await api('notifications/email',{expected_revision:v.rev,categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('mail_'+k).checked]))});f.lcResetForm?.();summary.textContent='Предпочтения Email сохранены';refreshIndicator()};f.lcResetForm?.();
+  const f=form([el('p',v.available?'Получатель: '+v.address:v.address?'Рабочий адрес: '+v.address+' · доставка пока недоступна':'Рабочий адрес не подтверждён. Обратитесь к администратору.'),el('p','Письма отправляются только по выбранным категориям. Окно доставки задаётся в общих настройках уведомлений; часовой пояс '+v.zone+'. Внутренняя лента продолжает работать.'),...fields],'Сохранить предпочтения Email',async f=>{await settingsSave(f);hidePrompt();await load()});settingsSave=async f=>{const saved=await api('notifications/email',{expected_revision:v.rev,categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('mail_'+k).checked]))});v.rev=saved.rev;f.lcResetForm?.();settingsDiscard=captureSettings(f);summary.textContent='Предпочтения Email сохранены';refreshIndicator()};f.lcResetForm?.();settingsDiscard=captureSettings(f);
   body.replaceChildren(el('h3','Электронная почта'),f);summary.textContent='Настройки пользователя';allRead.disabled=true;
  }));
  tools.append(reload,allRead,prefs,devices,email);d.append(head,summary,tabs,tools,prompt,body);document.body.append(d);
@@ -184,7 +185,7 @@ async function openNotifications(){
  d.showModal();
  async function load(cursor=null){
   if(!d.isConnected)return;
-  settingsSave=null;hidePrompt();body.replaceChildren(el('p','Загрузка…','muted'));allRead.disabled=true;
+  settingsSave=null;settingsDiscard=null;hidePrompt();body.replaceChildren(el('p','Загрузка…','muted'));allRead.disabled=true;
   for(const [key,b] of tabButtons){b.setAttribute('aria-pressed',String(key===filter));b.classList.toggle('primary',key===filter)}
   try{
    const q=new URLSearchParams({filter,limit:'30',...(cursor?{cursor}:{})}),v=await api('notifications?'+q);
@@ -196,7 +197,7 @@ async function openNotifications(){
    for(const n of v.items){
     const c=el('article',undefined,'lc82-notice-card'),h=el('h3',n.label),row=el('div',undefined,'row');
     c.dataset.noticeId=n.id;c.classList.toggle('lc82-unread',!n.read_at);
-    c.append(h,el('p',n.title),el('p',n.reason,'muted'),el('p',(n.overdue?'Просрочено · ':'')+n.state+(n.due_on?' · срок '+n.due_on:''),'lc83-state'),el('p',n.occurred_at.replace('T',' ').slice(0,19)+' UTC · '+(n.read_at?'Прочитано':'Не прочитано'),'muted'));
+    c.append(h,el('p',n.title),el('p',n.reason,'muted'),el('p',(n.overdue?'Просрочено · ':'')+n.state+(n.event_due_on&&!n.pending?' · срок этого события '+n.event_due_on+(n.due_on!==n.event_due_on&&n.due_on?' · текущий '+n.due_on:''):n.due_on?' · срок '+n.due_on:''),'lc83-state'),el('p',n.occurred_at.replace('T',' ').slice(0,19)+' UTC · '+(n.read_at?'Прочитано':'Не прочитано'),'muted'));
     row.append(button(({sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',training:'Открыть обучение',sop:'Открыть СОП',credential:'Открыть сертификат',appointment:'Открыть приказ',authorization:'Открыть полномочия',schedule:'Открыть плановое событие',audit:'Открыть аудит',assessment:'Открыть оценку',task:'Открыть мероприятие',remark:'Открыть замечание'})[n.route.type]||'Открыть поручение',async()=>{
      try{
       const r=await api('notifications/resolve?id='+encodeURIComponent(n.id));

@@ -51,6 +51,12 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
   const key=JSON.stringify([source,fresh]),id=pendingBegin.get(key)||crypto.randomUUID();pendingBegin.set(key,id);
   try{
    const d=await api('remarks/begin'+(fresh?'':'?resume=1'),{id,...source});pendingBegin.delete(key);
+   if(d.resume_choice){
+    const n=panel('Есть черновики к прежней редакции',el('p','Текущая инструкция: '+d.current_context),el('p','Старые замечания останутся привязаны к исходной редакции и шагу. Выберите продолжение или создайте новое явно.','lc81-notice'));
+    for(const old of d.resume_choice)n.append(panel(old.context,button('Продолжить прежний черновик',()=>detail(host,old.id,back,{confirmed:true}))));
+    n.append(button('Новый черновик для текущей редакции',()=>begin(host,source,back,{fresh:true,initialText})));
+    if(back)n.append(button('Вернуться к инструкции / месту',back));host.replaceChildren(n);section(host);refresh();return true;
+   }
    return await detail(host,d.id,back,{confirmed:true,initialText});
   }catch(e){if(e.status&&e.status<500&&e.status!==429)pendingBegin.delete(key);throw e}
  }
