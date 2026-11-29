@@ -53,6 +53,15 @@ jobs:
           node tools/build_folder.mjs --cloud
           node --test tests/lc81-amvera-smoke.test.mjs
           git diff --exit-code -- package-lock.json
+      - name: E2 stable SOP QR, independent decode and protected mobile browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Independent barcode decoder is a QA-only dependency, not in the VPS package.
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends zbar-tools
+          node --test tests/lc831-sop-qr.test.mjs
+
       - name: Complete protected and domain regressions before VPS access
         shell: bash
         run: |
@@ -62,7 +71,6 @@ jobs:
           node tools/lc81-inventory.mjs
           npm test
           node --test tests/lc74-server.test.mjs tests/lc74-save-state.test.mjs
-          npx playwright install --with-deps chromium
           node tests/lc83-sop-approval-browser.mjs
           node tests/lc81-browser.mjs
           node tests/lc81-parity-r2-browser.mjs
@@ -86,14 +94,6 @@ jobs:
         run: |
           set -euo pipefail
           node --test tests/lc829-email.test.mjs
-
-      - name: E2 stable SOP QR, independent decode and protected mobile browser
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Independent barcode decoder is a QA-only dependency, not in the VPS package.
-          sudo apt-get install -y --no-install-recommends zbar-tools
-          node --test tests/lc831-sop-qr.test.mjs
 
       - name: Package the Ubuntu x64 runtime and application
         shell: bash

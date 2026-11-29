@@ -98,8 +98,17 @@ test('LC831 one independently decoded printable QR across SOP publication, login
   }
   await guest.close();
   const worker=await profile('observer');await worker.go('sop.read_effective');
-  const row=worker.content.locator('tr').filter({has:worker.content.getByText(target.code,{exact:true})});
-  await row.getByRole('button',{name:'QR-код',exact:true}).click();
+  // Playwright evaluates the inner has locator relative to each row.
+  // A locator rooted at #content searches for a nested #content INSIDE
+  // the row, so the former selector could not match even a correct UI.
+  await worker.content.getByRole('heading',{name:'Каталог действующих СОП предприятия',exact:true}).waitFor();
+  const row=worker.content.getByRole('row').filter({has:worker.p.getByRole('cell',{name:target.code,exact:true})});
+  await row.waitFor({state:'visible'});
+  assert.equal(await row.count(),1,'The fixture must have exactly one effective row for the known SOP code');
+  const qrButton=row.getByRole('button',{name:'QR-код',exact:true});
+  await qrButton.waitFor({state:'visible'});assert.equal(await qrButton.count(),1);
+  console.log('LC831_QR_CATALOG_EXACT_ROW_OK',target.code);
+  await qrButton.click();
   const img=worker.content.locator('img.lc831-qr-preview'),field=worker.content.locator('input[name=sop_qr_link]');
   await img.waitFor({state:'visible'});await field.waitFor();
   const deadline=Date.now()+15000;
