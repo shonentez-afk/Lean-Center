@@ -51,7 +51,7 @@ function refreshIndicator(){
 }
 const note=(text,bad=false)=>{statusVersion++;const s=$('status');s.hidden=!text;s.textContent=text;s.className='status'+(bad?' error':'');refreshIndicator()};
 async function api(url,data,signal){
- const generation=authGeneration;
+ const generation=authGeneration,priorSaveFailed=saveFailed;
  const options={cache:'no-store',credentials:'same-origin',...(signal?{signal}:{})},write=data!==undefined&&!['login','logout','library/open','tasks/options','matrix/suggest','matrix/overview','roi/twi-preview','import/inspect','import/preview','mobile-audit/preview','mobile-audit/receipt','assistant/context','assistant/preview','assistant/cloud','editor/ai','history/preview','analytics/report'].includes(url);
  if(data!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(data)});
  if(write){saving=true;saveFailed=false;refreshIndicator()}
@@ -60,7 +60,12 @@ async function api(url,data,signal){
   if(generation!==authGeneration)throw new DOMException('Контекст доступа изменился','AbortError');
   networkFailed=false;if(!r.ok)throw Object.assign(Error(b.error||'Запрос отклонён'),{status:r.status,write,retryAfter:r.headers.get('Retry-After')});
   return b;
- }catch(e){if(generation===authGeneration&&e.name!=='AbortError'){if(!e.status)networkFailed=true;if(write)saveFailed=true}throw e}finally{if(generation===authGeneration&&write)saving=false;refreshIndicator()}
+ }catch(e){if(generation===authGeneration&&e.name!=='AbortError'){if(!e.status)networkFailed=true;if(write){
+   // A missing/unauthorized notice is an expected access denial, not a failed
+   // form save. Preserve any pre-existing failure; all other writes/errors
+   // retain their original semantics. The HTTP error still reaches the caller.
+   saveFailed=url==='notifications/read'&&[403,404].includes(e.status)?priorSaveFailed:true;
+  }}throw e}finally{if(generation===authGeneration&&write)saving=false;refreshIndicator()}
 }
 function button(text,fn,cls=''){const n=el('button',text,cls);n.type='button';n.addEventListener('click',()=>run(fn));return n}
 async function run(fn){

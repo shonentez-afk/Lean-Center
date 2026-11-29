@@ -157,13 +157,14 @@ test('LC835 admin appointment and mobile notification deep link after login',asy
   async function profile(name,fragment='',mobile=false){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),p=await ctx.newPage();
    p.on('pageerror',e=>errors.push(String(e)));p.on('dialog',d=>d.dismiss());
+   const noticeResponses=[];p.on('response',r=>{if(new URL(r.url()).pathname==='/api/lc81/notifications/read')noticeResponses.push(r.status())});
    await p.goto(site+'/'+fragment);
    await p.locator('#login input[name=login]').waitFor();
    if(fragment){await p.reload();assert.equal(new URL(p.url()).hash,fragment)}
    await p.locator('#login input[name=login]').fill(name);await p.locator('#login input[name=password]').fill(x.password);
    await p.getByRole('button',{name:'Войти',exact:true}).click();await p.locator('#workspace').waitFor();
    const content=p.locator('#content'),ready=async()=>{await p.bringToFront();await p.locator('html:not(.lc81-access-check)').waitFor();await p.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});await p.locator('#save-indicator[data-kind="saved"]').waitFor()};
-   return {ctx,p,content,ready};
+   return {ctx,p,content,ready,noticeResponses};
   }
   const guest=await browser.newContext({ignoreHTTPSErrors:true});assert.equal((await guest.request.get(site+'/api/lc81/admin/remark-routing')).status(),401);await guest.close();
   const admin=await profile('admin');await admin.ready();
@@ -182,9 +183,15 @@ test('LC835 admin appointment and mobile notification deep link after login',asy
   assert.equal(new URL(worker.p.url()).hash,'');assert(findNotice(s,u.leader.id,d.id).read_at);
   assert.equal(s.remarkDetail(u.leader.id,1,d.id).state,'new','Opening is not review');
   assert.equal((await worker.ctx.request.get(site+'/api/lc81/admin/remark-routing')).status(),403);
-  const wrong=await profile('outsideLeader','#lc82-notice='+n.id,true);await wrong.ready();
+  const ownerReadAt=findNotice(s,u.leader.id,d.id).read_at;
+  const wrong=await profile('outsideLeader','#lc82-notice='+n.id,true);
+  await wrong.p.locator('#status.error').filter({hasText:'Уведомление больше недоступно. Проверьте Мой план и колокольчик.'}).waitFor();await wrong.ready();
+  assert.equal(wrong.noticeResponses.length,1);assert([403,404].includes(wrong.noticeResponses[0]));
+  assert.equal(new URL(wrong.p.url()).hash,'');
   assert.equal(await wrong.content.getByText('Исходное замечание из мобильного перехода QA',{exact:true}).count(),0);
   assert.equal((await wrong.ctx.request.get(site+'/api/lc81/remarks/detail?id='+d.id)).status(),404);
+  assert(!findNotice(s,u.outsideLeader.id,d.id));assert.equal(findNotice(s,u.leader.id,d.id).read_at,ownerReadAt);
+  assert.equal(s.remarkDetail(u.leader.id,1,d.id).state,'new');
   await wrong.ctx.close();await worker.p.bringToFront();await worker.ready();
   await worker.content.getByRole('button',{name:'Взять на рассмотрение',exact:true}).click();
   await worker.content.getByText('На рассмотрении',{exact:true}).waitFor();await worker.ready();
