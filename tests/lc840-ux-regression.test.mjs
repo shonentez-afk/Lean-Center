@@ -5,7 +5,8 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {sanitizeRemarkPhoto} from '../server/lc81/remark-photo.mjs';
 import {chromium} from 'playwright';
 import {setupApproval} from './lc83-approval-fixture.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
@@ -88,21 +89,68 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
   const begin=async a=>{await a.b('Сообщить о проблеме рабочего места').click();await a.h('Замечание к рабочему месту').waitFor()};
   const text=a=>a.c.locator('textarea[name=description]'),own=()=>s.remarkList(u.author.id,1).items.filter(r=>r.state==='draft');
   let a=await profile('author',qr);await begin(a);
-  const id=own()[0].id,description='QA: текст после закрытия вкладки';await text(a).fill(description);
-  await a.c.locator('input[name=photo_file]').setInputFiles({name:'qa.png',mimeType:'image/png',buffer:Buffer.from('89504e470d0a1a0a','hex')});
+
+  const id=own()[0].id,description='QA: текст после закрытия вкладки';
+  // Real valid RGB PNG; expected bytes normalized with the same production
+  // function before disabling the network. Test never sends a photo early.
+  const makePhoto=async color=>a.p.evaluate(async color=>{
+   const {photoPayload}=await import('/remarks-ui.js'),canvas=document.createElement('canvas');canvas.width=48;canvas.height=32;
+   const c=canvas.getContext('2d',{alpha:false});c.fillStyle=color;c.fillRect(0,0,48,32);c.fillStyle='#ffcc33';c.fillRect(8,8,12,12);
+   const blob=await new Promise(ok=>canvas.toBlob(ok,'image/png')),bytes=Array.from(new Uint8Array(await blob.arrayBuffer())),normalized=await photoPayload(new File([blob],'qa.png',{type:'image/png'}));
+   return {bytes,normalized};
+  },color);
+  const original=await makePhoto('#2266aa'),replacement=await makePhoto('#bb2244');
+  const file=img=>({name:'qa.png',mimeType:'image/png',buffer:Buffer.from(img.bytes)});
+  const preview=a=>a.c.locator('canvas[aria-label="Превью фотографии черновика"]');
+  const pixel=async a=>preview(a).evaluate(c=>Array.from(c.getContext('2d').getImageData(1,1,1,1).data));
+  const rows=async a=>a.p.evaluate(()=>new Promise((resolve,reject)=>{
+   const q=indexedDB.open('lc81-private-attachments-v1',1);q.onerror=()=>reject(q.error);q.onsuccess=()=>{const db=q.result,r=db.transaction('attachments','readonly').objectStore('attachments').getAll();r.onsuccess=()=>{resolve(r.result.map(v=>({id:v.id,fields:Object.keys(v).sort(),bytes:v.cipher.byteLength,signature:Array.from(new Uint8Array(v.cipher).slice(0,8))})));db.close()};r.onerror=()=>reject(r.error)};
+  }));
+  await a.ctx.setOffline(true);await a.p.locator('html.lc81-access-check.lc840-local-offline').waitFor({state:'attached'});
+  assert(!await a.b('Отправить замечание').isVisible());assert(!await a.p.locator('#nav').isVisible());
+  await text(a).fill(description);await a.c.locator('input[name=photo_file]').setInputFiles(file(original));
+  await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
   await a.c.getByText('Текст защищённо сохранён',{exact:false}).waitFor();const ciphertext=await a.p.evaluate(()=>JSON.stringify(Object.entries(localStorage)));
-  assert(!ciphertext.includes(description));assert(ciphertext.includes('lc81-private-recovery-v1:'));
-  await a.ctx.setOffline(true);await a.p.locator('html.lc81-access-check').waitFor({state:'attached'});await a.p.close();await a.ctx.setOffline(false);
+  assert(!ciphertext.includes(description));assert(!ciphertext.includes(original.normalized));assert(ciphertext.includes('lc81-private-recovery-v1:'));
+  const encrypted=await rows(a);assert.equal(encrypted.length,1);assert.deepEqual(encrypted[0].fields,['cipher','expires','id','iv']);assert.notDeepEqual(encrypted[0].signature,[137,80,78,71,13,10,26,10]);assert(encrypted[0].id.endsWith(':'+id));assert.equal(s.remarkDetail(u.author.id,1,id).has_photo,false);
+  await a.p.close();await a.ctx.setOffline(false);
   a=await profile(null,qr,390,a.ctx);await begin(a);assert.equal(await text(a).inputValue(),description);assert.deepEqual(own().map(r=>r.id),[id]);
-  await a.c.getByText('Фото из закрытой вкладки не сохранено',{exact:false}).waitFor();
+  await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();assert(await preview(a).isVisible());assert.deepEqual(await pixel(a),[34,102,170,255]);assert.equal(await a.c.locator('input[name=photo_file]').evaluate(e=>e.files.length),0);
+  // Replace, close/reopen, delete, close/reopen. The older attachment must
+  // not reappear and the draft ID must stay fixed.
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(replacement));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
+  await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);
+  await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();assert.deepEqual(await pixel(a),[187,34,68,255]);assert.deepEqual(own().map(r=>r.id),[id]);
+  await a.b('Удалить').click();await a.c.getByText('Фото удалено из черновика.',{exact:true}).waitFor();assert.equal((await rows(a)).length,0);
+  await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);assert.equal(await text(a).inputValue(),description);assert(!await preview(a).isVisible());assert.deepEqual(own().map(r=>r.id),[id]);
+  // Reject the attachment store, while retaining the text and visible photo
+  // in memory. An explicit warning, not a false save confirmation.
+  await a.p.evaluate(()=>{window.lc840Open=indexedDB.open;indexedDB.open=()=>{throw new DOMException('QA storage denied','SecurityError')}});
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(original));await a.c.getByText('Фото осталось только в открытой вкладке',{exact:false}).waitFor();assert(await preview(a).isVisible());
+  await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);await a.c.getByText('Фото не восстановлено',{exact:false}).waitFor();assert.equal(await text(a).inputValue(),description);assert(!await preview(a).isVisible());
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(original));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
+  await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();
+  console.log('LC840_OFFLINE_PHOTO_SAME_DRAFT_REPLACE_DELETE_STORAGE_DENIAL_OK');
   await a.b('Все замечания').click();await a.h('Замечания сотрудников').waitFor();assert.match(await a.p.locator('#page-heading h1').textContent(),/Замечан/);
   for(const width of [320,390,768]){await a.p.setViewportSize({width,height:844});const button=a.b('Продолжить черновик').first();await button.waitFor();const box=await button.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=width+1,'remark action visible at '+width)}
   await a.b('Продолжить черновик').first().click();await a.h('Замечание к рабочему месту').waitFor();
   const b=await profile('author');await b.go('remarks.read');await b.b('Продолжить черновик').first().click();await b.h('Замечание к рабочему месту').waitFor();await text(b).fill('QA conflicting text');
-  await a.ready();await text(a).fill(description);await a.b('Отправить замечание').click();await a.c.getByText(description,{exact:true}).waitFor();
+  await a.ready();await text(a).fill(description);const submitted=a.p.waitForRequest(r=>r.url().endsWith('/api/lc81/remarks/submit')&&r.method()==='POST');await a.b('Отправить замечание').click();const payload=(await submitted).postDataJSON();assert.equal(payload.id,id);assert.equal(payload.photo,original.normalized);await a.c.getByText(description,{exact:true}).waitFor();
+  const expected=sanitizeRemarkPhoto(original.normalized),actual=s.remarkPhoto(u.author.id,1,id);assert.equal(createHash('sha256').update(actual).digest('hex'),expected.sha256);assert.deepEqual(actual,expected.bytes);assert.equal(s.remarkList(u.author.id,1).items.filter(r=>r.id===id&&r.state==='new').length,1);assert.equal((await rows(a)).length,0);console.log('LC840_EXPLICIT_RESTORED_PHOTO_HASH_OK',expected.sha256);
   await b.ready();await b.b('Отправить замечание').click();await b.c.getByRole('alert').filter({hasText:'Черновик уже изменён'}).waitFor();assert.equal(await text(b).inputValue(),'QA conflicting text');assert(await b.b('Отправить замечание').isDisabled());assert(await b.b('Отменить черновик').isDisabled());assert(await b.b('Скопировать мой текст').isVisible());assert(await b.b('Начать новое с моим текстом').isVisible());
   await b.b('Открыть отправленное замечание').click();await b.c.getByText(description,{exact:true}).waitFor();
-  assert.equal(s.remarkDetail(u.author.id,1,id).description,description);await a.ctx.close();await b.ctx.close();console.log('LC840_REMARK_RESUME_CONFLICT_HEADER_MOBILE_OK');
+  assert.equal(s.remarkDetail(u.author.id,1,id).description,description);
+  // A new login in the same browser cannot recover an earlier session's
+  // draft photo or text, even when it opens the very same QR.
+  await a.p.evaluate(h=>location.hash=h,qr.split('#')[1]);await a.h('СОП рабочего места').waitFor();await begin(a);
+  const privateId=own()[0].id;await text(a).fill('QA private session text');await a.c.locator('input[name=photo_file]').setInputFiles(file(replacement));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
+  await a.p.getByRole('button',{name:'Выйти',exact:true}).click();await a.p.locator('#login').waitFor();
+  await a.p.close();a=await profile('observer',qr,390,a.ctx);await begin(a);
+  assert.equal(await text(a).inputValue(),'');assert(!await preview(a).isVisible());
+  assert.equal((await a.ctx.request.get(origin+'/api/lc81/remarks/detail?id='+privateId)).status(),404);
+  assert.equal((await rows(a)).length,0);
+  await a.b('Отменить черновик').click();await a.h('Замечания сотрудников').waitFor();
+  await a.ctx.close();await b.ctx.close();console.log('LC840_REMARK_RESUME_CONFLICT_HEADER_MOBILE_OK');
   const admin=await profile('admin');await admin.go('admin.users');
   for(const width of [320,390,768]){await admin.p.setViewportSize({width,height:844});await admin.ready();const sizes=await admin.p.evaluate(()=>({vw:document.documentElement.clientWidth,sw:document.documentElement.scrollWidth,right:Math.max(...[...document.querySelectorAll('#content form input,#content form select')].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect().right))}));assert(sizes.sw<=sizes.vw+1&&sizes.right<=sizes.vw+1,JSON.stringify({width,...sizes}))}
   await admin.ctx.close();console.log('LC840_ADMIN_RESPONSIVE_OK');

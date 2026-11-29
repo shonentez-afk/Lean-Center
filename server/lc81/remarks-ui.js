@@ -95,7 +95,7 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
     const seq=++serial,snapshot={description:text.value,context:exactContext,photoSelected:needsPhoto||!!attachment||processing,photoToken:photoSaved?photoToken:null};
     localStatus.textContent='Сохранение текста на устройстве…';
     const ok=await recovery.save('remark',d.id,snapshot);
-    if(seq!==serial||closed)return false;
+    if(seq!==serial||closed||!recovery.active())return false;
     localStatus.textContent=ok?'Текст защищённо сохранён на этом устройстве до окончания текущего сеанса.':'Текст пока только в этой вкладке. Не закрывайте её.';
     if(attachment&&!processing){photoStatus.textContent=ok&&photoSaved?'Фото защищённо сохранено на устройстве до окончания текущего сеанса.':'Фото осталось только в открытой вкладке. Не закрывайте её.'}
     return ok;
@@ -125,8 +125,8 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
    remove.addEventListener('click',async()=>{
     if(closed)return;
     const seq=++photoGeneration;attachment=null;photoToken=null;needsPhoto=false;photoSaved=false;processing=false;photo.value='';dirtyPhoto();syncControls();void drawPhoto(seq);
-    photoStatus.textContent='Фото удалено из черновика.';const saved=await preserve();const removed=await recovery.removePhoto(d.id);
-    if(seq===photoGeneration&&!saved&&!removed)photoStatus.textContent='Фото удалено на экране, но хранилище недоступно. Не закрывайте вкладку.';
+    photoStatus.textContent='Фото удаляется из черновика…';const deletion=recovery.removePhoto(d.id),saved=await preserve(),removed=await deletion;
+    if(seq===photoGeneration&&!closed)photoStatus.textContent=saved||removed?'Фото удалено из черновика.':'Фото удалено на экране, но хранилище недоступно. Не закрывайте вкладку.';
    });
    photo.addEventListener('change',async()=>{
     const file=photo.files[0];if(!file||closed)return;
@@ -146,7 +146,7 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
    text.addEventListener('input',()=>void preserve());
    if(typeof initialText==='string')text.value=initialText.slice(0,3000);
    else if(typeof recovered?.description==='string')text.value=recovered.description.slice(0,3000);
-   if(attachment){guard.value='restored';await drawPhoto(photoGeneration);photoStatus.textContent='Фото восстановлено. Проверьте превью.'}
+   if(attachment){guard.value='restored';try{await drawPhoto(photoGeneration);photoStatus.textContent='Фото восстановлено. Проверьте превью.'}catch{attachment=null;photoSaved=false;needsPhoto=true;photoStatus.textContent='Фото не восстановлено — прикрепите его снова.'}}
    else if(needsPhoto){guard.value='reattach';photoStatus.textContent='Фото не восстановлено — прикрепите его снова.'}
    if(text.value)localStatus.textContent='Текст восстановлен. Проверьте и отправьте замечание.';
    syncControls();

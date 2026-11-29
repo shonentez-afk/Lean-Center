@@ -126,3 +126,5 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc840-offline-label{display:none}
 .lc81-access-check.lc840-local-offline .lc840-local-compose{visibility:visible!important;pointer-events:auto!important}
 .lc81-access-check.lc840-local-offline .lc840-local-compose .lc840-offline-label{display:block}
+
+.lc840-local-compose [hidden]{display:none!important}
