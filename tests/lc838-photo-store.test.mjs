@@ -117,6 +117,14 @@ test('LC838 E4.2 migrate on new copy, native scope, separate file bytes, backup,
   // Existing targets cannot be overwritten by conversion or restore.
   await assert.rejects(copySecureCheckpoint(x.target,external,{externalizePhotos:true}),{code:'EEXIST'});
   assert((await fs.readFile(file(x.target))).equals(old.bytes));
+  // Optional CI packaging rehearsal exports only this synthetic checkpoint.
+  const packagedBackup=process.env.LC838_PACKAGED_BACKUP;
+  if(packagedBackup){
+   assert(path.isAbsolute(packagedBackup));
+   await copySecureCheckpoint(backup,packagedBackup);
+   assert.deepEqual(await fs.readFile(photoFile(packagedBackup,p1)),p1.bytes);
+   assert.deepEqual(await fs.readFile(photoFile(packagedBackup,p2)),p2.bytes);
+  }
   console.log('LC838_FILES_MIGRATION_DEDUP_SCOPE_BACKUP_RECOVER_UPLOAD_V1_V2_OK',JSON.stringify({inlineBytes:old.bytes.length,migratedBytes:converted.bytes.length,legacyPhotos:2,uniqueFiles:1,newPhotoBytes:p2.size}));
  }finally{await close(server);await s?.close();await restored?.close();await x.cleanup()}
 });
