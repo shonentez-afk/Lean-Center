@@ -12,11 +12,18 @@ import {openSecureQA} from '../server/lc81/store.mjs';
 import {copySecureCheckpoint} from '../server/lc81/maintenance.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {composeEmail,loadEmailConfig,normalizeEmail,publicEmailProfiles,sendSmtp} from '../server/lc81/email-transport.mjs';
+import {emailNoticeRule,emailNoticeInfo,EMAIL_TIMING_RULES,RECOMMENDED_REMINDER_DAYS} from '../server/lc81/email-notice-policy.mjs';
 const origin='https://qa.invalid',password='qa-only-fake-smtp-password';
 const profile={id:'qa',host:'smtp.example.invalid',port:465,security:'tls',from:'lean@example.invalid',auth:'plain',username:'qa@example.invalid',password,recipient_domains:['example.invalid']};
 const env=dir=>({LC82_EMAIL_ENABLED:'1',LC82_EMAIL_ORIGIN:origin,LC82_EMAIL_DATA_DIR:dir,LC82_EMAIL_INSTANCE:'d'.repeat(64),LC82_EMAIL_PROFILES:JSON.stringify([profile])});
 const cfg=dir=>loadEmailConfig(env(dir),origin,dir);
 const denied=/администратор|недоступ|полномоч|доступ/i;
+function part(mime,type='plain'){
+ const start='Content-Type: text/'+type+'; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n',i=mime.indexOf(start);assert(i>=0);
+ const value=mime.slice(i+start.length).split('\r\n--')[0].replace(/\r\n/g,'');
+ return Buffer.from(value,'base64').toString('utf8');
+}
+const expectedLink=(n,site=origin)=>site+'/#lc82-notice='+n;
 test('LC829 deployment binding, address syntax, only safe profile and MIME projection',()=>{
  const dir='/tmp/lc829-isolated';
  assert.equal(loadEmailConfig({},origin,dir),null);
@@ -30,10 +37,45 @@ test('LC829 deployment binding, address syntax, only safe profile and MIME proje
  const p=cfg(dir).profiles[0],publicView=publicEmailProfiles(cfg(dir));
  assert(!JSON.stringify(publicView).includes(password));assert(!('username' in publicView[0]));
  const id=randomUUID(),n=randomUUID(),message={id,notice_id:n,recipient:'worker@example.invalid',category:'sop_review',origin,created_at:'2026-11-29T10:00:00.000Z'};
- const mime=composeEmail(p,message),body=Buffer.from(mime.split('\r\n\r\n')[1].replace(/\r\n/g,''),'base64').toString('utf8');
- assert(mime.includes('Message-ID: <'+id+'@example.invalid>'));assert(body.includes(origin+'/#lc82-notice='+n));assert(body.includes('Актуализация СОП'));
+ const mime=composeEmail(p,message),body=part(mime),html=part(mime,'html');
+ assert(mime.includes('Message-ID: <'+id+'@example.invalid>'));assert(body.includes(expectedLink(n)));assert(body.includes('Актуализация СОП'));assert(html.includes('href="'+expectedLink(n)+'"'));
  assert(!mime.includes(password));assert(!body.includes(password));assert.throws(()=>composeEmail(p,{...message,recipient:'x@outside.invalid'}),/INVALID/);
  console.log('LC829_EMAIL_SAFE_CONFIG_MIME_OK');
+});
+test('LC829 E1.2 explicit event routing, actual deadline, actionable text and private or detailed HTML',()=>{
+ assert.deepEqual(RECOMMENDED_REMINDER_DAYS,{approval:2,familiarization:2,training:3,sop_review:30,audit:3,task:3,credential:30,admission:30});
+ assert.equal(EMAIL_TIMING_RULES.length,9);
+ const cases=[
+ ['action_required','sop_approval','approval',true],['approval_due','sop_approval','approval',true],['returned','sop_approval','approval',true],['returned','sop_approval','information',false],
+ ['effective','sop_approval','information',false],['withdrawn','sop_approval','information',false],['publication_scheduled','sop_approval','information',false],['publication_cancelled','sop_approval','approval',true],['publication_blocked','sop_approval','information',false],
+ ['familiarization_required','familiarization','familiarization',true],['familiarization_deadline','familiarization','familiarization',true],['familiarization_scope_changed','familiarization','familiarization',true],['familiarization_confirmed','familiarization','familiarization',false],['familiarization_due','familiarization','familiarization',true],
+ ['training_assigned','training','training',true],['training_changed','training','training',false],['training_due','training','training',true],['sop_review_due','sop','sop_review',true],
+ ['schedule_assigned','schedule','audit',true],['schedule_cancelled','schedule','audit',false],['schedule_due','schedule','audit',true],['audit_result','audit','audit',false],['practical_result','assessment','audit',false],
+ ['task_assigned','task','task',true],['task_result','task','task',true],['task_cancelled','task','task',false],['task_due','task','task',true],
+ ['credential_due','credential','credential',true],['appointment_due','appointment','credential',true],['authorization_due','authorization','credential',true],['admission_due','training','admission',true]];
+ const notice={kind:'sop_review_due',label:'Приближается срок: актуализация СОП',title:'Учебный СОП <script>alert(1)</script>',reason:'Учебный',due_on:'2026-12-29',state:'Требуется пересмотр',pending:true,route:{type:'sop',id:randomUUID()}};
+ for(const [kind,type,category,pending] of cases){
+  const n={...notice,kind,pending,route:{type,id:randomUUID()}},r=emailNoticeRule(n);assert.equal(r?.category,category,kind);assert(r.action&&r.cta,kind);
+  assert.equal(emailNoticeRule({...n,route:{type:'person'}}),null,kind);
+  assert.equal(emailNoticeRule({...n,email_current:false}),null,kind);
+  assert.equal(emailNoticeRule({...n,deliverable:false}),null,kind);
+ }
+ assert.equal(emailNoticeRule({...notice,pending:false}),null);
+ assert.equal(emailNoticeRule({...notice,kind:'unknown_event'}),null);
+ const approval={...notice,kind:'action_required',route:{type:'sop_approval',stage:'director'}};
+ assert.equal(emailNoticeInfo(approval,'2026-11-29').cta,'Открыть утверждение СОП');
+ const base={id:randomUUID(),recipient:'worker@example.invalid',notice_id:randomUUID(),category:'sop_review',origin,created_at:'2026-11-29T10:00:00.000Z'};
+ const privateMime=composeEmail(profile,{...base,info:emailNoticeInfo(notice,'2026-11-29',false)});
+ assert(part(privateMime).includes('29.12.2026 · осталось 30 календ. дн.'));
+ assert(part(privateMime).includes('Открыть СОП для актуализации: '+expectedLink(base.notice_id)));
+ assert(!part(privateMime).includes(notice.title));assert(!part(privateMime,'html').includes(notice.title));
+ const detailed=composeEmail(profile,{...base,info:emailNoticeInfo(notice,'2026-12-30',true)});
+ assert(part(detailed).includes('просрочено на 1 календ. дн.'));assert(part(detailed).includes(notice.title));
+ const html=part(detailed,'html');assert(html.includes('&lt;script&gt;'));assert(!html.includes('<script>'));assert(html.includes('href="'+expectedLink(base.notice_id)+'"'));assert(html.includes('Переход не подтверждает выполнение'));
+ const dueToday=composeEmail(profile,{...base,info:emailNoticeInfo(notice,'2026-12-29')});assert(part(dueToday).includes('· сегодня'));
+ const cancelled=composeEmail(profile,{...base,info:emailNoticeInfo({...notice,kind:'task_cancelled',pending:false,route:{type:'task'}},'2026-11-29')});assert(!part(cancelled).includes('29.12.2026'));
+ const malformed=composeEmail(profile,{...base,info:emailNoticeInfo({...notice,due_on:'2026-02-31'},'2026-11-29')});assert(!part(malformed).includes('Срок:'));
+ console.log('LC829_E12_RULES_MIME_DEADLINE_PRIVACY_OK',cases.length);
 });
 test('LC829 local encrypted SMTP: accepted, explicit refusal, lost ACK, access recheck, no plaintext fallback',async t=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'lc829-tls-'));
@@ -129,7 +171,7 @@ test('LC829 durable email consent, authorized inbox, SOP deadline, retries and r
  assert.equal((await store.runEmailDelivery({enqueueOnly:true})).enqueued,1);assert.equal(sent.length,1);
  assert.equal((await store.runEmailDelivery()).finished,1);assert.equal(sent.at(-1).notice_id,n.id);assert.equal(sent.at(-1).recipient,contact.address);
  assert.equal(notice(task.id).read_at,null);assert.equal(store.taskDetail(uid,1,task.id).state,'open');
- assert(!sent.at(-1).mime.includes(task.title));assert.equal((await store.runEmailDelivery()).enqueued,0);
+ assert(!part(sent.at(-1).mime).includes(task.title));assert(part(sent.at(-1).mime).includes('Назначено мероприятие'));assert(part(sent.at(-1).mime).includes('· сегодня'));assert(part(sent.at(-1).mime,'html').includes('href="'+expectedLink(n.id)+'"'));assert.equal((await store.runEmailDelivery()).enqueued,0);
  const read=await make('Прочитано до отправки'),readNotice=notice(read.id);await store.runEmailDelivery({enqueueOnly:true});
  const calls=sent.length;await store.readNotification(uid,1,{id:readNotice.id});assert(notice(read.id).pending);
  await store.runEmailDelivery();assert.equal(sent.length,calls);
@@ -149,6 +191,8 @@ test('LC829 durable email consent, authorized inbox, SOP deadline, retries and r
  const sop=feed().find(n=>n.kind==='sop_review_due'&&n.route.id===old);assert(sop?.pending);
  assert.equal((await store.runEmailDelivery()).finished,1);assert.equal(sent.at(-1).notice_id,sop.id);assert.equal(sent.at(-1).category,'sop_review');
  assert.equal(feed().find(n=>n.id===sop.id).read_at,null);
+ assert(part(sent.at(-1).mime).includes(sop.due_on.split('-').reverse().join('.')));assert(part(sent.at(-1).mime).includes('Открыть СОП для актуализации'));assert(part(sent.at(-1).mime,'html').includes('href="'+expectedLink(sop.id)+'"'));
+ assert.equal(status().reminder_policy.sop_review,90);assert.equal(status().recommended_days.sop_review,30);
  const temp=await make('Учебная временная ошибка'),tempNotice=notice(temp.id);
  outcome={status:'retry',code:'smtp_temporary'};await store.runEmailDelivery();assert.equal(sent.at(-1).notice_id,tempNotice.id);assert.equal(status().counts.retry,1);
  const attempts=sent.length;await store.runEmailDelivery();assert.equal(sent.length,attempts);assert.equal(status().journal.find(j=>j.state==='retry').attempts,1);
@@ -178,6 +222,15 @@ test('LC829 durable email consent, authorized inbox, SOP deadline, retries and r
   const saved=restored.emailPreferences(uid,1);await restored.saveEmailPreferences(uid,1,{expected_revision:saved.rev,categories:Object.fromEntries(Object.keys(categories).map(k=>[k,false]))});
   assert.equal(restored.emailAdminStatus(aid,1).policy.enabled,false);assert.equal((await restored.runEmailDelivery()).enqueued,0);
   assert(restored.notificationFeed(uid,1,{limit:50}).items.some(n=>n.id===sop.id&&n.pending));
+  // Detailed mode is an explicit admin policy, not a caller-supplied payload.
+  await assert.rejects(restored.setEmailPolicy(uid,1,{...policy(3,true),include_title:true}),denied);
+  await restored.setEmailPolicy(aid,1,{...policy(3,true),include_title:true});assert.equal(restored.emailAdminStatus(aid,1).policy.include_title,true);
+  const freshPrefs=restored.emailPreferences(uid,1);await restored.saveEmailPreferences(uid,1,{expected_revision:freshPrefs.rev,categories});
+  outcome={status:'accepted',code:'smtp_accepted'};assert.equal((await restored.runEmailDelivery()).enqueued,0);
+  const detailed=await restored.createTask(manager,1,{source:null,title:'Учебное подробное письмо <метка>',owner_id:person,due_on:day,kind:'corrective',priority:'normal'});
+  const live=restored.notificationFeed(uid,1,{limit:50}).items.find(n=>n.kind==='task_assigned'&&n.route.id===detailed.id);assert(live);
+  assert.equal((await restored.runEmailDelivery()).finished,1);assert.equal(sent.at(-1).notice_id,live.id);assert(part(sent.at(-1).mime).includes(detailed.title));assert(part(sent.at(-1).mime,'html').includes('&lt;метка&gt;'));
+  assert.equal(restored.taskDetail(uid,1,detailed.id).state,'open');
  }finally{await restored.close()}
- console.log('LC829_EMAIL_OUTBOX_SOP_SECURITY_RESTORE_OK',JSON.stringify({accepted:3,uncertain:1,external:false}));
+ console.log('LC829_EMAIL_OUTBOX_SOP_SECURITY_RESTORE_OK',JSON.stringify({accepted:4,uncertain:1,external:false}));
 });

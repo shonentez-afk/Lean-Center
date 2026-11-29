@@ -180,7 +180,10 @@ export function approvalNoticeView(db,a,n){
   reason='Изменилось состояние планового ввода';due=j.due_on;
   if(n.kind!=='publication_scheduled'&&last&&rr.state==='approved'&&!job&&mine.includes('publish')){pending=true;stage='publish'}
  }else return null;
- return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state:pending?'Требуется действие':status(db,r,rr),route:{type:'sop_approval',id:r.id,round_id:rr.id,...(stage?{stage}:{})}};
+ // Email is time-sensitive: no delayed mail about a superseded round,
+ // an obsolete publication schedule or an already superseded revision.
+ const email_current=n.kind==='action_required'?pending:n.kind==='returned'?last&&rr.state==='returned':n.kind==='effective'?last&&r.state==='effective':n.kind==='withdrawn'?last&&rr.state==='withdrawn':n.kind==='publication_scheduled'?last&&job?.id===n.event_key:last&&rr.state==='approved'&&!job;
+ return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state:pending?'Требуется действие':status(db,r,rr),email_current,route:{type:'sop_approval',id:r.id,round_id:rr.id,...(stage?{stage}:{})}};
 }
 export function approvalBadge(db,a,id){
  const r=revision(db,id),rr=r&&latest(db,id);

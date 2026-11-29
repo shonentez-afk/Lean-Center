@@ -82,7 +82,7 @@ function input(name,label,type='text',required=true){const n=el('input');n.name=
 function select(name,label,items){const s=el('select');s.name=name;s.required=true;for(const [id,title] of items){const o=el('option',title);o.value=id;s.append(o)}const l=el('label',label,'field');l.append(s);return l}
 function check(name,label,checked=false){const l=el('label'),n=el('input');n.type='checkbox';n.name=name;n.checked=checked;l.append(n,el('span',label));return l}
 const value=(f,k)=>f.elements.namedItem(k).value;
-const emailLabels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Информационные события'};
+const emailLabels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Информационные статусы СОП'};
 function form(fields,submit,fn){const f=el('form',undefined,'lc81-form');f.append(...fields,el('button',submit,'primary'));f.addEventListener('submit',e=>{e.preventDefault();run(async()=>{if([...$('content').querySelectorAll('[data-lc-work-form]')].some(x=>x!==f&&x.lcIsDirty?.())&&!confirm('В другой форме есть изменения. Продолжить без их сохранения?'))return;await fn(f)})});return protectWorkForm(f)}
 const options=items=>items.map(x=>[x.id,x.name||x.display_name||x.login||x.id]);
 // Header count is an independent, read-only request; its failure must not
@@ -234,10 +234,26 @@ function emailAdminPanel(v){
  const profile=select('profile_id','Почтовый сервер / SMTP-профиль',[['off','Не выбран'],...v.profiles.map(q=>[q.id,q.id+' · '+q.host+':'+q.port+' · '+q.security.toUpperCase()+' · '+q.from])]);
  profile.querySelector('select').value=v.profiles.some(q=>q.id===p.profile_id)?p.profile_id:'off';
  const attempts=select('max_attempts','Максимум попыток',[1,2,3,4].map(n=>[String(n),String(n)]));attempts.querySelector('select').value=String(p.max_attempts);
- const settings=form([profile,check('enabled','Разрешить рабочую Email-рассылку',p.enabled),attempts,el('h3','Категории писем предприятия'),...Object.keys(emailLabels).map(k=>check('cat_'+k,emailLabels[k],p.categories[k]))],'Сохранить настройки почты',async f=>{
+ const settings=form([profile,check('enabled','Разрешить рабочую Email-рассылку',p.enabled),attempts,check('include_title','Включать название документа, операции или мероприятия в текст письма (после разрешения IT)',p.include_title),el('p','Даже в кратком режиме письмо содержит тип события, актуальное действие, срок и ссылку на конкретную карточку. Названия объектов выключены по умолчанию.'),el('h3','Категории писем предприятия'),...Object.keys(emailLabels).map(k=>check('cat_'+k,emailLabels[k],p.categories[k]))],'Сохранить настройки почты',async f=>{
   const enabled=f.elements.namedItem('enabled').checked;if(enabled&&!confirm('Разрешить рассылку только сотрудникам с подтверждёнными адресами и личным согласием?'))return;
-  await api('admin/email/policy',{expected_revision:p.rev,enabled,profile_id:value(f,'profile_id')==='off'?null:value(f,'profile_id'),categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('cat_'+k).checked])),max_attempts:Number(value(f,'max_attempts'))});f.lcResetForm?.();note('Настройки электронной почты сохранены');await render();
+  const include_title=f.elements.namedItem('include_title').checked;if(include_title&&!p.include_title&&!confirm('Разрешить названия рабочих объектов в корпоративных письмах? Учитывайте пересылку, уведомления на экране и требования IT.'))return;
+  await api('admin/email/policy',{expected_revision:p.rev,enabled,profile_id:value(f,'profile_id')==='off'?null:value(f,'profile_id'),categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('cat_'+k).checked])),max_attempts:Number(value(f,'max_attempts')),include_title});f.lcResetForm?.();note('Настройки электронной почты сохранены');await render();
  });settings.lcResetForm?.();
+ const daysText=n=>n===null||n===undefined?'Отключено':n===0?'В день срока':'За '+n+' календ. дн.';
+ const reminderKeys=Object.keys(v.recommended_days),timeFields=reminderKeys.map(k=>{
+  const l=select('mail_reminder_'+k,emailLabels[k],[['off','Отключено'],...Array.from({length:['approval','familiarization','training'].includes(k)?31:91},(_,i)=>[String(i),daysText(i)])]);
+  l.querySelector('select').value=v.reminder_policy[k]===null?'off':String(v.reminder_policy[k]);return l;
+ });
+ const timingForm=form(timeFields,'Сохранить общие сроки напоминаний',async f=>{
+  await api('admin/notification-policy',{expected_revision:v.reminder_policy.rev,...Object.fromEntries(reminderKeys.map(k=>[k,value(f,'mail_reminder_'+k)==='off'?null:Number(value(f,'mail_reminder_'+k))]))});f.lcResetForm?.();note('Общие сроки напоминаний сохранены');await render();
+ });timingForm.lcResetForm?.();
+ const applyRecommended=button('Заполнить рекомендуемые сроки',()=>{
+  for(const k of reminderKeys){const n=timingForm.elements.namedItem('mail_reminder_'+k);n.value=String(v.recommended_days[k]);n.dispatchEvent(new Event('change',{bubbles:true}))}
+ });
+ const timing=panel('Что и когда отправляется',el('p','Адресные назначения и существенные изменения поступают в очередь после события. Сроковые напоминания используют общую политику предприятия (колокольчик, Web Push и Email). Одно напоминание на действующий срок и получателя; если первое обнаружение произошло после срока, показывается просрочка. Отменённые и уже неактуальные действия не рассылаются. Нужны разрешение категории и личное согласие; прочитанное до отправки уведомление не дублируется письмом.'),
+  table(['Категория','Кому','Событие','Текущий срок','Рекомендуемый срок','Куда ведёт ссылка'],v.rules.map(r=>[emailLabels[r.category],r.recipient,r.events,r.days===null?'Только событие':daysText(v.reminder_policy[r.category]),r.days===null?'—':daysText(r.days),r.destination])),
+  el('p','Окно доставки задаётся сотрудником по часовому поясу предприятия; оно общее с Web Push. Вне окна письма ожидают, а затем проверяются заново. Предлагаемые сроки не включаются автоматически.'),
+  applyRecommended,timingForm);
  const editor=el('div'),contacts=panel('Рабочие адреса сотрудников',el('p','Адрес назначает администратор по проверенному корпоративному справочнику. Смена адреса или кадрового назначения требует нового подтверждения. Сотрудник отдельно выбирает категории писем. Для теста отметьте только разрешённый учебный адрес.'),editor);
  const edit=c=>{
   if(!discard())return;
@@ -259,7 +275,7 @@ function emailAdminPanel(v){
  })));
  return panel('Электронная почта',el('p',p.enabled?'Рабочая рассылка разрешена':p.configured?'SMTP-профиль выбран; рабочая рассылка выключена':'SMTP-профиль не настроен или требует повторного выбора'),el('p','Почтовый пароль и перечень разрешённых серверов настраиваются в защищённом окружении VPS. Здесь администратор выбирает профиль, включение, категории, попытки и рабочие адреса. Окно доставки общее с Web Push. Изменение политики прекращает старую очередь, историческая рассылка не запускается.'),settings,
   panel('Подключения SMTP',table(['Профиль','Сервер / порт','TLS','Отправитель','Авторизация','Разрешённые домены'],v.profiles.map(q=>[q.id,q.host+':'+q.port,q.security.toUpperCase(),q.from,q.auth,q.recipient_domains.join(', ')])),el('p','Секреты не отображаются в браузере. SMTP 250 означает принятие почтовым сервером, а не прочтение или гарантированную доставку.','muted')),
-  contacts,panel('Журнал почтовой доставки',button('Обновить журнал',()=>render()),table(['Состояние','Количество'],Object.keys(states).map(k=>[states[k],v.counts[k]])),el('p','Последние 100 записей. Неопределённый результат не повторяется автоматически.'),table(['Сотрудник','Тип','Создано','Состояние','Попытки','Результат'],v.journal.map(j=>[j.person,j.kind==='test'?'Тест':emailLabels[j.category]||j.category,j.created_at,states[j.state],j.attempts,codes[j.last_code]||'—']))));
+  timing,contacts,panel('Журнал почтовой доставки',button('Обновить журнал',()=>render()),table(['Состояние','Количество'],Object.keys(states).map(k=>[states[k],v.counts[k]])),el('p','Последние 100 записей. Неопределённый результат не повторяется автоматически.'),table(['Сотрудник','Тип','Создано','Состояние','Попытки','Результат'],v.journal.map(j=>[j.person,j.kind==='test'?'Тест':emailLabels[j.category]||j.category,j.created_at,states[j.state],j.attempts,codes[j.last_code]||'—']))));
 }
 function adminPanel(d){
  const people=new Map(d.people.map(x=>[x.id,x.display_name])),roles=new Map(d.roles.map(x=>[x.id,x.name])),units=new Map(d.units.map(x=>[x.id,x.name])),accounts=new Map(d.accounts.map(x=>[x.id,x.login]));
@@ -845,15 +861,31 @@ window.addEventListener('pageshow',e=>{if(e.persisted&&user)void checkAccess(tru
 window.addEventListener('beforeunload',e=>{if(user&&(dirty()||saving||!$('issued').hidden)){e.preventDefault();e.returnValue=''}});
 // Opaque notification deep link, held only in this page until login. Never
 // trust a URL for access; the same read endpoint and domain detail recheck it.
-const noticeMatch=/^#lc82-notice=([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.exec(location.hash);
-let clickedNotice=noticeMatch?.[1]??null;
-if(clickedNotice)history.replaceState(history.state,'',location.pathname+location.search);
-async function afterPushLogin(){
- try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
- if(!clickedNotice||!user)return;
- const id=clickedNotice;clickedNotice=null;
- try{const r=await api('notifications/read',{id});await openLinked($('content'),r.route);void refreshNoticeCounter(true)}
- catch(e){if(e.status===401){clickedNotice=id;throw e}if(e.name!=='AbortError')note('Уведомление больше недоступно. Проверьте Мой план и колокольчик.',true)}
+const noticeFromHash=()=>/^#lc82-notice=([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.exec(location.hash)?.[1]??null;
+// Keep only the opaque notice UUID in the URL until login and resolution.
+// Refreshing the login page must not lose the original mail destination.
+let clickedNotice=noticeFromHash();
+function clearClickedNotice(id){
+ if(clickedNotice!==id)return;clickedNotice=null;
+ if(noticeFromHash()===id)history.replaceState(history.state,'',location.pathname+location.search);
 }
-$('login').addEventListener('submit',e=>{e.preventDefault();run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterPushLogin()})});
-run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterPushLogin()}catch(e){if(e.status!==401)throw e;showLogin()}});
+async function openClickedNotice(){
+ if(!clickedNotice||!user)return;
+ // Do not discard an active editor or unsaved form on same-tab links.
+ if(dirty()){note('Ссылка сохранена в адресной строке. Сохраните изменения и откройте ссылку повторно.',true);return}
+ const id=clickedNotice;
+ try{const r=await api('notifications/read',{id});await openLinked($('content'),r.route);clearClickedNotice(id);void refreshNoticeCounter(true)}
+ catch(e){
+  if(e.status===401)throw e;
+  if(e.name==='AbortError')return;
+  if([403,404].includes(e.status)){clearClickedNotice(id);note('Уведомление больше недоступно. Проверьте Мой план и колокольчик.',true)}
+  else{note('Не удалось открыть уведомление. Ссылка сохранена; повторите переход.',true)}
+ }
+}
+async function afterNotificationLogin(){
+ try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
+ await openClickedNotice();
+}
+window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();if(user&&clickedNotice&&!busy)void run(openClickedNotice)});
+$('login').addEventListener('submit',e=>{e.preventDefault();run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
+run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}});

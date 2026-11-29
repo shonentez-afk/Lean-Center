@@ -7,6 +7,9 @@ import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
 import {setupApproval} from './lc83-approval-fixture.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {composeEmail} from '../server/lc81/email-transport.mjs';
+import {emailNoticeInfo} from '../server/lc81/email-notice-policy.mjs';
+import {randomUUID} from 'node:crypto';
 const x=await setupApproval();let browser,server,proxy;
 const close=s=>s?.listening?new Promise(resolve=>s.close(resolve)):Promise.resolve();
 // Poll an actual locator in the test runner. waitForFunction's internal eval
@@ -35,6 +38,7 @@ try{
  async function profile(name,mobile=false,fragment=''){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),p=await ctx.newPage();
   p.on('pageerror',e=>errors.push(String(e)));p.on('dialog',d=>d.dismiss());await p.goto(url+fragment);
+  if(fragment.includes('#lc82-notice=')){await p.locator('#login input[name=login]').waitFor();assert.equal(new URL(p.url()).hash,new URL(url+fragment).hash);await p.reload();assert.equal(new URL(p.url()).hash,new URL(url+fragment).hash)}
   await p.locator('#login input[name=login]').fill(name);await p.locator('#login input[name=password]').fill(x.password);await p.getByRole('button',{name:'Войти',exact:true}).click();await p.locator('#workspace').waitFor();
   const content=p.locator('#content'),button=name=>content.getByRole('button',{name,exact:true});
   const ready=async()=>{await p.bringToFront();await p.locator('html:not(.lc81-access-check)').waitFor();await p.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});await p.locator('#save-indicator[data-kind="saved"]').waitFor();assert.equal(await p.locator('#status.error').count(),0)};
@@ -192,6 +196,16 @@ try{
  await admin.go('admin.email');
  await admin.content.getByRole('heading',{name:'Электронная почта',exact:true}).waitFor();
  await admin.content.getByRole('heading',{name:'Журнал почтовой доставки',exact:true}).waitFor();
+ await admin.content.getByRole('heading',{name:'Что и когда отправляется',exact:true}).waitFor();
+ assert.equal(await admin.content.locator('input[name=include_title]').isChecked(),false);
+ assert.equal(await admin.content.locator('select[name=mail_reminder_sop_review]').inputValue(),'90');
+ await admin.button('Заполнить рекомендуемые сроки').click();
+ assert.equal(await admin.content.locator('select[name=mail_reminder_sop_review]').inputValue(),'30');
+ assert.equal(await admin.content.locator('select[name=mail_reminder_task]').inputValue(),'3');
+ assert.equal(x.store.emailAdminStatus(x.admin.id,1).reminder_policy.sop_review,90,'preset must not save automatically');
+ await admin.button('Сохранить общие сроки напоминаний').click();await admin.ready();
+ assert.equal(x.store.emailAdminStatus(x.admin.id,1).reminder_policy.sop_review,30);
+ assert.equal(x.store.emailAdminStatus(x.admin.id,1).reminder_policy.task,3);
  const mailContact=x.store.emailAdminStatus(x.admin.id,1).contacts.find(c=>c.person_id===x.users.observer.person_id);assert(mailContact);
  await admin.content.locator('tr').filter({hasText:mailContact.name}).getByRole('button',{name:'Изменить адрес',exact:true}).click();
  await admin.content.locator('input[name=address]').fill('observer@example.invalid');
@@ -216,7 +230,23 @@ try{
  await worker.content.getByText('Браузерная задача из уведомления',{exact:false}).first().waitFor();await worker.ready();
  assert(x.store.notificationFeed(x.users.author.id,1,{filter:'actions',limit:50}).items.find(n=>n.id===domain.id).read_at);
  assert.equal(x.store.taskDetail(x.users.author.id,1,task.id).state,'open');
+ // A real generated MIME link, not an independently invented route.
+ const mime=composeEmail({from:'lean@example.invalid',recipient_domains:['example.invalid']},{id:randomUUID(),recipient:'worker@example.invalid',notice_id:domain.id,category:'task',origin:url,created_at:new Date().toISOString(),info:emailNoticeInfo(domain,x.day,true)});
+ const marker='Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n';
+ const html=Buffer.from(mime.split(marker)[1].split('\r\n--')[0].replace(/\r\n/g,''),'base64').toString('utf8'),link=html.match(/<a href="([^"]+)"/)?.[1];assert(link);assert.equal(new URL(link).origin,url);
+ // Existing authenticated browser: follow the mail link from another view.
+ await worker.go('plan.read');await worker.p.goto(link);
+ await worker.content.getByText('Браузерная задача из уведомления',{exact:false}).first().waitFor();await worker.ready();
+ assert.equal(x.store.taskDetail(x.users.author.id,1,task.id).state,'open');
  await worker.ctx.close();
+ // Fresh browser: retain the link through a reload at the login screen.
+ const freshMail=await profile('author',true,'/'+new URL(link).hash);
+ await freshMail.content.getByText('Браузерная задача из уведомления',{exact:false}).first().waitFor();await freshMail.ready();
+ assert.equal(x.store.taskDetail(x.users.author.id,1,task.id).state,'open');await freshMail.ctx.close();
+ const foreignMail=await profile('observer',false,'/'+new URL(link).hash);
+ await foreignMail.p.getByText('Уведомление больше недоступно. Проверьте Мой план и колокольчик.',{exact:true}).waitFor();
+ assert.equal(await foreignMail.content.getByText('Браузерная задача из уведомления',{exact:false}).count(),0);await foreignMail.ctx.close();
+ console.log('LC829_E12_BROWSER_EMAIL_EXACT_LINK_OK');
  console.log('LC824_BROWSER_TASK_NOTICE_EXACT_CARD_OK');
  const reviewManager=await profile('manager');await reviewManager.go('sop.read_effective');
  await reviewManager.content.locator('tr').filter({hasText:'Браузерная редакция LC83'}).getByRole('button',{name:'Открыть СОП',exact:true}).click();

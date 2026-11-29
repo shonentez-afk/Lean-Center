@@ -1104,7 +1104,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
      const fresh=recheck();
      const release=()=>mutate(db=>{const c=ctx(db);return releaseEmail(db,c.clock,emailConfig,c.accessFor,claim)});
      if(!fresh){result.finished+=await release();continue}
-     const stillCurrent=()=>{const q=recheck();return !!q&&q.profile.binding===fresh.profile.binding&&q.message.recipient===fresh.message.recipient};
+     const stillCurrent=()=>{const q=recheck();return !!q&&q.profile.binding===fresh.profile.binding&&JSON.stringify(q.message)===JSON.stringify(fresh.message)};
      let response=null;
      try{response=await emailSender(fresh.profile,fresh.message,{beforeEnvelope:stillCurrent,beforeData:stillCurrent})}catch{}
      result.finished+=response?.status==='cancelled'?await release():await mutate(db=>finishEmail(db,siteClock(db),emailConfig,claim,response));

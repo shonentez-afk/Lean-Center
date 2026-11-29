@@ -132,7 +132,8 @@ export function familiarizationNoticeView(db,a,n){
  const label={familiarization_required:'Требуется ознакомление с СОП',familiarization_deadline:'Установлен срок ознакомления',familiarization_scope_changed:'Уточнено назначение ознакомления',familiarization_confirmed:'Сотрудник ознакомился с СОП'}[n.kind];
  if(!label)return null;
  const pending=own&&v.can_ack&&n.kind!=='familiarization_confirmed';
- return {label,title:v.code+' · v'+v.version_no+' · '+v.title,reason:own?'Вам назначено персональное ознакомление':'Вы отвечаете за оценку влияния',due_on:v.due_on,pending,overdue:pending&&v.overdue,state:v.state_label,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
+ const email_current=n.kind==='familiarization_confirmed'?v.current&&v.state==='confirmed':pending&&(n.kind!=='familiarization_deadline'||lastDeadline(db,x.id)?.id===n.event_key)&&(n.kind!=='familiarization_scope_changed'||liveScope(db,x).changes.at(-1)?.id===n.event_key);
+ return {label,title:v.code+' · v'+v.version_no+' · '+v.title,reason:own?'Вам назначено персональное ознакомление':'Вы отвечаете за оценку влияния',due_on:v.due_on,pending,overdue:pending&&v.overdue,state:v.state_label,email_current,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
 }
 // Reconciliation uses only live personal receipts. Never create historical
 // assignments for legacy revisions or replay earlier informational notices.

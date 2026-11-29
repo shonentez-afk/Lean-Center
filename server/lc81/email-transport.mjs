@@ -34,13 +34,42 @@ export const publicEmailProfiles=config=>(config?.profiles??[]).map(({id,host,po
 const labels={approval:'Согласование СОП',familiarization:'Ознакомление с СОП',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Уведомление'};
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s);
 const encoded=s=>Buffer.from(s,'utf8').toString('base64');
-export function composeEmail(profile,{id,recipient,notice_id,category,origin,created_at}){
+const htmlEscape=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const line64=s=>encoded(s).match(/.{1,76}/g).join('\r\n');
+const cleanText=(s,max)=>typeof s==='string'?Array.from(s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim()).slice(0,max).join(''):'';
+const headerWords=s=>{
+ const parts=[];let word='';
+ for(const c of s){if(Buffer.byteLength(word+c)>30){parts.push(word);word=''}word+=c}
+ if(word)parts.push(word);
+ return parts.map(w=>'=?UTF-8?B?'+encoded(w)+'?=').join('\r\n ');
+};
+const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+const dateLabel=s=>s.split('-').reverse().join('.');
+function deadline(info){
+ if(!validDate(info?.due_on))return '';
+ const when=dateLabel(info.due_on);
+ if(info.planned)return 'Плановая дата ввода: '+when+'.';
+ if(!info.pending||!validDate(info.day))return 'Указанный срок: '+when+'.';
+ const days=Math.round((Date.parse(info.due_on)-Date.parse(info.day))/86400000);
+ return 'Срок: '+when+(days===0?' · сегодня':days<0?' · просрочено на '+(-days)+' календ. дн.':' · осталось '+days+' календ. дн.')+'.';
+}
+export function composeEmail(profile,{id,recipient,notice_id,category,origin,created_at,info=null}){
  if(!uuid(id)||!recipientAllowed(profile,recipient)||!normalizeEmail(profile.from)||!Number.isFinite(Date.parse(created_at))||!(notice_id===null||uuid(notice_id)))throw Error('EMAIL_MESSAGE_INVALID');
  const u=new URL(origin);if(u.protocol!=='https:'||u.origin!==origin)throw Error('EMAIL_LINK_INVALID');
  if(notice_id)u.hash='lc82-notice='+notice_id;
- const title=notice_id?(labels[category]||labels.information):'Проверка почтового подключения';
- const body=notice_id?'В Lean Center появилось уведомление: '+title+'.\r\nОткройте портал и войдите под своей учётной записью для просмотра:\r\n'+u.href+'\r\n\r\nАвтоматическое уведомление. Ответ не требуется.':'Проверка почтового подключения Lean Center.\r\n'+u.href+'\r\nЭто тестовое сообщение, не рабочее поручение.';
- return ['From: Lean Center <'+profile.from+'>','To: <'+recipient+'>','Date: '+new Date(created_at).toUTCString(),'Message-ID: <'+id+'@'+emailDomain(profile.from)+'>','Subject: =?UTF-8?B?'+encoded('Lean Center: '+title)+'?=','MIME-Version: 1.0','Content-Type: text/plain; charset=UTF-8','Content-Transfer-Encoding: base64','',encoded(body).match(/.{1,76}/g).join('\r\n'),''].join('\r\n');
+ const title=notice_id?(cleanText(info?.label,120)||labels[category]||labels.information):'Проверка почтового подключения';
+ const object=notice_id?cleanText(info?.title,180):'',stage=notice_id?cleanText(info?.stage,100):'',due=notice_id?deadline(info):'';
+ const action=notice_id?(cleanText(info?.action,340)||'Откройте уведомление в портале и проверьте доступные действия.'):'Это тестовое сообщение, не рабочее поручение.';
+ const cta=notice_id?(cleanText(info?.cta,100)||'Открыть уведомление'):'Открыть Lean Center';
+ const intro=notice_id?'Уведомление Lean Center':'Проверка подключения Lean Center';
+ const notes=notice_id?'Войдите под своей учётной записью, если это потребуется. Переход не подтверждает выполнение, ознакомление или согласование. Актуальное состояние смотрите в портале.':'';
+ const footer='Автоматическое сообщение. Ответ на письмо не требуется.';
+ const lines=[title,object?'Объект: '+object:'',stage,due,action,cta+': '+u.href,notes,footer].filter(Boolean);
+ const plain=lines.join('\r\n\r\n');
+ const h=htmlEscape;
+ const html='<!doctype html><html lang="ru"><body style="margin:0;background:#f4f4f4;color:#232323;font-family:Arial,sans-serif"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" style="max-width:600px;background:#fff;border:1px solid #ddd" cellpadding="0" cellspacing="0"><tr><td style="background:#b82025;padding:18px 24px;color:#fff;font-size:19px;font-weight:bold">Lean Center · TWI</td></tr><tr><td style="padding:24px"><p style="font-size:12px;color:#666;margin:0 0 12px">'+h(intro)+'</p><h1 style="font-size:22px;line-height:1.35;margin:0 0 20px">'+h(title)+'</h1>'+(object?'<p><strong>Объект:</strong> '+h(object)+'</p>':'')+(stage?'<p>'+h(stage)+'</p>':'')+(due?'<p style="font-weight:bold;color:'+(info?.pending&&validDate(info?.day)&&info.due_on<info.day?'#b82025':'#333')+'">'+h(due)+'</p>':'')+'<p style="line-height:1.55">'+h(action)+'</p><p style="margin:24px 0"><a href="'+h(u.href)+'" style="display:inline-block;background:#b82025;color:#fff;padding:13px 20px;text-decoration:none;font-weight:bold;border-radius:4px">'+h(cta)+'</a></p>'+(notes?'<p style="font-size:13px;color:#555;line-height:1.5">'+h(notes)+'</p>':'')+'<p style="font-size:12px;color:#666;overflow-wrap:anywhere">Если кнопка не работает: <a href="'+h(u.href)+'">'+h(u.href)+'</a></p><p style="font-size:12px;color:#777;border-top:1px solid #ddd;padding-top:12px">'+h(footer)+'</p></td></tr></table></td></tr></table></body></html>';
+ const boundary='lc829-'+id;
+ return ['From: Lean Center <'+profile.from+'>','To: <'+recipient+'>','Date: '+new Date(created_at).toUTCString(),'Message-ID: <'+id+'@'+emailDomain(profile.from)+'>','Subject: '+headerWords('Lean Center: '+title),'MIME-Version: 1.0','Content-Type: multipart/alternative; boundary="'+boundary+'"','','--'+boundary,'Content-Type: text/plain; charset=UTF-8','Content-Transfer-Encoding: base64','',line64(plain),'--'+boundary,'Content-Type: text/html; charset=UTF-8','Content-Transfer-Encoding: base64','',line64(html),'--'+boundary+'--',''].join('\r\n');
 }
 function failure(code){const e=new Error('SMTP_PROTOCOL');e.smtp=code;return e}
 function wire(socket){

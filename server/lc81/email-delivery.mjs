@@ -2,7 +2,8 @@
 import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {pushNoticeWatermarks,pushNoticeCandidates} from './notifications.mjs';
-import {notificationPreferences,backgroundEnabled} from './notification-background.mjs';
+import {notificationPreferences,backgroundEnabled,notificationReminderPolicy} from './notification-background.mjs';
+import {emailNoticeRule,emailNoticeInfo,EMAIL_TIMING_RULES,RECOMMENDED_REMINDER_DAYS} from './email-notice-policy.mjs';
 import {deliverySeconds} from './web-push.mjs';
 import {normalizeEmail,recipientAllowed,publicEmailProfiles} from './email-transport.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
@@ -20,7 +21,7 @@ const integer=n=>Number.isSafeInteger(n)&&n>=0;
 const plus=(at,ms)=>new Date(Date.parse(at)+ms).toISOString();
 const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const schema=[
- "CREATE TABLE IF NOT EXISTS "+P+"(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL CHECK(rev>0),enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),profile_id TEXT,binding TEXT,categories_json TEXT NOT NULL CHECK(json_valid(categories_json)),max_attempts INTEGER NOT NULL CHECK(max_attempts BETWEEN 1 AND 4),original_after INTEGER NOT NULL,background_after INTEGER NOT NULL,domain_after INTEGER NOT NULL,updated_at TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES lc81_account(id));",
+ "CREATE TABLE IF NOT EXISTS "+P+"(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL CHECK(rev>0),enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),profile_id TEXT,binding TEXT,categories_json TEXT NOT NULL CHECK(json_valid(categories_json)),max_attempts INTEGER NOT NULL CHECK(max_attempts BETWEEN 1 AND 4),original_after INTEGER NOT NULL,background_after INTEGER NOT NULL,domain_after INTEGER NOT NULL,updated_at TEXT NOT NULL,updated_by TEXT NOT NULL REFERENCES lc81_account(id),include_title INTEGER NOT NULL DEFAULT 0 CHECK(include_title IN(0,1)));",
  "CREATE TABLE IF NOT EXISTS "+C+"(person_id TEXT PRIMARY KEY REFERENCES person(id),rev INTEGER NOT NULL CHECK(rev>0),employment_id TEXT NOT NULL REFERENCES person_assignment(id),address TEXT COLLATE NOCASE UNIQUE,test_allowed INTEGER NOT NULL CHECK(test_allowed IN(0,1)),updated_by TEXT NOT NULL REFERENCES lc81_account(id),updated_at TEXT NOT NULL);",
  "CREATE TABLE IF NOT EXISTS "+F+"(account_id TEXT PRIMARY KEY REFERENCES lc81_account(id),rev INTEGER NOT NULL CHECK(rev>0),person_id TEXT NOT NULL REFERENCES person(id),employment_id TEXT NOT NULL REFERENCES person_assignment(id),contact_rev INTEGER NOT NULL,credential_revision INTEGER NOT NULL,categories_json TEXT NOT NULL CHECK(json_valid(categories_json)),original_after INTEGER NOT NULL,background_after INTEGER NOT NULL,domain_after INTEGER NOT NULL,updated_at TEXT NOT NULL);",
  "CREATE TABLE IF NOT EXISTS "+J+"(id TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES lc81_account(id),person_id TEXT NOT NULL REFERENCES person(id),employment_id TEXT NOT NULL REFERENCES person_assignment(id),contact_rev INTEGER NOT NULL,credential_revision INTEGER NOT NULL,policy_rev INTEGER NOT NULL,binding TEXT NOT NULL,notice_id TEXT,kind TEXT NOT NULL CHECK(kind IN('notice','test')),category TEXT NOT NULL,created_at TEXT NOT NULL,expires_at TEXT NOT NULL,next_attempt_at TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN('pending','retry','sending','accepted','cancelled','expired','failed','uncertain')),attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 4),claim_id TEXT,finished_at TEXT,last_code TEXT,CHECK((kind='test')=(notice_id IS NULL)),CHECK((state='sending')=(claim_id IS NOT NULL)),CHECK((state IN('accepted','cancelled','expired','failed','uncertain'))=(finished_at IS NOT NULL)));",
@@ -28,13 +29,18 @@ const schema=[
  "CREATE INDEX IF NOT EXISTS lc829_email_ready ON "+J+"(state,next_attempt_at,id);",
  "CREATE INDEX IF NOT EXISTS lc829_email_account ON "+J+"(account_id,created_at,id);"
 ].join('\n');
-const ensure=db=>db.run(schema);
+function ensure(db){
+ db.run(schema);
+ // E1.1 databases are valid without this optional column. Migrate only
+ // inside the existing checkpoint transaction, defaulting to privacy.
+ if(!rows(db,'PRAGMA table_info('+P+')').some(c=>c.name==='include_title'))db.run('ALTER TABLE '+P+' ADD COLUMN include_title INTEGER NOT NULL DEFAULT 0 CHECK(include_title IN(0,1))');
+}
 function marks(db){const m=pushNoticeWatermarks(db);return [m.original,m.background,m.domain??0]}
 function policy(db,config){
  const p=exists(db,P)&&one(db,'SELECT * FROM '+P+' WHERE id=1'),profile=config?.profiles.find(x=>x.id===p?.profile_id&&x.binding===p?.binding)??null;
- return {rev:p?.rev??0,enabled:!!profile&&p.enabled===1,profile_id:p?.profile_id??null,profile,categories:p?JSON.parse(p.categories_json):blank(),max_attempts:p?.max_attempts??3,original_after:p?.original_after??0,background_after:p?.background_after??0,domain_after:p?.domain_after??0};
+ return {rev:p?.rev??0,enabled:!!profile&&p.enabled===1,profile_id:p?.profile_id??null,profile,categories:p?JSON.parse(p.categories_json):blank(),max_attempts:p?.max_attempts??3,include_title:p?.include_title===1,original_after:p?.original_after??0,background_after:p?.background_after??0,domain_after:p?.domain_after??0};
 }
-const publicPolicy=p=>({rev:p.rev,enabled:p.enabled,profile_id:p.profile_id,configured:!!p.profile,categories:p.categories,max_attempts:p.max_attempts});
+const publicPolicy=p=>({rev:p.rev,enabled:p.enabled,profile_id:p.profile_id,configured:!!p.profile,categories:p.categories,max_attempts:p.max_attempts,include_title:p.include_title});
 const contact=(db,person)=>exists(db,C)&&one(db,'SELECT * FROM '+C+' WHERE person_id=?',[person])||null;
 const pref=(db,account)=>exists(db,F)&&one(db,'SELECT * FROM '+F+' WHERE account_id=?',[account])||null;
 function employment(db,person,day){
@@ -51,12 +57,11 @@ function currentPreference(db,a,c){
  return f&&c&&f.person_id===a.personId&&f.employment_id===c.employment_id&&f.contact_rev===c.rev&&f.credential_revision===a.credentialRevision?f:null;
 }
 const currentMarks=(p,f)=>Object.fromEntries(['original_after','background_after','domain_after'].map(k=>[k,Math.max(p[k],f[k])]));
-const category=n=>n.category??(n.kind.startsWith('familiarization_')?'familiarization':n.kind==='training_due'?'training':n.pending?'approval':'information');
-const actionable=n=>n.category?n.deliverable===true:n.pending||['effective','withdrawn','publication_blocked','publication_cancelled','familiarization_confirmed','returned'].includes(n.kind);
+const category=n=>emailNoticeRule(n)?.category??null;
 function candidates(db,a,p,f,at){
  if(!p.enabled||!f)return [];
  const selected=JSON.parse(f.categories_json);
- return pushNoticeCandidates(db,a,currentMarks(p,f)).filter(n=>instant(n.occurred_at)&&n.occurred_at<=at&&Date.parse(at)-Date.parse(n.occurred_at)<MAX_AGE&&actionable(n)&&p.categories[category(n)]&&selected[category(n)]);
+ return pushNoticeCandidates(db,a,currentMarks(p,f)).filter(n=>instant(n.occurred_at)&&n.occurred_at<=at&&Date.parse(at)-Date.parse(n.occurred_at)<MAX_AGE&&category(n)!==null&&p.categories[category(n)]&&selected[category(n)]);
 }
 function terminate(db,j,at,state,code){
  db.run('UPDATE '+J+' SET state=?,finished_at=?,last_code=?,claim_id=NULL WHERE id=?',[state,at,code,j.id]);
@@ -73,15 +78,15 @@ export function emailAdminStatus(db,config,clock){
  });
  const names=new Map(contacts.map(c=>[c.person_id,c.name]));
  const journal=exists(db,J)?rows(db,'SELECT id,person_id,kind,category,created_at,finished_at,next_attempt_at,state,attempts,last_code FROM '+J+' ORDER BY created_at DESC,id DESC LIMIT 100').map(j=>({...j,person:names.get(j.person_id)??'Сотрудник недоступен'})):[];
- return {policy:publicPolicy(p),profiles:publicEmailProfiles(config),contacts,counts,journal,clock_configured:clock.configured,zone:clock.zone,worker_disabled:process.env.LC81_SCHEDULER_DISABLED==='1'||!backgroundEnabled()};
+ return {policy:publicPolicy(p),profiles:publicEmailProfiles(config),contacts,counts,journal,rules:EMAIL_TIMING_RULES,reminder_policy:notificationReminderPolicy(db),recommended_days:RECOMMENDED_REMINDER_DAYS,clock_configured:clock.configured,zone:clock.zone,worker_disabled:process.env.LC81_SCHEDULER_DISABLED==='1'||!backgroundEnabled()};
 }
 export function setEmailPolicy(db,actor,clock,config,f,audit){
- must(exact(f,['expected_revision','enabled','profile_id','categories','max_attempts'])&&integer(f.expected_revision)&&typeof f.enabled==='boolean'&&(f.profile_id===null||typeof f.profile_id==='string')&&bools(f.categories)&&Number.isInteger(f.max_attempts)&&f.max_attempts>=1&&f.max_attempts<=4,400,'Неверные настройки почты');
+ must((exact(f,['expected_revision','enabled','profile_id','categories','max_attempts'])||exact(f,['expected_revision','enabled','profile_id','categories','max_attempts','include_title'])&&typeof f.include_title==='boolean')&&integer(f.expected_revision)&&typeof f.enabled==='boolean'&&(f.profile_id===null||typeof f.profile_id==='string')&&bools(f.categories)&&Number.isInteger(f.max_attempts)&&f.max_attempts>=1&&f.max_attempts<=4,400,'Неверные настройки почты');
  const p=policy(db,config),profile=config?.profiles.find(q=>q.id===f.profile_id)??null;
  must(p.rev===f.expected_revision,409,'Настройки почты изменились');
  must((f.profile_id===null||profile)&&(!f.enabled||profile&&clock.configured&&backgroundEnabled()&&process.env.LC81_SCHEDULER_DISABLED!=='1'),422,'Выберите разрешённый SMTP-профиль и настройте календарь');
  ensure(db);
- db.run("INSERT INTO "+P+" VALUES(1,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,enabled=excluded.enabled,profile_id=excluded.profile_id,binding=excluded.binding,categories_json=excluded.categories_json,max_attempts=excluded.max_attempts,original_after=excluded.original_after,background_after=excluded.background_after,domain_after=excluded.domain_after,updated_at=excluded.updated_at,updated_by=excluded.updated_by",[p.rev+1,Number(f.enabled),profile?.id??null,profile?.binding??null,JSON.stringify(f.categories),f.max_attempts,...marks(db),clock.at,actor]);
+ db.run("INSERT INTO "+P+"(id,rev,enabled,profile_id,binding,categories_json,max_attempts,original_after,background_after,domain_after,updated_at,updated_by,include_title) VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,enabled=excluded.enabled,profile_id=excluded.profile_id,binding=excluded.binding,categories_json=excluded.categories_json,max_attempts=excluded.max_attempts,original_after=excluded.original_after,background_after=excluded.background_after,domain_after=excluded.domain_after,updated_at=excluded.updated_at,updated_by=excluded.updated_by,include_title=excluded.include_title",[p.rev+1,Number(f.enabled),profile?.id??null,profile?.binding??null,JSON.stringify(f.categories),f.max_attempts,...marks(db),clock.at,actor,Number(f.include_title??p.include_title)]);
  cancelWaiting(db,clock.at);audit('notification.email.policy',actor);return publicPolicy(policy(db,config));
 }
 export function saveEmailContact(db,actor,clock,f,audit){
@@ -156,13 +161,15 @@ function context(db,clock,config,accessFor,j){
  if(j.expires_at<=clock.at)return {terminal:'expired',code:'ttl'};
  const p=policy(db,config),a=accessFor(j.account_id),c=currentContact(db,a,p);
  if(!clock.configured||!p.profile||p.rev!==j.policy_rev||p.profile.binding!==j.binding||!a||!c||a.personId!==j.person_id||a.credentialRevision!==j.credential_revision||c.employment_id!==j.employment_id||c.rev!==j.contact_rev)return {terminal:'cancelled',code:'stale'};
+ let info=null;
  if(j.kind==='test'){if(!c.test_allowed)return {terminal:'cancelled',code:'stale'}}
  else{
   const f=currentPreference(db,a,c),n=candidates(db,a,p,f,clock.at).find(n=>n.id===j.notice_id&&category(n)===j.category);
   if(!n)return {terminal:'cancelled',code:'stale'};
+  info=emailNoticeInfo(n,clock.day,p.include_title);if(!info)return {terminal:'cancelled',code:'stale'};
   if(deliverySeconds(notificationPreferences(db,a).delivery_window,clock)<1)return {wait:true};
  }
- return {profile:p.profile,recipient:c.address,job:j,max_attempts:p.max_attempts};
+ return {profile:p.profile,recipient:c.address,job:j,max_attempts:p.max_attempts,info};
 }
 const ready=(db,clock)=>exists(db,J)?rows(db,"SELECT * FROM "+J+" WHERE state IN('pending','retry') AND next_attempt_at<=? ORDER BY next_attempt_at,created_at,id LIMIT ?",[clock.at,BATCH]):[];
 export const emailReady=(db,clock)=>ready(db,clock).length>0;
@@ -184,7 +191,7 @@ export function recheckEmail(db,clock,config,accessFor,claim){
  const j=exists(db,J)&&one(db,"SELECT * FROM "+J+" WHERE id=? AND claim_id=? AND state='sending'",[claim.job_id,claim.id]);if(!j)return null;
  const c=context(db,clock,config,accessFor,j);
  if(!c.profile)return null;
- return {profile:c.profile,message:{id:j.id,recipient:c.recipient,notice_id:j.notice_id,category:j.category,origin:config.origin,created_at:j.created_at}};
+ return {profile:c.profile,message:{id:j.id,recipient:c.recipient,notice_id:j.notice_id,category:j.category,origin:config.origin,created_at:j.created_at,info:c.info}};
 }
 export function releaseEmail(db,clock,config,accessFor,claim){
  const j=one(db,"SELECT * FROM "+J+" WHERE id=? AND claim_id=? AND state='sending'",[claim.job_id,claim.id]);if(!j)return 0;
@@ -212,7 +219,7 @@ export function finishEmail(db,clock,config,claim,result){
 export function checkEmailIntegrity(db){
  const tables=[P,C,F,J].filter(t=>exists(db,t));if(!tables.length)return;
  must(tables.length===4,503,'Неполная схема электронной почты');
- for(const p of rows(db,'SELECT * FROM '+P))must(bools(JSON.parse(p.categories_json))&&instant(p.updated_at)&&[p.original_after,p.background_after,p.domain_after].every(integer)&&(p.profile_id===null?p.binding===null&&!p.enabled:hex(p.binding)),503,'Повреждена политика электронной почты');
+ for(const p of rows(db,'SELECT * FROM '+P))must((p.include_title===undefined||[0,1].includes(p.include_title))&&bools(JSON.parse(p.categories_json))&&instant(p.updated_at)&&[p.original_after,p.background_after,p.domain_after].every(integer)&&(p.profile_id===null?p.binding===null&&!p.enabled:hex(p.binding)),503,'Повреждена политика электронной почты');
  for(const c of rows(db,'SELECT c.*,e.person_id AS employment_person FROM '+C+' c LEFT JOIN person_assignment e ON e.id=c.employment_id'))must(instant(c.updated_at)&&(c.address===null?!c.test_allowed:normalizeEmail(c.address)===c.address)&&c.employment_person===c.person_id,503,'Повреждён рабочий адрес');
  for(const f of rows(db,'SELECT f.*,a.person_id AS account_person,e.person_id AS employment_person FROM '+F+' f LEFT JOIN lc81_account a ON a.id=f.account_id LEFT JOIN person_assignment e ON e.id=f.employment_id'))must(bools(JSON.parse(f.categories_json))&&instant(f.updated_at)&&[f.original_after,f.background_after,f.domain_after].every(integer)&&f.account_person===f.person_id&&f.employment_person===f.person_id,503,'Повреждены настройки электронной почты');
  for(const j of rows(db,'SELECT j.*,a.person_id AS account_person,e.person_id AS employment_person FROM '+J+' j LEFT JOIN lc81_account a ON a.id=j.account_id LEFT JOIN person_assignment e ON e.id=j.employment_id'))must(isId(j.id)&&categories.includes(j.category)&&hex(j.binding)&&instant(j.created_at)&&instant(j.expires_at)&&instant(j.next_attempt_at)&&j.created_at<j.expires_at&&(!j.notice_id||isId(j.notice_id))&&(!j.claim_id||isId(j.claim_id))&&(!j.finished_at||instant(j.finished_at))&&(!j.last_code||codes.includes(j.last_code))&&j.account_person===j.person_id&&j.employment_person===j.person_id,503,'Повреждена очередь электронной почты');

@@ -49,6 +49,7 @@ const validWindow=w=>w===null||exact(w,['days','start','end'])&&Array.isArray(w.
 const validPrefs=p=>exact(p,['reminders','push_types','delivery_window'])&&(bools(p.reminders,categories)||bools(p.reminders,legacyCategories))&&(bools(p.push_types,pushCategories)||bools(p.push_types,legacyPushCategories))&&validWindow(p.delivery_window);
 const requireUser=a=>must(a.personId&&process.env.LC82_INBOX_ENABLED!=='0',404,'Настройки уведомлений недоступны');
 function policy(db){return memoRead(db,'notification.policy',[],()=>loadPolicy(db))}
+export function notificationReminderPolicy(db){return {...policy(db)}}
 function loadPolicy(db){
  const p=exists(db,policyTable)&&one(db,'SELECT * FROM lc822_notification_policy WHERE id=1');
  return p?{rev:p.rev,...defaultPolicy(db),...JSON.parse(p.settings_json)}:{rev:0,...defaultPolicy(db)};
