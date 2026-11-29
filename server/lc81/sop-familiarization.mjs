@@ -133,7 +133,7 @@ export function familiarizationNoticeView(db,a,n){
  if(!label)return null;
  const pending=own&&v.can_ack&&n.kind!=='familiarization_confirmed';
  const email_current=n.kind==='familiarization_confirmed'?v.current&&v.state==='confirmed':pending&&(n.kind!=='familiarization_deadline'||lastDeadline(db,x.id)?.id===n.event_key)&&(n.kind!=='familiarization_scope_changed'||liveScope(db,x).changes.at(-1)?.id===n.event_key);
- return {label,title:v.code+' · v'+v.version_no+' · '+v.title,reason:own?'Вам назначено персональное ознакомление':'Вы отвечаете за оценку влияния',due_on:v.due_on,pending,overdue:pending&&v.overdue,state:v.state_label,email_current,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
+ return {label,title:v.code+' · v'+v.version_no+' · '+v.title,reason:own?'Вам назначено персональное ознакомление':'Вы отвечаете за оценку влияния',due_on:v.due_on,pending,overdue:pending&&v.overdue,state:v.state_label,email_current,action_receipt:v.id,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
 }
 // Reconciliation uses only live personal receipts. Never create historical
 // assignments for legacy revisions or replay earlier informational notices.
@@ -164,7 +164,7 @@ export function familiarizationBackgroundView(db,a,j){
   return {round_id:x.round_id,event_key:x.id};
  }
  if(j.kind!=='familiarization_due'||v.due_on!==j.basis)return null;
- return {label:v.overdue?'Просрочено ознакомление с СОП':'Приближается срок ознакомления с СОП',title:v.code+' · v'+v.version_no+' · '+v.title,reason:'Вам назначено персональное ознакомление',due_on:v.due_on,pending:true,overdue:v.overdue,state:v.state_label,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
+ return {label:v.overdue?'Просрочено ознакомление с СОП':'Приближается срок ознакомления с СОП',title:v.code+' · v'+v.version_no+' · '+v.title,reason:'Вам назначено персональное ознакомление',due_on:v.due_on,pending:true,overdue:v.overdue,state:v.state_label,action_receipt:v.id,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}};
 }
 export function familiarizationMissingAccounts(db,accessFor,day){
  if(!exists(db))return 0;

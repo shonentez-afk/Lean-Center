@@ -40,7 +40,16 @@ const actions=(a,b)=>Number(b.v.overdue)-Number(a.v.overdue)||String(a.v.due_on?
 export function notificationFeed(db,a,{filter='all',cursor=null,limit=30}={}){
  requireInbox(a);
  must(['all','unread','actions'].includes(filter)&&(cursor===null||isId(cursor))&&Number.isSafeInteger(limit)&&limit>=1&&limit<=50,400,'Неверный фильтр уведомлений');
- const all=visible(db,a),unread=all.filter(x=>!x.v.read_at).length,actionCount=all.filter(x=>x.v.pending).length;
+ const all=visible(db,a),unread=all.filter(x=>!x.v.read_at).length;
+ // Events remain in the journal. Only one current actionable card per exact
+ // familiarization receipt, including deadline changes and reminders.
+ const representatives=new Map();
+ for(const x of all.filter(x=>x.v.pending&&x.v.action_receipt)){
+  const prev=representatives.get(x.v.action_receipt);
+  if(!prev||newest(x,prev)<0)representatives.set(x.v.action_receipt,x);
+ }
+ const actionable=x=>x.v.pending&&(!x.v.action_receipt||representatives.get(x.v.action_receipt)===x);
+ const actionCount=all.filter(actionable).length;
  // Rowid is internal append order, not a client-supplied number. A snapshot
  // is the latest currently visible owned event ID. Read-all cannot consume an
  // event appended later, including a same-millisecond event.
@@ -49,15 +58,22 @@ export function notificationFeed(db,a,{filter='all',cursor=null,limit=30}={}){
  // Per-source insert order, not wall-clock time. Retain the A token format
  // when there are no background reminders and accept older A snapshots.
  const snapshot=remark?'v4.'+[original,background,domain,remark].map(x=>x??'-').join('.'):domain?'v3.'+[original,background,domain].map(x=>x??'-').join('.'):background?'v2.'+(original??'-')+'.'+background:original;
- const selected=all.filter(x=>filter==='all'||filter==='unread'&&!x.v.read_at||filter==='actions'&&x.v.pending).sort(filter==='actions'?actions:newest);
+ const selected=all.filter(x=>filter==='all'||filter==='unread'&&!x.v.read_at||filter==='actions'&&actionable(x)).sort(filter==='actions'?actions:newest);
  let start=0;
  if(cursor!==null){const i=selected.findIndex(x=>x.v.id===cursor);must(i>=0,409,'Лента изменилась. Обновите список уведомлений');start=i+1}
- const items=selected.slice(start,start+limit).map(x=>x.v);
+ const items=selected.slice(start,start+limit).map(x=>{const {action_receipt,...v}=x.v;return action_receipt&&v.pending&&!actionable(x)?{...v,pending:false,overdue:false,action_history:true}:v});
  return {items,unread,action_count:actionCount,total:selected.length,snapshot,next_cursor:start+limit<selected.length?items.at(-1)?.id??null:null};
+}
+function notificationFor(db,a,id){
+ requireInbox(a);must(isId(id),400,'Неверное уведомление');
+ const x=visible(db,a,{id}).find(x=>x.v.id===id);must(x,404,'Действие больше недоступно');return x;
+}
+export function resolveNotification(db,a,id){
+ const x=notificationFor(db,a,id);return {id:x.v.id,read_at:x.v.read_at,route:x.v.route};
 }
 export function readNotification(db,a,f){
  requireInbox(a);must(exact(f,['id'])&&isId(f.id),400,'Неверное уведомление');
- const x=visible(db,a,{id:f.id}).find(x=>x.v.id===f.id);must(x,404,'Действие больше недоступно');
+ const x=notificationFor(db,a,f.id);
  if(!x.v.read_at)markRead(db,a,x);
  return {id:x.v.id,read_at:x.v.read_at||a.at,route:x.v.route};
 }

@@ -41,7 +41,7 @@ import {resolveLibraryContext,contextStamp,checkedLibrarySource,sourceForEditor,
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {photoDescriptor,extractPhoto} from './sop-photo.mjs';
 import {internalTrainerAppointment} from '../../src/modules/training/domain.js';
-import {notificationsEnabled,notificationFeed,readNotification,readAllNotifications,checkNotificationIntegrity} from './notifications.mjs';
+import {notificationsEnabled,notificationFeed,resolveNotification,readNotification,readAllNotifications,checkNotificationIntegrity} from './notifications.mjs';
 import {domainEventWatermark,captureDomainNotices,checkDomainNoticeIntegrity} from './domain-notices.mjs';
 import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity} from './sop-review-owner.mjs';
 import {pushDevices,registerPushDevice,revokePushDevice,queuePushTest,setPushPolicy,pushAdminStatus,pushNeedsRecovery,recoverPush,stalePushDevices,retireStalePushDevices,discoverPush,enqueuePush,pushReady,claimPush,recheckPush,releaseChangedPush,finishPush,checkPushIntegrity} from './web-push.mjs';
@@ -1175,6 +1175,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return result;
   },
   notificationFeed(actor,revision,filter){return read(db=>notificationFeed(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),filter))},
+  resolveNotification(actor,revision,id){return read(db=>resolveNotification(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   readNotification(actor,revision,f){return mutate(db=>readNotification(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   readAllNotifications(actor,revision,f){return mutate(db=>readAllNotifications(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   approvalList(actor,revision,filter){return read(db=>approvalList(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),filter))},

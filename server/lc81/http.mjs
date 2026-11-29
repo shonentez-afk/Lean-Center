@@ -314,6 +314,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/admin/notification-background'){reply(res,200,store.notificationBackgroundStatus(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/notification-policy'){reply(res,200,await store.setNotificationPolicy(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/notifications'){reply(res,200,store.notificationFeed(a.id,a.credential_revision,{filter:url.searchParams.get('filter')||'all',cursor:url.searchParams.get('cursor')||null,limit:Number(url.searchParams.get('limit')||30)}));return}
+   if(req.method==='GET'&&p==='/api/lc81/notifications/resolve'){reply(res,200,store.resolveNotification(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/notifications/read'){reply(res,200,await store.readNotification(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/notifications/read-all'){reply(res,200,await store.readAllNotifications(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/sop-familiarization/list'){
