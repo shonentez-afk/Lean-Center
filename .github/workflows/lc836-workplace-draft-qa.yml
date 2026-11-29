@@ -1,0 +1,52 @@
+name: LC8.2 E3.3 - isolated draft QA (no package or deployment)
+on:
+  push:
+    branches: [feature/lc83-e33-workplace-draft]
+    paths:
+      - '.github/workflows/lc836-workplace-draft-qa.yml'
+      - 'server/**'
+      - 'src/**'
+      - 'db/**'
+      - 'tests/**'
+      - 'tools/**'
+permissions:
+  contents: read
+concurrency:
+  group: lc836-workplace-draft-qa
+  cancel-in-progress: false
+jobs:
+  draft:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc83-e33-workplace-draft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Pinned startup and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node --check tests/lc83-approval-fixture.mjs
+          node --check tests/lc836-workplace-work.test.mjs
+          find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc81-amvera-smoke.test.mjs
+          git diff --exit-code -- package-lock.json
+      - name: E3.3 protected native work and mobile forms
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+          node --test tests/lc836-workplace-work.test.mjs
+      - name: E2 and E3 regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends zbar-tools
+          node --test tests/lc831-sop-qr.test.mjs tests/lc832-workplace-qr.test.mjs tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs
