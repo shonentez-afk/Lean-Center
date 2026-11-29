@@ -41,6 +41,7 @@ let leaveApproved=0,hashQueued=false;
 const dirty=()=>hasUnsavedForms($('content'))||libraryUI?.active()===true||[...document.querySelectorAll('dialog[open]')].some(hasUnsavedForms);
 const discard=()=>{if(leaveApproved)return true;if(libraryUI?.active()&&!libraryUI.close())return false;return !hasUnsavedForms($('content'))||confirm('Есть несохранённые изменения. Продолжить без сохранения?')};
 function refreshIndicator(){
+ document.documentElement.classList.toggle('lc840-local-offline',!!user&&navigator.onLine===false&&document.visibilityState==='visible'&&recovery.active());
  if(!user)return;
  const value=cloudSaveState({dirty:dirty(),saving,checking,offline:navigator.onLine===false||networkFailed,saveFailed});
  const n=$('save-indicator'),locked=busy||checking||document.documentElement.classList.contains('lc81-access-check');
@@ -768,7 +769,7 @@ async function render(){
  try{
   const fresh=await api('session');if(serial!==sequence)return;
   if(user&&user.access_stamp!==fresh.user.access_stamp){authGeneration++;closeProtectedViews();}
-  user=fresh.user;recovery.configure(fresh.recovery);succeeded=true;
+  user=fresh.user;recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
   buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
   if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
@@ -881,7 +882,7 @@ async function checkAccess(mask=false){
    networkFailed=false;
    const fresh=data.user;
    if(fresh.id!==account||fresh.credential_revision!==user.credential_revision){showLogin();note('Учётная запись изменилась. Войдите снова.',true);return}
-   recovery.configure(data.recovery);
+   recovery.configure(data.recovery,fresh.id);
    if(fresh.access_stamp!==user.access_stamp||JSON.stringify(fresh.workspace_actions)!==JSON.stringify(user.workspace_actions)){
     const unsaved=dirty()||saving||saveFailed||!$('issued').hidden;
     authGeneration++;sequence++;closeProtectedViews();checking=false;saving=false;saveFailed=false;
@@ -907,7 +908,7 @@ async function checkAccess(mask=false){
    networkFailed=true;maskAccess(true);refreshIndicator();
    // Keep unsaved data in memory, but do not display or allow interaction
    // until the same live session has been verified.
-   $('access-check-notice').textContent='Не удалось подтвердить права доступа. Данные скрыты до восстановления связи.';
+   $('access-check-notice').textContent='Не удалось подтвердить права доступа. Данные скрыты до восстановления связи. Если открыт черновик замечания, без сети доступен только локальный ввод текста и фото.';
   }
  })();
  try{await accessCheck}finally{accessCheck=null;if(accessRefreshPending&&user&&!busy)queueMicrotask(()=>{if(!accessCheck&&!busy&&accessRefreshPending)void checkAccess(true)});if(!accessRefreshPending&&user&&!document.documentElement.classList.contains('lc81-access-check')){$('access-check-notice').textContent='Проверка действующих прав доступа…';void refreshNoticeCounter()}queueMicrotask(drainHash)}

@@ -118,3 +118,11 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
  .lc81-wide-table{overflow-x:auto;max-width:100%}
  .lc81-wide-table::before{content:'← Прокрутите матрицу →';display:block;position:sticky;left:0;padding:6px;font-size:.85em}
 }
+
+/* Offline: only the already opened, user-authored draft composer; no
+   server context, navigation, submit controls or protected lists. */
+.lc840-local-compose{display:grid;gap:8px;min-width:0;max-width:100%}
+.lc840-local-compose .lc834-photo{max-width:100%;height:auto}
+.lc840-offline-label{display:none}
+.lc81-access-check.lc840-local-offline .lc840-local-compose{visibility:visible!important;pointer-events:auto!important}
+.lc81-access-check.lc840-local-offline .lc840-local-compose .lc840-offline-label{display:block}

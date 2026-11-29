@@ -1,7 +1,7 @@
 // Protected UI. The server owns identity, exact revision and authorization.
 const states={draft:'Черновик',new:'Новое',review:'На рассмотрении',accepted:'Принято к улучшению',rejected:'Отклонено',task:'Создано мероприятие'};
 const commands={begin:'Открыт черновик',submit:'Отправлено',take:'Взято в рассмотрение',accept:'Принято',reject:'Отклонено',task:'Создано мероприятие'};
-async function photoPayload(file){
+export async function photoPayload(file){
  if(!file)return null;
  if(file.size>12*1024*1024||!/^image\/(?:jpeg|png|webp)$/.test(file.type))throw Error('Выберите JPEG, PNG или WebP до 12 МБ');
  let bitmap;
@@ -68,24 +68,42 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
   if(back)n.append(button('Вернуться к инструкции / месту',back));
   if(d.state==='draft'&&d.mine){
    const recovered=await recovery.load('remark',d.id);
-   let needsPhoto=!!recovered?.photoSelected;
+   const exactContext=JSON.stringify(d.source);
+   let needsPhoto=!!recovered?.photoSelected,photoToken=recovered?.photoToken||null,attachment=null,photoSaved=false,processing=false,photoGeneration=0,closed=false;
+   if(recovered?.context===exactContext&&photoToken){attachment=await recovery.loadPhoto(d.id,exactContext,photoToken);photoSaved=!!attachment;needsPhoto=!attachment&&needsPhoto;}
    const photo=el('input');photo.type='file';photo.accept='image/jpeg,image/png,image/webp';photo.setAttribute('capture','environment');photo.name='photo_file';
    const label=el('label','Фото (необязательно)','field');label.append(photo);
    const guard=el('input');guard.type='hidden';guard.name='photo_guard';
    const description=textarea('description','Опишите проблему или предложение',3000),text=description.querySelector('textarea');
    const localStatus=el('p','Текст пока не сохранён на устройстве.','muted');localStatus.setAttribute('role','status');
+   const preview=el('canvas',undefined,'lc834-photo');preview.setAttribute('aria-label','Превью фотографии черновика');preview.hidden=true;
+   const photoStatus=el('p','Фото не выбрано.','muted');photoStatus.setAttribute('role','status');
+   const controls=el('div',undefined,'row'),replace=el('button','Заменить'),remove=el('button','Удалить');
+   replace.type=remove.type='button';controls.append(replace,remove);
+   const compose=el('div',undefined,'lc840-local-compose');compose.append(el('p','Нет сети. Только локальный черновик, отправка недоступна.','lc840-offline-label lc81-notice'),description,label,preview,controls,photoStatus,guard,localStatus);
+   function syncControls(){replace.hidden=remove.hidden=!(attachment||needsPhoto||processing);preview.hidden=!attachment;label.firstChild.textContent=attachment?'Фото (выберите для замены)':'Фото (необязательно)'}
+   async function drawPhoto(seq){
+    if(!attachment){preview.width=preview.height=1;preview.hidden=true;return}
+    const data=Uint8Array.from(atob(attachment),v=>v.charCodeAt(0)),bitmap=await createImageBitmap(new Blob([data],{type:'image/png'}));
+    try{if(seq!==photoGeneration||closed)return;preview.width=bitmap.width;preview.height=bitmap.height;preview.getContext('2d').drawImage(bitmap,0,0);preview.hidden=false}finally{bitmap.close()}
+   }
    const conflict=el('div');conflict.hidden=true;conflict.tabIndex=-1;conflict.setAttribute('role','alert');conflict.className='lc81-notice lc81-inline-conflict';
    let serial=0;
    async function preserve(){
-    const seq=++serial,snapshot={description:text.value,photoSelected:needsPhoto||!!photo.files.length};
+
+    if(closed)return false;
+    const seq=++serial,snapshot={description:text.value,context:exactContext,photoSelected:needsPhoto||!!attachment||processing,photoToken:photoSaved?photoToken:null};
     localStatus.textContent='Сохранение текста на устройстве…';
     const ok=await recovery.save('remark',d.id,snapshot);
-    if(seq!==serial)return;
-    localStatus.textContent=(ok?'Текст защищённо сохранён на этом устройстве до окончания текущего сеанса.':'Текст пока только в этой вкладке. Не закрывайте её.')+(snapshot.photoSelected?' Фото хранится только в открытой вкладке; при восстановлении прикрепите его заново.':'');
+    if(seq!==serial||closed)return false;
+    localStatus.textContent=ok?'Текст защищённо сохранён на этом устройстве до окончания текущего сеанса.':'Текст пока только в этой вкладке. Не закрывайте её.';
+    if(attachment&&!processing){photoStatus.textContent=ok&&photoSaved?'Фото защищённо сохранено на устройстве до окончания текущего сеанса.':'Фото осталось только в открытой вкладке. Не закрывайте её.'}
+    return ok;
    }
-   const f=form([el('p','Контекст зафиксирован сервером. Если появилась новая редакция, замечание остаётся привязанным к исходному шагу. Черновое восстановление не является отправкой. Текст шифруется для текущего сеанса; при выходе, истечении сеанса или смене устройства восстановление недоступно. Фото не сохраняется на устройстве.','lc81-notice'),description,label,guard,localStatus,conflict,el('p','Фото уменьшится и сохранится без исходных метаданных. Не фотографируйте людей, пароли и конфиденциальные данные. При непосредственной опасности действуйте по установленному порядку предприятия, не ждите ответа в реестре.','muted')],'Отправить замечание',async f=>{
-    if(needsPhoto&&!photo.files.length&&!confirm('Фото из предыдущей вкладки не сохранено. Отправить замечание без фото?'))return;
-    const payload={id:d.id,expected_revision:d.rev,description:value(f,'description'),photo:await photoPayload(photo.files[0])};
+   const f=form([el('p','Контекст зафиксирован сервером. Если появилась новая редакция, замечание остаётся привязанным к исходному шагу. Черновое восстановление не является отправкой. Текст и нормализованное фото шифруются для текущего сеанса; при выходе, истечении сеанса или смене устройства восстановление недоступно.','lc81-notice'),compose,conflict,el('p','Фото уменьшится и сохранится без исходных метаданных. Не фотографируйте людей, пароли и конфиденциальные данные. При непосредственной опасности действуйте по установленному порядку предприятия, не ждите ответа в реестре.','muted')],'Отправить замечание',async f=>{
+    if(processing){note('Дождитесь обработки фото.',true);return}
+    if(needsPhoto&&!attachment&&!confirm('Фото не восстановлено. Отправить замечание без фото?'))return;
+    const payload={id:d.id,expected_revision:d.rev,description:value(f,'description'),photo:attachment};
     try{await api('remarks/submit',payload)}catch(e){
      if(e.status!==409)throw e;
      let actual=null;try{actual=await api('remarks/detail?id='+encodeURIComponent(d.id))}catch(err){if(err.status===401)throw err}
@@ -93,20 +111,45 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
      const copy=button('Скопировать мой текст',async()=>{try{await navigator.clipboard.writeText(text.value);note('Ваш текст скопирован')}catch{text.focus();text.select();note('Выделен ваш текст. Скопируйте его вручную.')}});
      conflict.append(copy);
      if(actual&&actual.state!=='draft'){
-      f.querySelector('button[type=submit],button.primary').disabled=true;cancel.disabled=true;photo.disabled=true;text.readOnly=true;
+      f.querySelector('button[type=submit],button.primary').disabled=true;cancel.disabled=true;photo.disabled=true;replace.disabled=remove.disabled=true;text.readOnly=true;
       conflict.append(button('Открыть отправленное замечание',()=>detail(host,d.id,back)),button('Начать новое с моим текстом',()=>begin(host,d.source,back,{fresh:true,initialText:text.value})));
      }else conflict.append(button('Сверить состояние',()=>detail(host,d.id,back)));
      await preserve();note(e.message,true);conflict.focus();conflict.scrollIntoView({block:'center'});return;
     }
-    serial++;recovery.remove('remark',d.id);f.lcResetForm?.();note('Замечание зарегистрировано');await detail(host,d.id,back,{confirmed:true});
+    closed=true;serial++;photoGeneration++;recovery.remove('remark',d.id);await recovery.removePhoto(d.id);f.lcResetForm?.();note('Замечание зарегистрировано');await detail(host,d.id,back,{confirmed:true});
    });
-   const cancel=button('Отменить черновик',async()=>{if(!confirm('Отменить черновик замечания?'))return;await change(d,'discard');serial++;recovery.remove('remark',d.id);f.lcResetForm?.();note('Черновик отменён');await list(host,back,true)});
-   photo.addEventListener('change',()=>{needsPhoto=!!photo.files.length;guard.value=needsPhoto?crypto.randomUUID():'';guard.dispatchEvent(new Event('input',{bubbles:true}));void preserve()});
+   const cancel=button('Отменить черновик',async()=>{if(!confirm('Отменить черновик замечания?'))return;await change(d,'discard');closed=true;serial++;photoGeneration++;recovery.remove('remark',d.id);await recovery.removePhoto(d.id);f.lcResetForm?.();note('Черновик отменён');await list(host,back,true)});
+
+   function dirtyPhoto(){guard.value=crypto.randomUUID();guard.dispatchEvent(new Event('input',{bubbles:true}))}
+   replace.addEventListener('click',()=>photo.click());
+   remove.addEventListener('click',async()=>{
+    if(closed)return;
+    const seq=++photoGeneration;attachment=null;photoToken=null;needsPhoto=false;photoSaved=false;processing=false;photo.value='';dirtyPhoto();syncControls();void drawPhoto(seq);
+    photoStatus.textContent='Фото удалено из черновика.';const saved=await preserve();const removed=await recovery.removePhoto(d.id);
+    if(seq===photoGeneration&&!saved&&!removed)photoStatus.textContent='Фото удалено на экране, но хранилище недоступно. Не закрывайте вкладку.';
+   });
+   photo.addEventListener('change',async()=>{
+    const file=photo.files[0];if(!file||closed)return;
+    const seq=++photoGeneration;attachment=null;photoToken=crypto.randomUUID();needsPhoto=true;photoSaved=false;processing=true;dirtyPhoto();syncControls();void drawPhoto(seq);
+    photoStatus.textContent='Фото обрабатывается и сохраняется…';
+    const invalidated=recovery.removePhoto(d.id);void preserve();
+    try{
+     const normalized=await photoPayload(file);if(seq!==photoGeneration||closed)return;
+     attachment=normalized;needsPhoto=false;syncControls();await drawPhoto(seq);
+     if(seq!==photoGeneration||closed)return;
+     await invalidated;if(seq!==photoGeneration||closed)return;
+     const saved=await recovery.savePhoto(d.id,exactContext,photoToken,attachment);
+     if(seq!==photoGeneration||closed)return;
+     processing=false;photoSaved=saved;syncControls();await preserve();
+    }catch(e){if(seq!==photoGeneration||closed)return;processing=false;attachment=null;needsPhoto=true;photoSaved=false;syncControls();await preserve();photoStatus.textContent=e.message+' — прикрепите фото снова.'}
+   });
    text.addEventListener('input',()=>void preserve());
    if(typeof initialText==='string')text.value=initialText.slice(0,3000);
    else if(typeof recovered?.description==='string')text.value=recovered.description.slice(0,3000);
-   if(needsPhoto){guard.value='reattach';localStatus.textContent='Восстановлен текст. Фото из закрытой вкладки не сохранено — прикрепите его снова.'}
-   else if(text.value)localStatus.textContent='Текст восстановлен. Проверьте и отправьте замечание.';
+   if(attachment){guard.value='restored';await drawPhoto(photoGeneration);photoStatus.textContent='Фото восстановлено. Проверьте превью.'}
+   else if(needsPhoto){guard.value='reattach';photoStatus.textContent='Фото не восстановлено — прикрепите его снова.'}
+   if(text.value)localStatus.textContent='Текст восстановлен. Проверьте и отправьте замечание.';
+   syncControls();
    if(initialText!==null)void preserve();
    n.append(f,cancel,button('Новый черновик',()=>begin(host,d.source,back,{fresh:true})));
   }else{
