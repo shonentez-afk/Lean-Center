@@ -1,0 +1,50 @@
+name: LC8.2 E4.2 - isolated remark photo storage QA
+on:
+  push:
+    branches: [feature/lc83-e42-photo-store]
+    paths:
+      - '.github/workflows/lc838-photo-store-qa.yml'
+      - 'server/**'
+      - 'src/**'
+      - 'db/**'
+      - 'tests/**'
+      - 'tools/**'
+permissions:
+  contents: read
+concurrency:
+  group: lc838-photo-store-qa
+  cancel-in-progress: false
+jobs:
+  storage:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc83-e42-photo-store'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Pinned startup and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node --check tests/lc838-photo-store.test.mjs
+          find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc81-amvera-smoke.test.mjs
+          git diff --exit-code -- package-lock.json
+      - name: E4.2 private files, migration, crash, upload and integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc838-photo-store.test.mjs
+      - name: Legacy remark, scoped routing and QR work regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+          node --test tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs tests/lc836-workplace-work.test.mjs
