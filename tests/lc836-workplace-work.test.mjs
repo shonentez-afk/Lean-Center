@@ -167,7 +167,7 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
  }finally{await browser?.close();await close(proxy);await close(server);await x.cleanup()}
 });
 
-test('LC836 source revision replacement and operation move invalidate stale QR writes',async()=>{
+test('LC836 source revision replacement, forbidden operation move and withdrawal invalidate stale QR writes',async()=>{
  const x=await setupApproval({workplaceWork:true});
  const {store:s,users:u,admin:a,workplacePilot:p,workplaceWorkPilot:w}=x;
  try{
@@ -189,7 +189,19 @@ test('LC836 source revision replacement and operation move invalidate stale QR w
   assert.equal(s.calendarDetail(u.twi.id,1,w.secondAudit,p.multi).workplace_work.revision_id,x.old);
   const op=s.readResource(a.id,'operation.read',x.operation);
   const move={type:'operation',operation:'update',id:op.id,expected_revision:op.rev,fields:{unit_id:op.unit_id,code:op.code,name:op.name,criticality:op.criticality,equipment_id:op.equipment_id,workplace_id:p.empty}};
-  await s.changeDirectory(a.id,1,move);
+  // An operation with an approved SOP cannot be relocated in place.
+  // Preserve the actual domain guard; do not corrupt the fixture to bypass it.
+  await assert.rejects(s.changeDirectory(a.id,1,move),e=>e.status===422&&/Нельзя менять контекст операции с согласованными СОП/.test(e.message));
+  const unchanged=s.readResource(a.id,'operation.read',x.operation);
+  assert.equal(unchanged.rev,op.rev);assert.equal(unchanged.workplace_id,p.multi);
+  assert.equal(view('mentor',p.multi).training.find(i=>i.id===w.assignment).revision_id,x.old);
+  // A native withdrawal removes the effective SOP of this exact document.
+  // Other current SOPs at the same operation must not substitute for it.
+  await x.change('director',next,null,'withdraw','QA вывод инструкции из действия');
+  assert.equal(x.detail('director',next).document_state,'withdrawn');
+  const remaining=s.workplaceQrView(u.mentor.id,1,p.multi,true);
+  assert(remaining.groups.find(g=>g.id===x.operation)?.items.length>0);
+  assert(!remaining.groups.flatMap(g=>g.items).some(d=>d.document_id===x.document));
   assert(!view('mentor',p.multi).training.some(i=>i.id===w.assignment));
   assert(!view('twi',p.multi).audits.some(i=>i.id===w.secondAudit));
   assert.equal(s.workplaceQrView(a.id,1,p.empty,true).total,0);
@@ -203,6 +215,6 @@ test('LC836 source revision replacement and operation move invalidate stale QR w
   await assert.rejects(s.createWorkplaceAudit(u.twi.id,1,{workplace_id:p.multi,schedule_id:w.secondAudit,expected_revision:oldPlan.rev,audit:staleAudit}),denied);
   assert.equal(s.calendarDetail(u.twi.id,1,w.secondAudit).state,'planned');
   assert.deepEqual(s.trainingDetail(u.mentor.id,1,w.assignment).facts,previous.facts);
-  console.log('LC836_REPLACED_REVISION_AND_RELOCATED_OPERATION_FAIL_CLOSED_OK');
+  console.log('LC836_REPLACED_REVISION_FORBIDDEN_MOVE_AND_WITHDRAWAL_FAIL_CLOSED_OK');
  }finally{await x.cleanup()}
 });
