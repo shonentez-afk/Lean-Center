@@ -39,6 +39,8 @@ import {domainEventWatermark,captureDomainNotices,checkDomainNoticeIntegrity} fr
 import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity} from './sop-review-owner.mjs';
 import {pushDevices,registerPushDevice,revokePushDevice,queuePushTest,setPushPolicy,pushAdminStatus,pushNeedsRecovery,recoverPush,stalePushDevices,retireStalePushDevices,discoverPush,enqueuePush,pushReady,claimPush,recheckPush,releaseChangedPush,finishPush,checkPushIntegrity} from './web-push.mjs';
 import {sendWebPush} from './web-push-transport.mjs';
+import {sendSmtp} from './email-transport.mjs';
+import {emailAdminStatus,setEmailPolicy,saveEmailContact,emailPreferences,saveEmailPreferences,queueEmailTest,discoverEmail,enqueueEmail,emailReady,emailNeedsRecovery,recoverEmail,claimEmail,recheckEmail,releaseEmail,finishEmail,checkEmailIntegrity} from './email-delivery.mjs';
 import {backgroundEnabled,notificationPreferences,saveNotificationPreferences,saveReminderPolicy,discoverBackground,enqueueBackground,readyBackground,drainBackground,backgroundStatus,checkBackgroundIntegrity} from './notification-background.mjs';
 import {approvalPlanItems,approvalList,approvalDetail,approvalBadge,prepareApprovalSubmit,submitApproval,prepareApprovalChange,changeApproval,approvalPreviewContext,inspectApprovalSource,approvalPreview,approvalPhoto,compareApprovalSnapshots,approvalImpactContext,saveApprovalImpact,preparePublicationSchedule,schedulePublication,cancelPublication,duePublications,prepareScheduledPublication,executeScheduledPublication,blockDuePublication,checkApprovalIntegrity} from './sop-approval.mjs';
 import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
@@ -333,6 +335,7 @@ function checkPrivate(db){
  checkNotificationIntegrity(db);
  checkBackgroundIntegrity(db);
  checkPushIntegrity(db);
+ checkEmailIntegrity(db);
  checkDomainNoticeIntegrity(db);
  checkSopReviewOwnerIntegrity(db);
 }
@@ -440,7 +443,7 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
 async function storageStep(step,fn){
  try{return await fn()}catch(e){if(e&&typeof e==='object')e.lc81StorageStep=step;throw e}
 }
-export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush}){
+export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp}){
  const selectedZone=siteTimeZone===null?null:normalizeZone(siteTimeZone);
  must(siteTimeZone===null||selectedZone,422,'Укажите корректный IANA часовой пояс предприятия');
  must(path.isAbsolute(dataDir)&&dataDir!==path.parse(dataDir).root,503,'Требуется отдельная абсолютная папка QA');
@@ -567,7 +570,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
  function checkedAccount(db,actor,revision){const a=account(db,actor);must(a&&a.credential_revision===revision,401,'Сеанс завершён');return a}
  const resolveCtx=(db,actor,revision,input)=>resolveLibraryContext(db,input,libraryAccess(db,checkedAccount(db,actor,revision),day(db)));
  // Volatile process heartbeat: no write just to prove that an empty scan ran.
- let notificationScan=null,pushRunning=false;
+ let notificationScan=null,pushRunning=false,emailRunning=false;
  return {
   get healthy(){return !closed&&!poisoned},
   authenticate(login,password){return read(db=>{
@@ -998,8 +1001,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const a=checkedAccount(db,actor,revision);
    return finalizeLibrary(db,input,{...libraryAccess(db,a,day(db)),personId:a.person_id,at:at(),audit:(action,target)=>audit(db,actor,action,target)});
   })},
-  notificationPreferences(actor,revision){return read(db=>{const a=approvalAccess(db,checkedAccount(db,actor,revision),day(db));return {...notificationPreferences(db,a),push_available:!!pushConfig&&pushDevices(db,a,pushConfig).enabled}})},
-  saveNotificationPreferences(actor,revision,f){return mutate(db=>{const a=approvalAccess(db,checkedAccount(db,actor,revision),day(db));return {...saveNotificationPreferences(db,a,f),push_available:!!pushConfig&&pushDevices(db,a,pushConfig).enabled}})},
+  notificationPreferences(actor,revision){return read(db=>{const a=approvalAccess(db,checkedAccount(db,actor,revision),day(db));return {...notificationPreferences(db,a),push_available:!!pushConfig&&pushDevices(db,a,pushConfig).enabled,email_available:!!emailConfig&&emailPreferences(db,a,emailConfig).available}})},
+  saveNotificationPreferences(actor,revision,f){return mutate(db=>{const a=approvalAccess(db,checkedAccount(db,actor,revision),day(db));return {...saveNotificationPreferences(db,a,f),push_available:!!pushConfig&&pushDevices(db,a,pushConfig).enabled,email_available:!!emailConfig&&emailPreferences(db,a,emailConfig).available}})},
   notificationBackgroundStatus(actor,revision){return read(db=>{
    requireAdmin(db,actor,revision);const clock=siteClock(db);
    const accessFor=id=>{const a=account(db,id);return a&&approvalAccess(db,a,clock.day)};
@@ -1068,6 +1071,46 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     for(const o of outcomes){if(o.status==='fulfilled')result.finished+=o.value;else if(o.reason instanceof PilotError&&o.reason.status===429)result.deferred++;else throw o.reason}
    }catch(e){if(e instanceof PilotError&&e.status===429)result.deferred++;else throw e}
    finally{pushRunning=false}
+   return result;
+  },
+  emailAdminStatus(actor,revision){return read(db=>{requireAdmin(db,actor,revision);return emailAdminStatus(db,emailConfig,siteClock(db))})},
+  setEmailPolicy(actor,revision,f){return mutate(db=>{requireAdmin(db,actor,revision);return setEmailPolicy(db,actor,siteClock(db),emailConfig,f,(action,target)=>audit(db,actor,action,target))})},
+  saveEmailContact(actor,revision,f){return mutate(db=>{requireAdmin(db,actor,revision);return saveEmailContact(db,actor,siteClock(db),f,(action,target)=>audit(db,actor,action,target))})},
+  queueEmailTest(actor,revision,f){return mutate(db=>{
+   requireAdmin(db,actor,revision);const clock=siteClock(db),accessFor=id=>{const a=account(db,id);return a&&approvalAccess(db,a,clock.day)};
+   return queueEmailTest(db,actor,clock,emailConfig,f,(action,target)=>audit(db,actor,action,target),accessFor);
+  })},
+  emailPreferences(actor,revision){return read(db=>emailPreferences(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),emailConfig))},
+  saveEmailPreferences(actor,revision,f){return mutate(db=>saveEmailPreferences(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),emailConfig,f))},
+  // Process-only. Persist each claim before SMTP; never hold the writer
+  // during network I/O. A lost final acknowledgement is not auto-replayed.
+  async runEmailDelivery({enqueueOnly=false,claimOnly=false}={}){
+   const result={enqueued:0,claimed:0,finished:0,deferred:0};
+   if(!emailConfig||!backgroundEnabled()||process.env.LC81_SCHEDULER_DISABLED==='1')return result;
+   if(emailRunning)return {...result,deferred:1};
+   emailRunning=true;
+   const ctx=db=>{const clock=siteClock(db);return {clock,accessFor:id=>{const a=account(db,id);return a&&approvalAccess(db,a,clock.day)}}};
+   try{
+    if(read(emailNeedsRecovery))await mutate(db=>recoverEmail(db,siteClock(db)));
+    const candidates=read(db=>{const c=ctx(db);return discoverEmail(db,c.clock,emailConfig,c.accessFor)});
+    if(candidates.length)result.enqueued=await mutate(db=>{const c=ctx(db);return enqueueEmail(db,c.clock,emailConfig,c.accessFor,candidates)});
+    if(enqueueOnly)return result;
+    for(let i=0;i<2;i++){
+     if(!read(db=>emailReady(db,siteClock(db))))break;
+     const claim=await mutate(db=>{const c=ctx(db);return claimEmail(db,c.clock,emailConfig,c.accessFor)});
+     if(!claim)break;
+     result.claimed++;if(claimOnly)return result;
+     const recheck=()=>read(db=>{const c=ctx(db);return recheckEmail(db,c.clock,emailConfig,c.accessFor,claim)});
+     const fresh=recheck();
+     const release=()=>mutate(db=>{const c=ctx(db);return releaseEmail(db,c.clock,emailConfig,c.accessFor,claim)});
+     if(!fresh){result.finished+=await release();continue}
+     const stillCurrent=()=>{const q=recheck();return !!q&&q.profile.binding===fresh.profile.binding&&q.message.recipient===fresh.message.recipient};
+     let response=null;
+     try{response=await emailSender(fresh.profile,fresh.message,{beforeEnvelope:stillCurrent,beforeData:stillCurrent})}catch{}
+     result.finished+=response?.status==='cancelled'?await release():await mutate(db=>finishEmail(db,siteClock(db),emailConfig,claim,response));
+    }
+   }catch(e){if(e instanceof PilotError&&e.status===429)result.deferred++;else throw e}
+   finally{emailRunning=false}
    return result;
   },
   notificationFeed(actor,revision,filter){return read(db=>notificationFeed(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),filter))},

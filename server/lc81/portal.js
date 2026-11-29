@@ -22,7 +22,7 @@ let user=null,page='person.read_basic',busy=false,sequence=0,saving=false,checki
 let authGeneration=0,statusVersion=0,accessCheck=null,accessRefreshPending=false,provisionManager=false;
 let navigationStarted=false,historyReplay=false,navAccount=null,navOpen=new Map();
 let noticeCounterFetch=null,noticeCounterAt=0;
-const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления'});
+const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта'});
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const titleFor=key=>adminPages[key]||actions[key]||'Личное рабочее пространство';
 const landingPage=a=>a.admin?'admin':a.workspace_actions?.includes('center.read')?'center.read':a.permissions.includes('person.read_directory')?'person.read_directory':a.workspace_actions?.includes('sop.constructor')?'sop.constructor':'person.read_basic';
@@ -82,6 +82,7 @@ function input(name,label,type='text',required=true){const n=el('input');n.name=
 function select(name,label,items){const s=el('select');s.name=name;s.required=true;for(const [id,title] of items){const o=el('option',title);o.value=id;s.append(o)}const l=el('label',label,'field');l.append(s);return l}
 function check(name,label,checked=false){const l=el('label'),n=el('input');n.type='checkbox';n.name=name;n.checked=checked;l.append(n,el('span',label));return l}
 const value=(f,k)=>f.elements.namedItem(k).value;
+const emailLabels={approval:'Согласование СОП',familiarization:'Ознакомление',training:'Обучение TWI',sop_review:'Актуализация СОП',audit:'Аудиты и оценки',task:'Мероприятия',credential:'Документы наставников',admission:'Допуски к работе',information:'Информационные события'};
 function form(fields,submit,fn){const f=el('form',undefined,'lc81-form');f.append(...fields,el('button',submit,'primary'));f.addEventListener('submit',e=>{e.preventDefault();run(async()=>{if([...$('content').querySelectorAll('[data-lc-work-form]')].some(x=>x!==f&&x.lcIsDirty?.())&&!confirm('В другой форме есть изменения. Продолжить без их сохранения?'))return;await fn(f)})});return protectWorkForm(f)}
 const options=items=>items.map(x=>[x.id,x.name||x.display_name||x.login||x.id]);
 // Header count is an independent, read-only request; its failure must not
@@ -124,7 +125,7 @@ async function openNotifications(){
   const window=el('fieldset'),start=input('window_start','Начало','time',false),end=input('window_end','Окончание','time',false);
   start.querySelector('input').required=false;end.querySelector('input').required=false;
   start.querySelector('input').value=v.delivery_window?.start??'';end.querySelector('input').value=v.delivery_window?.end??'';
-  window.append(el('legend','Разрешённое окно доставки Web Push'),check('window_enabled','Ограничить доставку временем и днями',!!v.delivery_window),start,end,el('p','Часовой пояс предприятия: '+v.zone+'. Если окончание раньше начала, окно продолжается после полуночи. Дни относятся к началу окна. Реальный график вводится вручную.'),...[ 'Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((l,i)=>check('day_'+(i+1),l,v.delivery_window?.days.includes(i+1)??false)));
+  window.append(el('legend','Разрешённое окно доставки Web Push и Email'),check('window_enabled','Ограничить доставку временем и днями',!!v.delivery_window),start,end,el('p','Часовой пояс предприятия: '+v.zone+'. Если окончание раньше начала, окно продолжается после полуночи. Дни относятся к началу окна. Реальный график вводится вручную.'),...[ 'Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((l,i)=>check('day_'+(i+1),l,v.delivery_window?.days.includes(i+1)??false)));
   const f=form([el('p','Обязательные события и рабочие поручения остаются доступны. Можно отключить дополнительные напоминания, не закрывая задания.'),reminders,push,window],'Сохранить настройки',async f=>{
    const checked=k=>f.elements.namedItem(k).checked;
    const delivery_window=checked('window_enabled')?{days:[1,2,3,4,5,6,7].filter(n=>checked('day_'+n)),start:value(f,'window_start'),end:value(f,'window_end')}:null;
@@ -141,7 +142,18 @@ async function openNotifications(){
   allRead.disabled=true;summary.textContent='Устройства';
   await renderPushDevices(body,{api,el,button,input,table,run});
  });
- tools.append(reload,allRead,prefs,devices);d.append(head,summary,tabs,tools,body);document.body.append(d);
+ const email=button('Электронная почта',async()=>{
+  const v=await api('notifications/email');if(!d.isConnected)return;
+  const fields=Object.keys(emailLabels).map(k=>{
+   const l=check('mail_'+k,emailLabels[k]+(v.allowed_categories[k]?'':' · выключено предприятием'),!!(v.available&&v.allowed_categories[k]&&v.categories[k]));
+   l.querySelector('input').disabled=!v.available||!v.allowed_categories[k];return l;
+  });
+  const f=form([el('p',v.available?'Получатель: '+v.address:v.address?'Рабочий адрес: '+v.address+' · доставка пока недоступна':'Рабочий адрес не подтверждён. Обратитесь к администратору.'),el('p','Письма отправляются только по выбранным категориям. Окно доставки задаётся в общих настройках уведомлений; часовой пояс '+v.zone+'. Внутренняя лента продолжает работать.'),...fields],'Сохранить предпочтения Email',async f=>{
+   await api('notifications/email',{expected_revision:v.rev,categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('mail_'+k).checked]))});f.lcResetForm?.();summary.textContent='Предпочтения Email сохранены';await load();
+  });f.lcResetForm?.();
+  body.replaceChildren(el('h3','Электронная почта'),f);summary.textContent='Настройки пользователя';allRead.disabled=true;
+ });
+ tools.append(reload,allRead,prefs,devices,email);d.append(head,summary,tabs,tools,body);document.body.append(d);
  d.addEventListener('close',()=>{d.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true})},{once:true});
  d.showModal();
  async function load(cursor=null){
@@ -215,6 +227,39 @@ function notificationAdminPanel(v){
   await api('admin/push-policy',{expected_revision:pv.rev,enabled:!pv.enabled});await render();
  }));
  return panel('Фоновые уведомления',el('p',v.enabled&&!v.worker_disabled?'Внутренний обработчик разрешён':'Обработчик выключен настройкой размещения'),el('p','Часовой пояс: '+v.zone+(v.clock_configured?' · закреплён':' · не настроен')+' · лимит пакета: '+v.batch_limit),table(['Состояние задания','Количество'],Object.keys(state).map(k=>[state[k],v.counts[k]])),el('p','Готовы к обработке: '+v.ready+' · незавершённых ознакомлений без активного аккаунта: '+v.missing_accounts),el('p','СОП с контрольным сроком: '+v.sop_review.total+' · просрочено: '+v.sop_review.overdue+' · без ответственного: '+v.sop_review.unassigned+' · ответственный без доступного аккаунта: '+v.sop_review.without_account),el('p','Последнее завершение: '+(v.last_finished||'ещё нет')+' · внутренний обработчик.'),el('p','Последний проход текущего процесса: '+(v.last_scan?({running:'выполняется',ok:'завершён',deferred:'отложен из-за занятости хранилища',error:'ошибка'}[v.last_scan.state]||'—')+' · '+(v.last_scan.finished_at||v.last_scan.started_at):'ещё нет (сбрасывается при перезапуске)'),'muted'),button('Обновить состояние',()=>render()),el('h3','Политика напоминаний предприятия'),el('p','Сроки согласований, актуализации СОП, обучения, проверок, мероприятий и допусков берутся из исходных записей. Новые категории по умолчанию выключены. Неподтверждённые сроки не рассчитываются. Пока категория отключена, дополнительных напоминаний нет. Существующие обязательные уведомления продолжают работать.'),settings,pushBox);
+}
+function emailAdminPanel(v){
+ const p=v.policy,states={pending:'В очереди',retry:'Повтор',sending:'Передача',accepted:'Принято SMTP',cancelled:'Отменено',expired:'Истекло',failed:'Ошибка',uncertain:'Результат не подтверждён'};
+ const codes={smtp_accepted:'SMTP принял письмо',smtp_temporary:'Временный отказ SMTP',smtp_permanent:'Постоянный отказ SMTP',smtp_connection:'Сбой соединения/TLS до передачи',smtp_unconfirmed:'Ответ после передачи не подтверждён',tls_required:'Требуется TLS',auth_unavailable:'Метод авторизации не поддерживается',access_changed:'Доступ изменился',stale:'Адрес, права или поручение устарели',ttl:'Истёк срок доставки',policy_changed:'Настройки изменились',interrupted:'Обработчик прерван',attempt_limit:'Лимит попыток',window_wait:'Ожидание окна доставки'};
+ const profile=select('profile_id','Почтовый сервер / SMTP-профиль',[['off','Не выбран'],...v.profiles.map(q=>[q.id,q.id+' · '+q.host+':'+q.port+' · '+q.security.toUpperCase()+' · '+q.from])]);
+ profile.querySelector('select').value=v.profiles.some(q=>q.id===p.profile_id)?p.profile_id:'off';
+ const attempts=select('max_attempts','Максимум попыток',[1,2,3,4].map(n=>[String(n),String(n)]));attempts.querySelector('select').value=String(p.max_attempts);
+ const settings=form([profile,check('enabled','Разрешить рабочую Email-рассылку',p.enabled),attempts,el('h3','Категории писем предприятия'),...Object.keys(emailLabels).map(k=>check('cat_'+k,emailLabels[k],p.categories[k]))],'Сохранить настройки почты',async f=>{
+  const enabled=f.elements.namedItem('enabled').checked;if(enabled&&!confirm('Разрешить рассылку только сотрудникам с подтверждёнными адресами и личным согласием?'))return;
+  await api('admin/email/policy',{expected_revision:p.rev,enabled,profile_id:value(f,'profile_id')==='off'?null:value(f,'profile_id'),categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('cat_'+k).checked])),max_attempts:Number(value(f,'max_attempts'))});f.lcResetForm?.();note('Настройки электронной почты сохранены');await render();
+ });settings.lcResetForm?.();
+ const editor=el('div'),contacts=panel('Рабочие адреса сотрудников',el('p','Адрес назначает администратор по проверенному корпоративному справочнику. Смена адреса или кадрового назначения требует нового подтверждения. Сотрудник отдельно выбирает категории писем. Для теста отметьте только разрешённый учебный адрес.'),editor);
+ const edit=c=>{
+  if(!discard())return;
+  const address=input('address','Рабочая электронная почта','email',false);address.querySelector('input').value=c.address||'';
+  const f=form([el('p',c.name),address,check('confirmed','Адрес сверён с корпоративным справочником',false),check('test_allowed','Разрешён учебный тест на этот адрес',c.test_allowed)],'Сохранить рабочий адрес',async f=>{
+   const addr=value(f,'address').trim();
+   await api('admin/email/contact',{person_id:c.person_id,expected_revision:c.rev,address:addr||null,confirmed:f.elements.namedItem('confirmed').checked,test_allowed:!!addr&&f.elements.namedItem('test_allowed').checked});
+   f.lcResetForm?.();note('Рабочий адрес сохранён');await render();
+  });f.lcResetForm?.();editor.replaceChildren(el('h3','Рабочий адрес'),f);editor.scrollIntoView({block:'nearest'});
+ };
+ contacts.append(table(['Сотрудник','Рабочий адрес','Состояние','Действия'],v.contacts.map(c=>{
+  const buttons=el('div',undefined,'row');
+  if(c.employment_active)buttons.append(button('Изменить адрес',()=>edit(c)));
+  if(c.confirmed&&c.allowed&&c.account_active&&c.test_allowed&&p.configured&&!v.worker_disabled)buttons.append(button('Отправить тест',async()=>{
+   if(!confirm('Поставить тестовое письмо в очередь на подтверждённый учебный адрес '+c.address+'?'))return;
+   await api('admin/email/test',{person_id:c.person_id,confirmed:true});note('Тестовое письмо поставлено в очередь, результат смотрите в журнале');await render();
+  }));
+  return [c.name,c.address||'—',!c.employment_active?'Нет кадрового назначения':!c.confirmed?'Требуется подтверждение':!c.allowed?'Домен не разрешён профилем':!c.account_active?'Нет активной учётной записи':'Подтверждён',buttons];
+ })));
+ return panel('Электронная почта',el('p',p.enabled?'Рабочая рассылка разрешена':p.configured?'SMTP-профиль выбран; рабочая рассылка выключена':'SMTP-профиль не настроен или требует повторного выбора'),el('p','Почтовый пароль и перечень разрешённых серверов настраиваются в защищённом окружении VPS. Здесь администратор выбирает профиль, включение, категории, попытки и рабочие адреса. Окно доставки общее с Web Push. Изменение политики прекращает старую очередь, историческая рассылка не запускается.'),settings,
+  panel('Подключения SMTP',table(['Профиль','Сервер / порт','TLS','Отправитель','Авторизация','Разрешённые домены'],v.profiles.map(q=>[q.id,q.host+':'+q.port,q.security.toUpperCase(),q.from,q.auth,q.recipient_domains.join(', ')])),el('p','Секреты не отображаются в браузере. SMTP 250 означает принятие почтовым сервером, а не прочтение или гарантированную доставку.','muted')),
+  contacts,panel('Журнал почтовой доставки',button('Обновить журнал',()=>render()),table(['Состояние','Количество'],Object.keys(states).map(k=>[states[k],v.counts[k]])),el('p','Последние 100 записей. Неопределённый результат не повторяется автоматически.'),table(['Сотрудник','Тип','Создано','Состояние','Попытки','Результат'],v.journal.map(j=>[j.person,j.kind==='test'?'Тест':emailLabels[j.category]||j.category,j.created_at,states[j.state],j.attempts,codes[j.last_code]||'—']))));
 }
 function adminPanel(d){
  const people=new Map(d.people.map(x=>[x.id,x.display_name])),roles=new Map(d.roles.map(x=>[x.id,x.name])),units=new Map(d.units.map(x=>[x.id,x.name])),accounts=new Map(d.accounts.map(x=>[x.id,x.login]));
@@ -378,7 +423,7 @@ function adminPanel(d){
  const auditPanel=panel('Журнал управления доступом',table(['Время (UTC)','Кто','Действие','Цель','Основание'],d.audit.map(a=>[a.occurred_at,accounts.get(a.actor_account_id)||a.actor_account_id,a.action,a.target_id,a.reason])));
  const [personRef,unitRef,employmentRef,roleRef,assignmentRef]=[...grid.children];
  if(page==='admin.enterprise')return [panel('Данные предприятия',el('p',root?.name||'Предприятие'),el('p','Измените название и код корневого предприятия в справочнике структуры. Дочерние подразделения создаются там же.'),button('Структура предприятия',openPage('org.read'),'primary'),button('Справочник сотрудников',openPage('person.read_directory')),button('Импорт XLSX',openPage('import.view'))),clock,panel('ИИ и интеграции',el('p','ИИ конструктора: '+(d.integrations?.editor_ai?'Включён':'Отключён')),el('p','Помощник центра: '+(d.integrations?.center_ai?'Включён':'Отключён')),el('p','ИИ конструктора и помощник центра включаются отдельно в настройках размещения. Внешняя отправка содержимого СОП требует разрешения организации и подтверждения запроса. При отключении ИИ ручная работа сохраняется.','muted')),panel('Справочники',unitRef,personRef,employmentRef)];
- if(page==='admin.users')return [panel('Создание пользователя',el('p','Выберите существующего сотрудника или создайте нового. Для управляющего роль и доступ назначаются автоматически после вашего подтверждения. Если существующий сотрудник не отображается, проверьте его кадровое назначение или уже созданную учётную запись.'),userForm),panel('Пользователи',accountTable,accountEditor)];
+ if(page==='admin.users')return [panel('Создание пользователя',el('p','Выберите существующего сотрудника или создайте нового. Для управляющего роль и доступ назначаются автоматически после вашего подтверждения. Если существующий сотрудник не отображается, проверьте его кадровое назначение или уже созданную учётную запись.'),userForm),panel('Пользователи',accountTable,accountEditor),button('Рабочие адреса электронной почты',openPage('admin.email'))];
  const presetLabels={ready:'Готовая роль',missing:'Не установлена',unconfigured:'Нет прав — требуется настройка',custom:'Настроена вручную',conflict:'Проверьте совпадающие роли'};
  const presetPanel=panel('Предустановленные роли TWI',el('p','Рекомендуемые системные права для рабочих ролей. Область действия назначается отдельно; сертификат, приказ и допуск к операциям не создаются автоматически.'),table(['Роль','Назначение и рекомендуемая область','Состояние','Права'],presetList.map(p=>{
   const details=el('details');details.append(el('summary',p.permissions.length+' разрешений'),...p.permissions.map(a=>el('div',actionLabels[a]||a)));
@@ -654,7 +699,7 @@ async function render(){
   user=fresh.user;succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
   buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
-  if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
+  if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
   if(!page){$('content').replaceChildren(panel('Личное рабочее пространство',el('p','Вам пока не назначены права на рабочие разделы. Обратитесь к администратору.')));return}
   if(page==='instruction.view'){
    const d=await api('resources?action=training.read');if(serial===sequence)$('content').replaceChildren(trainingUI.training(d.items,user,'instruction'));return;

@@ -21,3 +21,11 @@ export function startPushDelivery(store,{intervalMs=15000,onError=()=>console.er
  const timer=setInterval(tick,intervalMs);timer.unref?.();tick();
  return {async stop(){stopped=true;clearInterval(timer);await running}};
 }
+
+export function startEmailDelivery(store,{intervalMs=15000,onError=()=>console.error('LC82_EMAIL_WORKER_ERROR')}={}){
+ if(!Number.isSafeInteger(intervalMs)||intervalMs<1)throw Error('Invalid email worker interval');
+ let running=null,stopped=false;
+ const tick=()=>{if(stopped||running)return;running=Promise.resolve().then(()=>store.runEmailDelivery()).catch(()=>onError()).finally(()=>{running=null})};
+ const timer=setInterval(tick,intervalMs);timer.unref?.();tick();
+ return {async stop(){stopped=true;clearInterval(timer);await running}};
+}
