@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {uuid} from '../src/core/db.js';
 import {setupApproval} from './lc83-approval-fixture.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
@@ -34,12 +35,23 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
  const prepSnapshot=p.items.map(row=>checkPreparation(store,manager,row));
  const before=store.centerWorkspace(manager,1,'analytics.read',scope);
  const metrics=Object.fromEntries(before.metrics.map(q=>[q.id,q.value]));
- for(const [id,count] of Object.entries({prep_started:12,prep_completed:8,prep_review:2,training_assigned:20,training_completed:20,practice_count:20})){
+ // The shared LC83 fixture has one additional, uncompleted assignment
+ // for its original trainee in the first month. Do not mask it or alter
+ // production KPI definitions. Prove the exact IDs in both projections.
+ const completedIds=p.items.flatMap(q=>[q.intern,q.mainAssignment].filter(Boolean)).sort();
+ assert.equal(completedIds.length,20);
+ assert(!completedIds.includes(x.assignment));
+ assert.equal(store.trainingDetail(manager,1,x.assignment).state,'planned');
+ for(const [id,count] of Object.entries({prep_started:12,prep_completed:8,prep_review:2,training_assigned:21,training_completed:20,practice_count:20})){
   assert.equal(metrics[id],count,id);const evidence=store.metricEvidence(manager,1,'metrics.read',scope,id,0);assert.equal(evidence.value,count,id);assert.equal(evidence.items.filter(q=>q.included).length,count,id);
+  if(id==='training_assigned'||id==='training_completed'){
+   assert.deepEqual(evidence.items.filter(q=>q.included).map(q=>q.route?.id).sort(),id==='training_assigned'?[...completedIds,x.assignment].sort():completedIds);
+   if(id==='training_completed')assert.equal(evidence.denominator,21);
+  }
  }
  assert.throws(()=>store.preparationDetail(outside,1,p.items[0].id),denied);
  assert.throws(()=>store.enrollmentDetail(outside,1,p.items[0].adaptation),denied);
- console.log('LC828_D42_PREPARATION_YEAR_OK',JSON.stringify({months:p.months,employees:12,programs:36,completed:8,review:2,incomplete:2,completed_training:20,prior_transfers:6,metrics}));
+ console.log('LC828_D42_PREPARATION_YEAR_OK',JSON.stringify({months:p.months,employees:12,programs:36,completed:8,review:2,incomplete:2,completed_training:20,assigned_total:21,additional_base_assignment:x.assignment,prior_transfers:6,metrics}));
  // Build mobile records from the actual exported standalone form config, then
  // import the year on the protected server without a fabricated DB mapping.
  const options=store.mobileOptions(manager,1),records=[];
@@ -87,11 +99,26 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
   async function login(name){const r=await fetch(url+'login',{method:'POST',headers:{Origin:origin,'X-LC81-Request':'1','Content-Type':'application/json'},body:JSON.stringify({login:name,password:x.password})});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0]}
   const managerCookie=await login('manager');
   for(const w of workers){w.cookie=await login(w.login);w.secondCookie=await login(w.login)}
-  const send=async(cookie,route,body)=>{const start=performance.now(),r=await fetch(url+route,{method:body===undefined?'GET':'POST',headers:{Cookie:cookie,Origin:origin,'X-LC81-Request':'1',...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(120000)}),data=await r.json();timing.push(performance.now()-start);statuses[r.status]=(statuses[r.status]||0)+1;return {status:r.status,data}};
+  const send=async(cookie,route,body)=>{const start=performance.now(),r=await fetch(url+route,{method:body===undefined?'GET':'POST',headers:{Cookie:cookie,Origin:origin,'X-LC81-Request':'1',...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(120000)}),data=await r.json();timing.push(performance.now()-start);statuses[r.status]=(statuses[r.status]||0)+1;return {status:r.status,data,retryAfter:r.headers.get('retry-after')}};
+  // The checkpoint writer admits at most eight queued writes. A 429 is
+  // a definite pre-admission refusal: retry only that response. Never
+  // replay a create after a timeout, network failure or ambiguous 5xx.
+  const submit=async(cookie,route,body)=>{
+   for(let attempt=0;attempt<30;attempt++){
+    const r=await send(cookie,route,body);
+    if(r.status!==429)return r;
+    const seconds=Number(r.retryAfter);
+    assert(Number.isFinite(seconds)&&seconds>0&&seconds<=60,'Explicit bounded Retry-After required');
+    await delay(seconds*1000+attempt*13);
+   }
+   assert.fail('Write admission did not recover after bounded retries: '+route);
+  };
   const inputs=workers.flatMap(w=>Array.from({length:3},(_,i)=>({w,title:'D4.2 одновременная запись '+w.login+' '+i})));
-  const saved=await Promise.all(inputs.map(({w,title})=>send(managerCookie,'tasks/create',{source:null,title,owner_id:w.row.trainee,due_on:day,kind:'corrective',priority:'normal'})));
+  const saved=await Promise.all(inputs.map(({w,title})=>submit(managerCookie,'tasks/create',{source:null,title,owner_id:w.row.trainee,due_on:day,kind:'corrective',priority:'normal'})));
   for(const [i,r] of saved.entries()){assert.equal(r.status,200,JSON.stringify(r.data));created.push({...inputs[i],id:r.data.id,rev:r.data.rev})}
   assert.equal(new Set(created.map(q=>q.id)).size,12);
+  const savedTitles=store.listResources(manager,'task.read').filter(q=>inputs.some(v=>v.title===q.title)).map(q=>q.title).sort();
+  assert.deepEqual(savedTitles,inputs.map(q=>q.title).sort(),'No duplicate creation during explicit admission retries');
   for(const w of workers){
    const f=store.notificationFeed(w.id,1,{limit:50}).items.filter(q=>q.kind==='task_assigned');assert.equal(f.length,3);assert(f.every(q=>q.pending&&created.some(r=>r.w===w&&r.id===q.route.id)));
   }
@@ -100,17 +127,17 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
   const start=q=>({id:q.id,expected_revision:q.rev,command:'start',fields:{}});
   assert([403,404].includes((await send(workers[1].cookie,'tasks/change',start(created[0]))).status));
   const races=await Promise.all(created.filter((_,i)=>i%3===0).map(async q=>{
-   const r=await Promise.all([send(q.w.cookie,'tasks/change',start(q)),send(q.w.secondCookie,'tasks/change',start(q))]);
+   const r=await Promise.all([submit(q.w.cookie,'tasks/change',start(q)),submit(q.w.secondCookie,'tasks/change',start(q))]);
    assert.deepEqual(r.map(v=>v.status).sort(),[200,409]);return r.find(v=>v.status===200).data;
   }));
   assert.equal(races.length,4);
   const implemented=await Promise.all(created.map(q=>{
    const detail=store.taskDetail(q.w.id,1,q.id);
-   return send(q.w.cookie,'tasks/implement',{id:q.id,expected_revision:detail.rev,result:'Учебный результат '+q.title});
+   return submit(q.w.cookie,'tasks/implement',{id:q.id,expected_revision:detail.rev,result:'Учебный результат '+q.title});
   }));
   assert(implemented.every(q=>q.status===200),JSON.stringify(implemented.filter(q=>q.status!==200)));
   for(const q of created){const d=store.taskDetail(manager,1,q.id);assert.equal(d.state,'implemented');assert.equal(d.result,'Учебный результат '+q.title);const f=store.notificationFeed(q.w.id,1,{limit:50}).items.find(n=>n.kind==='task_assigned'&&n.route.id===q.id);assert(f&&!f.pending)}
-  timing.sort((a,b)=>a-b);console.log('LC828_D42_CONCURRENT_WRITES_OK',JSON.stringify({independent:12,implemented:12,casConflicts:4,requests:timing.length,statuses,p95_ms:Math.round(timing[Math.ceil(.95*timing.length)-1]*100)/100}));
+  timing.sort((a,b)=>a-b);console.log('LC828_D42_CONCURRENT_WRITES_OK',JSON.stringify({independent:12,implemented:12,casConflicts:4,admissionRetries:statuses[429]||0,requests:timing.length,statuses,p95_ms:Math.round(timing[Math.ceil(.95*timing.length)-1]*100)/100}));
  }finally{if(server.listening)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections?.()})}
  // Current HR transfers use the protected transaction, not a SQL update.
  // Source and destination require a single combined authorization.
@@ -135,8 +162,17 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
   assert(store.readResource(outside,'person.read_basic',row.trainee));
   assert.throws(()=>store.trainingDetail(outside,1,row.intern),denied,'New unit cannot read historic training outside its scope');
   await assert.rejects(store.transferEmployment(manager,1,moves[i]),denied);
+  // Grants and notices are bound to an employment assignment, not just
+  // the account/person. The old grant cannot silently follow the transfer.
+  const w=workers.find(v=>v.row===row),task=created.find(v=>v.w===w);
+  assert(w&&task);
+  assert.throws(()=>store.taskDetail(w.id,1,task.id),denied);
+  assert(!store.notificationFeed(w.id,1,{limit:50}).items.some(n=>n.route?.id===task.id));
+  await store.grant(admin.id,{account_id:w.id,assignment_id:row.roleAssignment,scope:{kind:'self'},valid_to:null});
+  assert.equal(store.taskDetail(w.id,1,task.id).result,'Учебный результат '+task.title);
+  assert(!store.notificationFeed(w.id,1,{limit:50}).items.some(n=>n.route?.id===task.id),'Old employment notice must not revive with a fresh grant');
  }
- console.log('LC828_D42_EMPLOYMENT_SCOPE_OK',JSON.stringify({historical:6,live:4,deniedCrossScope:4}));
+ console.log('LC828_D42_EMPLOYMENT_SCOPE_OK',JSON.stringify({historical:6,live:4,deniedCrossScope:4,oldEmploymentGrantsInvalidated:4,explicitRegrants:4}));
  const restoredMetrics=store.centerWorkspace(manager,1,'analytics.read',scope).metrics.map(q=>[q.id,q.value,q.denominator,q.availability]);
  await store.close();const target=path.join(x.root,'lc828-restored');await copySecureCheckpoint(x.target,target);
  const restored=await openSecureQA({dataDir:target});try{
@@ -151,7 +187,7 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
    assert(restored.readResource(out.id,'person.read_basic',row.trainee));
    assert.throws(()=>restored.trainingDetail(out.id,1,row.intern),denied);
   }
-  for(const q of created){assert.equal(restored.taskDetail(actor.id,1,q.id).state,'implemented');const w=restored.authenticate(q.w.login,x.password);assert.equal(restored.taskDetail(w.id,1,q.id).result,'Учебный результат '+q.title)}
+  for(const q of created){assert.equal(restored.taskDetail(actor.id,1,q.id).state,'implemented');const w=restored.authenticate(q.w.login,x.password);assert.equal(restored.taskDetail(w.id,1,q.id).result,'Учебный результат '+q.title);assert(!restored.notificationFeed(w.id,1,{limit:50}).items.some(n=>n.route?.id===q.id))}
  }finally{await restored.close()}
  console.log('LC828_D42_RESTORE_OK');
 });
