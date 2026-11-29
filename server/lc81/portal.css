@@ -84,3 +84,6 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc835-release-summary{border-left:4px solid var(--tn-red,#c62632);overflow-wrap:anywhere}
 .lc835-step-link{white-space:normal;text-align:left}
 @media(max-width:600px){dialog.lc82-notification-dialog{width:100%;border:0;padding:12px}.lc82-notification-dialog button{min-height:40px}}
+
+/* E2: white quiet zone in light and dark corporate themes. */
+.lc831-qr-preview{display:block;width:min(240px,100%);height:auto;max-width:100%;margin:12px 0;background:#fff;border:1px solid var(--line);image-rendering:pixelated}.lc831-qr-download{display:inline-flex;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius,6px);color:var(--text);text-decoration:underline;overflow-wrap:anywhere}

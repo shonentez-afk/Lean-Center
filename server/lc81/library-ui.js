@@ -234,16 +234,17 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   if(d.versions.length)n.append(panel('История состава',table(['Версия','Создан','Причина','Принят','Выгрузка'],d.versions.map(x=>[x.version,x.created_on,x.reason,x.accepted_on??'—',x.can_export&&downloadForm?button('XLSX v'+x.version,()=>downloadForm('rollout_report',id,null,x.version)):'—']))));
   n.append(editor,nested);host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
  }
- async function card(host,id,initial='steps',trail=[]){
+ async function card(host,id,initial='steps',trail=[],currentDocument=false){
   if(!discard())return;
-  const d=await api('library/card?id='+encodeURIComponent(id)),r=d.revision;
+  const d=await api((currentDocument?'library/current-card?document_id=':'library/card?id=')+encodeURIComponent(id)),r=d.revision;
+  if(currentDocument)id=r.revision_id;
   const n=panel('Карточка СОП · '+r.code+' · v'+r.version_no,el('h3',r.title),el('p',(r.approval?.status||stateLabel[r.state]||r.state)+' · '+(r.effective_at?'Введён: '+r.effective_at.slice(0,10):'Редакция '+r.version_no),'muted'));
   if(r.approval&&openApproval)n.append(button('Согласование СОП',()=>openApproval(id)));
   if(d.can_familiarization)n.append(button('Ознакомление и адресное обучение',()=>openFamiliarization(nested,{kind:'visible',revision_id:id})));
   if(d.can_rollout)n.append(button('Внедрение новой операции / редакции',()=>rolloutPanel(host,id,()=>card(host,id,initial,trail))));
   if(trail.length)n.append(button('Назад к редакции v'+trail[trail.length-1].version,()=>card(host,trail[trail.length-1].id,'versions',trail.slice(0,-1))));
   const tabs=el('div',undefined,'lc81-card-tabs row'),body=el('div'),nested=el('div');let selected=null,serial=0;
-  const keys=[['steps','Шаги',d.can_steps],['passport','Паспорт',true],['versions','Версии',true],['frv','ФРВ',d.can_linked_frv||d.measured.length>0||!!d.origin],['twi','План TWI',d.can_twi],['effect','Эффективность TWI',d.can_effectiveness],['evaluation','Оценка СОП',d.can_evaluation],['materials','Материалы',d.can_public||d.measured.length>0||!!d.origin]];
+  const keys=[['steps','Шаги',d.can_steps],['passport','Паспорт',true],['versions','Версии',true],['frv','ФРВ',d.can_linked_frv||d.measured.length>0||!!d.origin],['twi','План TWI',d.can_twi],['effect','Эффективность TWI',d.can_effectiveness],['evaluation','Оценка СОП',d.can_evaluation],['materials','Материалы',d.can_public||d.measured.length>0||!!d.origin],['qr','QR-код',d.can_public&&r.state==='effective']];
   const fieldNames={branch:'Филиал',department:'Подразделение',workplace:'Рабочее место',operation:'Операция',sopNumber:'Номер',safety:'Безопасность',tools:'Инструменты',material:'Материалы'};
   const meta=async()=>d.can_public?(await api('library/detail?action=sop.read_public&id='+encodeURIComponent(id))).data:null;
   const openVersion=x=>card(host,x.revision_id,'passport',[...trail,{id,version:r.version_no}]);
@@ -289,6 +290,15 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    else if(key==='effect')content.append(twiReport({revision_id:id,day:d.day}));
    else if(key==='evaluation'){
     content.append(d.evaluations.length?table(['Дата','Оценщик','Методика','Результат','Действия'],d.evaluations.map(x=>[x.date,x.actor,x.method,x.score===null?'—':(100*x.score).toFixed(1)+'%',button('Открыть оценку',()=>openLinked(nested,{type:x.kind,id:x.id}))])):el('p','Нет доступных оценок этой редакции.','muted'));
+   }else if(key==='qr'){
+    const q=await api('library/qr?document_id='+encodeURIComponent(r.document_id)),src='/api/lc81/library/qr-svg?document_id='+encodeURIComponent(q.document_id);
+    const img=el('img',undefined,'lc831-qr-preview');img.alt='QR-код СОП '+q.code;img.src=src+'&format=label';
+    const link=input('sop_qr_link','Постоянная ссылка','url',false),field=link.querySelector('input');field.value=q.url;field.readOnly=true;
+    const tools=el('div',undefined,'row');
+    const download=(title,format)=>{const a=el('a',title,'lc831-qr-download');a.href=src+'&format='+format+'&download=1';a.download='SOP-QR-'+q.document_id+'.svg';return a};
+    const copy=button('Копировать ссылку',async()=>{try{await navigator.clipboard.writeText(q.url);note('Постоянная ссылка скопирована')}catch{field.focus();field.select();note('Выделена ссылка. Скопируйте её вручную.')}});
+    tools.append(copy,download('Скачать этикетку SVG','label'),download('Скачать только QR SVG','code'));
+    content.append(el('p','Одна ссылка на СОП, без номера редакции. Сейчас действует v'+q.version_no+'. После ввода новой редакции наклейка остаётся прежней. Если текущей редакции нет или доступ закрыт, инструкция не откроется.'),img,link,tools,el('p','Печать: скачайте этикетку (60 мм шириной) и распечатайте в масштабе 100 %. Не обрезайте белые поля QR. Проверьте сканирование телефоном до размещения. QR требует входа и не подтверждает ознакомление или допуск.','muted'));
    }else if(key==='materials'){
     const doc=await meta();if(doc)content.append(table(['Материал','Содержание'],['safety','tools','material','workplace'].filter(k=>doc.meta[k]).map(k=>[fieldNames[k],doc.meta[k]])));
     if(d.can_steps)content.append(button('Фото и материалы шагов',()=>show('steps')));
@@ -306,7 +316,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const search=input('sop_filter','Поиск по коду или названию','text',false),list=el('div'),host=el('div'),root=panel('Каталог действующих СОП предприятия',el('p','Действующие редакции для ознакомления. Проекты изменений не заменяют действующий документ.','muted'),search,list,host);
   const draw=()=>{
    const q=search.querySelector('input').value.trim().toLocaleLowerCase('ru'),visible=items.filter(r=>(r.code+' '+r.title).toLocaleLowerCase('ru').includes(q));
-   list.replaceChildren(el('p','Показано '+visible.length+' из '+items.length,'muted'),visible.length?table(['Код','Название','Редакция','Действия'],visible.map(r=>[r.code,r.title,'v'+r.version_no,button('Открыть СОП',()=>card(host,r.revision_id))])):el('p','Нет подходящих СОП','empty'));
+   list.replaceChildren(el('p','Показано '+visible.length+' из '+items.length,'muted'),visible.length?table(['Код','Название','Редакция','Действия'],visible.map(r=>[r.code,r.title,'v'+r.version_no,(()=>{const b=el('div',undefined,'row');b.append(button('Открыть СОП',()=>card(host,r.revision_id)),button('QR-код',()=>card(host,r.document_id,'qr',[],true)));return b})()])):el('p','Нет подходящих СОП','empty'));
   };search.querySelector('input').addEventListener('input',draw);draw();return root;
  }
  return {active:()=>!!active,clear,close,launch,createPanel,history,frv,linked,effective,card};

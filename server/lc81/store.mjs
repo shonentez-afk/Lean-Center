@@ -11,6 +11,7 @@ import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,va
 import {workspaceActions} from './workspace-access.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
+import {currentSopRevision} from './sop-qr.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
@@ -1191,9 +1192,15 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    }
    return read(db=>{const next=context(db);must(next.sha===ctx.sha&&next.round_id===ctx.round_id,409,'Материал изменился');return result});
   },
-  libraryCard(actor,revision,id){
+  sopQrTarget(actor,revision,documentId){return read(db=>{
+   const a=checkedAccount(db,actor,revision),d=day(db),r=currentSopRevision(db,libraryAccess(db,a,d),documentId);
+   return {document_id:r.document_id,revision_id:r.revision_id,code:r.code,version_no:r.version_no};
+  })},
+  libraryCard(actor,revision,id,{currentDocument=false}={}){
    return read(db=>{
     const a=checkedAccount(db,actor,revision),d=day(db),v=libraryAccess(db,a,d),access=trainingAccess(db,a,d);
+    // Resolve the stable document and build its card against one committed snapshot.
+    if(currentDocument)id=currentSopRevision(db,v,id).revision_id;
     const history=isId(id)&&v.read('sop.read_history',id),effective=isId(id)&&v.read('sop.read_effective',id),entry=history||effective;
     must(entry,404,'Карточка СОП недоступна');
     const doc=entry.data.document_id;

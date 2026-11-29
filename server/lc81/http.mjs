@@ -6,6 +6,7 @@ import {editorFrame} from './editor-frame.mjs';
 import {askEditorCloud,validateEditorCloud} from './editor-cloud.mjs';
 import {askCenterCloud,CENTER_MODELS} from '../../src/modules/assistant/cloud.js';
 import {PilotError} from '../lc74-store.mjs';
+import {sopQrLink,sopQrSvg} from './sop-qr.mjs';
 import {normalizeLogin,tokenDigest} from './credentials.mjs';
 const COOKIE='__Host-lc81',SESSION_MS=8*60*60*1000,MAX_SESSIONS=256;
 const sourceCommit=JSON.parse(await fs.readFile(new URL('../../tools/cloud-source.json',import.meta.url),'utf8')).sourceCommit;
@@ -335,6 +336,21 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     must(pos===null&&!p.endsWith('/photo')||/^\d{1,4}$/.test(pos||''),404,'Фото недоступно');
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{const result=await store.approvalMaterial(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('round_id')||null,pos===null?null:Number(pos),url.searchParams.get('side')||'current');if(pos===null)reply(res,200,result);else reply(res,200,result.bytes,result.type);return}finally{libraryBusy--}
+   }
+   if(req.method==='GET'&&p==='/api/lc81/library/current-card'){
+    reply(res,200,store.libraryCard(a.id,a.credential_revision,url.searchParams.get('document_id'),{currentDocument:true}));return
+   }
+   if(req.method==='GET'&&p==='/api/lc81/library/qr'){
+    const r=store.sopQrTarget(a.id,a.credential_revision,url.searchParams.get('document_id'));
+    reply(res,200,{...r,url:sopQrLink(origin,r.document_id)});return
+   }
+   if(req.method==='GET'&&p==='/api/lc81/library/qr-svg'){
+    const format=url.searchParams.get('format')||'label',download=url.searchParams.get('download');
+    must(['label','code'].includes(format)&&(download===null||download==='1'),400,'Неверный формат QR');
+    const r=store.sopQrTarget(a.id,a.credential_revision,url.searchParams.get('document_id'));
+    const bytes=Buffer.from(sopQrSvg(origin,r.document_id,format==='label'?r.code:null),'utf8');
+    // Filenames contain no user-controlled text, and responses are never cached.
+    reply(res,200,bytes,'image/svg+xml; charset=utf-8',download?{'Content-Disposition':'attachment; filename="SOP-QR-'+r.document_id+'.svg"'}:{});return
    }
    if(req.method==='GET'&&p==='/api/lc81/library/card'){reply(res,200,store.libraryCard(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='GET'&&p==='/api/lc81/library/rollout'){reply(res,200,store.rolloutDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}

@@ -882,10 +882,32 @@ async function openClickedNotice(){
   else{note('Не удалось открыть уведомление. Ссылка сохранена; повторите переход.',true)}
  }
 }
+// The QR contains only a document UUID, not a revision or a session.
+const scannedSopFromHash=()=>/^#lc-sop=([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.exec(location.hash)?.[1]??null;
+let scannedSop=scannedSopFromHash();
+function clearScannedSop(id){
+ if(scannedSop!==id)return;scannedSop=null;
+ if(scannedSopFromHash()===id)history.replaceState(history.state,'',location.pathname+location.search);
+}
+async function openScannedSop(){
+ if(!scannedSop||!user)return;
+ if(dirty()){note('Ссылка на СОП сохранена. Сохраните изменения и откройте её повторно.',true);return}
+ const id=scannedSop;
+ try{
+  // Resolve only the effective revision; never fall back to history.
+  await libraryUI.card($('content'),id,'steps',[],true);
+  clearScannedSop(id);
+ }catch(e){
+  if(e.status===401)throw e;
+  if(e.name==='AbortError')return;
+  if([403,404].includes(e.status)){clearScannedSop(id);$('content').replaceChildren(panel('Действующий СОП недоступен',el('p','Проверьте ссылку или обратитесь к ответственному. Не используйте ранее сохранённую инструкцию как действующую.')));note('Действующий СОП недоступен. Проверьте ссылку или обратитесь к ответственному.',true)}
+  else note('Не удалось открыть СОП. Ссылка сохранена; повторите переход.',true);
+ }
+}
 async function afterNotificationLogin(){
  try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
- await openClickedNotice();
+ if(scannedSop)await openScannedSop();else await openClickedNotice();
 }
-window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();if(user&&clickedNotice&&!busy)void run(openClickedNotice)});
+window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();if(user&&!busy){if(scannedSop)void run(openScannedSop);else if(clickedNotice)void run(openClickedNotice)}});
 $('login').addEventListener('submit',e=>{e.preventDefault();run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
 run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}});
