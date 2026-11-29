@@ -18,6 +18,7 @@ const publicFiles=new Map(await Promise.all([
  ['/sw.js','./sw.js','text/javascript; charset=utf-8'],
  ['/push-ui.js','./push-ui.js','text/javascript; charset=utf-8'],
  ['/library-ui.js','./library-ui.js','text/javascript; charset=utf-8'],
+ ['/remarks-ui.js','./remarks-ui.js','text/javascript; charset=utf-8'],
  ['/sop-approval-ui.js','./sop-approval-ui.js','text/javascript; charset=utf-8'],
  ['/training-ui.js','./training-ui.js','text/javascript; charset=utf-8'],
  ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
@@ -337,6 +338,12 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{const result=await store.approvalMaterial(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('round_id')||null,pos===null?null:Number(pos),url.searchParams.get('side')||'current');if(pos===null)reply(res,200,result);else reply(res,200,result.bytes,result.type);return}finally{libraryBusy--}
    }
+   if(req.method==='GET'&&p==='/api/lc81/remarks'){reply(res,200,store.remarkList(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/remarks/detail'){reply(res,200,store.remarkDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/remarks/photo'){reply(res,200,store.remarkPhoto(a.id,a.credential_revision,url.searchParams.get('id')),'image/png');return}
+   if(req.method==='POST'&&p==='/api/lc81/remarks/begin'){reply(res,200,await store.beginRemark(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/remarks/submit'){reply(res,200,await store.submitRemark(a.id,a.credential_revision,await body(req,400*1024)));return}
+   if(req.method==='POST'&&p==='/api/lc81/remarks/change'){reply(res,200,await store.changeRemark(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplaces'){reply(res,200,store.workplaceQrCatalog(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplace'){
     reply(res,200,store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id')));return

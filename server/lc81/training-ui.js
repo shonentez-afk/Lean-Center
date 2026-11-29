@@ -751,6 +751,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function taskCard(host,id){
   if(!discard())return;const d=await api('tasks/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+d.due_on),el('p','Ответственный: '+(d.owner||'—')+' · сотрудник: '+(d.subject||'—')),el('p','Источник: '+d.source));
+  if(d.remark_id)n.append(button('Открыть исходное замечание',()=>openLinked(sub,{type:'remark',id:d.remark_id})));
   const command=(c,get)=>async f=>{await api('tasks/change',{id:d.id,expected_revision:d.rev,command:c,fields:get(f)});note('Изменения подтверждены');await render()};
   if(d.result)n.append(el('p','Результат: '+d.result));
   if(d.followup)n.append(el('p',d.followup));

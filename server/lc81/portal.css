@@ -93,3 +93,5 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 
 /* E2.3: never present a cached superseded/unverified card as a work instruction. */
 .lc833-current-status{margin:0 0 12px;padding:12px;border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:var(--radius,6px);background:var(--surface-alt);overflow-wrap:anywhere}.lc833-current-status h3{margin:0 0 6px}.lc833-current-status p{margin:0 0 8px}.lc833-current-status .row{flex-wrap:wrap}.lc833-current-view[data-lc833-state=current]>.lc833-current-status{border-left-color:var(--ok,#26834f)}.lc833-current-view[data-lc833-state=changed]>.lc833-current-status,.lc833-current-view[data-lc833-state=unavailable]>.lc833-current-status,.lc833-current-view[data-lc833-state=unconfirmed]>.lc833-current-status{border-left-color:var(--danger,#b82025)}
+
+.lc834-photo{display:block;max-width:min(100%,640px);height:auto;margin:10px 0;border:1px solid var(--line)}.lc81-form textarea{width:100%;min-height:100px;resize:vertical;box-sizing:border-box}

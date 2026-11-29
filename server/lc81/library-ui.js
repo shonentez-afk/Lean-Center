@@ -3,7 +3,7 @@
 const context=(kind,command,operation_id,id=null,revision_id=null,origin_id=null,origin_revision=null)=>({kind,command,id,revision_id,operation_id,origin_id,origin_revision});
 const stateLabel={draft:'Черновик',review:'На согласовании',approved:'Согласован (прежний порядок)',effective:'Действует',superseded:'Заменён',withdrawn:'Выведен',final:'Завершено',archived:'Архив'};
 const max=30*1024*1024;
-export function createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh,render,discard,check,assistant,openLinked,twiReport,assignRollout,downloadForm,openApproval,openFamiliarization}){
+export function createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh,render,discard,check,assistant,openLinked,twiReport,assignRollout,downloadForm,openApproval,openFamiliarization,beginRemark,canRemark}){
  let active=null;
  const liveViews=new Set();
  function pruneLiveViews(){for(const v of liveViews)if(!v.root.isConnected)liveViews.delete(v)}
@@ -328,7 +328,9 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    if(key==='steps'){
     const doc=await meta(),steps=await getSteps();
     if(doc?.description)content.append(el('p',doc.description));
-    content.append(table(['Шаг','Действие','Ключевые моменты','Причина','Секунды','Фото'],steps.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds,photo(s,steps.can_read_photo)])));
+    const feedback=r.state==='effective'&&canRemark?.();
+    content.append(table(['Шаг','Действие','Ключевые моменты','Причина','Секунды','Фото',...(feedback?['Обратная связь']:[])],steps.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds,photo(s,steps.can_read_photo),...(feedback?[button('Замечание к шагу '+s.position,()=>beginRemark(host,{kind:'step',revision_id:r.revision_id,step:s.position,workplace_id:place?.id??null},()=>card(host,r.document_id,'steps',[],true,place)))]:[])])));
+    if(place&&feedback)content.append(button('Сообщить о проблеме рабочего места',()=>beginRemark(host,{kind:'workplace',revision_id:null,step:null,workplace_id:place.id},place.back)));
    }else if(key==='passport'){
     const doc=await meta(),fields=[['Код',r.code],['Название',r.title],['Редакция','v'+r.version_no],['Состояние',r.approval?.status||stateLabel[r.state]||r.state],...Object.entries({created_at:'Создана',effective_at:'Ввод в действие',review_due:'Предварительный срок (паспорт)',changed_on:'Изменена',print_format:'Формат А3'}).filter(([k])=>Object.hasOwn(r,k)&&(k!=='review_due'||!d.review_owner)).map(([k,label])=>[label,k==='print_format'?({portrait:'Вертикальный',landscape:'Горизонтальный'}[r[k]]||'—'):r[k]])];
     if(doc)fields.push(...Object.entries(doc.meta).filter(([,v])=>v).map(([k,v])=>[fieldNames[k]||k,v]));
@@ -408,7 +410,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const n=panel('СОП рабочего места',el('h3',w.name),el('p',w.unit.name+' · '+w.code,'muted'),el('p','Только доступные действующие редакции. Выберите нужную операцию и инструкцию.'));
   n.classList.add('lc832-workplace');
   const tools=el('div',undefined,'row');
-  tools.append(button('Все рабочие места',()=>workplaceCatalog(host)),button('Обновить список',back),button('QR рабочего места',()=>workplace(host,id,{showLabel:true})));n.append(tools);
+  tools.append(button('Все рабочие места',()=>workplaceCatalog(host)),button('Обновить список',back),button('QR рабочего места',()=>workplace(host,id,{showLabel:true})));if(canRemark?.())tools.append(button('Сообщить о проблеме рабочего места',()=>beginRemark(host,{kind:'workplace',revision_id:null,step:null,workplace_id:id},back)));n.append(tools);
   if(showLabel){
    const q=await api('library/workplace-qr?workplace_id='+encodeURIComponent(id)),src='/api/lc81/library/workplace-qr-svg?workplace_id='+encodeURIComponent(id);
    const img=el('img',undefined,'lc831-qr-preview lc832-qr-preview');img.alt='QR рабочего места '+w.code;img.src=src+'&format=label';

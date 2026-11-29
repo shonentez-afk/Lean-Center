@@ -165,6 +165,11 @@ export function taskResource(db,t,day){
  const r=personWorkResource(db,[t.owner_id,...(t.subject_id?[t.subject_id]:[])],day,t.created_at?[t.created_at.slice(0,10)]:[]);
  if(!r)return null;
  const rs=[r],add=x=>{if(!x)return false;rs.push(x);return true};
+ // Server-private feedback link is part of the task's unit scope.
+ if(one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc834_remark'")){
+  const remark=one(db,'SELECT unit_id FROM lc834_remark WHERE task_id=?',[t.id]);
+  if(remark){if(!lineage(db,remark.unit_id))return null;rs.push({units:[remark.unit_id]})}
+ }
  // Only resolved, supported source types get a detailed composite resource.
  if(t.comparison_self_id&&!add(selfResource(db,one(db,'SELECT * FROM mentor_self_evaluation WHERE id=?',[t.comparison_self_id]),day)))return null;
  if(t.source_self_id&&!add(selfResource(db,one(db,'SELECT * FROM mentor_self_evaluation WHERE id=?',[t.source_self_id]),day)))return null;

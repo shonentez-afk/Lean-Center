@@ -13,6 +13,7 @@ import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
+import {beginRemark,submitRemark,changeRemark,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
@@ -109,7 +110,7 @@ function sessionView(db,a,withWorkspace=true){
  const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch])).digest('hex');
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
- return {...view,notifications_enabled:notificationsEnabled()&&!!approval.personId,workspace_actions:[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals']:[])])].sort(),access_stamp:stamp};
+ return {...view,notifications_enabled:notificationsEnabled()&&!!approval.personId,workspace_actions:[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort(),access_stamp:stamp};
 }
 function auditView(db){return rows(db,"SELECT a.id,a.actor_account_id,a.action,a.target_id,a.occurred_at,m.value reason FROM lc81_audit a LEFT JOIN lc81_meta m ON m.key='reason:'||a.target_id ORDER BY a.occurred_at DESC,a.id LIMIT 100")}
 // A synchronous read may perform hundreds of decisions for one account.
@@ -152,6 +153,10 @@ function photoAllowed(db,a,id,d){return !!sharedLibrary(db,a,config(db).site,d).
 function workplaceAccess(db,a,d){
  const v=libraryAccess(db,a,d),site=config(db).site;
  return {read:v.read,directory:(action,id)=>readFor(db,a,action,id,d),siteRead:(action,id)=>readManagerProjection(db,site,action,id,d)};
+}
+function remarkAccess(db,a,d){
+ const t=trainingAccess(db,a,d),e=a.person_id?employment(db,a.person_id,d)[0]:null;
+ return {...t,employmentId:e?.id??null,employmentUnit:e?.unit_id??null,workplace:workplaceAccess(db,a,d)};
 }
 function libraryAccess(db,a,d){
  const shared=sharedLibrary(db,a,config(db).site,d);
@@ -344,6 +349,7 @@ function checkPrivate(db){
  checkEmailIntegrity(db);
  checkDomainNoticeIntegrity(db);
  checkSopReviewOwnerIntegrity(db);
+ checkRemarkIntegrity(db);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -806,7 +812,13 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   qualityDetail(actor,revision,kind,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...qualityDetail(db,a,kind,id),forms:documentLinks(db,a,id,[kind])}})},
   taskOptions(actor,revision,source){return read(db=>taskOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),source))},
   createTask(actor,revision,input){return mutate(db=>createTask(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  taskDetail(actor,revision,id){return read(db=>taskDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  taskDetail(actor,revision,id){return read(db=>{const a=checkedAccount(db,actor,revision),d=day(db),v=remarkAccess(db,a,d),t=taskDetail(db,v,id),source=remarkForTask(db,v,id);return source?{...t,source:'Замечание сотрудника',remark_id:source}:t})},
+  remarkList(actor,revision){return read(db=>remarkList(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db))))},
+  remarkDetail(actor,revision,id){return read(db=>remarkDetail(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  remarkPhoto(actor,revision,id){return read(db=>remarkPhoto(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  beginRemark(actor,revision,f){return mutate(db=>beginRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  submitRemark(actor,revision,f){return mutate(db=>submitRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  changeRemark(actor,revision,f){return mutate(db=>changeRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   changeTask(actor,revision,input){return mutate(db=>changeTask(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   mentorWorkspace(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision),d=day(db);return mentorWorkspace(db,trainingAccess(db,a,d),id=>cardAllowed(db,a,id,d))})},
   candidateOptions(actor,revision){return read(db=>candidateOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
