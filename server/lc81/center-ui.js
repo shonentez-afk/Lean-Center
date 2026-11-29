@@ -1,7 +1,7 @@
 // The protected browser consumes only authorized projections. Shared
 // controls, corporate styles and chart palette; no browser database.
 import {localChart} from '/shared/center-report.js';
-export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric}){
+export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,workplaceAuditEditor}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
@@ -43,10 +43,14 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   });
   hostSet(host,panel('Запланировать аудит или оценку',el('p','Планирование не создаёт фактический результат. Завершение только по отдельной зарегистрированной записи.'),type,choose,out));
  }
- async function scheduleCard(host,id){
-  if(!discard())return;const d=await api(query('calendar/detail',{id})),sub=el('div');
+ async function scheduleCard(host,id,place=null){
+  if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
   const cmd=(command,fields)=>save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');
   const n=panel(d.label+' · '+d.title,el('p',d.date+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
+  if(place){
+   const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая'),'lc81-notice'));
+   if(w.can_record&&d.state==='planned'&&!d.candidates.length)n.append(button('Провести назначенный аудит L1',()=>workplaceAuditEditor(host,{workplace_id:place.id,schedule_id:id,expected_revision:d.rev,back:()=>scheduleCard(host,id,place)}),'primary'));
+  }
   if(d.source)n.append(route(sub,d.source,'Открыть источник планирования'));
   if(d.fact)n.append(route(sub,d.fact,'Открыть зарегистрированный факт'));
   if(d.cap.complete)n.append(d.candidates.length?section('Подтвердить выполнение',[pick('fact_id','Фактическая запись',opts(d.candidates,'label'))],'Связать факт и завершить',f=>cmd('complete',{fact_id:value(f,'fact_id')})):empty('Для завершения нужен зарегистрированный после планирования факт того же источника и ответственного.'));
@@ -272,5 +276,5 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }
- return {resetReports,focusMetric,calendar,report,roiPanel,open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
+ return {resetReports,focusMetric,calendar,report,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
 }

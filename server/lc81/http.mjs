@@ -147,8 +147,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/training/protocol'){reply(res,200,await store.recordInstructionProtocol(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/training/result'){reply(res,200,await store.recordAssessmentResult(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/training/options'){reply(res,200,store.trainingOptions(a.id,a.credential_revision,url.searchParams.get('operation_id')));return}
-   if(req.method==='GET'&&p==='/api/lc81/training/detail'){reply(res,200,store.trainingDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
-   if(req.method==='GET'&&p==='/api/lc81/training/sop'){reply(res,200,store.trainingSop(a.id,a.credential_revision,url.searchParams.get('id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/training/detail'){reply(res,200,store.trainingDetail(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/training/sop'){reply(res,200,store.trainingSop(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/training/create'){
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{reply(res,200,await store.createTraining(a.id,a.credential_revision,await body(req)));return}finally{libraryBusy--}
@@ -227,10 +227,11 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
      store.assistantRequest(a.id,a.credential_revision,request);reply(res,200,result);return;
     }finally{res.removeListener('close',cancel);cloudBusy--}
    }
-   if(req.method==='GET'&&p==='/api/lc81/quality/options'){reply(res,200,store.qualityOptions(a.id,a.credential_revision,url.searchParams.get('kind')));return}
+   if(req.method==='GET'&&p==='/api/lc81/quality/options'){reply(res,200,store.qualityOptions(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('workplace_id'),url.searchParams.get('schedule_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/quality/detail'){reply(res,200,store.qualityDetail(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/install'){reply(res,200,await store.installMentorMethod(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/audit'){reply(res,200,await store.createAudit(a.id,a.credential_revision,await body(req,512*1024)));return}
+   if(req.method==='POST'&&p==='/api/lc81/quality/workplace-audit'){reply(res,200,await store.createWorkplaceAudit(a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/self'){reply(res,200,await store.createSelf(a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/void'){reply(res,200,await store.voidAudit(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/tasks/detail'){reply(res,200,store.taskDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
@@ -246,7 +247,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/mentor/change'){reply(res,200,await store.changeMentor(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/calendar/view'){reply(res,200,store.calendarWorkspace(a.id,a.credential_revision,Object.fromEntries(['mode','from','to','person_id'].map(k=>[k,url.searchParams.get(k)]))));return}
    if(req.method==='GET'&&p==='/api/lc81/calendar/options'){reply(res,200,store.calendarOptions(a.id,a.credential_revision,url.searchParams.get('type'),url.searchParams.get('source_id')));return}
-   if(req.method==='GET'&&p==='/api/lc81/calendar/detail'){reply(res,200,store.calendarDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/calendar/detail'){reply(res,200,store.calendarDetail(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/calendar/create'){reply(res,200,await store.createSchedule(a.id,a.credential_revision,await body(req,128*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/calendar/change'){reply(res,200,await store.changeSchedule(a.id,a.credential_revision,await body(req,128*1024)));return}
    if(req.method==='GET'&&p==='/api/lc81/history/options'){reply(res,200,store.historyOptions(a.id,a.credential_revision));return}
@@ -348,7 +349,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/remarks/change'){reply(res,200,await store.changeRemark(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplaces'){reply(res,200,store.workplaceQrCatalog(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplace'){
-    reply(res,200,store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id')));return
+    reply(res,200,store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id'),true));return
    }
    if(req.method==='GET'&&p==='/api/lc81/library/workplace-qr'){
     const v=store.workplaceQrView(a.id,a.credential_revision,url.searchParams.get('workplace_id'));

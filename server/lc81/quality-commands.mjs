@@ -41,13 +41,13 @@ function auditCreateResource(db,a,t,on){
  if(!t||!a.personId||a.personId===t.mentor_id||a.personId===t.trainee_id)return null;
  return trainingAssignmentResource(db,t.id,a.day,[a.personId],on);
 }
-export function qualityOptions(db,a,kind){
+export function qualityOptions(db,a,kind,{assignmentId=null,rc1Only=false}={}){
  must(['audit','self'].includes(kind),400,'Неизвестный раздел');
  const methods=activeMethods(db,kind).map(m=>methodView(db,m)),missing=Object.entries(METHODS).filter(([k,m])=>(kind==='self'?k==='self':k!=='self')&&!trainingMethods(db,m.code).some(x=>x.state==='active')).map(([k])=>k);
- const out={day:a.day,methods,installable:a.personId&&site(db,a,'mentor.method.install')?missing:[]};
+ const out={day:a.day,methods:rc1Only?methods.filter(m=>m.method_code===AUDIT_CODE&&m.criteria.length===20):methods,installable:!rc1Only&&a.personId&&site(db,a,'mentor.method.install')?missing:[]};
  if(kind==='audit'){
   must(a.permissions.includes('audit.read'),403,'Аудиты недоступны');
-  out.assignments=a.personId&&a.permissions.includes('audit.create')?rows(db,"SELECT * FROM training_assignment WHERE state<>'cancelled' AND approval_json IS NOT NULL ORDER BY assigned_on DESC,id").filter(t=>a.read('training.read',t.id)&&allowed(a,'audit.create',t.id,auditCreateResource(db,a,t,a.day))).flatMap(t=>{
+  out.assignments=a.personId&&a.permissions.includes('audit.create')?rows(db,"SELECT * FROM training_assignment WHERE state<>'cancelled' AND approval_json IS NOT NULL"+(assignmentId?" AND id=?":"")+" ORDER BY assigned_on DESC,id",assignmentId?[assignmentId]:[]).filter(t=>a.read('training.read',t.id)&&allowed(a,'audit.create',t.id,auditCreateResource(db,a,t,a.day))&&(!rc1Only||allowed(a,'audit.read',t.id,auditCreateResource(db,a,t,a.day)))).flatMap(t=>{
    const sessions=rows(db,'SELECT id,stage_code,held_at FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL ORDER BY held_at,id',[t.id]);return sessions.length?[{id:t.id,rev:t.rev,label:(name(a,t.mentor_id)||'Инструктор')+' · '+(a.read('operation.read',t.operation_id)?.data.name||'Операция')+' · '+t.assigned_on,sessions}]:[];
   }):[];
  }else{

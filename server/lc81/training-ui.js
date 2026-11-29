@@ -57,15 +57,19 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   },'primary');
   setContent(host,panel(link?'Назначение по заданию программы':retrain?'Повторное обучение по новой редакции СОП':rollout?'Инструктаж исполнителя при внедрении СОП':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
  }
- async function assignment(host,id,focus='overview'){
+ async function assignment(host,id,focus='overview',place=null){
   if(!discard())return;
-  const d=await api('training/detail?id='+encodeURIComponent(id)),n=panel('Карточка обучения · '+d.trainee,
+  const d=await api('training/detail?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):'')),n=panel('Карточка обучения · '+d.trainee,
    el('p',d.operation+' · '+d.mentor+' · '+(state[d.state]||d.state)+' · '+d.method_version),
    el('p','Срок '+d.due_on+' · '+d.completed+'/'+d.stages.length+' этапов · '+(d.approved?'Согласовано':'Требуется согласование')),
    table(['Этап','Состояние'],d.stages.map(s=>[s.label,s.done?'Выполнено':s.code===d.next?'Следующий':'Ожидается'])),
    table(['Фактический этап','Дата','Мин.','Результат','Примечание'],d.facts.map(f=>[d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code,f.held_at,f.duration_minutes,state[f.result]||f.result,f.notes])),
    table(['Проверка (по применимости)','Результат','Дата','Основание'],d.verification.map(v=>[v.kind==='safety'?'Безопасность':'Теория',v.current===false?'Требуется пересмотр':state[v.result]||'Нет',v.day,v.source?'Учтён исходный протокол'+(v.source_day?' от '+v.source_day:''):'Отдельная проверка'])),
    el('p','Практика: '+(d.practical?d.conclusions[d.practical.conclusion]:'Нет оценки')+' · Квалификация: '+(d.qualification?.level??'Нет уровня')+' · '+d.admission));
+  if(place){
+   const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая. Требуется штатное решение о переобучении, QR ничего не заменяет.'),'lc81-notice'));
+   if(w.can_sop)n.append(button('СОП назначения',()=>sop(host,id,place)));
+  }
   if(d.scenario_label)n.append(el('p','Основание: '+d.scenario_label));
   if(d.plan_pending)n.append(el('p','Назначение входит в общий план. Согласование — в плане производственного обучения.','muted'));
   const command=(cmd,fields)=>async f=>{await api('training/change',{id:d.id,expected_revision:d.rev,command:cmd,fields:fields(f)});note('Действие подтверждено сервером');await render()};
@@ -144,10 +148,10 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(focus==='instruction'&&!n.querySelector('details[open]'))for(const detail of n.querySelectorAll('details'))if(detail.querySelector('summary')?.textContent==='Регистрация инструктажа')detail.open=true;
    appendExports(n,d);n.append(assistant({type:'training',id}));setContent(host,n);
  }
- async function sop(host,id){
+ async function sop(host,id,place=null){
   if(!discard())return;
-  const d=await api('training/sop?id='+encodeURIComponent(id));
-  setContent(host,panel(d.code+' · '+d.title+' · v'+d.version_no,table(['Шаг','Действие','Ключевые моменты','Причина','Сек.'],d.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds]))));
+  const d=await api('training/sop?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):''));
+  setContent(host,panel(d.code+' · '+d.title+' · v'+d.version_no,...(place?[button('← Назначение TWI',()=>assignment(host,id,'instruction',place)),button('← Рабочее место',place.back)]:[]),table(['Шаг','Действие','Ключевые моменты','Причина','Сек.'],d.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds]))));
  }
  async function productionPlanPanel(host){
   if(!discard())return;
@@ -712,23 +716,26 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.can_revise)n.append(button('Создать новую редакцию',()=>bankEditor(host,d),'primary'));
   appendExports(n,d);setContent(host,n);
  }
- async function qualityEditor(host,kind){
-  if(!discard())return;const d=await api('quality/options?kind='+kind),n=panel(kind==='audit'?'Новый аудит первого уровня':'Новая самооценка'),sub=el('div');
+ async function qualityEditor(host,kind,place=null){
+  if(!discard())return;const d=await api('quality/options?kind='+kind+(place?'&workplace_id='+encodeURIComponent(place.workplace_id)+'&schedule_id='+encodeURIComponent(place.schedule_id):'')),n=panel(kind==='audit'?'Новый аудит первого уровня':'Новая самооценка'),sub=el('div');
+  if(place){const w=d.workplace_work;n.append(button('← Плановый аудит',place.back),el('p',w.operation+' · '+w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая'),'lc81-notice'));}
   for(const k of d.installable)n.append(button('Установить '+methodNames[k],async()=>{await api('quality/install',{kind:k});note('Методика зарегистрирована');await render()}));
   if(!d.methods.length){n.append(el('p','Нет действующей методики. Зарегистрируйте утверждённую форму.'));setContent(host,n);return}
   if(kind==='audit'&&!d.assignments.length){n.append(el('p','Нет доступных согласованных инструктажей с фактическими этапами.'));setContent(host,n);return}
   if(kind==='self'&&!d.can_create){setContent(host,n);return}
-  const method=pick('method_id','Методика',d.methods.map(m=>[m.id,m.label+' · '+m.criteria.length+' критериев']));
+  const method=pick('method_id','Методика',d.methods.map(m=>[m.id,m.label+' · '+m.criteria.length+' критериев']),place&&d.methods.length===1?d.methods[0].id:'');if(place&&d.methods.length===1)method.querySelector('select').disabled=true;
   n.append(method,button('Открыть чек-лист',()=>{
    if(!discard())return;const m=d.methods.find(x=>x.id===method.querySelector('select').value);if(!m)throw Error('Выберите методику');
    const answers=m.criteria.flatMap((q,i)=>[pick('answer_'+i,q.position+'. '+q.section+' · '+q.question,kind==='audit'?[['1','Да'],['0','Нет'],['not_observed','Не наблюдалось'],['not_applicable','Не применимо']]:Object.entries(m.levels)),input('note_'+i,'Комментарий / основание','text',false)]);
    const get=f=>m.criteria.map((q,i)=>{const v=value(f,'answer_'+i);return {criterion_id:q.id,value:kind==='self'||v==='0'||v==='1'?Number(v):v,note:value(f,'note_'+i)}});
    if(kind==='audit'){
-    const t=pick('assignment_id','Фактическое обучение',opts(d.assignments,'label')),s=pick('session_id','Наблюдаемый этап',[]);
+    const t=pick('assignment_id','Фактическое обучение',opts(d.assignments,'label'),place?d.workplace_work.assignment_id:''),s=pick('session_id','Наблюдаемый этап',[]);
     const sync=()=>{const x=d.assignments.find(x=>x.id===t.querySelector('select').value),sel=s.querySelector('select');sel.replaceChildren();const o=el('option','Выберите');o.value='';sel.append(o);for(const v of x?.sessions||[]){const o=el('option',v.stage_code+' · '+v.held_at);o.value=v.id;sel.append(o)}};
-    t.querySelector('select').addEventListener('change',sync);
+    t.querySelector('select').addEventListener('change',sync);if(place){t.querySelector('select').disabled=true;sync()}
     sub.replaceChildren(form([t,s,dt('observed_on','Дата наблюдения',d.day),...answers,input('feedback','Обратная связь')],'Зарегистрировать аудит',async f=>{
-     const assignment_id=value(f,'assignment_id'),x=d.assignments.find(x=>x.id===assignment_id);await api('quality/audit',{assignment_id,assignment_rev:x.rev,session_id:value(f,'session_id'),method_id:m.id,observed_on:value(f,'observed_on'),responses:get(f),feedback:value(f,'feedback')});note('Аудит зарегистрирован');await render()
+     const assignment_id=place?d.workplace_work.assignment_id:value(f,'assignment_id'),x=d.assignments.find(x=>x.id===assignment_id),audit={assignment_id,assignment_rev:x.rev,session_id:value(f,'session_id'),method_id:m.id,observed_on:value(f,'observed_on'),responses:get(f),feedback:value(f,'feedback')};
+     if(place){await api('quality/workplace-audit',{workplace_id:place.workplace_id,schedule_id:place.schedule_id,expected_revision:place.expected_revision,audit});f.lcResetForm?.();note('Аудит зарегистрирован. Свяжите факт с планом отдельно.');await place.back()}
+     else{await api('quality/audit',audit);note('Аудит зарегистрирован');await render()}
     }));
    }else sub.replaceChildren(form([el('p','Самооценка регистрируется от вашего имени.'),dt('evaluated_on','Дата',d.day),input('place','Место'),...answers,input('feedback','Обратная связь','text',false)],'Сохранить самооценку',async f=>{await api('quality/self',{method_id:m.id,evaluated_on:value(f,'evaluated_on'),place:value(f,'place'),responses:get(f),feedback:value(f,'feedback')});note('Самооценка зарегистрирована');await render()}));
   }),sub);setContent(host,n);
@@ -976,5 +983,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),workplaceAuditEditor:(host,place)=>qualityEditor(host,'audit',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

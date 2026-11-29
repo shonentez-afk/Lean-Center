@@ -13,6 +13,7 @@ import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
+import {workplaceWork,requireWorkplaceWork,workplaceAuditOptions,requireWorkplaceAuditCommand} from './workplace-work.mjs';
 import {beginRemark,submitRemark,changeRemark,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
@@ -776,8 +777,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   approveProductionPlan(actor,revision,input){return mutate(db=>approveProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   recordInstructionProtocol(actor,revision,input){return mutate(db=>recordInstructionProtocol(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   recordAssessmentResult(actor,revision,input){return mutate(db=>recordAssessmentResult(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  trainingDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...trainingDetail(db,a,id),forms:documentLinks(db,a,id,["training_plan","journal"])}})},
-  trainingSop(actor,revision,id){return read(db=>trainingSop(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  trainingDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'training',id):null;return {...trainingDetail(db,a,id),forms:documentLinks(db,a,id,["training_plan","journal"]),...(item?{workplace_work:item}:{})}})},
+  trainingSop(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d);if(workplaceId!==null)requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'training',id);return trainingSop(db,a,id)})},
   programOptions(actor,revision){return read(db=>programOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   saveProgram(actor,revision,input){return mutate(db=>saveProgram(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   retireProgram(actor,revision,input){return mutate(db=>retireProgram(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
@@ -815,9 +816,10 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   assistantOptions(actor,revision){return read(db=>assistantOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   assistantContext(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantContext(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
   assistantRequest(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantRequest(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
-  qualityOptions(actor,revision,kind){return read(db=>qualityOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
+  qualityOptions(actor,revision,kind,workplaceId=null,scheduleId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d);if(workplaceId!==null||scheduleId!==null){must(kind==='audit'&&isId(workplaceId)&&isId(scheduleId),400,'Неверный контекст аудита');return workplaceAuditOptions(db,workplaceAccess(db,account,d),a,workplaceId,scheduleId)}return qualityOptions(db,a,kind)})},
   installMentorMethod(actor,revision,input){return mutate(db=>installMentorMethod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   createAudit(actor,revision,input){return mutate(db=>createAudit(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  createWorkplaceAudit(actor,revision,input){return mutate(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),f=requireWorkplaceAuditCommand(db,workplaceAccess(db,account,d),a,input);return createAudit(db,a,f)})},
   createSelf(actor,revision,input){return mutate(db=>createSelf(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   voidAudit(actor,revision,input){return mutate(db=>voidAudit(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   qualityDetail(actor,revision,kind,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...qualityDetail(db,a,kind,id),forms:documentLinks(db,a,id,[kind])}})},
@@ -855,7 +857,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return {...result,items:[...result.items,...extra,...decisions,...reviews].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
-  calendarDetail(actor,revision,id){return read(db=>calendarDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
   createSchedule(actor,revision,input){return mutate(db=>createSchedule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   changeSchedule(actor,revision,input){return mutate(db=>changeSchedule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   centerOptions(actor,revision,kind){return read(db=>centerOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
@@ -1223,7 +1225,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return read(db=>{const next=context(db);must(next.sha===ctx.sha&&next.round_id===ctx.round_id,409,'Материал изменился');return result});
   },
   workplaceQrCatalog(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision);return workplaceQrCatalog(db,workplaceAccess(db,a,day(db)))})},
-  workplaceQrView(actor,revision,id){return read(db=>{const a=checkedAccount(db,actor,revision);return workplaceQrView(db,workplaceAccess(db,a,day(db)),id)})},
+  workplaceQrView(actor,revision,id,includeWork=false){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),wa=workplaceAccess(db,account,d),v=workplaceQrView(db,wa,id);return includeWork?{...v,work:workplaceWork(db,wa,trainingAccess(db,account,d),id,v)}:v})},
   sopCurrentStatus(actor,revision,documentId,workplaceId=null){return read(db=>{
    const a=checkedAccount(db,actor,revision),d=day(db),v=libraryAccess(db,a,d);
    if(workplaceId!==null)requireWorkplaceDocument(db,workplaceAccess(db,a,d),workplaceId,documentId);

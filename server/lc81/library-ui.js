@@ -3,7 +3,7 @@
 const context=(kind,command,operation_id,id=null,revision_id=null,origin_id=null,origin_revision=null)=>({kind,command,id,revision_id,operation_id,origin_id,origin_revision});
 const stateLabel={draft:'Черновик',review:'На согласовании',approved:'Согласован (прежний порядок)',effective:'Действует',superseded:'Заменён',withdrawn:'Выведен',final:'Завершено',archived:'Архив'};
 const max=30*1024*1024;
-export function createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh,render,discard,check,assistant,openLinked,twiReport,assignRollout,downloadForm,openApproval,openFamiliarization,beginRemark,canRemark}){
+export function createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh,render,discard,check,assistant,openLinked,twiReport,assignRollout,downloadForm,openApproval,openFamiliarization,beginRemark,canRemark,openWork}){
  let active=null;
  const liveViews=new Set();
  function pruneLiveViews(){for(const v of liveViews)if(!v.root.isConnected)liveViews.delete(v)}
@@ -406,7 +406,8 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   if(!discard())return;
   const v=await api('library/workplace?workplace_id='+encodeURIComponent(id)),w=v.workplace;
   const back=()=>workplace(host,id),open=doc=>card(host,doc.document_id,'steps',[],true,{id,back});
-  if(autoOpen&&v.total===1){await open(v.groups[0].items[0]);return}
+  const work=v.work??{training:[],audits:[]},hasWork=work.training.length+work.audits.length>0;
+  if(autoOpen&&v.total===1&&!hasWork){await open(v.groups[0].items[0]);return}
   const n=panel('СОП рабочего места',el('h3',w.name),el('p',w.unit.name+' · '+w.code,'muted'),el('p','Только доступные действующие редакции. Выберите нужную операцию и инструкцию.'));
   n.classList.add('lc832-workplace');
   const tools=el('div',undefined,'row');
@@ -419,6 +420,21 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    const copy=button('Копировать ссылку',async()=>{try{await navigator.clipboard.writeText(q.url);note('Постоянная ссылка скопирована')}catch{field.focus();field.select();note('Выделена ссылка. Скопируйте её вручную.')}});
    const actions=el('div',undefined,'row');actions.append(copy,download('Скачать этикетку рабочего места SVG','label'),download('Скачать QR рабочего места SVG','code'));
    n.append(panel('Этикетка рабочего места',img,link,actions,el('p','Ширина 60 мм, масштаб 100 %. Не обрезайте белые поля. Печатайте только для постоянного HTTPS-адреса; проверьте сканирование.','muted')));
+  }
+  if(hasWork){
+   const workSection=el('section',undefined,'lc832-operation lc836-work');
+   workSection.append(el('h3','Назначения рабочего места'),el('p','Только ваши существующие разрешённые поручения. Сканирование не подтверждает обучение или аудит.','muted'));
+   for(const [title,items] of [['Назначенные аудиты L1',work.audits],['Производственное обучение TWI',work.training]]){
+    if(!items.length)continue;
+    workSection.append(el('h3',title));
+    for(const item of items){
+     const row=el('div',undefined,'lc832-sop-row lc836-work-row'),text=el('div');
+     text.append(el('strong',item.operation),el('p',[item.trainee,item.mentor,item.date?'Срок '+item.date:'Без срока',item.code+' · редакция назначения '+item.version_no].filter(Boolean).join(' · '),'muted'));
+     if(!item.current)text.append(el('p','Редакция назначения не является действующей. Не заменяйте её автоматически.','lc81-notice'));
+     row.append(text,button(item.type==='audit'?'Открыть назначенный аудит L1':'Открыть обучение TWI',()=>openWork(host,item,{id,back})));workSection.append(row);
+    }
+   }
+   n.append(workSection);
   }
   if(!v.total)n.append(el('p','Нет доступных действующих СОП для этого рабочего места. Обратитесь к ответственному.','empty'));
   for(const g of v.groups){
