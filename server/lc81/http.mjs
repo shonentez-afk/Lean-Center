@@ -19,6 +19,7 @@ const publicFiles=new Map(await Promise.all([
  ['/push-ui.js','./push-ui.js','text/javascript; charset=utf-8'],
  ['/library-ui.js','./library-ui.js','text/javascript; charset=utf-8'],
  ['/remarks-ui.js','./remarks-ui.js','text/javascript; charset=utf-8'],
+ ['/private-recovery.js','./private-recovery.js','text/javascript; charset=utf-8'],
  ['/sop-approval-ui.js','./sop-approval-ui.js','text/javascript; charset=utf-8'],
  ['/training-ui.js','./training-ui.js','text/javascript; charset=utf-8'],
  ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
@@ -65,7 +66,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
   const raw=rawCookie(req),key=raw&&tokenDigest(raw),s=key&&sessions.get(key);
   must(s&&s.expires>Date.now(),401,'Необходим вход');
   const a=store.session(s.accountId,s.revision,withWorkspace);if(!a){sessions.delete(key);throw new PilotError(401,'Сеанс завершён')}
-  return {a,key};
+  return {a,key,recovery:s.recovery};
  };
  // Failed authentication budgets, not successful shift logins. Keep the
  // original thresholds and five-minute window. IP is the actual peer;
@@ -101,12 +102,16 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
      const a=store.authenticate(b.login,b.password);if(!a){failed(keys);throw new PilotError(401,'Неверный логин или пароль')}
      const old=rawCookie(req);if(old)sessions.delete(tokenDigest(old));
      prune(Date.now());must(sessions.size<MAX_SESSIONS,429,'Слишком много активных сеансов');
-     const raw=randomBytes(32).toString('hex');sessions.set(tokenDigest(raw),{accountId:a.id,revision:a.credential_revision,expires:Date.now()+SESSION_MS});
+     const raw=randomBytes(32).toString('hex'),expires=Date.now()+SESSION_MS;
+     // This random AES key is NOT a credential or session token. It is
+     // available only to the same authenticated live browser session.
+     const recovery={id:randomBytes(16).toString('hex'),key:randomBytes(32).toString('hex'),expires};
+     sessions.set(tokenDigest(raw),{accountId:a.id,revision:a.credential_revision,expires,recovery});
      reply(res,200,{user:a},undefined,{'Set-Cookie':cookie(raw,SESSION_MS/1000)});return;
     }finally{loginBusy--}
    }
-   const {a,key}=getSession(req,p==='/api/lc81/session');
-   if(req.method==='GET'&&p==='/api/lc81/session'){reply(res,200,{user:a,mode:'LC8.1-QA',sourceCommit});return}
+   const {a,key,recovery}=getSession(req,p==='/api/lc81/session');
+   if(req.method==='GET'&&p==='/api/lc81/session'){reply(res,200,{user:a,mode:'LC8.1-QA',sourceCommit,recovery});return}
    if(req.method==='POST'&&p==='/api/lc81/logout'){sessions.delete(key);reply(res,200,{ok:true},undefined,{'Set-Cookie':cookie('',0)});return}
    if(req.method==='POST'&&p==='/api/lc81/password/change'){
     const f=await body(req);must(keys(f,['current_password','new_password']),400,'Неверные поля пароля');
@@ -344,7 +349,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/remarks'){reply(res,200,store.remarkList(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/remarks/detail'){reply(res,200,store.remarkDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='GET'&&p==='/api/lc81/remarks/photo'){reply(res,200,store.remarkPhoto(a.id,a.credential_revision,url.searchParams.get('id')),'image/png');return}
-   if(req.method==='POST'&&p==='/api/lc81/remarks/begin'){reply(res,200,await store.beginRemark(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/remarks/begin'){reply(res,200,await store.beginRemark(a.id,a.credential_revision,await body(req),url.searchParams.get('resume')==='1'));return}
    if(req.method==='POST'&&p==='/api/lc81/remarks/submit'){reply(res,200,await store.submitRemark(a.id,a.credential_revision,await body(req,400*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/remarks/change'){reply(res,200,await store.changeRemark(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplaces'){reply(res,200,store.workplaceQrCatalog(a.id,a.credential_revision));return}

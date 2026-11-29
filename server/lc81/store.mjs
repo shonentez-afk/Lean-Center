@@ -855,7 +855,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   remarkList(actor,revision){return read(db=>remarkList(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db))))},
   remarkDetail(actor,revision,id){return read(db=>remarkDetail(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   remarkPhoto(actor,revision,id){return read(db=>remarkPhoto(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id,ref=>readRemarkPhotoFile(dataDir,ref)))},
-  beginRemark(actor,revision,f){return mutate(db=>beginRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  beginRemark(actor,revision,f,resume=false){return mutate(db=>beginRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f,resume))},
   submitRemark(actor,revision,f){
    let pending=null;
    return mutate(db=>submitRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f,(photo,existing)=>{pending={photo,existing}}),

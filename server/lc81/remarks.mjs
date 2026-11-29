@@ -83,7 +83,7 @@ function startContext(db,a,f){
  must(u,404,'Подразделение недоступно');
  return {unit_id:r.unit_id,workplace_id:place,operation_id:r.operation_id,document_id:read.document_id,revision_id:f.revision_id,version_no:current.version_no,step:f.step,context_label:current.code+' · v'+current.version_no+' · '+current.title+' · шаг '+f.step,place_label:w?u.name+' · '+w.name:null};
 }
-export function beginRemark(db,a,f){
+export function beginRemark(db,a,f,resume=false){
  must(a.personId&&a.employmentId,403,'Для замечания нужен действующий сотрудник');
  must(exact(f,['id','kind','revision_id','step','workplace_id'])&&isId(f.id)&&['step','workplace'].includes(f.kind),400,'Неверный контекст замечания');
  const old=record(db,f.id);
@@ -92,6 +92,11 @@ export function beginRemark(db,a,f){
   return detail(db,a,old);
  }
  const c=startContext(db,a,f);db.run(schema);
+ if(resume){
+  // Never reuse a draft across people, employment, place, revision or step.
+  const existing=one(db,'SELECT '+cols+' FROM '+T+" WHERE account_id=? AND person_id=? AND employment_id=? AND state='draft' AND kind=? AND revision_id IS ? AND step IS ? AND requested_place IS ? AND unit_id=? AND workplace_id IS ? ORDER BY created_at DESC,id LIMIT 1",[a.accountId,a.personId,a.employmentId,f.kind,f.revision_id,f.step,f.workplace_id,c.unit_id,c.workplace_id]);
+  if(existing)return detail(db,a,existing);
+ }
  must(one(db,'SELECT count(*) n FROM '+T).n<5000,413,'Лимит реестра замечаний; обратитесь к администратору');
  must(one(db,"SELECT count(*) n FROM "+T+" WHERE account_id=? AND employment_id=? AND state='draft'",[a.accountId,a.employmentId]).n<20,409,'Сначала отправьте или отмените открытые черновики замечаний');
  const data={id:f.id,rev:1,kind:f.kind,person_id:a.personId,employment_id:a.employmentId,account_id:a.accountId,...c,requested_place:f.workplace_id,created_at:a.at,state:'draft'};
