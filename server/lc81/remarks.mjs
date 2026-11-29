@@ -8,6 +8,7 @@ import {workplaceQrView,requireWorkplaceDocument,resolvePlacement} from './workp
 import {taskOptions,createTask} from './quality-commands.mjs';
 import {taskResource,personWorkResource} from './read-policy.mjs';
 import {sanitizeRemarkPhoto,photoDigest,REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
+import {externalRemarkPhotos} from './remark-photo-store.mjs';
 import {remarkRoutingInfo,captureRemarkTransition,remarkReviewer} from './remark-routing.mjs';
 const T='lc834_remark',H='lc834_remark_history';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[T]);
@@ -107,16 +108,22 @@ function validateSubmission(db,a,r){
  must(source&&source.document_id===r.document_id&&source.operation_id===r.operation_id&&source.version_no===r.version_no&&source.unit_id===r.unit_id&&one(db,'SELECT position FROM document_step WHERE revision_id=? AND position=?',[r.revision_id,r.step]),409,'Исходный шаг не подтверждён');
  if(r.workplace_id)requireWorkplaceDocument(db,a.workplace,r.workplace_id,r.document_id);
 }
-export function submitRemark(db,a,f){
+export function submitRemark(db,a,f,stagePhoto=null){
  must(exact(f,['id','expected_revision','description','photo'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&text(f.description,3000)&&(f.photo===null||typeof f.photo==='string'),400,'Укажите описание замечания (до 3000 символов)');
  const r=record(db,f.id);if(!r||!own(a,r)||r.state==='discarded')throw missing();
  const photo=sanitizeRemarkPhoto(f.photo),description=f.description.trim();
  if(r.state!=='draft'){
-  must(r.submitted_at&&f.expected_revision===1&&r.description===description&&r.photo_sha256===(photo?.sha256??null),409,'Замечание уже отправлено; изменения не внесены');return detail(db,a,r);
+  must(r.submitted_at&&f.expected_revision===1&&r.description===description&&r.photo_sha256===(photo?.sha256??null),409,'Замечание уже отправлено; изменения не внесены');
+  if(photo&&externalRemarkPhotos(db)){must(typeof stagePhoto==='function',503,'Хранилище фотографий недоступно');stagePhoto(photo,true)}
+  return detail(db,a,r);
  }
  must(r.rev===f.expected_revision,409,'Черновик изменился');validateSubmission(db,a,r);
  must(one(db,'SELECT coalesce(sum(photo_size),0) n FROM '+T).n+(photo?.size??0)<=REMARK_PHOTO_TOTAL,413,'Лимит фотографий QA; отправьте без фото или обратитесь к администратору');
- db.run("UPDATE "+T+" SET rev=rev+1,state='new',description=?,photo=?,photo_sha256=?,photo_size=?,submitted_at=? WHERE id=?",[description,photo?.bytes??null,photo?.sha256??null,photo?.size??0,a.at,r.id]);
+ const external=!!photo&&externalRemarkPhotos(db);
+ if(external){must(typeof stagePhoto==='function',503,'Хранилище фотографий недоступно');stagePhoto(photo,false)}
+ // The legacy BLOB constraint is preserved. An empty BLOB is only valid
+ // with the explicit private files-v1 storage marker and a checked ref.
+ db.run("UPDATE "+T+" SET rev=rev+1,state='new',description=?,photo="+(external?"zeroblob(0)":"?")+",photo_sha256=?,photo_size=?,submitted_at=? WHERE id=?",[description,...(external?[]:[photo?.bytes??null]),photo?.sha256??null,photo?.size??0,a.at,r.id]);
  const next=record(db,r.id);event(db,a,next,'submit');return detail(db,a,next);
 }
 export function changeRemark(db,a,f){
@@ -145,9 +152,11 @@ export function remarkList(db,a){
  const items=rows(db,'SELECT '+cols+' FROM '+T+" WHERE state<>'discarded' ORDER BY created_at DESC,id").filter(r=>canSee(db,a,r)).map(r=>summary(db,a,r));return {items};
 }
 export function remarkDetail(db,a,id){return detail(db,a,record(db,id))}
-export function remarkPhoto(db,a,id){
+export function remarkPhoto(db,a,id,readFile=null){
  const r=record(db,id);if(!canSee(db,a,r)||!r.photo_size)throw missing();
- const bytes=Buffer.from(one(db,'SELECT photo FROM '+T+' WHERE id=?',[id]).photo);
+ const external=externalRemarkPhotos(db);
+ must(!external||typeof readFile==='function',503,'Хранилище фотографий недоступно');
+ const bytes=external?readFile({sha256:r.photo_sha256,size:r.photo_size}):Buffer.from(one(db,'SELECT photo FROM '+T+' WHERE id=?',[id]).photo);
  must(bytes.length===r.photo_size&&photoDigest(bytes)===r.photo_sha256,503,'Фотография не подтверждена');return bytes;
 }
 export function remarkForTask(db,a,id){
@@ -155,6 +164,7 @@ export function remarkForTask(db,a,id){
  const r=one(db,'SELECT '+cols+' FROM '+T+' WHERE task_id=?',[id]);return canSee(db,a,r)?r.id:null;
 }
 export function checkRemarkIntegrity(db){
+ const external=externalRemarkPhotos(db);
  if(!exists(db))return;
  const bad=()=>new PilotError(503,'Нарушена целостность замечаний'),all=rows(db,'SELECT '+cols+',photo FROM '+T);let size=0;
  if(all.length>5000)throw bad();
@@ -164,7 +174,12 @@ export function checkRemarkIntegrity(db){
   if(r.kind==='step'&&!one(db,'SELECT r.id FROM document_revision r JOIN document d ON d.id=r.document_id JOIN document_step s ON s.revision_id=r.id WHERE r.id=? AND d.id=? AND d.operation_id=? AND r.version_no=? AND s.position=?',[r.revision_id,r.document_id,r.operation_id,r.version_no,r.step]))throw bad();
   if(r.submitted_at&&(!when(r.submitted_at)||!text(r.description,3000)||events[1]?.command!=='submit'||events[1]?.actor_id!==r.account_id))throw bad();
   const expected={begin:'draft',submit:'new',discard:'discarded',take:'review',accept:'accepted',reject:'rejected',task:'task'}[events.at(-1)?.command];if(r.state!==expected)throw bad();
-  if(r.photo_size){const b=Buffer.from(r.photo);size+=b.length;if(b.length!==r.photo_size||b.length>REMARK_PHOTO_MAX||photoDigest(b)!==r.photo_sha256)throw bad()}
+  if(!Number.isSafeInteger(r.photo_size)||r.photo_size<0||r.photo_size>REMARK_PHOTO_MAX)throw bad();
+  if(r.photo_size){
+   if(!r.submitted_at||typeof r.photo_sha256!=='string'||!/^[a-f0-9]{64}$/.test(r.photo_sha256)||r.photo===null)throw bad();
+   const b=Buffer.from(r.photo);size+=r.photo_size;
+   if(external?b.length!==0:b.length!==r.photo_size||photoDigest(b)!==r.photo_sha256)throw bad();
+  }else if(r.photo!==null||r.photo_sha256!==null)throw bad();
   if(r.task_id&&!one(db,"SELECT id FROM action_item WHERE id=? AND kind='corrective'",[r.task_id]))throw bad();
  }
  if(size>REMARK_PHOTO_TOTAL)throw bad();

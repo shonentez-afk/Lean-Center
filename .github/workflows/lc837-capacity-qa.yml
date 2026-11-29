@@ -1,0 +1,43 @@
+name: LC8.2 E4.1 - isolated photo capacity baseline
+on:
+  push:
+    branches: [feature/lc83-e4-capacity]
+    paths:
+      - '.github/workflows/lc837-capacity-qa.yml'
+      - 'server/**'
+      - 'src/**'
+      - 'db/**'
+      - 'tests/**'
+      - 'tools/**'
+permissions:
+  contents: read
+concurrency:
+  group: lc837-photo-capacity-qa
+  cancel-in-progress: false
+jobs:
+  capacity:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc83-e4-capacity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Pinned startup and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node --check tests/lc837-photo-capacity.test.mjs
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc81-amvera-smoke.test.mjs
+          git diff --exit-code -- package-lock.json
+      - name: E4.1 synthetic photo workload, quota and restored access
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc837-photo-capacity.test.mjs

@@ -15,6 +15,8 @@ import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
 import {workplaceWork,requireWorkplaceWork,workplaceAuditOptions,requireWorkplaceAuditCommand} from './workplace-work.mjs';
 import {beginRemark,submitRemark,changeRemark,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
+import {PHOTO_STORAGE_KEY,PHOTO_STORAGE_FILES,externalRemarkPhotos,remarkPhotoRefs,readRemarkPhotoFile,persistRemarkPhoto,checkRemarkPhotoFiles,copyRemarkPhotoFiles,validateUploadedRemarkPhoto,migrateInlineRemarkPhotos} from './remark-photo-store.mjs';
+import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
@@ -367,6 +369,7 @@ function checkPrivate(db){
  checkDomainNoticeIntegrity(db);
  checkSopReviewOwnerIntegrity(db);
  checkRemarkIntegrity(db);
+ remarkPhotoRefs(db);
  checkRemarkRoutingIntegrity(db);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
@@ -431,7 +434,8 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
  const input=await fs.readFile(bundleFile);
  must(input.length===info.size&&input.length<=UPLOAD_LIMIT&&digest(input)===expectedSha,400,'Контрольная сумма загрузки QA не совпадает');
  let pkg;try{pkg=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(input))}catch{throw new PilotError(400,'Неверный формат загрузки QA')}
- must(keys(pkg,['format','checkpoint','marker','documents'])&&pkg.format==='LC81-QA-UPLOAD-1'&&typeof pkg.marker==='string'&&pkg.documents&&typeof pkg.documents==='object'&&!Array.isArray(pkg.documents),400,'Неверный формат загрузки QA');
+ const v2=pkg?.format==='LC81-QA-UPLOAD-2';
+ must(keys(pkg,v2?['format','checkpoint','marker','documents','photos']:['format','checkpoint','marker','documents'])&&(v2||pkg.format==='LC81-QA-UPLOAD-1')&&typeof pkg.marker==='string'&&pkg.documents&&typeof pkg.documents==='object'&&!Array.isArray(pkg.documents)&&(!v2||pkg.photos&&typeof pkg.photos==='object'&&!Array.isArray(pkg.photos)),400,'Неверный формат загрузки QA');
  const {SQL}=await pilotSql(),db=unpackBytes(SQL,uploadBytes(pkg.checkpoint,MAX+MAGIC.length+65));
  try{
   must(pkg.marker===meta(db,'database_id')+'\n',400,'Маркер загруженной базы не совпадает');
@@ -443,6 +447,14 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
    const bytes=uploadBytes(pkg.documents[r.sha256],MAX_CONTENT);
    total+=bytes.length;must(total<=PILOT_DOCUMENT_LIMIT&&bytes.length===r.size,400,'Размер загруженного документа не совпадает');
    const text=await checkContent(r,new TextDecoder('utf-8',{fatal:true}).decode(bytes));documents.set(r.sha256,text);
+  }
+  const photoRefs=remarkPhotoRefs(db),photoNames=Object.keys(v2?pkg.photos:{});
+  must((v2||!photoRefs.length)&&photoNames.length===photoRefs.length&&photoNames.every(uploadSha)&&photoRefs.every(r=>Object.hasOwn(pkg.photos,r.sha256)),400,'Набор загруженных фотографий не совпадает');
+  const photos=new Map();let photoTotal=0;
+  for(const r of photoRefs){
+   const b=uploadBytes(pkg.photos[r.sha256],REMARK_PHOTO_MAX);photoTotal+=b.length;
+   must(photoTotal<=REMARK_PHOTO_TOTAL&&b.length===r.size,400,'Размер загруженной фотографии не совпадает');
+   validateUploadedRemarkPhoto(r,b);photos.set(r.sha256,b);
   }
   // All imported credentials are replaced. Only the administrator gets
   // the explicitly supplied new secret. Staff keep their existing roles
@@ -461,11 +473,13 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
   try{
    await handle.close();
    await copySources(db,dataDir,async sha=>documents.get(sha));
+   for(const r of photoRefs)await persistRemarkPhoto(dataDir,r,photos.get(r.sha256));
+   checkRemarkPhotoFiles(db,dataDir);
    const checkpoint=pack(db);
    await atomicReplace(path.join(dataDir,'secure.lc81'),checkpoint);
    await atomicReplace(path.join(dataDir,'initialized'),Buffer.from(pkg.marker));
    const checked=await unpack(SQL,path.join(dataDir,'secure.lc81'));
-   try{await checkSources(checked,dataDir);must(meta(checked,'database_id')+'\n'===pkg.marker,503,'Копия не подтверждена')}finally{checked.close()}
+   try{await checkSources(checked,dataDir);checkRemarkPhotoFiles(checked,dataDir);must(meta(checked,'database_id')+'\n'===pkg.marker,503,'Копия не подтверждена')}finally{checked.close()}
    must((await fs.readFile(path.join(dataDir,'secure.lc81'))).equals(checkpoint),503,'Копия не подтверждена');
   }finally{await fs.rm(lock,{force:true})}
  }finally{db.close()}
@@ -500,6 +514,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    current.run(schema);
    tx(current,()=>{
     current.run("INSERT INTO lc81_meta VALUES('service_schema','1')");
+    // New empty installations use files. Imported legacy pilots remain
+    // compatible until the explicit offline photo-copy conversion.
+    if(!seed)current.run('INSERT INTO lc81_meta VALUES(?,?)',[PHOTO_STORAGE_KEY,PHOTO_STORAGE_FILES]);
     if(selectedZone)current.run('INSERT INTO lc81_meta VALUES(?,?)',[SITE_ZONE_KEY,selectedZone]);
     const site=seed?seed.siteId:domainCreate(current,'org_unit',{code:'LC81-QA',name:'Учебное предприятие',kind:'Предприятие',parent_id:null},SITE);
     const admin=selectRole(current,seed?.adminRoleId,ADMIN_ROLE,'LC81_ACCESS_ADMIN','Администратор');
@@ -524,6 +541,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   must(!selectedZone||siteClock(current).configured&&normalizeZone(siteClock(current).zone)===selectedZone,409,'Часовой пояс уже хранится в базе; настройте его явно через администратора');
   must((await storageStep('MARKER',()=>fs.readFile(marker,'utf8')))===meta(current,'database_id')+'\n',503,'Отсутствует или повреждён маркер инициализации');
   await storageStep('DOCUMENTS',()=>checkSources(current,dataDir));
+  await storageStep('PHOTOS',()=>checkRemarkPhotoFiles(current,dataDir));
  }catch(e){current?.close();await release();throw e}
  const ready=()=>must(!closed&&!poisoned,503,'Защищённое хранилище требует проверки');
  const read=fn=>{
@@ -836,9 +854,13 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   setRemarkRouting(actor,revision,f){return mutate(db=>setRemarkRouting(db,remarkAdminAccess(db,requireAdmin(db,actor,revision)),f))},
   remarkList(actor,revision){return read(db=>remarkList(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db))))},
   remarkDetail(actor,revision,id){return read(db=>remarkDetail(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
-  remarkPhoto(actor,revision,id){return read(db=>remarkPhoto(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  remarkPhoto(actor,revision,id){return read(db=>remarkPhoto(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id,ref=>readRemarkPhotoFile(dataDir,ref)))},
   beginRemark(actor,revision,f){return mutate(db=>beginRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
-  submitRemark(actor,revision,f){return mutate(db=>submitRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  submitRemark(actor,revision,f){
+   let pending=null;
+   return mutate(db=>submitRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f,(photo,existing)=>{pending={photo,existing}}),
+    async()=>{if(pending)await persistRemarkPhoto(dataDir,pending.photo,pending.photo.bytes,write,{existing:pending.existing})});
+  },
   changeRemark(actor,revision,f){return mutate(db=>changeRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   changeTask(actor,revision,input){return mutate(db=>changeTask(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   mentorWorkspace(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision),d=day(db);return mentorWorkspace(db,trainingAccess(db,a,d),id=>cardAllowed(db,a,id,d))})},
@@ -1442,21 +1464,26 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    });
   },
   // Offline administrative maintenance only. No HTTP route exports this file.
-  async copyCheckpoint(target){
+  async copyCheckpoint(target,{externalizePhotos=false}={}){
    ready();must(path.isAbsolute(target),400,'Абсолютный путь новой папки');
    must(queued===0&&!copying,409,'Остановите сервер перед копированием');
-   copying=true;let created=false;
+   copying=true;let created=false,converted=null,migration=null;
    try{
+    checkRemarkPhotoFiles(current,dataDir);
     await fs.mkdir(target,{mode:0o700});created=true; // EEXIST is deliberate
-    const checkpoint=pack(current),id=meta(current,'database_id');
     await copySources(current,target,async sha=>new TextDecoder('utf-8',{fatal:true}).decode(await fs.readFile(path.join(dataDir,'documents',sha+'.json'))));
+    if(externalizePhotos&&!externalRemarkPhotos(current)){
+     converted=openDb(SQL,bytesOf(current),{upgrade:false});
+     migration=await migrateInlineRemarkPhotos(converted,target);checkPrivate(converted);
+    }else await copyRemarkPhotoFiles(current,dataDir,target);
+    const snapshot=converted??current,checkpoint=pack(snapshot),id=meta(snapshot,'database_id');
     await atomicReplace(path.join(target,'secure.lc81'),checkpoint);
     await atomicReplace(path.join(target,'initialized'),Buffer.from(id+'\n'));
     const checked=await unpack(SQL,path.join(target,'secure.lc81'));
-    try{await checkSources(checked,target);must(meta(checked,'database_id')===id,503,'Копия другой базы')}finally{checked.close()}
+    try{await checkSources(checked,target);checkRemarkPhotoFiles(checked,target);must(meta(checked,'database_id')===id,503,'Копия другой базы')}finally{checked.close()}
     must((await fs.readFile(path.join(target,'secure.lc81'))).equals(checkpoint),503,'Копия не подтверждена');
-    return {database_id:id,sha256:digest(checkpoint)};
-   }catch(e){if(created)await fs.rm(target,{recursive:true,force:true});throw e}finally{copying=false}
+    return {database_id:id,sha256:digest(checkpoint),...(externalizePhotos?{photo_storage:PHOTO_STORAGE_FILES,converted:!!converted,...(migration??{})}:{})};
+   }catch(e){if(created)await fs.rm(target,{recursive:true,force:true});throw e}finally{converted?.close();copying=false}
   },
   async close(){if(closed)return;closed=true;await tail;current.close();await release()}
  };
@@ -1476,17 +1503,18 @@ export async function recoverLockedSnapshot(source,target,{confirmedOffline=fals
  let created=false;
  try{
   const id=meta(db,'database_id');must(identity===id+'\n',503,'Маркер не совпадает с базой');
-  await checkSources(db,from);
+  await checkSources(db,from);checkRemarkPhotoFiles(db,from);
   await fs.mkdir(to,{mode:0o700});created=true;
   await copySources(db,to,async sha=>new TextDecoder('utf-8',{fatal:true}).decode(await fs.readFile(path.join(from,'documents',sha+'.json'))));
+  await copyRemarkPhotoFiles(db,from,to);
   await atomicReplace(path.join(to,'secure.lc81'),original);
   await atomicReplace(path.join(to,'initialized'),Buffer.from(identity));
   const checked=await unpack(SQL,path.join(to,'secure.lc81'));
-  try{must(meta(checked,'database_id')===id,503,'Восстановлена другая база');await checkSources(checked,to)}finally{checked.close()}
+  try{must(meta(checked,'database_id')===id,503,'Восстановлена другая база');await checkSources(checked,to);checkRemarkPhotoFiles(checked,to)}finally{checked.close()}
   const lockAfter=await fs.lstat(lock);
   must(lockAfter.isFile()&&lockAfter.ino===locked.ino&&lockAfter.dev===locked.dev&&lockAfter.mtimeMs===locked.mtimeMs&&
    (await fs.readFile(file)).equals(original)&&(await fs.readFile(marker,'utf8'))===identity&&(await fs.readFile(path.join(to,'secure.lc81'))).equals(original),503,'Источник изменился во время проверки');
-  await checkSources(db,from);
+  await checkSources(db,from);checkRemarkPhotoFiles(db,from);
   return {database_id:id,sha256:digest(original),source_lock_preserved:true};
  }catch(e){if(created)await fs.rm(to,{recursive:true,force:true});throw e}finally{db.close()}
 }
