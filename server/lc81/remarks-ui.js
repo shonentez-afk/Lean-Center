@@ -81,7 +81,7 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
    const controls=el('div',undefined,'row'),replace=el('button','Заменить'),remove=el('button','Удалить');
    replace.type=remove.type='button';controls.append(replace,remove);
    const compose=el('div',undefined,'lc840-local-compose');compose.append(el('p','Нет сети. Только локальный черновик, отправка недоступна.','lc840-offline-label lc81-notice'),description,label,preview,controls,photoStatus,guard,localStatus);
-   function syncControls(){replace.hidden=remove.hidden=!(attachment||needsPhoto||processing);preview.hidden=!attachment;label.firstChild.textContent=attachment?'Фото (выберите для замены)':'Фото (необязательно)'}
+   function syncControls(){replace.hidden=remove.hidden=!(attachment||needsPhoto||processing);preview.hidden=!attachment;label.firstChild.textContent=attachment?'Фото (выберите для замены)':'Фото (необязательно)';f.querySelector('button.primary').disabled=processing}
    async function drawPhoto(seq){
     if(!attachment){preview.width=preview.height=1;preview.hidden=true;return}
     const data=Uint8Array.from(atob(attachment),v=>v.charCodeAt(0)),bitmap=await createImageBitmap(new Blob([data],{type:'image/png'}));

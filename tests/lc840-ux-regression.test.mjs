@@ -99,7 +99,7 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
    const blob=await new Promise(ok=>canvas.toBlob(ok,'image/png')),bytes=Array.from(new Uint8Array(await blob.arrayBuffer())),normalized=await photoPayload(new File([blob],'qa.png',{type:'image/png'}));
    return {bytes,normalized};
   },color);
-  const original=await makePhoto('#2266aa'),replacement=await makePhoto('#bb2244');
+  const originalPhoto=await makePhoto('#2266aa'),replacement=await makePhoto('#bb2244');
   const file=img=>({name:'qa.png',mimeType:'image/png',buffer:Buffer.from(img.bytes)});
   const preview=a=>a.c.locator('canvas[aria-label="Превью фотографии черновика"]');
   const pixel=async a=>preview(a).evaluate(c=>Array.from(c.getContext('2d').getImageData(1,1,1,1).data));
@@ -108,10 +108,10 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
   }));
   await a.ctx.setOffline(true);await a.p.locator('html.lc81-access-check.lc840-local-offline').waitFor({state:'attached'});
   assert(!await a.b('Отправить замечание').isVisible());assert(!await a.p.locator('#nav').isVisible());
-  await text(a).fill(description);await a.c.locator('input[name=photo_file]').setInputFiles(file(original));
+  await text(a).fill(description);await a.c.locator('input[name=photo_file]').setInputFiles(file(originalPhoto));
   await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
   await a.c.getByText('Текст защищённо сохранён',{exact:false}).waitFor();const ciphertext=await a.p.evaluate(()=>JSON.stringify(Object.entries(localStorage)));
-  assert(!ciphertext.includes(description));assert(!ciphertext.includes(original.normalized));assert(ciphertext.includes('lc81-private-recovery-v1:'));
+  assert(!ciphertext.includes(description));assert(!ciphertext.includes(originalPhoto.normalized));assert(ciphertext.includes('lc81-private-recovery-v1:'));
   const encrypted=await rows(a);assert.equal(encrypted.length,1);assert.deepEqual(encrypted[0].fields,['cipher','expires','id','iv']);assert.notDeepEqual(encrypted[0].signature,[137,80,78,71,13,10,26,10]);assert(encrypted[0].id.endsWith(':'+id));assert.equal(s.remarkDetail(u.author.id,1,id).has_photo,false);
   await a.p.close();await a.ctx.setOffline(false);
   a=await profile(null,qr,390,a.ctx);await begin(a);assert.equal(await text(a).inputValue(),description);assert.deepEqual(own().map(r=>r.id),[id]);
@@ -126,20 +126,47 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
   // Reject the attachment store, while retaining the text and visible photo
   // in memory. An explicit warning, not a false save confirmation.
   await a.p.evaluate(()=>{window.lc840Open=indexedDB.open;indexedDB.open=()=>{throw new DOMException('QA storage denied','SecurityError')}});
-  await a.c.locator('input[name=photo_file]').setInputFiles(file(original));await a.c.getByText('Фото осталось только в открытой вкладке',{exact:false}).waitFor();assert(await preview(a).isVisible());
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(originalPhoto));await a.c.getByText('Фото осталось только в открытой вкладке',{exact:false}).waitFor();assert(await preview(a).isVisible());
   await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);await a.c.getByText('Фото не восстановлено',{exact:false}).waitFor();assert.equal(await text(a).inputValue(),description);assert(!await preview(a).isVisible());
-  await a.c.locator('input[name=photo_file]').setInputFiles(file(original));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(originalPhoto));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
   await a.p.close();a=await profile(null,qr,390,a.ctx);await begin(a);await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();
   console.log('LC840_OFFLINE_PHOTO_SAME_DRAFT_REPLACE_DELETE_STORAGE_DENIAL_OK');
   await a.b('Все замечания').click();await a.h('Замечания сотрудников').waitFor();assert.match(await a.p.locator('#page-heading h1').textContent(),/Замечан/);
   for(const width of [320,390,768]){await a.p.setViewportSize({width,height:844});const button=a.b('Продолжить черновик').first();await button.waitFor();const box=await button.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=width+1,'remark action visible at '+width)}
   await a.b('Продолжить черновик').first().click();await a.h('Замечание к рабочему месту').waitFor();
   const b=await profile('author');await b.go('remarks.read');await b.b('Продолжить черновик').first().click();await b.h('Замечание к рабочему месту').waitFor();await text(b).fill('QA conflicting text');
-  await a.ready();await text(a).fill(description);const submitted=a.p.waitForRequest(r=>r.url().endsWith('/api/lc81/remarks/submit')&&r.method()==='POST');await a.b('Отправить замечание').click();const payload=(await submitted).postDataJSON();assert.equal(payload.id,id);assert.equal(payload.photo,original.normalized);await a.c.getByText(description,{exact:true}).waitFor();
-  const expected=sanitizeRemarkPhoto(original.normalized),actual=s.remarkPhoto(u.author.id,1,id);assert.equal(createHash('sha256').update(actual).digest('hex'),expected.sha256);assert.deepEqual(actual,expected.bytes);assert.equal(s.remarkList(u.author.id,1).items.filter(r=>r.id===id&&r.state==='new').length,1);assert.equal((await rows(a)).length,0);console.log('LC840_EXPLICIT_RESTORED_PHOTO_HASH_OK',expected.sha256);
+  await a.ready();await text(a).fill(description);const submitted=a.p.waitForRequest(r=>r.url().endsWith('/api/lc81/remarks/submit')&&r.method()==='POST');await a.b('Отправить замечание').click();const payload=(await submitted).postDataJSON();assert.equal(payload.id,id);assert.equal(payload.photo,originalPhoto.normalized);await a.c.getByText(description,{exact:true}).waitFor();
+  const expected=sanitizeRemarkPhoto(originalPhoto.normalized),actual=s.remarkPhoto(u.author.id,1,id);assert.equal(createHash('sha256').update(actual).digest('hex'),expected.sha256);assert.deepEqual(actual,expected.bytes);assert.equal(s.remarkList(u.author.id,1).items.filter(r=>r.id===id&&r.state==='new').length,1);assert.equal((await rows(a)).length,0);console.log('LC840_EXPLICIT_RESTORED_PHOTO_HASH_OK',expected.sha256);
   await b.ready();await b.b('Отправить замечание').click();await b.c.getByRole('alert').filter({hasText:'Черновик уже изменён'}).waitFor();assert.equal(await text(b).inputValue(),'QA conflicting text');assert(await b.b('Отправить замечание').isDisabled());assert(await b.b('Отменить черновик').isDisabled());assert(await b.b('Скопировать мой текст').isVisible());assert(await b.b('Начать новое с моим текстом').isVisible());
   await b.b('Открыть отправленное замечание').click();await b.c.getByText(description,{exact:true}).waitFor();
   assert.equal(s.remarkDetail(u.author.id,1,id).description,description);
+  // A revision is immutable even in the device cache. Start a step draft
+  // on the old published document, publish the next version, then explicitly
+  // choose a new draft and verify no photo/text crosses the revision boundary.
+  const openStep=async a=>{
+   const row=a.c.locator('.lc832-sop-row').filter({hasText:'QA-LC4 · Редакция'});
+   await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+   await a.b('Замечание к шагу 1').click();
+  };
+  await a.p.evaluate(h=>location.hash=h,qr.split('#')[1]);await a.h('СОП рабочего места').waitFor();
+  await openStep(a);await a.h('Замечание к шагу СОП').waitFor();
+  const oldStep=own().find(r=>r.revision_id===x.old);assert(oldStep);
+  await text(a).fill('QA exact historical photo');await a.c.locator('input[name=photo_file]').setInputFiles(file(replacement));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
+  await a.p.close();
+  const next=(await x.passport(await x.draft('QA revision changed with local photo'))).revision_id;
+  await x.submit(next);for(const stage of ['safety','engineering','twi','director'])await x.change(stage,next,stage);
+  await x.impact(next);await x.change('director',next,'publish','publish');
+  a=await profile(null,qr,390,a.ctx);await openStep(a);await a.h('Есть черновики к прежней редакции').waitFor();
+  await a.b('Продолжить прежний черновик').click();await a.h('Замечание к шагу СОП').waitFor();
+  assert.equal(await text(a).inputValue(),'QA exact historical photo');await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();assert.deepEqual(await pixel(a),[187,34,68,255]);
+  await a.p.close();a=await profile(null,qr,390,a.ctx);await openStep(a);await a.h('Есть черновики к прежней редакции').waitFor();
+  await a.b('Новый черновик для текущей редакции').click();await a.h('Замечание к шагу СОП').waitFor();assert.equal(await text(a).inputValue(),'');assert(!await preview(a).isVisible());
+  assert(own().some(r=>r.revision_id===next&&r.id!==oldStep.id));assert(own().some(r=>r.id===oldStep.id&&r.revision_id===x.old));
+  await a.b('Отменить черновик').click();await a.h('Замечания сотрудников').waitFor();
+  // Explicit cancellation of the old photo draft deletes its cached bytes.
+  await a.b('Продолжить черновик').first().click();await a.c.getByText('Фото восстановлено',{exact:false}).waitFor();
+  await a.b('Отменить черновик').click();await a.h('Замечания сотрудников').waitFor();assert.equal((await rows(a)).length,0);
+  console.log('LC840_REVISION_PHOTO_ISOLATION_AND_CANCEL_OK');
   // A new login in the same browser cannot recover an earlier session's
   // draft photo or text, even when it opens the very same QR.
   await a.p.evaluate(h=>location.hash=h,qr.split('#')[1]);await a.h('СОП рабочего места').waitFor();await begin(a);
