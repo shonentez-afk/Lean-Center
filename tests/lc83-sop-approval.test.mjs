@@ -401,7 +401,7 @@ test('LC822 persistent reminder jobs: policy, live authorization, deadline repla
  const x=await setupApproval();t.after(x.cleanup);
  const {store,users,admin}=x;
  const status=()=>store.notificationBackgroundStatus(admin.id,1),feed=name=>store.notificationFeed(users[name].id,1,{}),of=(name,kind)=>feed(name).items.filter(v=>v.kind===kind);
- assert.deepEqual(status().policy,{rev:0,approval:null,familiarization:null,training:null,sop_review:30,audit:null,task:null,credential:null,admission:null});
+ assert.deepEqual(status().policy,{rev:0,approval:null,familiarization:null,training:null,sop_review:30,audit:null,task:null,credential:null,admission:null,matrix:7});
  assert.throws(()=>store.notificationBackgroundStatus(users.observer.id,1),/администратора/);
  await assert.rejects(store.setNotificationPolicy(users.observer.id,1,{expected_revision:0,approval:0,familiarization:0,training:0}),/администратора/);
  await assert.rejects(store.setNotificationPolicy(admin.id,1,{expected_revision:0,approval:31,familiarization:0,training:0}),/30 дней/);
@@ -416,11 +416,12 @@ test('LC822 persistent reminder jobs: policy, live authorization, deadline repla
  assert.equal((await store.runNotificationBackground()).enqueued,0,'no guessed reminder thresholds');
  const settings=store.notificationPreferences(users.author.id,1);
  assert.equal(settings.internal_inbox,true);assert.equal(settings.push_available,false);
+  assert.equal(settings.reminders.matrix,true);assert(!Object.hasOwn(settings.push_types,'matrix'),'monthly matrix reminders are internal only');
  const prefs={expected_revision:settings.rev,reminders:settings.reminders,push_types:{...settings.push_types,training:true},delivery_window:{days:[1,3],start:'20:00',end:'08:00'}};
- const saved=await store.saveNotificationPreferences(users.author.id,1,prefs);assert.equal(saved.rev,1);assert.deepEqual(saved.delivery_window,prefs.delivery_window);
+ const saved=await store.saveNotificationPreferences(users.author.id,1,prefs);assert.equal(saved.rev,1);assert.deepEqual(saved.delivery_window,prefs.delivery_window);assert.equal(saved.reminders.matrix,true);
  await assert.rejects(store.saveNotificationPreferences(users.author.id,1,prefs),/изменились/);
  await assert.rejects(store.saveNotificationPreferences(users.author.id,1,{...prefs,expected_revision:1,delivery_window:{days:[1,1],start:'20:00',end:'08:00'}}),/окно доставки/);
- const policy=await store.setNotificationPolicy(admin.id,1,{expected_revision:0,approval:0,familiarization:0,training:0});assert.equal(policy.rev,1);
+ const policy=await store.setNotificationPolicy(admin.id,1,{expected_revision:0,approval:0,familiarization:0,training:0});assert.equal(policy.rev,1);assert.equal(policy.matrix,7,'legacy short policy must preserve the new category');
  await assert.rejects(store.setNotificationPolicy(admin.id,1,{expected_revision:0,approval:0,familiarization:0,training:0}),/изменилась/);
  const queued=await store.runNotificationBackground({enqueueOnly:true});assert.equal(queued.enqueued,2);assert.equal(status().counts.pending,2);
  const tomorrow=new Date(Date.parse(x.day)+86400000).toISOString().slice(0,10);
@@ -429,7 +430,7 @@ test('LC822 persistent reminder jobs: policy, live authorization, deadline repla
  assert.equal(of('safety','approval_due').length,0);assert.equal(of('author','training_due').length,0);
  const eng=of('engineering','approval_due');assert.equal(eng.length,1);assert.equal(eng[0].route.round_id,round.id);assert.equal(eng[0].route.stage,'engineering');
  await store.readNotification(users.engineering.id,1,{id:eng[0].id});assert.equal(of('engineering','approval_due')[0].pending,true);
- const pol=await store.setNotificationPolicy(admin.id,1,{expected_revision:1,approval:0,familiarization:0,training:1});assert.equal(pol.rev,2);
+ const pol=await store.setNotificationPolicy(admin.id,1,{expected_revision:1,approval:0,familiarization:0,training:1});assert.equal(pol.rev,2);assert.equal(pol.matrix,7);
  assert.equal((await store.runNotificationBackground()).completed,1);
  const training=of('author','training_due')[0];assert(training);assert.equal(training.route.id,x.assignment);assert.equal(training.due_on,tomorrow);
  const snapshot=feed('author').snapshot;assert(snapshot.startsWith('v3.'));
@@ -454,7 +455,20 @@ test('LC822 persistent reminder jobs: policy, live authorization, deadline repla
  assert.equal(of('author','familiarization_due').length,0);
  // An unregistered real employee receives one current requirement after an
  // account appears, including restart between durable enqueue and execution.
- const mentor=store.adminData(admin.id).people.find(p=>p.display_name==='Инструктор Тестовый');assert(mentor);
+ // Explicit matrix preference and policy survive the pre-B3 full payload,
+  // the original short policy and reopening the persisted checkpoint.
+  const matrixOff=await store.setNotificationPolicy(admin.id,1,{expected_revision:2,approval:0,familiarization:0,training:1,sop_review:30,audit:null,task:null,credential:null,admission:null,matrix:null});
+  const oldFull=await store.setNotificationPolicy(admin.id,1,{expected_revision:matrixOff.rev,approval:0,familiarization:0,training:1,sop_review:30,audit:null,task:null,credential:null,admission:null});
+  assert.equal(oldFull.matrix,null);
+  const oldShort=await store.setNotificationPolicy(admin.id,1,{expected_revision:oldFull.rev,approval:0,familiarization:0,training:1});
+  assert.equal(oldShort.matrix,null);
+  const currentPrefs=store.notificationPreferences(users.author.id,1);
+  const disabledMatrix=await store.saveNotificationPreferences(users.author.id,1,{expected_revision:currentPrefs.rev,reminders:{...currentPrefs.reminders,matrix:false},push_types:currentPrefs.push_types,delivery_window:currentPrefs.delivery_window});
+  const {matrix:omittedMatrix,...oldReminders}=disabledMatrix.reminders;
+  assert.equal(omittedMatrix,false);
+  const legacySaved=await store.saveNotificationPreferences(users.author.id,1,{expected_revision:disabledMatrix.rev,reminders:oldReminders,push_types:disabledMatrix.push_types,delivery_window:disabledMatrix.delivery_window});
+  assert.equal(legacySaved.reminders.matrix,false);
+  const mentor=store.adminData(admin.id).people.find(p=>p.display_name==='Инструктор Тестовый');assert(mentor);
  assert(!store.adminData(admin.id).accounts.some(a=>a.person_id===mentor.id));
  const extra=await store.changeSopFamiliarizationScope(users.manager.id,1,{revision_id:id,person_id:mentor.id,expected_revision:0,skill_id:null,reason:'Дополнительный исполнитель без аккаунта'});assert(extra.added);
  assert.equal(status().missing_accounts,1);
@@ -466,6 +480,8 @@ test('LC822 persistent reminder jobs: policy, live authorization, deadline repla
   const actor=restored.authenticate('late',x.password),adminActor=restored.authenticate('admin',x.password),author=restored.authenticate('author',x.password);
   assert.equal(restored.notificationBackgroundStatus(adminActor.id,1).counts.pending,1);
   assert.equal(restored.notificationPreferences(author.id,1).delivery_window.start,'20:00');
+   assert.equal(restored.notificationPreferences(author.id,1).reminders.matrix,false);
+   assert.equal(restored.notificationBackgroundStatus(adminActor.id,1).policy.matrix,null);
   const done=await restored.runNotificationBackground();assert.equal(done.enqueued,0);assert.equal(done.completed,1);
   const notices=restored.notificationFeed(actor.id,1,{}).items;assert.equal(notices.length,1);assert.equal(notices[0].kind,'familiarization_required');assert.equal(notices[0].route.id,id);
   assert.equal(restored.familiarizationList(actor.id,1,{kind:'mine',revision_id:id}).items[0].state,'pending');
