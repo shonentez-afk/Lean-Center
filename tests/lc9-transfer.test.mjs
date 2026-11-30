@@ -195,6 +195,14 @@ test('LC9.5B: self-evaluation keeps its original unit and private history after 
   const fact=(actor,id)=>s.qualityDetail(actor,1,'self',id);
   const exportFact=(actor,id)=>s.exportForm(actor,1,{kind:'self',appendix:null,id});
   const create=due_on=>s.createSelfPlan(manager,1,{person_id:m.a.person,role:'instructor',reviewer_id:m.c.person,due_on});
+  // Site management permissions do not replace the required working role.
+  // Keep the rejection test, then explicitly assign the trainer role in
+  // this isolated fixture. The designated reviewer is still a different VT.
+  await assert.rejects(create(day),reject(403));
+  await grant(manager,trainerRole,{kind:'self'});
+  const choice=s.selfPlanOptions(manager,1).choices.find(q=>q.person_id===m.a.person&&q.role==='instructor');
+  assert(choice,'Explicit VT role must allow instructor self-evaluation planning');
+  assert(choice.reviewers.some(q=>q.id===m.c.person),'Independent cross-unit VT must be eligible');
   const first=await create(day),initial=detail(author.id,first.id);
   assert(initial.can_answer);assert.equal(initial.method.criteria.length,16);
   assert.equal(rowsFor(author.id,first.id).length,1);assert.equal(rowsFor(author.id,first.id,'plan').length,1);
