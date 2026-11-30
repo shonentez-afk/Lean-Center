@@ -77,7 +77,8 @@ export function shiftChoicesFor(db,e,d){
  return out.sort((a,b)=>a.local_code.localeCompare(b.local_code)||a.shift_id.localeCompare(b.shift_id));
 }
 export function checkShiftGrantIntegrity(db){
- for(const g of rows(db,'SELECT * FROM lc81_grant')){
+ const query="SELECT * FROM lc81_grant WHERE json_extract(scope_json,'$.kind')='shift'";
+ for(const g of rows(db,query)){
   const s=JSON.parse(g.scope_json),b=shiftBasisRecord(db,g.id);
   if(s?.kind!=='shift'){must(!b,503,'Повреждена привязка сменного доступа');continue}
   const link=b&&one(db,'SELECT * FROM lc9_shift_unit WHERE id=?',[b.shift_binding_id]),e=employment(db,g.employment_id);
@@ -88,5 +89,5 @@ export function checkShiftGrantIntegrity(db){
    must(b.kind==='substitute'&&r?.manager_employment_id===e.id&&r.subject_employment_id===p?.employment_id&&pb?.kind==='own'&&ps?.kind==='shift'&&ps.unit_id===s.unit_id&&ps.shift_id===s.shift_id&&date(g.valid_to),503,'Повреждено основание замещения');
   }
  }
- if(exists(db,table))for(const b of rows(db,'SELECT grant_id FROM '+table))must(!!one(db,'SELECT id FROM lc81_grant WHERE id=?',[b.grant_id]),503,'Нет назначения сменного доступа');
+ if(exists(db,table))for(const b of rows(db,'SELECT grant_id FROM '+table))must(one(db,"SELECT id FROM lc81_grant WHERE id=? AND json_extract(scope_json,'$.kind')='shift'",[b.grant_id]),503,'Нет назначения сменного доступа');
 }

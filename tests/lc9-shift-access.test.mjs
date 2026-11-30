@@ -49,7 +49,13 @@ test('LC9 exact shift and replacement: independent request, dated organisational
   const choices=options().people.find(p=>p.id===m.d.person).shift_choices;
   assert.equal(choices.length,1);assert.equal(choices[0].kind,'substitute');assert.equal(choices[0].valid_to,plus(day,5));
   await assert.rejects(request(m.d.person,m.d.employment,plus(day,6)),reject(422));
-  const rr=await request(m.d.person,m.d.employment,plus(day,5)),b=await createLogin(rr,'shift-replacement');
+  // Approval must not silently switch to a different replacement basis.
+  const stale=await request(m.d.person,m.d.employment,plus(day,5));
+  await change(actor,{command:'close',kind:'reporting',id:link.id,expected_revision:1,valid_to:day});
+  await assert.rejects(createLogin(stale,'shift-stale'),reject(409));
+  await s.lc9ChangeAccessRequest(actor,1,{id:stale.id,expected_revision:stale.rev,command:'cancel',note:'Основание изменилось'});
+  // This shorter link still authorizes a separately requested one-day grant.
+  const rr=await request(m.d.person,m.d.employment,day),b=await createLogin(rr,'shift-replacement');
   assert.deepEqual(s.session(b.id,1).permissions,[]);
   const sub=await approve(rr,b.rev);
   assert.deepEqual(s.listResources(b.id,'person.read_directory').map(p=>p.id).sort(),names());
@@ -58,13 +64,12 @@ test('LC9 exact shift and replacement: independent request, dated organisational
   await s.assignAccess(admin,{account_id:b.id,role_id:c.personalRole,scope:{kind:'self'},valid_to:null},1);
   // An ordinary reporting closure applies on its inclusive last day. Verify
   // next-day grant evaluation from the actual committed checkpoint.
-  await change(actor,{command:'close',kind:'reporting',id:link.id,expected_revision:1,valid_to:day});
   const {SQL}=await pilotSql(),bytes=await fs.readFile(path.join(x.target,'secure.lc81')),db=new SQL.Database(new Uint8Array(bytes.subarray(Buffer.from('LC81QA1\n').length+65)));
   try{
    const st=db.prepare('SELECT * FROM lc81_grant WHERE id=?');st.bind([sub.grant_id]);assert(st.step());const g=st.getAsObject();st.free();
    const scoped={...g,scope:JSON.parse(g.scope_json)};
    assert.equal(grantStatus(db,scoped,day,c.site),'effective');
-   assert.equal(grantStatus(db,scoped,plus(day,1),c.site),'scope_changed');
+   assert.equal(grantStatus(db,scoped,plus(day,1),c.site),'expired');
   }finally{db.close()}
   // Protected HTTP with separate real logins, and old session after revocation.
   const origin='https://qa.invalid';server=createSecureQAServer({store:s,origin});await new Promise(r=>server.listen(0,'127.0.0.1',r));

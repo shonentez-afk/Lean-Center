@@ -25,6 +25,7 @@ function lineage(db,id){
  const seen=new Set();while(isId(id)&&!seen.has(id)){seen.add(id);const r=one(db,'SELECT id,parent_id FROM org_unit WHERE id=? AND archived=0',[id]);if(!r)return null;if(r.parent_id===null)return {root:r.id,ids:seen};id=r.parent_id}return null;
 }
 const local=(db,unit,site)=>lineage(db,unit)?.root===site;
+const shiftRequestBasis=(db,id)=>{const r=one(db,'SELECT value FROM lc81_meta WHERE key=?',['lc9.shift.request:'+id]);return r?JSON.parse(r.value):null};
 const readPolicy=(db,id)=>{
  const p=one(db,'SELECT revision,permissions_json FROM lc81_policy WHERE role_id=?',[id]);
  return p?{revision:p.revision,permissions:JSON.parse(p.permissions_json)}:null;
@@ -105,11 +106,12 @@ export function requestAccess(db,c,f){
  const id=uuid();db.run(schema);
  db.run("INSERT INTO "+table+"(id,person_id,employment_id,role_id,policy_revision,scope_json,requested_on,valid_to,reason,requester_account_id,requester_grant_id,created_at,state,rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',1)",[id,f.person_id,f.employment_id,f.role_id,role.policy_revision,JSON.stringify(f.scope),c.day,f.valid_to,f.reason.trim(),c.accountId,g.grant.id,c.at]);
  db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['reason:'+id,f.reason.trim()]);
+ if(f.scope.kind==='shift')db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['lc9.shift.request:'+id,JSON.stringify(chooseShiftBasis(db,g.employment.id,f.scope,c.day,f.valid_to))]);
  c.audit('lc9.access.request',id);return {id,rev:1};
 }
 function requestView(db,c,r,manage){
  const p=one(db,'SELECT display_name,employee_code FROM person WHERE id=?',[r.person_id]),role=one(db,'SELECT name FROM business_role WHERE id=?',[r.role_id]),e=one(db,'SELECT unit_id,shift_id FROM person_assignment WHERE id=?',[r.employment_id]),u=e&&one(db,'SELECT name FROM org_unit WHERE id=?',[e.unit_id]),shift=e?.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=?',[e.shift_id]),account=one(db,'SELECT id,login,state FROM lc81_account WHERE person_id=? AND bootstrap=0',[r.person_id]);
- const result={id:r.id,rev:r.rev,person_id:r.person_id,person_name:p?.display_name??'Архивная карточка',employee_code:p?.employee_code??null,employment_id:r.employment_id,unit:u?.name??null,shift:shift?.name??null,role_id:r.role_id,role:role?.name??'Архивная роль',policy_revision:r.policy_revision,scope:JSON.parse(r.scope_json),scope_shift:JSON.parse(r.scope_json).kind==='shift'?one(db,'SELECT name FROM work_shift WHERE id=?',[JSON.parse(r.scope_json).shift_id])?.name??null:null,requested_on:r.requested_on,valid_to:r.valid_to,reason:r.reason,state:r.state,decision_note:r.decision_note,decided_at:r.decided_at};
+ const result={id:r.id,rev:r.rev,person_id:r.person_id,person_name:p?.display_name??'Архивная карточка',employee_code:p?.employee_code??null,employment_id:r.employment_id,unit:u?.name??null,shift:shift?.name??null,role_id:r.role_id,role:role?.name??'Архивная роль',policy_revision:r.policy_revision,scope:JSON.parse(r.scope_json),scope_basis:shiftRequestBasis(db,r.id)?.kind??null,scope_shift:JSON.parse(r.scope_json).kind==='shift'?one(db,'SELECT name FROM work_shift WHERE id=?',[JSON.parse(r.scope_json).shift_id])?.name??null:null,requested_on:r.requested_on,valid_to:r.valid_to,reason:r.reason,state:r.state,decision_note:r.decision_note,decided_at:r.decided_at};
  if(manage){
   const requester=one(db,'SELECT person_id FROM lc81_account WHERE id=?',[r.requester_account_id]),name=requester?.person_id&&one(db,'SELECT display_name FROM person WHERE id=?',[requester.person_id]);
   return {...result,requester:name?.display_name??'Сотрудник',account:account||null,can_decide:r.state==='pending'&&c.accountId!==r.requester_account_id&&c.personId!==r.person_id};
@@ -131,6 +133,8 @@ export function accessRequests(db,c,manage){
 function liveRequest(db,c,r,contextFor){
  const requester=contextFor(r.requester_account_id),g=requester&&requestGrant(db,requester,r.person_id,r.employment_id,r.requester_grant_id),role=roleOptions(db,c).find(x=>x.id===r.role_id);
  must(g&&role&&role.policy_revision===r.policy_revision&&requestScope(db,JSON.parse(r.scope_json),role,g.employment,c.day,r.valid_to)&&r.valid_to>=c.day&&(!g.employment.valid_to||r.valid_to<=g.employment.valid_to)&&rolePeriod(db,r.person_id,r.role_id,c.day,r.valid_to),409,'Основание запроса, назначение или версия роли изменились. Требуется новый запрос.');
+ const scope=JSON.parse(r.scope_json);
+ if(scope.kind==='shift')must(JSON.stringify(shiftRequestBasis(db,r.id))===JSON.stringify(chooseShiftBasis(db,g.employment.id,scope,c.day,r.valid_to)),409,'Основание смены или замещения изменилось. Требуется новый запрос.');
  return g;
 }
 export function changeAccessRequest(db,c,f,{contextFor,createAccount,assignAccess}){
@@ -171,6 +175,8 @@ export function checkAccessRequestsIntegrity(db){
  for(const r of all(db)){
   const s=JSON.parse(r.scope_json);
   must(date(r.requested_on)&&date(r.valid_to)&&r.valid_to>=r.requested_on&&reason(r.reason)&&Number.isSafeInteger(r.rev)&&r.rev>=1&&(exact(s,['kind'])&&s.kind==='self'||exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&isId(s.unit_id)||exact(s,['kind','unit_id','shift_id'])&&s.kind==='shift'&&isId(s.unit_id)&&isId(s.shift_id)),503,'Повреждён запрос доступа');
+  const basis=shiftRequestBasis(db,r.id);
+  must(s.kind==='shift'?basis&&isId(basis.shift_binding_id)&&['own','substitute'].includes(basis.kind)&&(basis.kind==='own'?basis.reporting_id===null&&basis.principal_grant_id===null:isId(basis.reporting_id)&&isId(basis.principal_grant_id)):!basis,503,'Повреждено основание запроса сменного доступа');
   must(r.state==='pending'?!r.decided_by&&!r.decided_at&&!r.grant_id:!!r.decided_by&&!!r.decided_at&&reason(r.decision_note)&&((r.state==='approved')===!!r.grant_id),503,'Повреждено решение по запросу доступа');
  }
 }

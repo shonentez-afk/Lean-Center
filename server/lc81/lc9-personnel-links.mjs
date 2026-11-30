@@ -36,7 +36,7 @@ export function personnelLinksView(db,c){
  const d=orgLinksAdmin(db,c.site,c.day),emp=new Map(d.employment.map(e=>[e.id,e])),work=new Map(d.workplaces.map(w=>[w.id,w]));
  const allows=e=>gs.some(x=>employeeAllowed(db,c,x.g,e));
  const employment=d.employment.filter(allows),people=new Set(employment.map(e=>e.person_id));
- const units=d.units.filter(u=>gs.some(x=>unitAllowed(db,x.g,u.id))),unitIds=new Set(units.map(u=>u.id));
+ const units=d.units.filter(u=>gs.some(x=>unitAllowed(db,x.g,u.id)));
  const shift_units=d.shift_units.filter(s=>gs.some(x=>unitAllowed(db,x.g,s.unit_id)&&(x.g.scope.kind!=='shift'||x.g.scope.shift_id===s.shift_id))),shifts=new Set(shift_units.map(s=>s.shift_id));
  const workplaces=d.workplaces.filter(w=>gs.some(x=>x.place&&unitAllowed(db,x.g,w.unit_id)));
  const regimes=d.regimes.filter(r=>gs.some(x=>x.manage&&employeeAllowed(db,c,x.g,emp.get(r.employment_id))));

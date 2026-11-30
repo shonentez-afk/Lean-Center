@@ -27,7 +27,7 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
     await save({id:r.id,expected_revision:r.rev,command,note:value(f,'note'),...(create?{login:value(f,'login')}:{} )},create?'Учётная запись создана. Доступ подтверждается отдельно.':titles[command]+' · сохранено');
    });
    f.append(button('Назад',()=>{if(discard())close()}));
-   editor.replaceChildren(panel(titles[command],el('p',r.person_name+' · '+r.role+' · '+scopeLabels[r.scope.kind]+' · '+(r.scope.kind==='unit_tree'?r.unit+' · ':r.scope.kind==='shift'?r.unit+' · '+(r.scope_shift||'Смена')+' · ':'')+'до '+r.valid_to),el('p',create?'Создаётся только вход для существующей карточки. Пароль показывается один раз.':'Система повторно проверит исходный запрос, роль, область, срок и текущие полномочия. Доступ начинает действовать в день подтверждения.','muted'),f));refresh();
+   editor.replaceChildren(panel(titles[command],el('p',r.person_name+' · '+r.role+' · '+scopeLabels[r.scope.kind]+' · '+(r.scope.kind==='unit_tree'?r.unit+' · ':r.scope.kind==='shift'?r.unit+' · '+(r.scope_shift||'Смена')+(r.scope_basis==='substitute'?' · замещение':' · своя смена')+' · ':'')+'до '+r.valid_to),el('p',create?'Создаётся только вход для существующей карточки. Пароль показывается один раз.':'Система повторно проверит исходный запрос, роль, область, срок и текущие полномочия. Доступ начинает действовать в день подтверждения.','muted'),f));refresh();
   }
   function draw(){
    const q=query.querySelector('input').value.trim().toLocaleLowerCase('ru-RU'),s=state.querySelector('select').value;
@@ -39,7 +39,7 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
      if(r.account?.state==='active')actions.append(button('Подтвердить доступ',()=>decision(r,'approve'),'primary'));
      actions.append(button('Отклонить',()=>decision(r,'reject')));
     }else if(!manage&&r.can_cancel)actions.append(button('Отменить',()=>decision(r,'cancel')));
-    return [r.person_name+' · '+r.employee_code,r.unit+(r.shift?' · '+r.shift:' · без указанной смены'),r.role+' · '+scopeLabels[r.scope.kind]+(r.scope_shift?' · '+r.scope_shift:'')+' · v'+r.policy_revision,r.requested_on+' — '+r.valid_to,r.reason,statuses[r.state]+(r.decision_note?' · '+r.decision_note:''),...(manage?[r.requester,r.account?r.account.login+' · '+(r.account.state==='active'?'Активна':'Заблокирована'):'Нет учётной записи']:[]),actions.childElementCount?actions:'—'];
+    return [r.person_name+' · '+r.employee_code,r.unit+(r.shift?' · '+r.shift:' · без указанной смены'),r.role+' · '+scopeLabels[r.scope.kind]+(r.scope_shift?' · '+r.scope_shift+(r.scope_basis==='substitute'?' · замещение':' · своя смена'):'')+' · v'+r.policy_revision,r.requested_on+' — '+r.valid_to,r.reason,statuses[r.state]+(r.decision_note?' · '+r.decision_note:''),...(manage?[r.requester,r.account?r.account.login+' · '+(r.account.state==='active'?'Активна':'Заблокирована'):'Нет учётной записи']:[]),actions.childElementCount?actions:'—'];
    })):el('p','Нет записей в выбранном состоянии.','muted'));
   }
   if(!manage){
