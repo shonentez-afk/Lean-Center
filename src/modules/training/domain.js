@@ -16,6 +16,7 @@ import {STANDARD_TYPES,PROGRAM_DOCS,applyStandardEvent} from './standard-workflo
 import {PREPARATION_FACT_TYPES,applyPreparationEvent,preparationFinishAllowed,preparationProgress} from './preparation-results.js';
 import {equivalentRevisions} from './revision-impact.js';
 import {validateJi2,ji2Stages,jiConfig} from './ji-v03.js';
+import {instructionOutcomeResult} from './instruction-records.js';
 export const TRAINING_TYPES=Object.freeze({...LC5_TYPES,...STANDARD_TYPES,...PREPARATION_FACT_TYPES,
  competency_matrix:'Матрица компетенций',audit_session:'Аудит инструктора',mentor_self_evaluation:'Самооценка наставника',mentor_order:'Групповой приказ',mentor_credential:'Документы о подготовке',mentor_appointment:'Приказы о назначении',mentor_authorization:'Полномочия наставника',
  training_program:'Программа обучения',training_enrollment:'Персональная программа',training_task_result:'Результат задания программы',
@@ -380,7 +381,20 @@ export function applyTrainingEvent(db,e,old){
    store(db,t,{id,trainee_id:p.trainee_id,mentor_id:p.mentor_id,supervisor_id:p.supervisor_id,operation_id:r.operation_id,sop_revision_id:r.id,twi_revision_id:r.id,due_on:p.due_on,state:'planned',rev:1,source_sha256:r.source.sha256,skill_id:p.skill_id,scale_id:p.scale_id,target_level:p.target_level,assigned_by:p.assigned_by,assigned_on:p.assigned_on,reason:p.reason,method_variant:p.variant,method_version:revised?'JI-2':'JI-1',method_config_json:revised?canonical(p.method_config):null,authorization_id:p.authorization_id,shift_id:p.shift_id,enrollment_id:p.enrollment_id,program_task_id:p.program_task_id,recorded_names_json:canonical(names(db,{trainee:p.trainee_id,instructor:p.mentor_id,supervisor:p.supervisor_id,assignedBy:p.assigned_by}))});
    return
   }
-  changeOnly(e,old);invariant(old.source_sha256&&['planned','in_progress'].includes(old.state),'Назначение закрыто или относится к legacy');
+  changeOnly(e,old);
+  if(p.command==='confirm_participation'){
+   exact(p,['command','actor_id','fact_ids','note']);
+   invariant(old.source_sha256&&p.actor_id===old.trainee_id&&Array.isArray(p.fact_ids)&&p.fact_ids.length>=1&&p.fact_ids.length<=100&&new Set(p.fact_ids).size===p.fact_ids.length&&p.fact_ids.every(isId)&&text(p.note,500),'Участие подтверждает только сам обучаемый по конкретным фактам');
+   for(const fid of p.fact_ids){
+    const f=one(db,'SELECT * FROM training_session WHERE id=? AND assignment_id=?',[fid,id]);
+    invariant(f?.stage_code&&f.mentor_ack===1&&f.trainee_ack===0,'Факт недоступен или участие уже подтверждено');
+   }
+   // The original observation, result and timestamps are immutable.
+   // This acknowledgment is derived only from this independent event.
+   for(const fid of p.fact_ids)db.run('UPDATE training_session SET trainee_ack=1 WHERE id=? AND assignment_id=?',[fid,id]);
+   update(db,t,id,{state:old.state});return
+  }
+  invariant(old.source_sha256&&['planned','in_progress'].includes(old.state),'Назначение закрыто или не содержит исходной редакции');
   if(p.command==='approve'){
    exact(p,['command','responsible_id','head_id','approved_on','note']);person(db,p.responsible_id);person(db,p.head_id);noFuture(p.approved_on,e);
    const r=effective(db,old.sop_revision_id);invariant(r.effective_at&&p.approved_on>=r.effective_at.slice(0,10)&&text(p.note)&&!old.approval_json,'План должен быть актуальным и ещё не согласован. Согласование допускается до планового начала обучения.');
@@ -407,18 +421,26 @@ export function applyTrainingEvent(db,e,old){
   exact(p,['command','reason']);invariant(p.command==='cancel'&&required(p.reason),'Укажите причину отмены');update(db,t,id,{state:'cancelled',change_reason:p.reason});return
  }
  if(t==='training_session'){
-  createOnly(e,old);exact(p,['assignment_id','assignment_rev','stage_code','held_at','duration_minutes','result','notes','witness_id','mentor_ack','trainee_ack']);
+  createOnly(e,old);const structured=Object.hasOwn(p,'protocol');exact(p,['assignment_id','assignment_rev','stage_code','held_at','duration_minutes','result','notes','witness_id','mentor_ack','trainee_ack',...(structured?['protocol']:[])]);
   const a=freshAssignment(db,p),day=String(p.held_at).slice(0,10),pr=progressFor(db,a),stage=pr.stages.find(x=>x.code===p.stage_code);
   invariant(a.state!=='cancelled'&&a.approval_json&&isCurrentStandard(db,a.sop_revision_id),'Сначала согласуйте актуальное назначение. Для изменённого СОП требуется пересмотр.');
   invariant(stage&&validClock(p.held_at)&&day>=a.assigned_on&&day>=JSON.parse(a.approval_json).approved_on&&day<=eventDay(e)&&integer(p.duration_minutes,1,1440)&&['completed','incomplete'].includes(p.result)&&required(p.notes),'Укажите этап, фактическую дату/время, длительность и результат');
   invariant(!pr.facts.some(f=>f.held_at>p.held_at),'Факты должны регистрироваться в хронологическом порядке');
   invariant(pr.done.has(stage.code)||stage.code===pr.next?.code,'Сначала завершите предыдущий этап; повторения разрешены');
   invariant(authorizationValid(db,a.authorization_id,day),'Право инструктора обучать операции недействительно на дату факта');
-  invariant(p.mentor_ack===true&&p.trainee_ack===true,'Нужны отметки подтверждения обеих сторон (не электронная подпись)');
+  invariant(p.mentor_ack===true&&typeof p.trainee_ack==='boolean','Факт подтверждает инструктор; участие обучаемого учитывается отдельно');
+  if(structured){
+   const q=p.protocol;exact(q,['observation','step_position','next_action','summary']);
+   invariant(p.trainee_ack===false&&instructionOutcomeResult(stage,q.observation)===p.result&&text(q.next_action,500),'Неверное наблюдение для этапа методики');
+   invariant(q.step_position===null||integer(q.step_position,1)&&!!one(db,'SELECT position FROM document_step WHERE revision_id=? AND position=?',[a.sop_revision_id,q.step_position]),'Выберите точный шаг закреплённой редакции СОП');
+   invariant(!['with_help','needs_help'].includes(q.observation)||q.step_position!==null,'Укажите шаг СОП, на котором потребовалась помощь');
+   invariant(p.result==='completed'||required(q.next_action,500),'Укажите, что повторить или сделать дальше');
+   if(q.summary!==null){exact(q.summary,['worked','repeat','next']);invariant(Object.values(q.summary).every(x=>required(x,500)),'Заполните итог: что получилось, что повторить, что дальше')}
+  }
   const witness=optional(db,'person',p.witness_id);
   if(a.method_variant==='special'&&stage.phase==='presentation')invariant(witness&&witness.id!==a.trainee_id&&(a.method_version!=='JI-2'||witness.id!==a.mentor_id),'Укажите отдельного демонстратора со специальными навыками');
   if((a.method_variant==='hazardous'||jiConfig(a)?.hazardous)&&stage.phase==='practice'){const safety=latestVerification(db,a.id,'safety');invariant(verificationPass(db,a,safety,day),'Сначала зарегистрируйте подтверждение обязательной проверки безопасности')}
-  store(db,t,{id,assignment_id:a.id,mentor_id:a.mentor_id,held_at:p.held_at,notes:p.notes,result:p.result,steps_json:canonical({version:a.method_version,variant:a.method_variant,stage:stage.code,label:stage.label,...(stage.execution?{execution:stage.execution}:{}),...(stage.segment?{segment:stage.segment}:{}),repeat:pr.done.has(stage.code)}),rev:1,stage_code:stage.code,duration_minutes:p.duration_minutes,witness_id:p.witness_id,witness_name:witness?.display_name||null,mentor_ack:1,trainee_ack:1,recorded_at:e.occurred_at});
+  store(db,t,{id,assignment_id:a.id,mentor_id:a.mentor_id,held_at:p.held_at,notes:p.notes,result:p.result,steps_json:canonical({version:a.method_version,variant:a.method_variant,stage:stage.code,label:stage.label,...(stage.execution?{execution:stage.execution}:{}),...(stage.segment?{segment:stage.segment}:{}),repeat:pr.done.has(stage.code),...(structured?{protocol:p.protocol}:{})}),rev:1,stage_code:stage.code,duration_minutes:p.duration_minutes,witness_id:p.witness_id,witness_name:witness?.display_name||null,mentor_ack:1,trainee_ack:p.trainee_ack?1:0,recorded_at:e.occurred_at});
   const done=progressFor(db,a);update(db,'training_assignment',a.id,{state:done.complete?'completed':'in_progress'});
   if(a.enrollment_id){const n=one(db,'SELECT * FROM training_enrollment WHERE id=?',[a.enrollment_id]);if(n?.state==='active')update(db,'training_enrollment',n.id,{state:n.state})}return
  }

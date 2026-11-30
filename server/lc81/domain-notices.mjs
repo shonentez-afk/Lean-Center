@@ -6,13 +6,14 @@ import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {taskOwnerAtEvent} from '../../src/modules/training/task-ownership.js';
 import {lessonSchedule} from '../../src/modules/training/training-facts.js';
+import {pendingParticipation} from '../../src/modules/training/instruction-records.js';
 import {scheduleKind,scheduleDisplayState,scheduleLabels,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
 
 const table='lc824_domain_notice';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[table]);
 const find=(db,t,id)=>one(db,'SELECT * FROM '+t+' WHERE id=?',[id]);
 const schema=[
- "CREATE TABLE IF NOT EXISTS lc824_domain_notice(id TEXT PRIMARY KEY,event_id TEXT NOT NULL REFERENCES change_event(id),target_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN('training_assigned','training_changed','schedule_assigned','schedule_cancelled','audit_result','practical_result','task_assigned','task_result','task_cancelled')),family TEXT NOT NULL CHECK(family IN('training','schedule','audit','assessment','task')),person_id TEXT NOT NULL REFERENCES person(id),employment_id TEXT NOT NULL REFERENCES person_assignment(id),initial_account_id TEXT REFERENCES lc81_account(id),occurred_at TEXT NOT NULL,read_at TEXT,read_account_id TEXT REFERENCES lc81_account(id),UNIQUE(event_id,kind,person_id),CHECK((read_at IS NULL)=(read_account_id IS NULL)));",
+ "CREATE TABLE IF NOT EXISTS lc824_domain_notice(id TEXT PRIMARY KEY,event_id TEXT NOT NULL REFERENCES change_event(id),target_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN('training_assigned','training_changed','training_participation','training_confirmed','schedule_assigned','schedule_cancelled','audit_result','practical_result','task_assigned','task_result','task_cancelled')),family TEXT NOT NULL CHECK(family IN('training','schedule','audit','assessment','task')),person_id TEXT NOT NULL REFERENCES person(id),employment_id TEXT NOT NULL REFERENCES person_assignment(id),initial_account_id TEXT REFERENCES lc81_account(id),occurred_at TEXT NOT NULL,read_at TEXT,read_account_id TEXT REFERENCES lc81_account(id),UNIQUE(event_id,kind,person_id),CHECK((read_at IS NULL)=(read_account_id IS NULL)));",
  "CREATE INDEX IF NOT EXISTS lc824_notice_person ON lc824_domain_notice(person_id,occurred_at,id);",
  "CREATE INDEX IF NOT EXISTS lc824_notice_target ON lc824_domain_notice(person_id,family,target_id);"
 ].join('\n');
@@ -24,6 +25,7 @@ const evidence=(db,e,recipient=null)=>{
  if(t==='training_assignment'){
   const r=find(db,t,e.entity_id);if(!r?.source_sha256)return null;
   if(update&&p.command==='approve')return {kind:'training_assigned',family:'training',target:r,person:r.trainee_id};
+  if(update&&p.command==='confirm_participation')return {kind:'training_confirmed',family:'training',target:r,person:r.mentor_id};
   if(update&&['schedule_lesson','reschedule','cancel'].includes(p.command)){
    const lessonChange=p.command==='schedule_lesson'||!!one(db,"SELECT id FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND json_extract(payload_json,'$.command')='schedule_lesson' AND rowid<(SELECT rowid FROM change_event WHERE id=?) LIMIT 1",[r.id,e.id]);
    const person=recipient===r.mentor_id&&lessonChange?r.mentor_id:r.trainee_id;
@@ -32,6 +34,10 @@ const evidence=(db,e,recipient=null)=>{
   // Draft plans are not instructions to start work. The native approve
   // event (including mass plan approval) is the authoritative trigger.
   return null;
+ }
+ if(t==='training_session'&&create&&p.trainee_ack===false){
+  const fact=find(db,t,e.entity_id),r=fact&&find(db,'training_assignment',fact.assignment_id);
+  return r?.source_sha256?{kind:'training_participation',family:'training',target:r,person:r.trainee_id}:null;
  }
  if(t==='schedule_event'){
   const r=find(db,t,update&&p.command==='replan'?e.id:e.entity_id);
@@ -61,7 +67,10 @@ function employment(db,person,day){
 }
 export function captureDomainNotices(db,after,clock){
  let initialized=exists(db),count=0;
- for(const e of rows(db,"SELECT * FROM change_event WHERE rowid>? AND entity_type IN('training_assignment','schedule_event','audit_session','assessment_session','action_item') ORDER BY rowid",[after])){
+ const events=rows(db,"SELECT * FROM change_event WHERE rowid>? AND entity_type IN('training_assignment','training_session','schedule_event','audit_session','assessment_session','action_item') ORDER BY rowid",[after]),lastFact=new Map();
+ for(const e of events)if(e.entity_type==='training_session'&&e.operation==='create'){const p=JSON.parse(e.payload_json);if(p.trainee_ack===false)lastFact.set(p.assignment_id,e.id)}
+ for(const e of events){
+  if(e.entity_type==='training_session'&&lastFact.get(JSON.parse(e.payload_json).assignment_id)!==e.id)continue;
   const primary=evidence(db,e);if(!primary)continue;
   for(const person of new Set([primary.person,primary.extra_person].filter(isId))){
   const v=evidence(db,e,person);if(!v||v.person!==person)continue;
@@ -96,10 +105,14 @@ export function domainNoticeView(db,a,n){
  const e=find(db,'change_event',n.event_id),v=e&&evidence(db,e,n.person_id);
  if(!v||v.person!==n.person_id||v.target.id!==n.target_id||v.kind!==n.kind||v.family!==n.family)return null;
  const t=a.impactActor(a.accountId),link=t&&recordAccess(db,t,n.family,n.target_id);if(!link)return null;
- const r=v.target,p=JSON.parse(e.payload_json),latest=!one(db,'SELECT id FROM lc824_domain_notice WHERE person_id=? AND family=? AND target_id=? AND rowid>? LIMIT 1',[n.person_id,n.family,n.target_id,n.ordinal]);
+ const r=v.target,p=JSON.parse(e.payload_json),series=n.family==='training'?(['training_assigned','training_changed'].includes(n.kind)?['training_assigned','training_changed']:[n.kind]):null,latest=!one(db,'SELECT id FROM lc824_domain_notice WHERE person_id=? AND family=? AND target_id=? AND rowid>?'+(series?' AND kind IN ('+series.map(()=>'?').join(',')+')':'')+' LIMIT 1',[n.person_id,n.family,n.target_id,n.ordinal,...(series||[])]);
  let label,title,reason,due=null,pending=false,state,category;
  if(n.family==='training'){
   category='training';title=t.read('operation.read',r.operation_id)?.data.name||'Производственное обучение';
+  if(n.kind==='training_participation'||n.kind==='training_confirmed'){
+   const pending=n.kind==='training_participation'&&latest&&pendingParticipation(db,r.id);
+   return {label:n.kind==='training_participation'?'Подтвердите участие в обучении по СОП':'Обучаемый подтвердил участие',title,reason:n.kind==='training_participation'?'Инструктор зарегистрировал фактические этапы':'Отдельное подтверждение от обучаемого',due_on:null,pending,overdue:false,state:pending?'Ожидает подтверждения':n.kind==='training_confirmed'?'Участие подтверждено':'История регистрации',category,deliverable:latest&&(pending||n.kind==='training_confirmed'),route:{type:link.type,id:link.id}};
+  }
   const lesson=p.command==='schedule_lesson'?lessonSchedule(db,r):null;
   label=n.kind==='training_assigned'?'Назначено согласованное обучение TWI':p.command==='cancel'?'Обучение отменено':p.command==='schedule_lesson'?(p.scheduled_on?'Назначена / перенесена дата занятия TWI':'Дата занятия TWI снята'):'Срок обучения изменён';
   due=p.command==='schedule_lesson'?p.scheduled_on:r.due_on;

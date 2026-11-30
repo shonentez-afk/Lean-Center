@@ -66,19 +66,23 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    el('p','Срок обучения: '+d.due_on+' · '+d.completed+'/'+d.stages.length+' этапов · '+(d.approved?'Согласовано':'Требуется согласование')),
    el('p',d.lesson?'Плановая дата занятия: '+d.lesson.date+(d.lesson.time?' · '+d.lesson.time:' · время не назначено')+(d.lesson.current?'':' · требуется пересмотр СОП'):d.instruction_held?'Инструктаж проведён; плановая дата не зарегистрирована':'Дата занятия не назначена'),
    table(['Этап','Состояние'],d.stages.map(s=>[s.label,s.done?'Выполнено':s.code===d.next?'Следующий':'Ожидается'])),
-   table(['Фактический этап','Дата','Мин.','Результат','Примечание'],d.facts.map(f=>[d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code,f.held_at,f.duration_minutes,state[f.result]||f.result,f.notes])),
+   el('p',(d.standard?d.standard.code+' · редакция '+d.standard.version_no:'Редакция назначения')+' · '+(d.workplace||'Рабочее место не указано')),
+   table(['Фактический этап','Дата','Мин.','Наблюдение','Примечание / следующий шаг','Участие'],d.facts.map(f=>[d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code,f.held_at,f.duration_minutes,f.outcome||state[f.result]||f.result,[f.notes,...(f.protocol?.step_position?['Шаг СОП '+f.protocol.step_position]:[]),...(f.protocol?.next_action?[f.protocol.next_action]:[]),...(f.protocol?.summary?['Итог: '+Object.values(f.protocol.summary).join(' · ')]:[])].join(' · '),f.trainee_confirmed?'Подтверждено'+(f.confirmed_at?' · '+f.confirmed_at.slice(0,10):''):'Ожидает подтверждения'])),
    table(['Проверка (по применимости)','Результат','Дата','Основание'],d.verification.map(v=>[v.kind==='safety'?'Безопасность':'Теория',v.current===false?'Требуется пересмотр':state[v.result]||'Нет',v.day,v.source?'Учтён исходный протокол'+(v.source_day?' от '+v.source_day:''):'Отдельная проверка'])),
    el('p','Практика: '+(d.practical?d.conclusions[d.practical.conclusion]:'Нет оценки')+' · Квалификация: '+(d.qualification?.level??'Нет уровня')+' · '+d.admission));
   if(place){
    const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая. Требуется штатное решение о переобучении, QR ничего не заменяет.'),'lc81-notice'));
    if(w.can_sop)n.append(button('СОП назначения',()=>sop(host,id,place)));
   }
+  if(!place&&d.can_sop)n.append(button('Открыть СОП',()=>sop(host,id)));
+  if(d.participation?.pending.length)n.append(el('p','Участие: '+d.participation.confirmed+' из '+d.participation.total+' фактов подтверждено самим обучаемым. Ожидание не отменяет факт занятия.','lc81-notice'));
   if(d.scenario_label)n.append(el('p','Основание: '+d.scenario_label));
   if(d.plan_pending)n.append(el('p','Назначение входит в общий план. Согласование — в плане производственного обучения.','muted'));
   const writePath=path=>path+(place?'?workplace_id='+encodeURIComponent(place.id):'');
   const afterSave=async(f,message)=>{if(place)f.lcResetForm?.();note(message);if(place)await place.back();else await render()};
   const command=(cmd,fields)=>async f=>{await api(writePath('training/change'),{id:d.id,expected_revision:d.rev,command:cmd,fields:fields(f)});await afterSave(f,'Действие подтверждено сервером')};
   const cap=d.cap,open=['planned','in_progress'].includes(d.state),valid=d.state!=='cancelled'&&(!place||d.workplace_work.current);
+  if(cap.confirm_participation){const pending=d.facts.filter(f=>d.participation.pending.includes(f.id));n.append(groups('Подтвердить своё участие', [el('p','Отметьте только те зарегистрированные факты, в которых вы участвовали. Это подтверждение участия, не оценка навыка и не допуск.','muted'),...pending.map((f,i)=>check('fact_'+i,(d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code)+' · '+f.held_at+' · '+f.outcome)),input('note','Комментарий (необязательно)','text',false)],'Подтвердить моё участие',command('confirm_participation',f=>({fact_ids:pending.filter((x,i)=>checked(f,'fact_'+i)).map(x=>x.id),note:value(f,'note')}))))}
   const isRapid=d.scenario==='rapid';
   const rapidFields=()=>isRapid?[el('h3','Контроль исполнения: 3–5 хронометражей'),el('p','Норматив СОП: '+(d.standard_seconds??'не задан')+' с. Оцените соответствие по фактическому качеству и времени, без автоматически выдуманных допусков.','muted'),...Array.from({length:5},(_,i)=>{
    const sec=num('seconds_'+i,'Замер '+(i+1)+' · секунд',0.001,86400,'',0.001);sec.querySelector('input').required=i<3;
@@ -113,19 +117,38 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const secondary=el('details');secondary.append(el('summary','Дополнительные действия · отдельные факты и оценки'));
   if(valid&&d.approved){
    if(cap.stage){
-    const stages=d.stages.filter(s=>s.done||s.code===d.next),stage=select('stage_code','Фактический этап',stages.map(s=>[s.code,s.label]));if(d.next)stage.querySelector('select').value=d.next;
-    const pending=d.stages.filter(s=>!s.done).slice(0,16);
+    const field=(name,label,type='text',v='')=>{const x=input(name,label,type,false);x.querySelector('input').value=v??'';return x};
+    const choice=(name,label,opts,v='')=>{const x=select(name,label,[['','— Не отмечено —'],...opts]);x.querySelector('select').required=false;x.querySelector('select').value=v??'';return x};
+    const steps=(name,v=null)=>choice(name,'Шаг СОП при затруднении',d.steps.map(s=>[String(s.position),s.position+' · '+s.action_text]),v===null?'':String(v));
+    const prior=d.draft?.facts||[],pending=[...new Map([...d.stages.filter(s=>!s.done).slice(0,16),...prior.map(v=>d.stages.find(s=>s.code===v.stage_code)).filter(Boolean)].map(s=>[s.code,s])).values()];
     if(pending.length){
-     const rows=pending.map((s,i)=>[s.label,check('include_'+i,'Записать'),input('time_'+i,'','datetime-local',false),input('minutes_'+i,'','number',false),select('result_'+i,'',[['completed','Выполнен'],['incomplete','Не завершён']]),input('note_'+i,'','text',false),optional('witness_'+i,'',opts(d.witnesses))]);
-     const grid=table(['Этап','Факт','Дата и время','Мин.','Результат','Примечание','Демонстратор'],rows);
-     const protocol=groups('Протокол инструктажа — несколько фактов за один раз',[el('p','Отметьте фактически выполненные этапы и внесите их реальные время и длительность. Пустые этапы не сохраняются. Порядок и требования безопасности проверяются сервером.','muted'),grid,check('mentor_ack','Инструктор подтвердил отмеченные факты'),check('trainee_ack','Обучаемый подтвердил отмеченные факты')],'Сохранить протокол',async f=>{
-      const facts=pending.flatMap((s,i)=>checked(f,'include_'+i)?[{stage_code:s.code,held_at:value(f,'time_'+i),duration_minutes:Number(value(f,'minutes_'+i)),result:value(f,'result_'+i),notes:value(f,'note_'+i),witness_id:value(f,'witness_'+i)||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:checked(f,'trainee_ack')}]:[]);
-      await api(writePath('training/protocol'),{id:d.id,expected_revision:d.rev,facts});await afterSave(f,'Протокол сохранён');
+     let draftRev=d.draft?.rev??0;
+     const blocks=[],summary=d.draft?.summary||{worked:'',repeat:'',next:''};
+     for(const [i,s] of pending.entries()){
+      const v=prior.find(x=>x.stage_code===s.code),b=el('details');b.open=i===0||!!v;
+      b.append(el('summary',s.label),check('include_'+i,'Записать этот фактический этап',!!v),field('time_'+i,'Фактические дата и время','datetime-local',v?.held_at),field('minutes_'+i,'Длительность, мин.','number',v?.duration_minutes),choice('result_'+i,'Наблюдение',s.outcomes,v?.observation),field('note_'+i,'Что произошло','text',v?.notes),choice('witness_'+i,'Демонстратор (при необходимости)',opts(d.witnesses),v?.witness_id),steps('step_'+i,v?.step_position??null),field('next_'+i,'Что отработать / следующий шаг','text',v?.next_action));
+      blocks.push(b);
+      b.addEventListener('toggle',()=>{if(b.open&&window.matchMedia('(max-width: 700px)').matches)for(const other of blocks)if(other!==b)other.open=false});
+     }
+     const progress=el('p','Выбрано этапов: 0','muted');
+     const collect=f=>({id:d.id,expected_revision:d.rev,expected_draft_revision:draftRev,facts:pending.flatMap((s,i)=>checked(f,'include_'+i)?[{stage_code:s.code,held_at:value(f,'time_'+i),duration_minutes:value(f,'minutes_'+i)===''?null:Number(value(f,'minutes_'+i)),observation:value(f,'result_'+i),notes:value(f,'note_'+i),witness_id:value(f,'witness_'+i)||null,step_position:value(f,'step_'+i)===''?null:Number(value(f,'step_'+i)),next_action:value(f,'next_'+i)}]:[]),summary:{worked:value(f,'worked'),repeat:value(f,'repeat'),next:value(f,'next')}});
+     const save=async f=>{const r=await api(writePath('training/protocol-draft'),collect(f));draftRev=r.rev;f.lcResetForm?.();return r};
+     const protocol=el('details');protocol.append(el('summary','Протокол обучения по СОП'),el('p',d.draft?.stale?'Сохранённый черновик устарел. Сверьте факты с актуальной карточкой и сохраните заново.':d.draft?'Черновик сохранён на сервере · '+d.draft.updated_at:'Черновик можно сохранить без завершения. Неотмеченные этапы не считаются выполненными или неуспешными.','muted'));
+     const f=form([progress,...blocks,field('worked','Что получилось','text',summary.worked),field('repeat','Что повторить','text',summary.repeat),field('next','Что дальше','text',summary.next),check('mentor_ack','Я, назначенный инструктор, подтверждаю записываемые факты')],'Проверить и записать',async f=>{
+      const data=collect(f);
+      if(!data.facts.length)throw Error('Выберите фактические этапы');
+      for(const row of data.facts){const i=pending.findIndex(s=>s.code===row.stage_code);if(!row.held_at||!row.duration_minutes||!row.observation||!row.notes.trim()||(['with_help','needs_help'].includes(row.observation)&&row.step_position===null)||(!['ready','independent','assigned','conforms'].includes(row.observation)&&!row.next_action.trim())){blocks[i].open=true;blocks[i].scrollIntoView({block:'nearest'});throw Error('Заполните обязательные поля: '+pending[i].label)}}
+      if(!Object.values(data.summary).every(x=>x.trim())||!checked(f,'mentor_ack'))throw Error('Заполните итог и подтвердите факты от своего имени');
+      const r=await save(f);await api(writePath('training/protocol'),{id:d.id,expected_revision:d.rev,draft_revision:r.rev});await afterSave(f,'Протокол записан; обучаемому направлено отдельное подтверждение');
      });
-     if(focus==='instruction')protocol.open=true;n.append(protocol);
+     f.insertBefore(button('Сохранить черновик',async()=>{await save(f);note('Черновик сохранён на сервере; факты не зарегистрированы')}),f.lastElementChild);
+     const update=()=>{progress.textContent='Выбрано этапов: '+pending.filter((s,i)=>checked(f,'include_'+i)).length+' из '+pending.length};
+     f.addEventListener('change',update);update();protocol.append(f);protocol.open=focus==='instruction'||!!d.draft;n.append(protocol);
     }
-    const held=input('held_at','Фактические дата и время','datetime-local');
-    (pending.length?secondary:n).append(groups('Регистрация инструктажа',[stage,held,number('duration','Минуты',1,1440),select('result','Результат',[['completed','Выполнен'],['incomplete','Не завершён']]),input('notes','Что выполнено'),optional('witness_id','Демонстратор (если требуется)',opts(d.witnesses)),check('mentor_ack','Инструктор подтвердил факт'),check('trainee_ack','Обучаемый подтвердил факт')],'Записать факт инструктажа',command('stage',f=>({stage_code:value(f,'stage_code'),held_at:value(f,'held_at'),duration_minutes:Number(value(f,'duration')),result:value(f,'result'),notes:value(f,'notes'),witness_id:value(f,'witness_id')||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:checked(f,'trainee_ack')}))));
+    const stages=d.stages.filter(s=>s.done||s.code===d.next),stage=select('stage_code','Фактический этап',stages.map(s=>[s.code,s.label]));if(d.next)stage.querySelector('select').value=d.next;
+    const outcome=choice('observation','Наблюдение',[]),draw=()=>{const v=stages.find(s=>s.code===stage.querySelector('select').value);outcome.querySelector('select').replaceChildren(...[['','— Не отмечено —'],...(v?.outcomes||[])].map(([id,label])=>{const o=el('option',label);o.value=id;return o}))};
+    stage.querySelector('select').addEventListener('change',draw);draw();
+    (pending.length?secondary:n).append(groups('Дополнительная попытка / отдельный факт',[stage,input('held_at','Фактические дата и время','datetime-local'),number('duration','Минуты',1,1440),outcome,input('notes','Что произошло'),optional('witness_id','Демонстратор (если требуется)',opts(d.witnesses)),steps('step_position'),input('next_action','Следующий шаг','text',false),check('mentor_ack','Я подтверждаю факт как инструктор')],'Записать факт инструктажа',command('stage',f=>{const observation=value(f,'observation');if(!observation)throw Error('Выберите наблюдение');return {stage_code:value(f,'stage_code'),held_at:value(f,'held_at'),duration_minutes:Number(value(f,'duration')),result:['ready','independent','assigned','conforms'].includes(observation)?'completed':'incomplete',notes:value(f,'notes'),witness_id:value(f,'witness_id')||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:false,protocol:{observation,step_position:value(f,'step_position')?Number(value(f,'step_position')):null,next_action:value(f,'next_action'),summary:null}}})));
    }
    if(cap.verify_source)for(const v of d.verification.filter(v=>v.option&&(!v.current||!v.source))){
     const label=v.kind==='safety'?'ОТ':'Теория';
@@ -1095,13 +1118,13 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const params=new URLSearchParams({q:val(q),offset:String(offset),...(personId?{person_id:personId}:{}),...(journal?{from:val(from),to:val(to)}:{type:val(type),state:val(status)})});
    const d=await api('training/'+(journal?'journal':'retraining')+'?'+params);
    const open=(r,label)=>r?button(label,()=>openLinked(host,r)):'—';
-   const headers=journal?['Дата / время','Подразделение','Инструктор','Обучаемый','СОП','Этап','Минут','Результат','Основание','Действия']:['Сотрудник','Подразделение','Основание','Содержание','Новая редакция','Срок','Состояние','Действия'];
+   const headers=journal?['Дата / время','Подразделение','Инструктор','Обучаемый','СОП','Этап','Минут','Результат','Основание','Участие','Действия']:['Сотрудник','Подразделение','Основание','Содержание','Новая редакция','Срок','Состояние','Действия'];
    const lines=d.items.map(x=>{
     const actions=el('div',undefined,'row');
     if(journal){
      actions.append(button('Открыть обучение',()=>assignment(host,x.assignment_id)));
      if(x.can_export)actions.append(button('Журнал XLSX',()=>downloadForm('journal',x.assignment_id)));
-     return [x.date,x.unit,x.mentor,x.trainee,x.sop,x.stage,x.minutes,actualStates[x.result]||x.result,x.note,actions];
+     return [x.date,x.unit,x.mentor,x.trainee,x.sop,x.stage,x.minutes,x.outcome||actualStates[x.result]||x.result,[x.note,x.protocol?.step_position?'Шаг СОП '+x.protocol.step_position:'',x.protocol?.next_action||''].filter(Boolean).join(' · '),x.trainee_confirmed?'Подтверждено':'Ожидается',actions];
     }
     if(x.source)actions.append(open(x.source,'Основание'));
     if(x.review)actions.append(button(x.review.prior?'Решение по редакциям':'Оценить изменения',()=>revisionReview(host,x.review.old_id,x.review.new_id,()=>load(offset))));

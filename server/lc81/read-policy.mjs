@@ -471,7 +471,7 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
  if(security.accounts.filter(x=>x?.person_id===account.person_id&&x.state==='active').length!==1)return null;
  if(!Array.isArray(security.grants)||!Array.isArray(security.policies))return null;
  const resource=trustedResource||resolve(db,resourceAction,resourceId,day);
- if(!resource||action==='task.implement_own'&&resource.self!==account.person_id)return null;
+ if(!resource||['task.implement_own','training.confirm_participation'].includes(action)&&resource.self!==account.person_id)return null;
  for(const grant of security.grants){
   if(grant?.account_id!==accountId||grant.state!=='active'||grant.revoked_at!==null||!activePeriod(grant,day)||!isId(grant.id)||!isId(grant.role_id)||!isId(grant.assignment_id))continue;
   // Reject grants that cannot authorize this action before reading role rows.
@@ -487,7 +487,7 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
    if(allowed&&(!trustedResource||detail)&&(action==='shift.read'&&!trustedResource||resource.units.length>0&&resource.units.every(u=>u===grant.scope.unit_id)))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
    continue;
   }
-  if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.enrollment.result','preparation.shift','supplement.create','supplement.revise','supplement.decide','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
+  if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.confirm_participation','training.enrollment.result','preparation.shift','supplement.create','supplement.revise','supplement.decide','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
  }
  return null;
 }

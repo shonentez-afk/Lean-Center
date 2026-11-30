@@ -1,5 +1,6 @@
 // LC4.1: corporate-compatible print layouts. No private files or example employees.
 import {invariant,rows,one} from '../../core/db.js';
+import {instructionMeta,instructionOutcomeLabel} from './instruction-records.js';
 export const SCALE_NAME='Производственная компетенция (1–4)';
 export const CORPORATE_LEVELS='1: Обучен\n2: Выполняет работу самостоятельно\n3: Выполняет работу мастерски\n4: Инструктор-наставник';
 export const PRACTICAL_ROWS=[8,9,11,12,13,14,15,16,17,18,19];
@@ -94,8 +95,8 @@ export function productionWorkbook(ExcelJS,records,{title='План произв
  s.pageSetup.printTitlesRow='5:6';s.pageSetup.printArea='A1:J'+(records.length+8);s.views=[{state:'frozen',ySplit:6}];
  merge(s,records.length+8,1,10,'Строка факта — назначение за день: первое время и сумма зарегистрированных минут. Подписи пустые. Отдельные этапы — на втором листе.');
  if(!includeDetails)return w;
- const detail=sheet(w,'Назначения и факты',[25,25,42,15,15,23,23,15,15,45,16,16]);cells(detail,1,['Инструктор','Обучаемый','СОП и версия','Начало плана','Срок плана','Статус','Фактический этап','Дата и время','Минут','Наблюдение','Подтверждение инструктора','Подтверждение обучаемого']);header(detail,1,12);
- let detailRow=2;for(const x of records)for(const fact of x.facts.length?x.facts:[null])cells(detail,detailRow++,[x.values[1],x.values[3],x.values[2],x.assignment.assigned_on,x.assignment.due_on,x.assignment.state,fact?JSON.parse(fact.steps_json).label:'',fact?.held_at||'',fact?.duration_minutes??null,fact?.notes||'',fact?.mentor_ack?'Да':'',fact?.trainee_ack?'Да':'']);
+ const detail=sheet(w,'Назначения и факты',[25,25,42,15,15,23,23,15,15,45,16,16,24,12,40,45]);cells(detail,1,['Инструктор','Обучаемый','СОП и версия','Начало плана','Срок плана','Статус','Фактический этап','Дата и время','Минут','Наблюдение','Подтверждение инструктора','Подтверждение обучаемого','Результат попытки','Шаг СОП','Следующее действие','Итог протокола']);header(detail,1,16);
+ let detailRow=2;for(const x of records)for(const fact of x.facts.length?x.facts:[null]){const p=instructionMeta(fact);cells(detail,detailRow++,[x.values[1],x.values[3],x.values[2],x.assignment.assigned_on,x.assignment.due_on,x.assignment.state,fact?JSON.parse(fact.steps_json).label:'',fact?.held_at||'',fact?.duration_minutes??null,fact?.notes||'',fact?.mentor_ack?'Да':'',fact?fact.trainee_ack?'Да':'Ожидается':'',fact?instructionOutcomeLabel(fact):'',p?.step_position??null,p?.next_action||'',p?.summary?[p.summary.worked,p.summary.repeat,p.summary.next].join(' · '):''])}
  return w
 }
 export function entryWorkbook(ExcelJS,program,enrollment,tasks,{organization='',scope='',trainee='',mentor='',manager='',revision=()=>'',responsible=()=>'',facts=[],operationType=()=>''}={}){
