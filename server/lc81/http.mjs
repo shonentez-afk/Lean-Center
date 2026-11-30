@@ -149,6 +149,11 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    }
    if(req.method==='POST'&&p==='/api/lc81/admin/lc9-grant-binding'){must(a.admin,403,'Требуются полномочия администратора');reply(res,200,await store.lc9ConfirmIndependent(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/own-organisation'){reply(res,200,store.lc9OwnOrgLinks(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/shift-workspace'){
+    const q=Object.fromEntries(['grant_id','from','to'].map(k=>[k,url.searchParams.get(k)||'']));
+    for(const k of ['training_page','task_page','calendar_page','person_page','skill_page']){const raw=url.searchParams.get(k);q[k]=raw===null?0:/^\d+$/.test(raw)?Number(raw):NaN}
+    reply(res,200,store.lc9ShiftWorkspace(a.id,a.credential_revision,q));return;
+   }
    if(req.method==='GET'&&p==='/api/lc81/lc9/personnel-links'){reply(res,200,store.lc9PersonnelLinks(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/personnel-links'){reply(res,200,await store.lc9ChangePersonnelLinks(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,store.lc9OrgLinks(a.id,a.credential_revision));return}

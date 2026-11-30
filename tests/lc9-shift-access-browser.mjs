@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
 import {setupShiftAccess,plus} from './lc9-shift-access-fixture.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
-const q=await setupShiftAccess(),{x,s,c,m,day,until,same,other,role,createLogin,approve}=q;
+const q=await setupShiftAccess({workspace:true}),{x,s,c,m,day,until,same,other,role,createLogin,approve}=q;
 let proxy,server,browser;
 const close=s=>s?.listening?new Promise(r=>{s.close(r);s.closeAllConnections?.()}):Promise.resolve();
 try{
@@ -44,7 +44,10 @@ try{
   return head.submit(form,'Отправить запрос','lc9/access-request');
  }
  const r=await request('Учебный LC9 a','своя смена',until),a=await createLogin(r,'shift-browser-primary'),g=await approve(r,a.rev);
- const primary=await profile('shift-browser-primary',a.issued_password);await primary.go('person.read_directory');
+ const primary=await profile('shift-browser-primary',a.issued_password);await primary.content.getByRole('heading',{name:/Моя смена ·/}).waitFor();
+ await primary.content.getByRole('heading',{name:'Матрица компетенций смены',exact:true}).waitFor();
+ assert(await primary.content.getByText('Работник матрицы LC9',{exact:true}).count()>0);assert.equal(await primary.content.getByText('Ученик Тестовый',{exact:true}).count(),0);
+ await primary.go('person.read_directory');
  await primary.content.getByText('Работник своей смены LC9',{exact:true}).waitFor();
  for(const forbidden of ['Работник другой смены LC9','Учебный LC9 b','Учебный LC9 c','Учебный LC9 d'])assert.equal(await primary.content.getByText(forbidden,{exact:true}).count(),0);
  assert.equal(await primary.page.locator('#nav [data-action="analytics.read"]').count(),0);

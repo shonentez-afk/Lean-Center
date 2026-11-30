@@ -11,9 +11,10 @@ import {migratePilotCopy} from '../server/lc81/maintenance.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
 import {currentStandard} from '../src/modules/training/training-facts.js';
+import {jiStages} from '../src/modules/training/domain.js';
 export const context=(command,operation_id,id=null,revision_id=null)=>({kind:'sop',command,id,revision_id,operation_id,origin_id:null,origin_revision:null});
 export const request=(context,expected_revision,title,text)=>({request_id:uuid(),context,expected_revision,title,code:null,observed_at:null,text});
-export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false,workplaceWork=false,lc9Org=false}={}){
+export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false,workplaceWork=false,lc9Org=false,lc9ShiftWork=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc83-approval-'));
  let f,store;
  try{
@@ -41,11 +42,26 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
     const employment=w.edit('person_assignment',null,{person_id:person,unit_id:unit,profession_id:null,position_id:null,shift_id:shift,shift_code:null,valid_from:'2020-01-01',valid_to:null});
     members[name]={person,employment};
    }
+   if(lc9ShiftWork)for(const [k,label] of [['ws','Работник матрицы LC9'],['ws2','Работник без оценки LC9']]){
+    const person=w.edit('person',null,{employee_code:'LC9-'+k,display_name:label});
+    const employment=w.edit('person_assignment',null,{person_id:person,unit_id:f.unit,profession_id:f.profession,position_id:null,shift_id:shiftA,shift_code:null,valid_from:'2020-01-01',valid_to:null});members[k]={person,employment};
+   }
    orgPilot={shiftA,shiftB,members};
   }
   const cert=(await f.save('mentor_credential',{person_id:people.twi.person,kind:'certificate',role:'internal_trainer',number:'LC83-VT',issuer:'Учебный центр',issued_on:'2020-01-01',valid_until:null,evidence:'Учебный сертификат',registered_by:f.actor})).entity_id;
   await f.save('mentor_appointment',{person_id:people.twi.person,credential_id:cert,role:'internal_trainer',order_number:'LC83-ORDER',order_on:'2020-01-01',approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,acknowledged_on:'2020-01-01',evidence:'Учебный приказ'});
   const assignment=await f.addAssignment();
+  if(lc9ShiftWork&&orgPilot){
+   const {members,shiftA}=orgPilot,due_on=new Date().toISOString().slice(0,10);
+   const id=await f.addAssignment({trainee_id:members.ws.person,shift_id:shiftA,due_on});await f.approve(id);
+   for(const stage of jiStages('classic').filter(x=>!['support','followup'].includes(x.phase)))await f.stage(id,stage.code);
+   const practical=(await f.assess(id)).entity_id;await f.qualify(id,practical);await f.verify(id,'safety');await f.verify(id,'theory');await f.admit(id);
+   const planned=await f.addAssignment({trainee_id:members.ws2.person,shift_id:shiftA,due_on});
+   const requirement=(await f.save('role_requirement',{profession_id:f.profession,skill_id:f.skill,scale_id:f.scale,required_level:3,criticality:'normal',valid_from:'2020-01-01',valid_to:null})).entity_id;
+   const schedule=(await f.save('schedule_event',{assignment_id:planned,owner_id:members.a.person,due_on})).entity_id;
+   const foreignSchedule=(await f.save('schedule_event',{assignment_id:assignment,owner_id:members.a.person,due_on})).entity_id;
+   orgPilot.work={assignment:id,planned,requirement,schedule,foreignSchedule};
+  }
   const workplacePilot=workplaceQr||workplaceWork?await seedWorkplaceQr(f,unitB):null;
   const workplaceWorkPilot=workplaceWork?await seedWorkplaceWork(f,assignment,workplacePilot,people.twi.person):null;
   let history=null,modules=null,preparations=null;

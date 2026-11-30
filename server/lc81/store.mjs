@@ -7,6 +7,7 @@ import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,conso
 import {personOrganisation} from './lc9-person-org.mjs';
 import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShiftGrantIntegrity} from './lc9-shift-grants.mjs';
 import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
+import {shiftWorkspaceGrants,shiftWorkspace} from './lc9-shift-workspace.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
 import fs from 'node:fs/promises';
@@ -124,11 +125,14 @@ function sessionView(db,a,withWorkspace=true){
  const d=day(db),sec=security(db,a.id),effective=sec.grants.filter(g=>grantStatus(db,g,d,config(db).site)==='effective').sort((x,y)=>x.id.localeCompare(y.id)).map(g=>[g.id,g.assignment_id,g.employment_id,g.policy_revision,g.scope,g.valid_from,g.valid_to]);
  const restricted=effective.some(g=>g[4].kind!=='unit_tree'||g[4].unit_id!==config(db).site);
  const assigned=effective.some(g=>g[4].kind==='assigned');
+ const shiftWork=effective.some(g=>g[4].kind==='shift')&&view.permissions.includes('lc9.shift.read');
  const types=restricted?['org_unit','person_assignment','person','operation','role_assignment',...(assigned?['training_assignment','training_enrollment','action_item','schedule_event']:[])]:a.person_id?['org_unit','operation']:[];
+ if(shiftWork)types.push('training_assignment','training_enrollment','training_session','training_verification','action_item','action_verification','schedule_event','assessment_session','admission_decision','role_requirement','skill','document','competency_matrix');
  if(view.permissions.includes('sop.approval.twi'))types.push('mentor_credential','mentor_appointment');
  const epoch=types.length?one(db,'SELECT count(*) n FROM change_event WHERE entity_type IN ('+types.map(()=>'?').join(',')+')',types).n:0;
  const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
+ if(shiftWork&&shiftWorkspaceGrants(db,lc9AdminContext(db,a)).length)work.push('lc9.shift.read');
  if(lc9_admin.request)work.push('lc9.access.request');
  if(lc9_admin.access)work.push('lc9.access.manage','lc9.admin.overview','lc9.admin.accounts','lc9.admin.integrations','lc9.admin.journal');
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
@@ -374,7 +378,7 @@ function grantRecord(db,actor,input,revision,delegated=false){
  if(assignment.role_id===config(db).manager)must(s.kind==='unit_tree'&&s.unit_id===config(db).site,422,'Управляющий назначается на площадку');
  const end=input.valid_to;
  must(end===null||typeof end==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(end)&&Number.isFinite(Date.parse(end+'T00:00:00Z'))&&new Date(end+'T00:00:00Z').toISOString().slice(0,10)===end&&end>=d,422,'Неверный срок');
- const basis=shift?chooseShiftBasis(db,emp.id,s,d,end):null;
+ const basis=shift?chooseShiftBasis(db,emp.id,s,d,end,assignment.role_id):null;
  if(shift)must(basis&&(!assignment.valid_to||end!==null&&end<=assignment.valid_to),422,'Нет действующего основания смены или срок выходит за его границы');
  const prior=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND assignment_id=? AND policy_revision=? AND state='active'",[a.id,assignment.id,p.revision]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).find(g=>grantStatus(db,g,d,config(db).site)==='effective'&&g.scope.kind===s.kind&&(s.kind!=='unit_tree'||g.scope.unit_id===s.unit_id)&&(s.kind!=='shift'||g.scope.unit_id===s.unit_id&&g.scope.shift_id===s.shift_id));
  must(!prior,409,'Такой доступ уже действует; отзовите прежнее назначение перед изменением срока');
@@ -731,6 +735,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    must(c.bootstrap||['classify_branch','bind_shift'].includes(f?.command)||f?.command==='close'&&f.kind==='shift',403,'Требуется отдельное полномочие на кадровые связи');
    return changeOrgLinks(db,c,f);
   })},
+  lc9ShiftWorkspace(actor,revision,f){return read(db=>shiftWorkspace(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
   lc9PersonnelLinks(actor,revision){return read(db=>personnelLinksView(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
   lc9ChangePersonnelLinks(actor,revision,f){return mutate(db=>changePersonnelLinks(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
   lc9Console(actor,revision){return read(db=>{

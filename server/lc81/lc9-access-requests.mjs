@@ -87,7 +87,7 @@ function roleOptions(db,c){
  });
 }
 function requestScope(db,s,role,e,d,until){
- if(s?.kind==='shift')return role.scopes.includes('shift')&&!!chooseShiftBasis(db,e.id,s,d,until);
+ if(s?.kind==='shift')return role.scopes.includes('shift')&&!!chooseShiftBasis(db,e.id,s,d,until,role.id);
  if(s?.kind==='self')return exact(s,['kind'])&&role.scopes.includes('self');
  return exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&s.unit_id===e.unit_id&&role.scopes.includes('unit_tree');
 }
@@ -106,7 +106,7 @@ export function requestAccess(db,c,f){
  const id=uuid();db.run(schema);
  db.run("INSERT INTO "+table+"(id,person_id,employment_id,role_id,policy_revision,scope_json,requested_on,valid_to,reason,requester_account_id,requester_grant_id,created_at,state,rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',1)",[id,f.person_id,f.employment_id,f.role_id,role.policy_revision,JSON.stringify(f.scope),c.day,f.valid_to,f.reason.trim(),c.accountId,g.grant.id,c.at]);
  db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['reason:'+id,f.reason.trim()]);
- if(f.scope.kind==='shift')db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['lc9.shift.request:'+id,JSON.stringify(chooseShiftBasis(db,g.employment.id,f.scope,c.day,f.valid_to))]);
+ if(f.scope.kind==='shift')db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['lc9.shift.request:'+id,JSON.stringify(chooseShiftBasis(db,g.employment.id,f.scope,c.day,f.valid_to,role.id))]);
  c.audit('lc9.access.request',id);return {id,rev:1};
 }
 function requestView(db,c,r,manage){
@@ -134,7 +134,7 @@ function liveRequest(db,c,r,contextFor){
  const requester=contextFor(r.requester_account_id),g=requester&&requestGrant(db,requester,r.person_id,r.employment_id,r.requester_grant_id),role=roleOptions(db,c).find(x=>x.id===r.role_id);
  must(g&&role&&role.policy_revision===r.policy_revision&&requestScope(db,JSON.parse(r.scope_json),role,g.employment,c.day,r.valid_to)&&r.valid_to>=c.day&&(!g.employment.valid_to||r.valid_to<=g.employment.valid_to)&&rolePeriod(db,r.person_id,r.role_id,c.day,r.valid_to),409,'Основание запроса, назначение или версия роли изменились. Требуется новый запрос.');
  const scope=JSON.parse(r.scope_json);
- if(scope.kind==='shift')must(JSON.stringify(shiftRequestBasis(db,r.id))===JSON.stringify(chooseShiftBasis(db,g.employment.id,scope,c.day,r.valid_to)),409,'Основание смены или замещения изменилось. Требуется новый запрос.');
+ if(scope.kind==='shift')must(JSON.stringify(shiftRequestBasis(db,r.id))===JSON.stringify(chooseShiftBasis(db,g.employment.id,scope,c.day,r.valid_to,role.id)),409,'Основание смены или замещения изменилось. Требуется новый запрос.');
  return g;
 }
 export function changeAccessRequest(db,c,f,{contextFor,createAccount,assignAccess}){
