@@ -6,6 +6,7 @@ import {grantStatus} from './admin-commands.mjs';
 import {templateAllowsGrant} from './lc9-role-templates.mjs';
 import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
+import {safeShiftPolicy,chooseShiftBasis,shiftChoicesFor} from './lc9-shift-grants.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -78,12 +79,14 @@ function roleOptions(db,c){
   if(c.protectedRoles.includes(r.id))return [];
   const p=readPolicy(db,r.id);if(!p)return [];
   const scopes=[];
+  if(safeShiftPolicy(db,r.id,p.permissions))scopes.push('shift');
   if((subset(p.permissions,personal)||safePersonalPreset(db,r.id,p.permissions))&&templateAllowsGrant(db,r.id,{kind:'self'}))scopes.push('self');
   if(subset(p.permissions,directory)&&p.permissions.some(k=>!personal.includes(k))&&templateAllowsGrant(db,r.id,{kind:'unit_tree'}))scopes.push('unit_tree');
   return scopes.length?[{...r,policy_revision:p.revision,scopes,permissions:p.permissions}]:[];
  });
 }
-function requestScope(s,role,e){
+function requestScope(db,s,role,e,d,until){
+ if(s?.kind==='shift')return role.scopes.includes('shift')&&!!chooseShiftBasis(db,e.id,s,d,until);
  if(s?.kind==='self')return exact(s,['kind'])&&role.scopes.includes('self');
  return exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&s.unit_id===e.unit_id&&role.scopes.includes('unit_tree');
 }
@@ -96,9 +99,9 @@ export function requestAccess(db,c,f){
  const g=requestGrant(db,c,f.person_id,f.employment_id);
  must(g,403,'Запрос для сотрудника вне доступной области');
  const role=roleOptions(db,c).find(r=>r.id===f.role_id);
- must(role&&role.policy_revision===f.expected_policy_revision&&requestScope(f.scope,role,g.employment),422,'Роль, версия или область недоступна для запроса');
+ must(role&&role.policy_revision===f.expected_policy_revision&&requestScope(db,f.scope,role,g.employment,c.day,f.valid_to),422,'Роль, версия или область недоступна для запроса');
  must((!g.employment.valid_to||f.valid_to<=g.employment.valid_to)&&rolePeriod(db,f.person_id,f.role_id,c.day,f.valid_to),422,'Срок выходит за границы кадрового или ролевого назначения');
- must(!all(db).some(r=>r.state==='pending'&&r.person_id===f.person_id&&r.role_id===f.role_id&&JSON.parse(r.scope_json).kind===f.scope.kind&&JSON.parse(r.scope_json).unit_id===f.scope.unit_id),409,'Такой запрос уже рассматривается');
+ must(!all(db).some(r=>r.state==='pending'&&r.person_id===f.person_id&&r.role_id===f.role_id&&JSON.parse(r.scope_json).kind===f.scope.kind&&JSON.parse(r.scope_json).unit_id===f.scope.unit_id&&JSON.parse(r.scope_json).shift_id===f.scope.shift_id),409,'Такой запрос уже рассматривается');
  const id=uuid();db.run(schema);
  db.run("INSERT INTO "+table+"(id,person_id,employment_id,role_id,policy_revision,scope_json,requested_on,valid_to,reason,requester_account_id,requester_grant_id,created_at,state,rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',1)",[id,f.person_id,f.employment_id,f.role_id,role.policy_revision,JSON.stringify(f.scope),c.day,f.valid_to,f.reason.trim(),c.accountId,g.grant.id,c.at]);
  db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['reason:'+id,f.reason.trim()]);
@@ -106,7 +109,7 @@ export function requestAccess(db,c,f){
 }
 function requestView(db,c,r,manage){
  const p=one(db,'SELECT display_name,employee_code FROM person WHERE id=?',[r.person_id]),role=one(db,'SELECT name FROM business_role WHERE id=?',[r.role_id]),e=one(db,'SELECT unit_id,shift_id FROM person_assignment WHERE id=?',[r.employment_id]),u=e&&one(db,'SELECT name FROM org_unit WHERE id=?',[e.unit_id]),shift=e?.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=?',[e.shift_id]),account=one(db,'SELECT id,login,state FROM lc81_account WHERE person_id=? AND bootstrap=0',[r.person_id]);
- const result={id:r.id,rev:r.rev,person_id:r.person_id,person_name:p?.display_name??'Архивная карточка',employee_code:p?.employee_code??null,employment_id:r.employment_id,unit:u?.name??null,shift:shift?.name??null,role_id:r.role_id,role:role?.name??'Архивная роль',policy_revision:r.policy_revision,scope:JSON.parse(r.scope_json),requested_on:r.requested_on,valid_to:r.valid_to,reason:r.reason,state:r.state,decision_note:r.decision_note,decided_at:r.decided_at};
+ const result={id:r.id,rev:r.rev,person_id:r.person_id,person_name:p?.display_name??'Архивная карточка',employee_code:p?.employee_code??null,employment_id:r.employment_id,unit:u?.name??null,shift:shift?.name??null,role_id:r.role_id,role:role?.name??'Архивная роль',policy_revision:r.policy_revision,scope:JSON.parse(r.scope_json),scope_shift:JSON.parse(r.scope_json).kind==='shift'?one(db,'SELECT name FROM work_shift WHERE id=?',[JSON.parse(r.scope_json).shift_id])?.name??null:null,requested_on:r.requested_on,valid_to:r.valid_to,reason:r.reason,state:r.state,decision_note:r.decision_note,decided_at:r.decided_at};
  if(manage){
   const requester=one(db,'SELECT person_id FROM lc81_account WHERE id=?',[r.requester_account_id]),name=requester?.person_id&&one(db,'SELECT display_name FROM person WHERE id=?',[requester.person_id]);
   return {...result,requester:name?.display_name??'Сотрудник',account:account||null,can_decide:r.state==='pending'&&c.accountId!==r.requester_account_id&&c.personId!==r.person_id};
@@ -121,13 +124,13 @@ export function accessRequests(db,c,manage){
   const g=requestGrant(db,c,p.id);
   if(!g)return [];
   const e=g.employment,u=one(db,'SELECT name FROM org_unit WHERE id=?',[e.unit_id]),shift=e.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=?',[e.shift_id]);
-  return [{...p,employment_id:e.id,unit_id:e.unit_id,unit:u?.name??null,shift:shift?.name??null,valid_to:e.valid_to}];
+  return [{...p,employment_id:e.id,unit_id:e.unit_id,unit:u?.name??null,shift:shift?.name??null,valid_to:e.valid_to,shift_choices:shiftChoicesFor(db,e,c.day)}];
  });
  return {day:c.day,manage,people,roles:manage?[]:roleOptions(db,c),items};
 }
 function liveRequest(db,c,r,contextFor){
  const requester=contextFor(r.requester_account_id),g=requester&&requestGrant(db,requester,r.person_id,r.employment_id,r.requester_grant_id),role=roleOptions(db,c).find(x=>x.id===r.role_id);
- must(g&&role&&role.policy_revision===r.policy_revision&&requestScope(JSON.parse(r.scope_json),role,g.employment)&&r.valid_to>=c.day&&(!g.employment.valid_to||r.valid_to<=g.employment.valid_to)&&rolePeriod(db,r.person_id,r.role_id,c.day,r.valid_to),409,'Основание запроса, назначение или версия роли изменились. Требуется новый запрос.');
+ must(g&&role&&role.policy_revision===r.policy_revision&&requestScope(db,JSON.parse(r.scope_json),role,g.employment,c.day,r.valid_to)&&r.valid_to>=c.day&&(!g.employment.valid_to||r.valid_to<=g.employment.valid_to)&&rolePeriod(db,r.person_id,r.role_id,c.day,r.valid_to),409,'Основание запроса, назначение или версия роли изменились. Требуется новый запрос.');
  return g;
 }
 export function changeAccessRequest(db,c,f,{contextFor,createAccount,assignAccess}){
@@ -167,7 +170,7 @@ export function changeAccessRequest(db,c,f,{contextFor,createAccount,assignAcces
 export function checkAccessRequestsIntegrity(db){
  for(const r of all(db)){
   const s=JSON.parse(r.scope_json);
-  must(date(r.requested_on)&&date(r.valid_to)&&r.valid_to>=r.requested_on&&reason(r.reason)&&Number.isSafeInteger(r.rev)&&r.rev>=1&&(exact(s,['kind'])&&s.kind==='self'||exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&isId(s.unit_id)),503,'Повреждён запрос доступа');
+  must(date(r.requested_on)&&date(r.valid_to)&&r.valid_to>=r.requested_on&&reason(r.reason)&&Number.isSafeInteger(r.rev)&&r.rev>=1&&(exact(s,['kind'])&&s.kind==='self'||exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&isId(s.unit_id)||exact(s,['kind','unit_id','shift_id'])&&s.kind==='shift'&&isId(s.unit_id)&&isId(s.shift_id)),503,'Повреждён запрос доступа');
   must(r.state==='pending'?!r.decided_by&&!r.decided_at&&!r.grant_id:!!r.decided_by&&!!r.decided_at&&reason(r.decision_note)&&((r.state==='approved')===!!r.grant_id),503,'Повреждено решение по запросу доступа');
  }
 }

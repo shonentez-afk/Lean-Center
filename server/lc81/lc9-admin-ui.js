@@ -1,6 +1,6 @@
 // LC9 administrative console. Existing protected API remains the authority.
 export function createAdminConsoleUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh,render,displayIssued,canIssueSecret,accessRequestUI,openPage,grantLabels}){
- const scopeText=g=>g.scope.kind==='unit_tree'?'Подразделение · '+(g.unit||'—'):g.scope.kind==='self'?'Собственные записи':'Назначенные записи';
+ const scopeText=g=>g.scope.kind==='shift'?'Смена · '+(g.unit||'—')+' · '+(g.shift||'—')+(g.shift_basis==='substitute'?' · замещение':''):g.scope.kind==='unit_tree'?'Подразделение · '+(g.unit||'—'):g.scope.kind==='self'?'Собственные записи':'Назначенные записи';
  const accountState=r=>!r.account?'Нет учётной записи':r.account.state==='active'?'Активна':'Заблокирована';
  const reason=()=>{const f=input('note','Основание');f.querySelector('input').maxLength=500;return f};
  const search=(name,label='Поиск')=>input(name,label,'search',false);

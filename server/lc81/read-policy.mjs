@@ -480,10 +480,11 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
   const role=memoRead(db,'policy.role',[grant.role_id],()=>one(db,'SELECT id FROM business_role WHERE id=? AND archived=0',[grant.role_id]));
   const assignment=memoRead(db,'policy.assignment',[grant.assignment_id],()=>one(db,'SELECT person_id,role_id,valid_from,valid_to FROM role_assignment WHERE id=?',[grant.assignment_id]));
   if(!role||assignment?.person_id!==account.person_id||assignment.role_id!==role.id||!activePeriod(assignment,day))continue;
-  // LC9 shift grants never fall through to unit scope. Until all composite
-  // projections are audited, only direct directory reads may use this scope.
+  // Shift reads are specific projections, never generic unit/aggregate access.
   if(grant.scope?.kind==='shift'){
-   if(!trustedResource&&action===resourceAction&&shiftDirectoryAllows(db,grant.scope,action,resourceId,day)&&scopeAllows(db,{kind:'unit_tree',unit_id:grant.scope.unit_id},account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
+   const allowed=action===resourceAction&&shiftDirectoryAllows(db,grant.scope,action,resourceId,day);
+   const detail=trustedResource&&action==='employment.detail'&&one(db,'SELECT person_id FROM person_assignment WHERE id=?',[resourceId])?.person_id===resource.self;
+   if(allowed&&(!trustedResource||detail)&&(action==='shift.read'&&!trustedResource||resource.units.length>0&&resource.units.every(u=>u===grant.scope.unit_id)))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
    continue;
   }
   if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.enrollment.result','preparation.shift','supplement.create','supplement.revise','supplement.decide','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};

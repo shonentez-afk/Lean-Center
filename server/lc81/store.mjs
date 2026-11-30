@@ -5,6 +5,8 @@ import {administrativeCapabilities,validAdministrativePolicy,validAdministrative
 import {managedTemplate,templateAllowsGrant,templateCatalog,createTemplate,saveTemplateDraft,templatePreview,publishTemplate,effectiveTemplateMenu,checkTemplateIntegrity} from './lc9-role-templates.mjs';
 import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,consoleJournal,aiSettings,changeAiSetting,checkConsoleIntegrity,canCreateConsoleLogin,recordIntegrationChange} from './lc9-admin-console.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
+import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShiftGrantIntegrity} from './lc9-shift-grants.mjs';
+import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
 import fs from 'node:fs/promises';
@@ -158,6 +160,7 @@ function loadSecurity(db,accountId){
  const grants=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND state='active'",[a.id]).flatMap(raw=>{
   const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
   if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
+  if(s.kind==='shift'||shiftRoleCode(db,g.role_id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   return g.employment_id===emp.id?[g]:[];
  });
@@ -363,15 +366,20 @@ function grantRecord(db,actor,input,revision,delegated=false){
  const a=account(db,input.account_id),d=day(db),assignment=one(db,'SELECT * FROM role_assignment WHERE id=?',[input.assignment_id]);
  must(a&&a.bootstrap!==1&&assignment?.person_id===a.person_id&&assignment.role_id!==config(db).admin&&period(assignment,d)&&roleRow(db,assignment.role_id),422,'Не найдено действующее назначение роли');
  const emp=employment(db,a.person_id,d)[0],p=one(db,'SELECT * FROM lc81_policy WHERE role_id=?',[assignment.role_id]),s=input.scope;
- must(p&&s&&((keys(s,['kind'])&&['self','assigned'].includes(s.kind))||(keys(s,['kind','unit_id'])&&s.kind==='unit_tree'&&rootUnit(db,s.unit_id)===rootUnit(db,emp.unit_id))),422,'Нет политики или неверная область');
+ must(p&&s&&((keys(s,['kind'])&&['self','assigned'].includes(s.kind))||(keys(s,['kind','unit_id'])&&s.kind==='unit_tree'&&rootUnit(db,s.unit_id)===rootUnit(db,emp.unit_id))||(keys(s,['kind','unit_id','shift_id'])&&s.kind==='shift'&&rootUnit(db,s.unit_id)===rootUnit(db,emp.unit_id))),422,'Нет политики или неверная область');
+ const shift=s.kind==='shift',canonicalShift=shiftRoleCode(db,assignment.role_id);
+ must(shift===canonicalShift&&(!shift||safeShiftPolicy(db,assignment.role_id,JSON.parse(p.permissions_json))),422,'Начальнику смены требуется точная подтверждённая смена и готовая версия профиля');
  must(validAdministrativeScope(JSON.parse(p.permissions_json),s,config(db).site),422,'Недопустимая область административного профиля');
  must(templateAllowsGrant(db,assignment.role_id,s),422,'Область не разрешена опубликованной версией шаблона');
  if(assignment.role_id===config(db).manager)must(s.kind==='unit_tree'&&s.unit_id===config(db).site,422,'Управляющий назначается на площадку');
  const end=input.valid_to;
  must(end===null||typeof end==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(end)&&Number.isFinite(Date.parse(end+'T00:00:00Z'))&&new Date(end+'T00:00:00Z').toISOString().slice(0,10)===end&&end>=d,422,'Неверный срок');
- const prior=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND assignment_id=? AND policy_revision=? AND state='active'",[a.id,assignment.id,p.revision]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).find(g=>grantStatus(db,g,d,config(db).site)==='effective'&&g.scope.kind===s.kind&&(s.kind!=='unit_tree'||g.scope.unit_id===s.unit_id));
+ const basis=shift?chooseShiftBasis(db,emp.id,s,d,end):null;
+ if(shift)must(basis&&(!assignment.valid_to||end!==null&&end<=assignment.valid_to),422,'Нет действующего основания смены или срок выходит за его границы');
+ const prior=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND assignment_id=? AND policy_revision=? AND state='active'",[a.id,assignment.id,p.revision]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).find(g=>grantStatus(db,g,d,config(db).site)==='effective'&&g.scope.kind===s.kind&&(s.kind!=='unit_tree'||g.scope.unit_id===s.unit_id)&&(s.kind!=='shift'||g.scope.unit_id===s.unit_id&&g.scope.shift_id===s.shift_id));
  must(!prior,409,'Такой доступ уже действует; отзовите прежнее назначение перед изменением срока');
  const id=uuid();db.run("INSERT INTO lc81_grant(id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at,issued_by,issued_at) VALUES(?,?,?,?,?,?,?,'active',?,?,NULL,?,?)",[id,a.id,assignment.role_id,assignment.id,emp.id,JSON.stringify(s),p.revision,d,end,actor,at()]);
+ if(shift)recordShiftBasis(db,id,basis);
  audit(db,actor,'grant.create',id);return {id};
 }
 function assignAccessRecord(db,actor,input,revision,delegated=false){
@@ -391,6 +399,7 @@ function assignAccessRecord(db,actor,input,revision,delegated=false){
 function checkPrivate(db){
  verifyDb(db);
  checkFirstSetupIntegrity(db);
+ checkShiftGrantIntegrity(db);
  must(one(db,"SELECT value FROM lc81_meta WHERE key='service_schema'")?.value==='1',503,'Неизвестная схема авторизации');
  const tz=one(db,'SELECT value FROM lc81_meta WHERE key=?',[SITE_ZONE_KEY])?.value;
  must(tz===undefined||normalizeZone(tz)!==null,503,'Некорректный часовой пояс хранилища');
@@ -722,6 +731,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    must(c.bootstrap||['classify_branch','bind_shift'].includes(f?.command)||f?.command==='close'&&f.kind==='shift',403,'Требуется отдельное полномочие на кадровые связи');
    return changeOrgLinks(db,c,f);
   })},
+  lc9PersonnelLinks(actor,revision){return read(db=>personnelLinksView(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
+  lc9ChangePersonnelLinks(actor,revision,f){return mutate(db=>changePersonnelLinks(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
   lc9Console(actor,revision){return read(db=>{
    const c=lc9AdminContext(db,checkedAccount(db,actor,revision)),view=consoleView(db,c);
    const copies=templateCatalog(db,c).templates.map(t=>({id:t.role_id,name:t.role.name,kind:'copy',rights:t.rights?.version??null,menu:t.menu?.version??null,scopes:t.rights?.data.scopes??[],permissions:t.rights?.data.permissions??[]}));
@@ -1531,7 +1542,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
       return r?[{id,label:r.data.name,unit_id:r.data.unit_id??null,can_create:t==='org_unit'&&(!SITE_REFERENCE_TYPES.includes(type)||id===config(db).site)&&directoryAllowed(db,a,d.create,'org.read',id,date)}]:[];
      });
     }
-    return {type,definition:directorySchema(type),refs,can_create:refs.org_unit.some(x=>x.can_create),day:date,...(type==='person'?{can_transfer_requests:receivingUnits(db,trainingAccess(db,a,date)).length>0}:{}),...(type==='person'&&refs.org_unit.some(x=>x.can_create)?{initial_personnel:initialPersonnelOptions(db,initialPersonnelAccess(db,a,date))}:{})};
+    return {type,definition:directorySchema(type),refs,can_create:refs.org_unit.some(x=>x.can_create),day:date,...(['person','workplace'].includes(type)?{personnel_links:personnelLinkCapabilities(db,lc9AdminContext(db,a))}:{}),...(type==='person'?{can_transfer_requests:receivingUnits(db,trainingAccess(db,a,date)).length>0}:{}),...(type==='person'&&refs.org_unit.some(x=>x.can_create)?{initial_personnel:initialPersonnelOptions(db,initialPersonnelAccess(db,a,date))}:{})};
    });
   },
   journalWorkspace(actor,revision,f){return read(db=>journalWorkspace(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},

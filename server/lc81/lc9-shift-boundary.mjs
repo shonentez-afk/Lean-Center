@@ -24,10 +24,13 @@ const matches=(s,x)=>!!x&&x.unit_id===s.unit_id&&x.shift_id===s.shift_id;
 // client-controlled resource descriptor.
 export function shiftDirectoryAllows(db,s,action,id,day){
  if(!validShiftBoundary(db,s,day)||!isId(id)||!date(day))return false;
+ if(action==='org.read')return id===s.unit_id;
+ if(action==='shift.read')return id===s.shift_id;
+ if(action==='workplace.read')return !!one(db,'SELECT id FROM workplace WHERE id=? AND unit_id=? AND archived=0',[id,s.unit_id]);
  if(action==='person.read_basic'||action==='person.read_directory'){
   return matches(s,activeAssignment(db,id,day));
  }
- if(action==='employment.read'){
+ if(action==='employment.read'||action==='employment.detail'){
   const x=one(db,'SELECT * FROM person_assignment WHERE id=?',[id]);
   return matches(s,x)&&date(x.valid_from)&&x.valid_from<=day&&!!shiftUnitAt(db,s.unit_id,s.shift_id,x.valid_from)&&matches(s,activeAssignment(db,x.person_id,day))&&activeAssignment(db,x.person_id,x.valid_from)?.id===x.id;
  }

@@ -513,11 +513,14 @@ try{
  // portal. Unit-tree roles get one local unit; p2 in the other unit is a
  // negative control. Existing scenarios cover the two system roles.
  const allPresets=store.adminData(admin.id).rolePresets;
- assert.equal(allPresets.length,18);assert(allPresets.every(x=>x.status==='ready'));
+ assert.equal(allPresets.length,19);assert(allPresets.every(x=>x.status==='ready'));
  assert.deepEqual(allPresets.filter(x=>['reference_admin','access_admin'].includes(x.key)).map(x=>x.key).sort(),['access_admin','reference_admin']);
  // The two enterprise administrative profiles have separate actual browser
  // and HTTP acceptance in lc9-access-browser and lc9-admin-console.
- const rolePresets=allPresets.filter(x=>!['reference_admin','access_admin'].includes(x.key));
+ assert.equal(allPresets.find(x=>x.key==='shift_head').scope,'shift');
+ // The exact-shift role has its own real browser fixture with two same-name
+ // shifts and a replacement, not a fictional unit-tree grant in this loop.
+ const rolePresets=allPresets.filter(x=>!['reference_admin','access_admin','shift_head'].includes(x.key));
  assert.equal(rolePresets.length,16);assert(rolePresets.every(x=>x.status==='ready'));
  const roleResults=[];
  for(const preset of rolePresets){
@@ -572,7 +575,7 @@ try{
   }}
  }
  await fs.mkdir('artifacts',{recursive:true});
- await fs.writeFile('artifacts/lc81-role-parity.json',JSON.stringify({kind:'synthetic role workspace regression',profiles:roleResults,notes:'16 configurable profiles; bootstrap and site manager covered by existing scenarios. Entry and record checks are not complete business-operation parity.'},null,2)+'\n');
+ await fs.writeFile('artifacts/lc81-role-parity.json',JSON.stringify({kind:'synthetic role workspace regression',profiles:roleResults,notes:'16 non-shift configurable profiles including TWI portal head; the exact-shift and administrative profiles have their dedicated scenarios; bootstrap and site manager covered by existing scenarios. Entry and record checks are not complete business-operation parity.'},null,2)+'\n');
  console.log('LC8.1 role parity '+JSON.stringify({profiles:roleResults.length,opened:roleResults.reduce((n,r)=>n+r.opened.length,0),failed:roleResults.flatMap(r=>r.failures.map(f=>({role:r.role,...f})))}));
  assert.equal(roleResults.flatMap(r=>r.failures).length,0,'Role workspace regression: see lc81-role-parity.json');
  assert.deepEqual(errors,[]);

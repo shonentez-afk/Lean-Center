@@ -20,8 +20,9 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
  };
  async function open(host,context={}){
   if(!discard())return;
-  let active=context.tab||'branches',data=await api('admin/lc9-organisation');
-  const visibleTabs=data.mode==='reference'?tabs.filter(([k])=>['branches','shifts','history'].includes(k)):tabs;
+  const route=context.personnel?'lc9/personnel-links':'admin/lc9-organisation';
+  let active=context.tab||'branches',data=await api(route);
+  const visibleTabs=data.mode==='reference'?tabs.filter(([k])=>['branches','shifts','history'].includes(k)):data.mode==='shift'?tabs.filter(([k])=>['places','history'].includes(k)):data.mode==='personnel'?tabs.filter(([k])=>['regimes','reporting','history',...(data.can_place?['places']:[])].includes(k)):tabs;
   if(!visibleTabs.some(([k])=>k===active))active=visibleTabs[0][0];
   let unit=context.unit_id||'',person=context.person_id||'';
   const root=panel('Организационные связи',el('p','Рабочие назначения и справочные связи с датами действия. Они не создают учётную запись, право доступа, оценку или подпись.','muted'));
@@ -44,8 +45,8 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
   const currentEmpField=(key,label)=>field(key,label,empOptions(scopeEmp),defaultEmp());
   const closeEditor=()=>{editor.replaceChildren();refresh()};
   async function save(payload){
-   await api('admin/lc9-organisation',payload);
-   data=await api('admin/lc9-organisation');closeEditor();draw();note('Организационная связь сохранена');
+   await api(route,payload);
+   data=await api(route);closeEditor();draw();note('Организационная связь сохранена');
   }
   function showForm(title,fields,submit){
    if(!discard())return;

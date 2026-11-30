@@ -4,6 +4,7 @@ import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {grantStatus,resetAccountPassword,renameAccount} from './admin-commands.mjs';
 import {safePersonalPreset,administrativeCapabilities} from './lc9-access-requests.mjs';
+import {shiftRoleCode,shiftBasisRecord} from './lc9-shift-grants.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const reason=s=>typeof s==='string'&&s.trim().length>0&&s.length<=500;
@@ -54,7 +55,7 @@ function event(db,c,action,{person=null,account=null,unit=null,before={},after={
 function grantView(db,c,g){
  const s=JSON.parse(g.scope_json),status=grantStatus(db,{...g,scope:s},c.day,c.site);
  const a=one(db,'SELECT * FROM lc81_account WHERE id=?',[g.account_id]),p=a&&one(db,'SELECT display_name,employee_code FROM person WHERE id=?',[a.person_id]);
- return {id:g.id,account_id:g.account_id,person_id:a?.person_id??null,person_name:p?.display_name??'Архивная карточка',employee_code:p?.employee_code??null,role_id:g.role_id,role:one(db,'SELECT name FROM business_role WHERE id=?',[g.role_id])?.name??'Архивная роль',scope:s,unit:s.unit_id?one(db,'SELECT name FROM org_unit WHERE id=?',[s.unit_id])?.name??null:null,valid_from:g.valid_from,valid_to:g.valid_to,policy_revision:g.policy_revision,state:g.state,status,can_revoke:g.state==='active'&&safeAccount(db,c,a)&&(c.bootstrap||safeRole(db,c,g.role_id))};
+ return {id:g.id,account_id:g.account_id,person_id:a?.person_id??null,person_name:p?.display_name??'Архивная карточка',employee_code:p?.employee_code??null,role_id:g.role_id,role:one(db,'SELECT name FROM business_role WHERE id=?',[g.role_id])?.name??'Архивная роль',scope:s,unit:s.unit_id?one(db,'SELECT name FROM org_unit WHERE id=?',[s.unit_id])?.name??null:null,shift:s.shift_id?one(db,'SELECT name FROM work_shift WHERE id=?',[s.shift_id])?.name??null:null,shift_basis:shiftBasisRecord(db,g.id)?.kind??null,valid_from:g.valid_from,valid_to:g.valid_to,policy_revision:g.policy_revision,state:g.state,status,can_revoke:g.state==='active'&&(safeAccount(db,c,a)&&(c.bootstrap||safeRole(db,c,g.role_id))||s.kind==='shift'&&shiftRoleCode(db,g.role_id)&&!!a&&a.bootstrap===0&&a.id!==c.accountId&&a.person_id!==c.personId&&!!siteEmployment(db,c,a.person_id))};
 }
 export function consoleView(db,c){
  requireConsole(db,c);

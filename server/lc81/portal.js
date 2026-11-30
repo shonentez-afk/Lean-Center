@@ -348,7 +348,7 @@ function adminPanel(d){
  const personFields=el('div',undefined,'lc81-form'),unit=select('unit_id','Подразделение',options(d.units));
  unit.querySelector('select').value=d.site;
  personFields.append(input('employee_code','Табельный номер'),input('display_name','ФИО сотрудника'),unit);
- const presetList=d.rolePresets||[],readyPresets=presetList.filter(p=>p.role_id&&['ready','custom'].includes(p.status));
+ const presetList=d.rolePresets||[],readyPresets=presetList.filter(p=>p.role_id&&p.scope!=='shift'&&['ready','custom'].includes(p.status));
  const mode=select('access_mode','Доступ при создании',[['employee','Базовый доступ — общая библиотека и свои СОП/ФРВ'],['manager','Управляющий центром TWI — всё предприятие'],...readyPresets.map(p=>[p.role_id,p.name])]);
  const accessUnit=select('access_unit','Область рабочей роли',[['','— Выберите подразделение —'],...options(d.units)]);
  const ownAlso=check('own_also','Дополнительно собственные записи',true);
@@ -434,7 +434,7 @@ function adminPanel(d){
   const detail=el('details');detail.className='lc81-policy';detail.append(el('summary',r.name+' · '+(p?.permissions.length||0)+' разрешений'),...(preset?[el('p',preset.description,'muted'),button('Выбрать рекомендуемые права',()=>{if(!confirm('Заполнить форму рекомендованными правами? Сохранение прав потребует повторного подтверждения доступа.'))return;for(const input of checks.querySelectorAll('input[type=checkbox]')){input.checked=preset.permissions.includes(input.name);input.dispatchEvent(new Event('change',{bubbles:true}))}})]:[]),form([checks],'Сохранить права',f=>post('policy',{role_id:r.id,revision:p?.revision||0,permissions:d.actions.filter(a=>f.elements.namedItem(a).checked)},'Права сохранены; прежние гранты требуют подтверждения')));return detail;
  });
  const usableAccounts=d.accounts.filter(a=>!a.admin&&a.state==='active'&&a.employment_active);
- const roleOptions=d.roles.filter(r=>r.id!==d.protectedRoles[0]&&d.policies.some(p=>p.role_id===r.id));
+ const roleOptions=d.roles.filter(r=>r.id!==d.protectedRoles[0]&&!presetList.some(p=>p.scope==='shift'&&p.role_id===r.id)&&d.policies.some(p=>p.role_id===r.id));
  const grantForm=form([
   select('account_id','Пользователь',[['','— Выберите пользователя —'],...usableAccounts.map(a=>[a.id,a.display_name+' · '+a.login])]),
   select('role_id','Рабочая роль',[['','— Выберите роль —'],...options(roleOptions)]),
@@ -471,7 +471,7 @@ function adminPanel(d){
   }));
   return actions;
  };
- const grants=table(['Пользователь','Роль','Область','Период','Версия прав','Привязка','Состояние доступа','Действие'],d.grants.map(g=>[accounts.get(g.account_id),roles.get(g.role_id),g.scope.kind==='unit_tree'?units.get(g.scope.unit_id):g.scope.kind==='self'?'Своё':'Назначенное обучение',g.valid_from+' — '+(g.valid_to||'без срока'),g.policy_revision,g.binding==='independent'?'Независимая · '+g.binding_reason:'Кадровое назначение',grantLabels[g.status]||'Проверить',grantButtons(g)]));
+ const grants=table(['Пользователь','Роль','Область','Период','Версия прав','Привязка','Состояние доступа','Действие'],d.grants.map(g=>[accounts.get(g.account_id),roles.get(g.role_id),g.scope.kind==='shift'?(units.get(g.scope.unit_id)||'')+' · Смена (точная область)':g.scope.kind==='unit_tree'?units.get(g.scope.unit_id):g.scope.kind==='self'?'Своё':'Назначенное обучение',g.valid_from+' — '+(g.valid_to||'без срока'),g.policy_revision,g.binding==='independent'?'Независимая · '+g.binding_reason:'Кадровое назначение',grantLabels[g.status]||'Проверить',grantButtons(g)]));
  const history=el('div'),endForm=(type,x)=>{
   if(!discard())return;
   const dateField=input('valid_to',type==='role'?'Последний день действия роли':'Последний рабочий день','date');dateField.querySelector('input').min=x.valid_from>d.clock.day?x.valid_from:d.clock.day;dateField.querySelector('input').value=dateField.querySelector('input').min;
@@ -606,6 +606,7 @@ function directoryPanel(info,items,pagination=null){
  }
  if(info.can_create)row.append(button('Добавить',()=>open(null),'primary'));
  if(type==='person'&&info.can_transfer_requests)row.append(button('Запросы на кадровый перевод',()=>trainingUI.transferRequestsPanel(editor)));
+ if(info.personnel_links?.manage||info.personnel_links?.place)row.append(button('Рабочие связи сотрудников',()=>organisationUI.open(editor,{personnel:true,tab:info.personnel_links.manage?'reporting':'places'})));
  if((user.admin&&['org_unit','work_shift','workplace','person'].includes(type)||user.lc9_admin?.reference&&['org_unit','work_shift'].includes(type)))row.append(button('Организационные связи',()=>organisationUI.open(editor,{tab:({org_unit:'branches',work_shift:'shifts',workplace:'places',person:'regimes'})[type]})));
  const display=(k,field,r)=>{
   if(field.ref)return (info.refs[field.ref]||[]).find(x=>x.id===r[k])?.label??(r[k]?'Связанная запись':'—');
@@ -624,6 +625,7 @@ function directoryPanel(info,items,pagination=null){
    const buttons=el('div',undefined,'row');
    if(type==='person'&&r.can_card)buttons.append(button('Карточка',()=>trainingUI.card(editor,r.id)));
    if(user.admin&&type==='person')buttons.append(button('Рабочие назначения',()=>organisationUI.open(editor,{tab:'places',person_id:r.id})));
+   if(type==='person'&&(info.personnel_links?.manage||info.personnel_links?.place))buttons.append(button('Рабочие связи',()=>organisationUI.open(editor,{personnel:true,tab:info.personnel_links.place?'places':'reporting',person_id:r.id})));
    if((user.admin||user.lc9_admin?.reference)&&type==='org_unit')buttons.append(button('Связи подразделения',()=>organisationUI.open(editor,{tab:'shifts',unit_id:r.id})));
    if(type==='person'&&r.can_request_access)buttons.append(button('Запросить доступ',async()=>{if(!discard())return;const show=async()=>{editor.replaceChildren(await accessRequestUI.screen(false,r.id,show));refreshIndicator()};await show()}));
    if(r.can_update)buttons.append(button('Изменить',()=>open(r)));
