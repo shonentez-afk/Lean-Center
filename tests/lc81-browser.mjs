@@ -250,7 +250,7 @@ try{
  assert(!await m.p.locator('#nav [data-action="sop.read_effective"]').isDisabled());
  console.log('R61_QA04_NAVIGATION_BUSY_OK');
  await button(m.p,'Мобильный аудит · выгрузка и приём').click();
- await m.p.getByRole('heading',{name:'Мобильный аудит L1 · RC1',exact:true}).waitFor();
+ await m.p.getByRole('heading',{name:'Мобильный аудит 1-го уровня',exact:true}).waitFor();
  await m.p.getByRole('button',{name:'Предварительная проверка JSON',exact:true}).waitFor();
  await goSection('assistant.read');await m.p.locator('#content').getByRole('heading',{name:'ИИ-помощник',exact:true}).waitFor();
  await m.p.getByRole('heading',{name:'Что требует внимания',exact:true}).waitFor();
