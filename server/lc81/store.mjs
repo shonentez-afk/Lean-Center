@@ -36,6 +36,7 @@ import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,ca
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
+import {matrixPeriods,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
 import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
 import {calendarWorkspace,calendarOptions,calendarDetail,createSchedule,changeSchedule,scheduleView,centerOptions,centerWorkspace,metricEvidence} from './center-commands.mjs';
@@ -432,6 +433,7 @@ function checkPrivate(db){
  remarkPhotoRefs(db);
  checkRemarkRoutingIntegrity(db);
  checkOrgLinksIntegrity(db);
+ checkMatrixPeriodIntegrity(db);
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
  checkTransferRequestsIntegrity(db);
@@ -1150,6 +1152,20 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   professionProfile(actor,revision,profession,scale,effective){return read(db=>professionProfile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),profession,scale,effective))},
   saveProfessionProfile(actor,revision,f){return mutate(db=>saveProfessionProfile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   matrixInfo(actor,revision,unit=null,baseOn=null,filters={}){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return matrixInfo(db,a,unit,baseOn??a.day,filters)})},
+  matrixPeriods(actor,revision,unit=null,month=null){return read(db=>matrixPeriods(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),unit,month))},
+  prepareMatrixPeriod(actor,revision,f){return mutate(db=>prepareMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  editMatrixPeriod(actor,revision,f){return mutate(db=>editMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  confirmMatrixPeriod(actor,revision,f){return mutate(db=>confirmMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  // Process-only: the same unique draft constructor as the manual route.
+  async runMatrixPeriodBackground(){
+   const result={prepared:0,deferred:0};
+   if(process.env.LC81_SCHEDULER_DISABLED==='1'||process.env.LC9_MATRIX_BACKGROUND_ENABLED==='0')return result;
+   const lead=Number(process.env.LC9_MATRIX_PREPARE_WEEKDAYS??3);
+   must(Number.isSafeInteger(lead)&&lead>=0&&lead<=15,503,'Неверный срок фоновой подготовки матриц');
+   const candidates=read(db=>dueMatrixPeriods(db,siteClock(db),lead));
+   if(candidates.length)try{result.prepared=await mutate(db=>prepareDueMatrixPeriods(db,siteClock(db),candidates,lead))}catch(e){if(e instanceof PilotError&&e.status===429)result.deferred++;else throw e}
+   return result;
+  },
   saveMatrix(actor,revision,input){return mutate(db=>saveMatrix(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   retireMatrix(actor,revision,input){return mutate(db=>retireMatrix(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   matrixDetail(actor,revision,id){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,user,d),v=matrixDetail(db,a,id);return {...v,roster:v.roster.map(row=>({...row,can_card:cardAllowed(db,user,row.person_id,d)})),forms:documentLinks(db,a,id,["matrix"])}})},

@@ -29,3 +29,12 @@ export function startEmailDelivery(store,{intervalMs=15000,onError=()=>console.e
  const timer=setInterval(tick,intervalMs);timer.unref?.();tick();
  return {async stop(){stopped=true;clearInterval(timer);await running}};
 }
+
+ // Monthly drafts do not depend on external notification delivery.
+export function startMatrixPeriodBackground(store,{intervalMs=60000,onError=()=>console.error('LC9_MATRIX_PERIOD_BACKGROUND_ERROR')}={}){
+ if(!Number.isSafeInteger(intervalMs)||intervalMs<1)throw Error('Invalid matrix worker interval');
+ let running=null,stopped=false;
+ const tick=()=>{if(stopped||running)return;running=Promise.resolve().then(()=>store.runMatrixPeriodBackground()).catch(()=>onError()).finally(()=>{running=null})};
+ const timer=setInterval(tick,intervalMs);timer.unref?.();tick();
+ return {async stop(){stopped=true;clearInterval(timer);await running}};
+}

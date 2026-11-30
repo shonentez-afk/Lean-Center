@@ -286,6 +286,77 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const draw=()=>{const q=search.querySelector('input').value.toLocaleLowerCase('ru'),s=status.querySelector('select').value,filtered=items.filter(r=>(s==='all'||r.state===s)&&[r.trainee_name,r.operation_name].join(' ').toLocaleLowerCase('ru').includes(q));out.replaceChildren(filtered.length?table(['Обучаемый','Операция','Срок','Состояние','Действия'],filtered.map(r=>{const b=el('div',undefined,'row');if(r.can_detail)b.append(button(view==='instruction'?'Открыть инструктаж':'Карточка обучения',()=>assignment(host,r.id,view==='instruction'?'instruction':'overview')));if(r.can_sop)b.append(button('СОП обучения',()=>sop(host,r.id)));return [r.trainee_name,r.operation_name,r.due_on,state[r.state]||r.state,b.childElementCount?b:'Только чтение']})):empty())};
   search.querySelector('input').addEventListener('input',draw);status.querySelector('select').addEventListener('change',draw);draw();n.append(search,status,out,host);return n;
  }
+ // Explicit order is preserved, including when creating a revision.
+ const matrixPicker=(title,items,prefix,oldKeys)=>{
+  const box=el('fieldset'),list=el('div'),lookup=new Map(items.map(r=>[r.key,r])),selected=oldKeys?new Set(oldKeys):new Set(items.map(r=>r.key));
+  const ordered=[...(oldKeys||[]).filter(k=>lookup.has(k)),...items.map(r=>r.key).filter(k=>!oldKeys?.includes(k))];
+  box.append(el('legend',title),button('Выбрать все',()=>{for(const c of list.querySelectorAll('input[type=checkbox]')){c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}))}}),button('Снять все',()=>{for(const c of list.querySelectorAll('input[type=checkbox]')){c.checked=false;c.dispatchEvent(new Event('change',{bubbles:true}))}}),list);
+  for(const k of ordered){const row=el('div'),c=check(prefix+k,lookup.get(k).label,selected.has(k));row.dataset.key=k;row.append(c,button('↑',()=>{if(row.previousElementSibling)list.insertBefore(row,row.previousElementSibling)}),button('↓',()=>{if(row.nextElementSibling)list.insertBefore(row.nextElementSibling,row)}));list.append(row)}
+  return {box,keys:()=>[...list.children].filter(row=>row.querySelector('input').checked).map(row=>row.dataset.key),selectKeys:keys=>{const selected=new Set(keys);for(const row of list.children){const c=row.querySelector('input');c.checked=selected.has(row.dataset.key);c.dispatchEvent(new Event('change',{bubbles:true}))}}};
+ };
+
+
+ // A single department/month index opens the existing native worksheet.
+ const periodStatus=p=>!p?'Не подготовлен':({draft:'Черновик',active:'Подтверждён',closed:'Закрыт'})[p.state]||p.state;
+ async function matrixPeriodsPanel(host,unitId=null,month=null,openSheet=false){
+  if(!discard())return;
+  const params=new URLSearchParams();if(unitId)params.set('unit_id',unitId);if(month)params.set('month',month);
+  const d=await api('matrix/periods'+(params.size?'?'+params:''));
+  if(openSheet&&d.period?.can_open){await matrix(host,d.period.matrix_id);return}
+  const out=el('div'),detail=el('div');
+  if(!unitId){
+   const n=panel('Месячные периоды матриц',el('p','Одна матрица на подразделение и месяц. Текущий: '+d.current_month+' · следующий: '+d.next_month,'muted'),button('← К матрицам',()=>render()));
+   const link=(u,m,p)=>button(periodStatus(p),()=>matrixPeriodsPanel(host,u.id,m,true));
+   n.append(d.units.length?table(['Подразделение',d.current_month,d.next_month,'История'],d.units.map(u=>[u.name,link(u,d.current_month,u.current),link(u,d.next_month,u.next),button('История',()=>matrixPeriodsPanel(host,u.id,d.current_month))])):empty(),out);setContent(host,n);return;
+  }
+  const u=d.units.find(v=>v.id===unitId),p=d.period,q=d.draft,n=panel('Месячная матрица · '+u.name+' · '+d.month,el('p',periodStatus(p)+' · дата предприятия '+d.day,'muted'));
+  n.append(button('← Подразделения',()=>matrixPeriodsPanel(host)),button('Текущий месяц',()=>matrixPeriodsPanel(host,unitId,d.current_month,true)),button('Следующий месяц',()=>matrixPeriodsPanel(host,unitId,d.next_month,true)));
+  const history=el('details');history.append(el('summary','История периодов'),d.history.length?table(['Период','Состояние','Версия','Действие'],d.history.map(r=>[r.month,periodStatus(r),r.version??'—',button(r.can_open?'Открыть лист':'Открыть период',()=>matrixPeriodsPanel(host,unitId,r.month,true))])):empty());n.append(history);
+  if(p?.can_open)n.append(button('Открыть рабочий лист',()=>matrix(host,p.matrix_id),'primary'));
+  else if(p&&p.state!=='draft')n.append(el('p','Рабочий лист сохранён, но полный состав недоступен по текущим полномочиям.','lc81-notice'));
+  if(d.can_prepare){
+   if(!d.scales.length)n.append(el('p','Корпоративная шкала 1–4 недоступна.','lc81-notice'));
+   else{
+    const scale=select('period_scale','Корпоративная шкала',opts(d.scales));if(d.prior_scale){scale.querySelector('select').value=d.prior_scale;scale.querySelector('select').disabled=true}
+    n.append(scale,button('Подготовить черновик',async()=>{
+     await api('matrix/period/prepare',{unit_id:unitId,month:d.month,scale_id:d.prior_scale??scale.querySelector('select').value});note('Черновик подготовлен; прежние назначения сохранены');await matrixPeriodsPanel(host,unitId,d.month);
+    },'primary'));
+   }
+  }
+  if(q){
+   n.append(el('p','Состав на '+q.roster_on+' · фактические данные на '+q.day+' · цели до '+q.end+'. Будущие оценки не рассчитываются.','muted'));
+   if(q.previous_preliminary)n.append(el('p','Предыдущий период ещё не закрыт. Исходные итоги предварительные.','lc81-notice'));
+   if(q.unresolved)n.append(el('p','Сохранённых связей СОП требуют проверки: '+q.unresolved+'. Измените перечень явно; автоматическая подготовка не удаляет их.','lc81-notice'));
+   if(q.incomplete)n.append(el('p','Неполный доступ или неподтверждённый состав. Подтверждение заблокировано до получения полного разрешённого листа.','lc81-notice'));
+   if(!q.size_ok)n.append(el('p','Размер состава превышает предел одного листа. Требуется уточнить структуру.','lc81-notice'));
+   if(!q.columns.length)n.append(el('p','Нет выбранных компетенций. Проверьте профиль профессии и действующие СОП в настройке перечня.','lc81-notice'));
+   const dif=q.differences,changed=Object.entries({joining:'Добавляются',leaving:'Выбывают',changed:'Меняется смена'}).filter(([k])=>dif[k].length).map(([k,l])=>el('p',l+': '+dif[k].join(', ')));
+   n.append(panel('Изменения состава',...(changed.length?changed:[el('p','Нет доступных изменений состава.','muted')])));
+   const list=el('div');
+   if(q.size_ok&&q.roster.length&&q.columns.length){
+    const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name+(r.instructor?' · И':''),r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',(x.actual??'—')+(x.target!==null?' / '+x.target:''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');list.append(sheet);
+   }else if(q.roster.length)list.append(table(['ФИО','Должность','Смена'],q.roster.map(r=>[r.name,r.position,r.shift||'Без смены'])));
+   n.append(panel('Предпросмотр полного листа',list,el('p','Факт / цель; тире означает отсутствие подтверждённого значения.','muted')));
+   const people=new Map(q.roster.map(r=>[r.person_id,r.name])),skills=new Map(q.columns.map(c=>[c.skill_id,c.title]));
+   n.append(panel('Продолжающееся обучение',q.training.length?table(['Сотрудник','Компетенция','Исходный срок','Инструктор','Состояние',''],q.training.map(t=>[people.get(t.person_id),skills.get(t.skill_id),t.due_on,t.instructor||'—',(state[t.state]||t.state)+(t.review?' · пересмотр СОП':''),button('Открыть назначение',()=>assignment(detail,t.id))])):el('p','Нет доступных открытых назначений по выбранным компетенциям.','muted')));
+   n.append(panel('Цели предыдущих периодов без открытого обучения',q.review_goals.length?table(['Сотрудник','Компетенция','Исходный срок','Цель',''],q.review_goals.map(g=>[people.get(g.person_id),skills.get(g.skill_id),g.due_on,g.target,button('Открыть план развития',()=>openLinked(detail,{type:'development',id:g.plan_id}))])):el('p','Нет доступных целей, требующих такой проверки.','muted')));
+   if([d.current_month,d.next_month].includes(d.month)){
+    const picker=matrixPicker('Перечень компетенций и порядок',q.choices.map(c=>({key:c.key,label:c.title+' · '+c.skill})), 'period_',q.selected);
+    n.append(groups('Настроить перечень',[picker.box,input('reason','Основание изменения')],'Сохранить перечень',async f=>{
+     await api('matrix/period/selection',{unit_id:unitId,month:d.month,expected_revision:p.rev,keys:picker.keys(),reason:value(f,'reason')});f.lcResetForm?.();note('Перечень сохранён');await matrixPeriodsPanel(host,unitId,d.month);
+    }));
+   }
+   if(q.can_confirm)n.append(button('Подтвердить месяц и открыть лист',async()=>{
+    if(!discard())return;
+    const saved=await api('matrix/period/confirm',{unit_id:unitId,month:d.month,expected_revision:p.rev,token:q.token});
+    note('Месячный лист подтверждён');await matrix(host,saved.matrix_id);
+   },'primary'));
+   else n.append(el('p',d.month!==d.current_month?'Подтверждение возможно только в соответствующем текущем месяце.':'Перед подтверждением устраните замечания к составу и перечню.','muted'));
+   n.append(button('Обновить предпросмотр',()=>matrixPeriodsPanel(host,unitId,d.month)));
+  }
+  n.append(detail);setContent(host,n);
+ }
+
  async function matrixEditor(host,previous=null){
   if(!discard())return;
   const info=await api('matrix/info'),unit=select('unit_id','Подразделение',opts(info.units)),base=dt('base_on','Дата исходного среза',previous?.base_on||info.day),out=el('div');
@@ -301,15 +372,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const d=await api('matrix/info?'+params);
    const ws=workplace.querySelector('select');ws.replaceChildren();for(const [v,label] of [['','— Все —'],...opts(d.workplaces)]){const o=el('option',label);o.value=v;ws.append(o)}ws.value=q.workplace_id||'';
    const roster=d.roster.map(r=>({key:r.person_id,label:r.name+' · '+r.position})),cols=d.columns.map(r=>({key:r.skill_id+':'+r.document_id,label:r.title+' · '+r.skill}));
-   // Explicit order is preserved, including when creating a revision.
-   const picker=(title,items,prefix,oldKeys)=>{
-    const box=el('fieldset'),list=el('div'),lookup=new Map(items.map(r=>[r.key,r])),selected=oldKeys?new Set(oldKeys):new Set(items.map(r=>r.key));
-    const ordered=[...(oldKeys||[]).filter(k=>lookup.has(k)),...items.map(r=>r.key).filter(k=>!oldKeys?.includes(k))];
-    box.append(el('legend',title),button('Выбрать все',()=>{for(const c of list.querySelectorAll('input[type=checkbox]')){c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}))}}),button('Снять все',()=>{for(const c of list.querySelectorAll('input[type=checkbox]')){c.checked=false;c.dispatchEvent(new Event('change',{bubbles:true}))}}),list);
-    for(const k of ordered){const row=el('div'),c=check(prefix+k,lookup.get(k).label,selected.has(k));row.dataset.key=k;row.append(c,button('↑',()=>{if(row.previousElementSibling)list.insertBefore(row,row.previousElementSibling)}),button('↓',()=>{if(row.nextElementSibling)list.insertBefore(row.nextElementSibling,row)}));list.append(row)}
-    return {box,keys:()=>[...list.children].filter(row=>row.querySelector('input').checked).map(row=>row.dataset.key),selectKeys:keys=>{const selected=new Set(keys);for(const row of list.children){const c=row.querySelector('input');c.checked=selected.has(row.dataset.key);c.dispatchEvent(new Event('change',{bubbles:true}))}}};
-   };
-   const people=picker('Строки · сотрудники',roster,'p_',previous?.roster.map(r=>r.person_id)),columns=picker('Столбцы · навыки и СОП',cols,'c_',previous?.columns.map(c=>c.skill_id+':'+c.document_id));
+   const people=matrixPicker('Строки · сотрудники',roster,'p_',previous?.roster.map(r=>r.person_id)),columns=matrixPicker('Столбцы · навыки и СОП',cols,'c_',previous?.columns.map(c=>c.skill_id+':'+c.document_id));
    const code=input('code','Код матрицы'),title=input('title','Название');code.querySelector('input').value=previous?.code||'';title.querySelector('input').value=previous?.title||'';if(previous)code.querySelector('input').readOnly=true;
    if(!roster.length||!cols.length||!d.scales.length){out.replaceChildren(el('p','Нужны сотрудники, навыки и корпоративная шкала 1–4. Проверьте фильтры.'));return}
    const scale=select('scale_id','Шкала',opts(d.scales));if(previous)scale.querySelector('select').value=previous.scale_id;
@@ -334,6 +397,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('matrix/detail?id='+encodeURIComponent(id)),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
   n.append(button('← К списку матриц',()=>render()));
+  if(d.monthly)n.append(button('Периоды подразделения',()=>matrixPeriodsPanel(host,d.unit_id,d.monthly)));
   if(d.snapshot?.state==='frozen')n.append(el('p','Закрытая версия · '+d.snapshot.closed_on+' · '+d.snapshot.reason+'. Факты, цели и итоговые значения сохранены на дату закрытия.','lc81-notice'));
   if(d.snapshot?.state==='legacy_unfrozen')n.append(el('p','Старая архивная версия без сохранённого среза. Значения пересчитаны на текущую дату; это не подтверждённая история закрытия.','lc81-notice'));
   const headings=['№','ФИО','Должность',...d.columns.map(c=>c.title+(c.revision_no?' · ред. '+c.revision_no:'')),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'];
@@ -435,10 +499,12 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  function matrices(items,user){
   const host=el('div'),n=panel('Матрицы компетенций');
-  if(user.person_id&&user.permissions.includes('matrix.create'))n.append(button('Создать матрицу',()=>matrixEditor(host),'primary'));
+  if(user.permissions.includes('org.read'))n.append(button('Месячные периоды матриц',()=>matrixPeriodsPanel(host),'primary'));
+  if(user.person_id&&user.permissions.includes('matrix.create'))n.append(button('Создать матрицу',()=>matrixEditor(host)));
   if(['skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>user.permissions.includes(k)))n.append(button('Общая матрица всех навыков',()=>generalMatrix(host)));
   if(user.permissions.includes('requirement.read'))n.append(button('Профили профессий',()=>professionProfiles(host)));
-  n.append(items.length?table(['Код','Название','Версия','Срез','Цель','Сотрудников','Навыков','Состояние','Действия'],items.map(r=>[r.code,r.title,r.version_no,r.base_on,r.target_on,r.people,r.skills,state[r.state]||r.state,r.can_detail?button('Открыть матрицу',()=>matrix(host,r.id)):'Только чтение'])):empty(),host);return n;
+  const legacy=items.filter(r=>!r.code.startsWith('LC9M:'));
+  n.append(panel('Матрицы вне месячного цикла',legacy.length?table(['Код','Название','Версия','Срез','Цель','Сотрудников','Навыков','Состояние','Действия'],legacy.map(r=>[r.code,r.title,r.version_no,r.base_on,r.target_on,r.people,r.skills,state[r.state]||r.state,r.can_detail?button('Открыть матрицу',()=>matrix(host,r.id)):'Только чтение'])):empty()),host);return n;
  }
  async function card(host,id){
   if(!discard())return;

@@ -15,6 +15,7 @@ import {builtinRC1Method} from '../src/modules/training/rc1-import.js';
 import {QUESTION_BANK_V03} from '../src/modules/training/question-bank-v03.js';
 import {READ_ACTIONS,PERMISSIONS,LC9_ADMIN_ACTIONS} from '../server/lc81/access-contract.mjs';
 import {readManagerProjection} from '../server/lc81/read-policy.mjs';
+import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from '../server/lc81/matrix-periods.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function synthetic(t,{twiR2=false,lc93Plan=false,sameTrainingGroup=false}={}){
@@ -1620,5 +1621,73 @@ test('LC9.3C2A: one responsibility group, dated direct manager, no mixed shift/d
   assert.equal(listing().plans.find(x=>x.id===fresh.id).status,'approved');
   assert.equal(listing().plans.find(x=>x.id===p.id).status,'stale');
   console.log('LC93_GROUP_SCOPE_DIRECT_SIGNER_SNAPSHOT_ROLLUP_OK');
+ }finally{await store.close()}
+});
+
+
+test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-month preparation and restart',async t=>{
+ const x=await synthetic(t),pass=password();
+ await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass,siteTimeZone:'UTC'});
+ let store=await openSecureQA({dataDir:x.target});
+ try{
+  const admin=store.authenticate('admin',pass),managerPass=password(),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc94b-manager',password:managerPass,generate:false});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
+  const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc94b-worker',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','matrix.read']});
+  await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
+  const day=store.adminData(admin.id).clock.day,month=day.slice(0,7),next=monthBounds(month).next,unit_id=x.f.unit,scope={unit_id,month};
+  assert.deepEqual(monthBounds('2028-02'),{start:'2028-02-01',end:'2028-02-29',next:'2028-03'});
+  assert.equal(matrixPreparationStart('2026-12',3),'2026-11-26');
+  const get=(m=month)=>store.matrixPeriods(manager.id,1,unit_id,m);
+  const prepare=(m=month,scale=x.matrixScale)=>store.prepareMatrixPeriod(manager.id,1,{unit_id,month:m,scale_id:scale});
+  const overview=store.matrixPeriods(manager.id,1);
+  assert(overview.units.some(u=>u.id===unit_id));assert(!overview.units.some(u=>u.id===x.unitB));
+  assert.throws(()=>store.matrixPeriods(manager.id,1,x.unitB,month),/недоступно/);
+  await assert.rejects(store.prepareMatrixPeriod(worker.id,1,{unit_id,month,scale_id:x.matrixScale}),/недоступна/);
+  const beforeTraining=store.listResources(manager.id,'training.read').map(r=>r.id).sort(),beforeMatrices=store.listResources(manager.id,'matrix.read').length;
+  const drafts=await Promise.all([prepare(),prepare()]);
+  assert.equal(drafts[0].id,drafts[1].id);assert.equal(drafts[0].rev,drafts[1].rev);
+  let d=get();assert.equal(d.period.state,'draft');assert(!d.period.matrix_id);
+  assert(!d.draft.roster.some(r=>r.person_id===x.personB));
+  assert.equal(new Set(d.draft.roster.map(r=>r.person_id)).size,d.draft.roster.length);
+  assert.equal(store.listResources(manager.id,'matrix.read').length,beforeMatrices);
+  const keys=[x.generalSkill+':null',x.f.skill+':'+x.f.doc.entity_id],oldRev=d.period.rev;
+  await store.editMatrixPeriod(manager.id,1,{...scope,expected_revision:oldRev,keys,reason:'Проверенный порядок компетенций'});
+  await assert.rejects(store.editMatrixPeriod(manager.id,1,{...scope,expected_revision:oldRev,keys:[...keys].reverse(),reason:'Устаревший черновик'}),/изменён/);
+  d=get();assert.deepEqual(d.draft.selected,keys);assert(d.period.manual);assert(d.draft.can_confirm);
+  await assert.rejects(store.confirmMatrixPeriod(manager.id,1,{...scope,expected_revision:d.period.rev,token:'0'.repeat(64)}),/изменились/);
+  const request={...scope,expected_revision:d.period.rev,token:d.draft.token};
+  const confirmed=await store.confirmMatrixPeriod(manager.id,1,request);
+  assert.equal(confirmed.state,'active');assert(confirmed.matrix_id);
+  await assert.rejects(store.confirmMatrixPeriod(manager.id,1,request),/подтверждён/);
+  const sheet=store.matrixDetail(manager.id,1,confirmed.matrix_id);
+  assert.equal(sheet.monthly,month);assert.equal(sheet.shift_id,null);assert.equal(sheet.target_on,monthBounds(month).end);assert.equal(sheet.base_on,day);
+  assert.deepEqual(sheet.columns.map(c=>c.skill_id+':'+c.document_id),keys);
+  assert.equal((await prepare()).matrix_id,sheet.id);
+  if(day<sheet.target_on)await assert.rejects(store.retireMatrix(manager.id,1,{id:sheet.id,expected_revision:sheet.rev,reason:'Слишком рано'}),/последнего дня/);
+  await assert.rejects(store.saveMatrix(manager.id,1,{code:sheet.code,title:'Подмена',unit_id,scale_id:x.matrixScale,base_on:day,target_on:sheet.target_on,person_ids:sheet.roster.map(r=>r.person_id),columns:sheet.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:sheet.id,previous_rev:sheet.rev}),/месячный период/);
+  // A prepared future period has no native matrix or cloned training. The
+  // worker is tested on an isolated private checkpoint with a fixed clock.
+  const bytes=await fs.readFile(path.join(x.target,'secure.lc81')),db=openDb(SQL,new Uint8Array(bytes.subarray('LC81QA1\\n'.length+65)),{upgrade:false});
+  try{
+   const clock={configured:true,day:matrixPreparationStart(next,3),at:matrixPreparationStart(next,3)+'T12:00:00.000Z'};
+   const due=dueMatrixPeriods(db,clock,3);assert.equal(due.length,1);assert.equal(due[0].month,next);
+   assert.equal(prepareDueMatrixPeriods(db,clock,due,3),1);
+   assert.equal(prepareDueMatrixPeriods(db,clock,due,3),0);
+   assert.deepEqual(JSON.parse(one(db,'SELECT selection_json FROM lc9_matrix_period WHERE unit_id=? AND month=?',[unit_id,next]).selection_json),keys);
+   assert.equal(one(db,'SELECT matrix_id FROM lc9_matrix_period WHERE unit_id=? AND month=?',[unit_id,next]).matrix_id,null);
+   checkMatrixPeriodIntegrity(db);
+   assert.throws(()=>db.run('UPDATE lc9_matrix_period_event SET reason=reason'),/immutable matrix period event/);
+  }finally{db.close()}
+  const future=await prepare(next,null);assert.equal(future.state,'draft');
+  const n=get(next);assert.deepEqual(n.draft.selected,keys);assert(n.draft.previous_preliminary);assert(!n.draft.can_confirm);
+  await assert.rejects(store.confirmMatrixPeriod(manager.id,1,{unit_id,month:next,expected_revision:n.period.rev,token:n.draft.token}),/текущем месяце/);
+  assert.deepEqual(store.listResources(manager.id,'training.read').map(r=>r.id).sort(),beforeTraining);
+  await store.close();store=await openSecureQA({dataDir:x.target});
+  const again=store.authenticate('lc94b-manager',managerPass);
+  assert.equal(store.matrixPeriods(again.id,1,unit_id,month).period.matrix_id,sheet.id);
+  assert.equal(store.matrixPeriods(again.id,1,unit_id,next).period.id,future.id);
+  assert.deepEqual(store.matrixPeriods(again.id,1,unit_id,next).draft.selected,keys);
+  console.log('LC94B_MONTH_UNIQUE_EXPLICIT_REVIEW_BACKGROUND_NO_CLONING_RESTART_OK');
  }finally{await store.close()}
 });

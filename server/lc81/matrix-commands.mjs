@@ -9,10 +9,11 @@ import {PilotError} from '../lc74-store.mjs';
 const must=(ok,status,msg)=>{if(!ok)throw new PilotError(status,msg)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
-const scaleFor=(db,a)=>rows(db,'SELECT id,name FROM rating_scale WHERE archived=0 AND name=? ORDER BY id',[CORPORATE_SCALE_NAME]).filter(s=>corporateScaleValid(db,s.id)&&a.read('scale.read',s.id));
+export const matrixScaleOptions=(db,a,unit=null)=>rows(db,'SELECT id,name FROM rating_scale WHERE archived=0 AND name=? ORDER BY id',[CORPORATE_SCALE_NAME]).filter(s=>corporateScaleValid(db,s.id)&&(a.read('scale.read',s.id)||unit&&a.scope('scale.read',s.id,unitResource(unit))));
+const scaleFor=matrixScaleOptions;
 const readablePerson=(a,id)=>a.read('person.read_directory',id)||a.read('person.read_basic',id);
 function unitResource(unit){return {data:{},self:null,units:[unit],assigned:[]}}
-export function matrixInfo(db,a,unit=null,baseOn=a.day,filters={}){
+export function matrixInfo(db,a,unit=null,baseOn=a.day,filters={}, {monthly=false}={}){
  must(a.personId&&a.permissions.includes('matrix.create'),403,'Создание матриц недоступно');
  const units=rows(db,'SELECT id,name,code FROM org_unit WHERE archived=0 ORDER BY name').filter(u=>a.read('org.read',u.id)&&a.allows('matrix.create',u.id,unitResource(u.id)));
  const refs=table=>rows(db,'SELECT id,name FROM '+table+' WHERE archived=0 ORDER BY name,id');
@@ -25,7 +26,7 @@ export function matrixInfo(db,a,unit=null,baseOn=a.day,filters={}){
  const today=new Set(matrixRoster(db,a.day,unit).map(x=>x.person_id));
  const roster=matrixRoster(db,baseOn,unit,shift_id||'',profession_id||'').filter(r=>readablePerson(a,r.person_id)&&today.has(r.person_id));
  const columns=columnChoices(db,unit,workplace_id||'',category_id||'').filter(x=>x.skill_id&&(x.document_id===null||a.read('operation.read',x.operation_id)&&rows(db,"SELECT id FROM document_revision WHERE document_id=? AND state='effective'",[x.document_id]).some(v=>a.read('sop.read_effective',v.id))));
- return {units,day:a.day,baseOn,shifts,professions,categories,workplaces,roster,columns:columns.map(({skill_id,document_id,title,skill,operation_id})=>({skill_id,document_id,title,skill,operation_id})),scales:scaleFor(db,a)};
+ return {units,day:a.day,baseOn,shifts,professions,categories,workplaces,roster,columns:columns.map(({skill_id,document_id,title,skill,operation_id})=>({skill_id,document_id,title,skill,operation_id})),scales:scaleFor(db,a,monthly?unit:null)};
 }
 export function suggestMatrix(db,a,f){
  must(exact(f,['unit_id','base_on','filters','scale_id','person_ids','include_sops'])&&isId(f.unit_id)&&date(f.base_on)&&isId(f.scale_id)&&exact(f.filters,['shift_id','profession_id','workplace_id','category_id'])&&Array.isArray(f.person_ids)&&f.person_ids.length>0&&f.person_ids.length<=300&&new Set(f.person_ids).size===f.person_ids.length&&f.person_ids.every(isId)&&typeof f.include_sops==='boolean',400,'Неверный состав для подбора');
@@ -38,12 +39,13 @@ export function suggestMatrix(db,a,f){
 function authorizeMatrix(db,a,m,action){
  must(a.read('matrix.read',m.id)&&a.allows(action,m.id,matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on)),403,'Матрица недоступна');
 }
-export function saveMatrix(db,input,a){
+export function saveMatrix(db,input,a,{monthly=false}={}){
  const keys=['code','title','unit_id','scale_id','base_on','target_on','person_ids','columns','previous_id','previous_rev'],filtered=exact(input,[...keys,'shift_id','profession_id','workplace_id','category_id']);
  must((exact(input,keys)||filtered)&&a.personId&&typeof input.code==='string'&&input.code.trim().length>0&&input.code.length<=80&&input.code===input.code.trim()&&typeof input.title==='string'&&input.title.trim().length>0&&input.title.length<=200&&isId(input.unit_id)&&isId(input.scale_id)&&date(input.base_on)&&date(input.target_on)&&input.base_on<=a.day&&input.target_on>=input.base_on,400,'Неверные реквизиты матрицы');
  must(Array.isArray(input.person_ids)&&input.person_ids.length>0&&input.person_ids.length<=300&&input.person_ids.every(isId)&&new Set(input.person_ids).size===input.person_ids.length&&Array.isArray(input.columns)&&input.columns.length>0&&input.columns.length<=150&&input.person_ids.length*input.columns.length<=12000&&input.columns.every(x=>exact(x,['skill_id','document_id'])&&isId(x.skill_id)&&(x.document_id===null||isId(x.document_id)))&&new Set(input.columns.map(x=>x.skill_id)).size===input.columns.length,400,'Неверный состав матрицы');
+ must(!input.code.startsWith('LC9M:')||monthly,409,'Месячный лист подтверждается через месячный период');
  const filters=filtered?Object.fromEntries(['shift_id','profession_id','workplace_id','category_id'].map(k=>[k,input[k]])):{};
- const info=matrixInfo(db,a,input.unit_id,input.base_on,filters);
+ const info=matrixInfo(db,a,input.unit_id,input.base_on,filters,{monthly});
  const roster=input.person_ids.map(id=>info.roster.find(r=>r.person_id===id));
  const columns=input.columns.map(c=>info.columns.find(x=>x.skill_id===c.skill_id&&x.document_id===c.document_id)).map(c=>c&&({skill_id:c.skill_id,document_id:c.document_id,title:c.title}));
  must(roster.every(Boolean)&&columns.every(Boolean)&&info.scales.some(x=>x.id===input.scale_id),403,'Состав или шкала недоступны');
@@ -64,6 +66,7 @@ export function retireMatrix(db,input,a){
  must(a.read('matrix.read',input.id),404,'Матрица недоступна');
  const m=matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[input.id]));
  authorizeMatrix(db,a,m,'matrix.retire');must(m.rev===input.expected_revision,409,'Матрица изменена');
+ must(!m.code.startsWith('LC9M:')||a.day>=m.target_on,409,'Месячный лист закрывается не ранее последнего дня периода');
  const eventId=uuid();
  try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:m.id,operation:'update',expected_revision:m.rev,payload:{command:'retire',reason:input.reason.trim(),actor_id:a.personId,business_offset_minutes:a.offsetMinutes??0},occurred_at:a.at})}catch(e){throw new PilotError(422,'Матрица не прошла проверку')}
  a.audit('matrix.retire',eventId);return {id:m.id,rev:m.rev+1,state:'retired'};
@@ -86,7 +89,8 @@ export function matrixDetail(db,a,id){
  cells:m.roster.map(r=>m.columns.map(c=>{const key=r.person_id+':'+c.skill_id,x=p.cells.get(key);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,fact:factView(x.fact),training:sourceByCell.get(key)||[]}})),
  totals:p.total,byPerson:m.roster.map(r=>p.byPerson.get(r.person_id)),bySkill:m.columns.map(c=>p.bySkill.get(c.skill_id)),
  can_develop:!!a.personId&&m.state==='active'&&a.allows('development.from_matrix',m.id,resource),
- can_revise:!!a.personId&&m.state==='active'&&a.allows('matrix.create',m.id,resource),can_retire:!!a.personId&&m.state==='active'&&a.allows('matrix.retire',m.id,resource)};
+ monthly:m.code.startsWith('LC9M:')?m.target_on.slice(0,7):null,
+ can_revise:!!a.personId&&m.state==='active'&&!m.code.startsWith('LC9M:')&&a.allows('matrix.create',m.id,resource),can_retire:!!a.personId&&m.state==='active'&&(!m.code.startsWith('LC9M:')||a.day>=m.target_on)&&a.allows('matrix.retire',m.id,resource)};
 }
 
 

@@ -7,7 +7,7 @@ import {createSecureQAServer} from './lc81/http.mjs';
 import {normalizeLogin,validPassword} from './lc81/credentials.mjs';
 import {normalizeZone} from './lc81/site-clock.mjs';
 import {startSopPublicationScheduler} from './lc81/sop-publication-scheduler.mjs';
-import {startNotificationBackground,startPushDelivery,startEmailDelivery} from './lc81/notification-scheduler.mjs';
+import {startNotificationBackground,startPushDelivery,startEmailDelivery,startMatrixPeriodBackground} from './lc81/notification-scheduler.mjs';
 import {loadPushConfig} from './lc81/web-push-transport.mjs';
 import {loadEmailConfig} from './lc81/email-transport.mjs';
 class StartupError extends Error{
@@ -57,6 +57,8 @@ async function main(){
  const schedulerDisabled=env.LC81_SCHEDULER_DISABLED;
  requireSetting(schedulerDisabled===undefined||schedulerDisabled==='1','SCHEDULER_SETTING_INVALID');
  requireSetting(env.LC82_BACKGROUND_ENABLED===undefined||['0','1'].includes(env.LC82_BACKGROUND_ENABLED),'NOTIFICATION_BACKGROUND_SETTING_INVALID');
+ requireSetting(env.LC9_MATRIX_BACKGROUND_ENABLED===undefined||['0','1'].includes(env.LC9_MATRIX_BACKGROUND_ENABLED),'MATRIX_BACKGROUND_SETTING_INVALID');
+ requireSetting(env.LC9_MATRIX_PREPARE_WEEKDAYS===undefined||/^(?:[0-9]|1[0-5])$/.test(env.LC9_MATRIX_PREPARE_WEEKDAYS),'MATRIX_PREPARE_WEEKDAYS_INVALID');
  const loopbackOnly=env.LC81_LOOPBACK_ONLY;
  requireSetting(loopbackOnly===undefined||loopbackOnly==='1','LOOPBACK_SETTING_INVALID');
  let pushConfig;try{pushConfig=loadPushConfig(env,origin,dataDir)}catch{throw new StartupError('PUSH_CONFIGURATION_INVALID')}
@@ -98,12 +100,12 @@ async function main(){
  let server;
  try{server=createSecureQAServer({store,origin,cloudAiEnabled:env.LC81_CLOUD_AI==='1',editorAiEnabled:env.LC81_EDITOR_AI==='1'});}catch(e){await store.close();throw e}
  phase='HTTP_LISTEN';
- let stopping=false,scheduler=null,noticeWorker=null,pushWorker=null,emailWorker=null;
- const stopWorkers=()=>Promise.all([scheduler?.stop(),noticeWorker?.stop(),pushWorker?.stop(),emailWorker?.stop()]);
+ let stopping=false,scheduler=null,noticeWorker=null,pushWorker=null,emailWorker=null,matrixWorker=null;
+ const stopWorkers=()=>Promise.all([scheduler?.stop(),noticeWorker?.stop(),pushWorker?.stop(),emailWorker?.stop(),matrixWorker?.stop()]);
  server.on('error',async e=>{report(e);stopping=true;try{await stopWorkers();await store.close()}catch{}process.exitCode=1});
  server.listen(port,bindHost,()=>{
   console.log('LC8.1 QA authentication and limited projections listening');
-  if(!stopping&&schedulerDisabled!=='1'){scheduler=startSopPublicationScheduler(store);if(env.LC82_BACKGROUND_ENABLED!=='0'&&env.LC82_INBOX_ENABLED!=='0')noticeWorker=startNotificationBackground(store);if(pushConfig)pushWorker=startPushDelivery(store);if(emailConfig)emailWorker=startEmailDelivery(store);}
+  if(!stopping&&schedulerDisabled!=='1'){scheduler=startSopPublicationScheduler(store);if(env.LC9_MATRIX_BACKGROUND_ENABLED!=='0')matrixWorker=startMatrixPeriodBackground(store);if(env.LC82_BACKGROUND_ENABLED!=='0'&&env.LC82_INBOX_ENABLED!=='0')noticeWorker=startNotificationBackground(store);if(pushConfig)pushWorker=startPushDelivery(store);if(emailConfig)emailWorker=startEmailDelivery(store);}
  });
  const shutdown=()=>{if(stopping)return;stopping=true;const stopped=stopWorkers();server.close(async()=>{try{await stopped;await store.close()}catch{process.exitCode=1}})};
  process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
