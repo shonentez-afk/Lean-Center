@@ -687,7 +687,7 @@ async function downloadForm(kind,id=null,appendix=null,version=null){
 function formsPanel(d){
  const root=panel('Бланки и методики TWI · редакция '+d.version,el('p','17 приложений стандарта. Редактируемые формы без заполненных подписей. Выписки из зарегистрированных записей доступны непосредственно в соответствующих карточках.'),table(['№','Приложение','Применение','Файл'],d.forms.map(f=>[f.id,f.title,f.notes,button('Скачать '+f.format,()=>downloadForm('blank',null,f.id))])));
  if(d.batch_types?.length){
-  const types=d.batch_types,labels=Object.fromEntries(types.map(x=>[x.kind,'Приложение '+x.appendix+' · '+(d.forms.find(f=>f.id===x.appendix)?.title||x.kind)]));
+  const types=d.batch_types,labels=Object.fromEntries(types.map(x=>[x.kind,x.label||('Приложение '+x.appendix+' · '+(d.forms.find(f=>f.id===x.appendix)?.title||x.kind))]));
   const kind=select('kind','Документ',types.map(x=>[x.kind,labels[x.kind]])),selected=kind.querySelector('select'),records=el('div'),queue=el('div'),items=[];
   const label=x=>[x.trainee_name||x.person_name||x.mentor_name||x.display_name,x.operation_name||x.title||x.name||x.code,x.start_on||x.assigned_on||x.assessed_on||x.observed_on||x.month,x.state,x.id.slice(0,8)].filter(Boolean).join(' · ');
   const draw=()=>{queue.replaceChildren(el('p','Выбрано '+items.length+' / 20'),table(['Документ','Запись',''],items.map((x,i)=>[labels[x.kind],x.label,button('Убрать',()=>{items.splice(i,1);draw()})])));};

@@ -46,7 +46,7 @@ export function excelJS(){
 const forms=STANDARD_FORMS.filter(f=>f.id!==13).map(({id,title,notes,page})=>({id,title,notes,page,format:id===15?'DOCX':'XLSX'}));
 export function formsCatalog(db,a){
  must(formsWorkspace(db,a),403,'Бланки недоступны');
- return {version:'03',forms,batch_types:a.personId&&a.permissions.includes('forms.export')?Object.entries(recordTypes).filter(([kind,t])=>kind!=='preparation_pack'&&a.permissions.includes(t.read)&&a.permissions.includes(t.detail)&&(!programFormKinds.has(kind)||programFormsAvailable(db,a))).map(([kind,t])=>({kind,read:t.read,appendix:t.appendix})):[]};
+ return {version:'03',forms,batch_types:a.personId&&a.permissions.includes('forms.export')?Object.entries(recordTypes).filter(([kind,t])=>kind!=='preparation_pack'&&a.permissions.includes(t.read)&&a.permissions.includes(t.detail)&&(!programFormKinds.has(kind)||programFormsAvailable(db,a))).map(([kind,t])=>({kind,read:t.read,appendix:t.appendix,...(kind==='audit'?{label:'Аудит 1-го уровня'}:{})})):[]};
 }
 function blank(db,form){
  if(form.id===15)return {bytes:Buffer.from(builtinOrderDocx({organization:'________________',city:'________________',order_on:'',order_number:'____ /ОДП',approved_name:'________________',supplement_from:'',instructor_amount:5000,trainer_amount:7000},[])),extension:'docx'};
@@ -65,7 +65,7 @@ const recordTypes=Object.freeze({
  matrix:{table:'competency_matrix',read:'matrix.read',detail:'matrix.detail',appendix:7},
  practical:{table:'assessment_session',read:'assessment.read',detail:'assessment.detail',appendix:9},
  bank:{table:'twi_knowledge_bank',read:'bank.read',detail:'bank.detail',appendix:10},
- audit:{table:'audit_session',read:'audit.read',detail:'audit.detail',appendix:13},
+ audit:{table:'audit_session',read:'audit.read',detail:'audit.detail',appendix:null},
  self:{table:'mentor_self_evaluation',read:'self.read',detail:'self.detail',appendix:14},
  order:{table:'mentor_order',read:'order.read',detail:'order.detail',appendix:15},
  supplement:{table:'twi_supplement',read:'supplement.read',detail:'supplement.detail',appendix:16},

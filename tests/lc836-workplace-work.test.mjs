@@ -215,6 +215,7 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   await auditor.content.locator('select[name=session_id]').selectOption(w.session);
   await auditor.content.locator('input[name=observed_on]').fill(x.day);
   for(let i=0;i<20;i++){const q=auditor.content.locator('[data-lc95-audit-question="'+(i+1)+'"]');await q.evaluate(n=>{n.closest('details').open=true});await q.locator('input[value="'+(i===0?'0':'1')+'"]').check();}
+  await auditor.content.locator('[data-lc95-audit-question="1"]').evaluate(n=>{n.closest('details').open=true});
   await auditor.content.locator('input[name=note_0]').fill('QA наблюдение отклонения');
   await auditor.content.locator('input[name=feedback]').fill('QA мобильный аудит L1');
   await auditor.content.getByRole('button',{name:'Проверить и завершить',exact:true}).click();
