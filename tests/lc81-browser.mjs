@@ -296,11 +296,27 @@ try{
   const nav=p.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
   if(await p.locator('#menu').isVisible()&&await p.locator('#menu').getAttribute('aria-expanded')!=='true')await button(p,'Меню').click();
   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
-  await nav.click();await p.locator('#content').getByRole('heading',{name:action==='plan.read'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();await selfReady(p);
-  const row=p.locator('#content').getByRole('row').filter({has:p.getByRole('cell',{name:'Самооценка TWI',exact:true})});
-  assert.equal(await row.count(),1);
+  const mode=action==='plan.read'?'plan':'calendar';
+  const viewResponse=p.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()==='GET'&&u.pathname==='/api/lc81/calendar/view'&&u.searchParams.get('mode')===mode});
+  await nav.click();
+  const viewRes=await viewResponse;assert.equal(viewRes.status(),200,await viewRes.text());
+  const view=await viewRes.json(),expected=view.items.filter(x=>x.key==='schedule:'+selfPlanId);
+  assert.equal(expected.length,1,mode+': assigned self-evaluation must appear once in the authorized calendar response');
+  assert.equal(expected[0].type,'Самооценка TWI');assert.equal(expected[0].date,day);assert.equal(expected[0].pending,true);
+  assert.deepEqual(expected[0].route,{type:'schedule',id:selfPlanId});
+  await p.locator('#content').getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();await selfReady(p);
+  // Mobile card CSS adds td::before from data-label ("Вид") to the
+  // accessible cell name. Match the actual value, not that combined name.
+  const row=p.locator('#content tbody tr').filter({has:p.locator('td[data-label="Вид"] > span').filter({hasText:/^Самооценка TWI$/})});
+  await row.first().waitFor({state:'visible'});
+  assert.equal(await row.count(),1,mode+': exactly one rendered self-evaluation row');
+  assert.equal(await row.locator('td[data-label="Дата"] > span').textContent(),day);
+  const detailResponse=p.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()==='GET'&&u.pathname==='/api/lc81/quality/self-plan'&&u.searchParams.get('id')===selfPlanId});
   await row.getByRole('button',{name:'Открыть событие',exact:true}).click();
+  const detailRes=await detailResponse;assert.equal(detailRes.status(),200,await detailRes.text());
+  const detail=await detailRes.json();assert.equal(detail.id,selfPlanId);assert.equal(detail.person_id,p2);assert.equal(detail.role,'instructor');assert.equal(detail.due_on,day);assert.equal(detail.can_answer,true);
   await p.getByRole('heading',{name:'Самооценка TWI',exact:true}).waitFor();await selfReady(p);
+  console.log('LC95B_SELF_PLAN_ENTRY_OK',mode,p.viewportSize()?.width);
  };
  const selfBell=async(p,account,label,pending=null)=>{
   await selfReady(p);
