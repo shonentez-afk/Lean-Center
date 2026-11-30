@@ -1717,7 +1717,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   formsCatalog(actor,revision){return read(db=>formsCatalog(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   exportForm(actor,revision,input){
    let result;
-   return mutate(db=>{result=prepareForm(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input);return result},async()=>{await serializeForm(result)});
+   return mutate(db=>{const user=checkedAccount(db,actor,revision);result=prepareForm(db,trainingAccess(db,user,day(db)),input,lc9AdminContext(db,user));return result},async()=>{await serializeForm(result)});
   },
   employmentDetail(actor,revision,id){return read(db=>employmentDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   transferEmployment(actor,revision,input){return mutate(db=>transferEmployment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input,config(db).site))},

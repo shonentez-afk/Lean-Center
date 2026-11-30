@@ -1,7 +1,7 @@
 // LC9.3A: candidates from the canonical matrix, not a second plan or fact.
 import {createHash} from 'node:crypto';
 import {one,rows,isId,canonical} from '../../src/core/db.js';
-import {matrixFromRecord,matrixProjection} from '../../src/modules/training/matrix-view.js';
+import {matrixFromRecord,matrixProjection,sliceMatrixProjection} from '../../src/modules/training/matrix-view.js';
 import {matrixData} from '../../src/modules/training/domain.js';
 import {currentStandard} from '../../src/modules/training/training-facts.js';
 import {trainingResource,assessmentResource,matrixResource,developmentResource,trainingAssignmentResource} from './read-policy.mjs';
@@ -64,18 +64,27 @@ function monthlyEmployment(db,id,on){
 export function canPlanMonthly(a,v){
  return eligibleAccess(a)&&a.permissions.includes('matrix.detail')&&!v.view?.filtered&&v.state==='active'&&v.monthly===a.day.slice(0,7)&&canUnit(a,v.unit_id);
 }
+export function currentMonthlyMatrixId(db,unit,day){
+ return exists(db,'lc9_matrix_period')?one(db,"SELECT p.matrix_id FROM lc9_matrix_period p JOIN competency_matrix m ON m.id=p.matrix_id WHERE p.unit_id=? AND p.month=? AND p.state='active' AND m.state='active'",[unit,day.slice(0,7)])?.matrix_id??null:null;
+}
 export function monthlyMatrixTrainingContext(db,a,id){
- must(eligibleAccess(a)&&a.permissions.includes('matrix.detail'),403,'Потребности месячной матрицы недоступны');
- must(isId(id)&&exists(db,'lc9_matrix_period')&&exists(db,'lc9_matrix_period_version')&&a.read('matrix.read',id),404,'Месячная матрица недоступна');
+ const restricted=typeof a.monthlySelection==='function';
+ must(eligibleAccess(a)&&(restricted||a.permissions.includes('matrix.detail')),403,'Потребности месячной матрицы недоступны');
+ must(isId(id)&&exists(db,'lc9_matrix_period')&&exists(db,'lc9_matrix_period_version')&&(restricted||a.read('matrix.read',id)),404,'Месячная матрица недоступна');
  const raw=one(db,"SELECT * FROM competency_matrix WHERE id=? AND state='active' AND substr(code,1,5)='LC9M:'",[id]);
  const period=raw&&one(db,'SELECT id,unit_id,month,rev FROM lc9_matrix_period WHERE matrix_id=?',[id]),version=period&&one(db,'SELECT membership_json FROM lc9_matrix_period_version WHERE matrix_id=? AND period_id=?',[id,period.id]);
  must(raw&&period&&version&&period.month===a.day.slice(0,7)&&period.unit_id===raw.unit_id,409,'Выберите действующую матрицу текущего месяца');
- const m=matrixFromRecord(raw),resource=matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on);
- must(resource&&canUnit(a,m.unit_id)&&a.allows('matrix.detail',id,resource),403,'Месячная матрица недоступна');
+ const full=matrixFromRecord(raw);
+ const selected=restricted?a.monthlySelection(id):null;
+ if(!restricted){
+  const resource=matrixResource(db,full.unit_id,full.roster,full.columns,a.day,full.base_on);
+  must(resource&&canUnit(a,full.unit_id)&&a.allows('matrix.detail',id,resource),403,'Месячная матрица недоступна');
+ }else must(selected?.m.id===id&&selected.m.unit_id===a.shiftAuthority?.unit_id,404,'Месячная матрица недоступна в выбранной смене');
+ const m=restricted?{...full,roster:selected.people,columns:selected.columns}:full;
  const pinned=new Map(JSON.parse(version.membership_json).map(r=>[r.person_id,r]));
  const people=new Set(m.roster.map(r=>r.person_id)),skills=new Set(m.columns.map(c=>c.skill_id));
  const domain=matrixData(db,a.day,{personIds:people,skillFilter:s=>skills.has(s.id)}),skillsById=new Map(domain.skills.map(s=>[s.id,s]));
- const projection=matrixProjection(db,m,a.day),employment=new Map(m.roster.map(r=>[r.person_id,monthlyEmployment(db,r.person_id,a.day)]));
+ const fullProjection=matrixProjection(db,full,a.day),projection=restricted?sliceMatrixProjection(m,fullProjection,people):fullProjection,employment=new Map(m.roster.map(r=>[r.person_id,monthlyEmployment(db,r.person_id,a.day)]));
  const open=new Map();
  for(const r of rows(db,"SELECT id,trainee_id,skill_id FROM training_assignment WHERE state IN('planned','in_progress')")){
   if(!people.has(r.trainee_id)||!skills.has(r.skill_id))continue;
@@ -98,17 +107,18 @@ function monthlyRow(db,a,ctx,p,col){
  const blocked=(status,reason)=>({...base,status,reason});
  if(x.applicability?.status==='conflict')return blocked('conflict','Конфликт применимости: пересмотрите правила, цель и открытое обучение');
  if(ctx.open.has(key)){
-  const readable=ctx.open.get(key).some(id=>{const r=trainingAssignmentResource(db,id,a.day);return r&&a.read('training.read',id)&&a.scope('training.detail',id,r)});
+  const readable=ctx.open.get(key).some(id=>{const r=trainingAssignmentResource(db,id,a.day);return r&&(a.shiftAuthority?a.shiftLocalAssignment?.(id):a.read('training.read',id)&&a.scope('training.detail',id,r))});
   return readable?blocked('assigned','Уже есть открытое назначение; используйте существующий план'):blocked('review','Нет доступного основания для нового назначения');
  }
  if(!current||current.unit_id!==m.unit_id||pin?.membership_id!==current.id||pin.profession_id!==current.profession_id||pin.position_id!==current.position_id||pin.shift_id!==current.shift_id)return blocked('review','Изменился кадровый состав; пересмотрите месячный лист');
  if(!s?.operation_id||!col.document_id)return blocked('general','Общий навык: требуется отдельный способ развития, не назначение TWI по СОП');
  if(p.person_id===a.personId)return blocked('review','Собственное обучение назначает другой уполномоченный сотрудник');
+ if(a.matrixCandidateAllowed&&!a.matrixCandidateAllowed({id:p.person_id},s))return blocked('review','Не подтверждена организационная область планирования');
  const r=trainingResource(db,s.operation_id,[p.person_id],a.day),op=a.read('operation.read',s.operation_id);
  if(!r||!op||op.data.unit_id!==m.unit_id||!a.scope('matrix.read',p.person_id,r)||!a.allows('training.create',s.operation_id,r)||!a.allows('training.read',s.operation_id,r)||!a.read('skill.read',s.id)||!a.read('scale.read',m.scale_id))return blocked('review','Недостаточно доступных оснований для назначения');
  const requirement=x.required!==null?raw?.goal:null,personal=ctx.goals.get(key)||[];
  if(x.required!==null&&(!requirement||!a.read('requirement.read',requirement.id)))return blocked('review','Нормативное основание недоступно');
- if(personal.some(g=>{const plan=one(db,'SELECT * FROM development_plan WHERE id=?',[g.plan_id]),resource=developmentResource(db,plan,a.day);return !resource||!a.read('development.read',g.plan_id)||!a.scope('development.detail',g.plan_id,resource)}))return blocked('review','Персональная цель недоступна');
+ if(personal.some(g=>{const plan=one(db,'SELECT * FROM development_plan WHERE id=?',[g.plan_id]),resource=developmentResource(db,plan,a.day);return !resource||!(a.monthlyGoalAllowed?a.monthlyGoalAllowed(plan,resource):a.read('development.read',g.plan_id)&&a.scope('development.detail',g.plan_id,resource))}))return blocked('review','Персональная цель недоступна');
  const fact=x.fact;
  if(fact){
   const session=one(db,'SELECT * FROM assessment_session WHERE id=?',[fact.session_id]),resource=session&&assessmentResource(db,session,a.day);
@@ -118,7 +128,7 @@ function monthlyRow(db,a,ctx,p,col){
  const revisions=rows(db,"SELECT r.id FROM document_revision r JOIN document d ON d.id=r.document_id JOIN operation o ON o.id=d.operation_id WHERE d.id=? AND d.kind='sop' AND d.operation_id=? AND d.archived=0 AND o.unit_id=? AND o.archived=0 AND r.state='effective'",[col.document_id,s.operation_id,m.unit_id]);
  const standard=revisions.length===1&&currentStandard(db,revisions[0].id),sop=standard&&a.read('sop.read_effective',standard.id);
  if(!standard?.source?.sha256||standard.state!=='effective'||standard.archived||!sop)return blocked('review','Нет однозначной доступной действующей редакции выбранного СОП');
- const basis={kind:'monthly',day:a.day,matrix_id:m.id,matrix_rev:m.rev,period_id:period.id,period_rev:period.rev,token:digest({person:p.person_id,employment:current,column:[col.skill_id,col.document_id],revision:standard.id,source:standard.source.sha256,actual:x.actual,target:x.targetLevel,need:x.need,applicability:x.applicability??null,requirement:requirement?[requirement.id,requirement.rev]:null,personal,fact:fact?[fact.session_id,fact.observation_state,fact.level,fact.scale_id,fact.standard_revision_id,fact.valid_until,fact.recorded_at]:null})};
+ const basis={kind:'monthly',day:a.day,matrix_id:m.id,matrix_rev:m.rev,period_id:period.id,period_rev:period.rev,token:digest({scope:a.shiftAuthority?.grant_id??null,person:p.person_id,employment:current,column:[col.skill_id,col.document_id],revision:standard.id,source:standard.source.sha256,actual:x.actual,target:x.targetLevel,need:x.need,applicability:x.applicability??null,requirement:requirement?[requirement.id,requirement.rev]:null,personal,fact:fact?[fact.session_id,fact.observation_state,fact.level,fact.scale_id,fact.standard_revision_id,fact.valid_until,fact.recorded_at]:null})};
  return {...base,status:'ready',operation_id:s.operation_id,operation:op.data.name,skill:s.name,revision_id:standard.id,sop:sop.data.code+' · '+sop.data.title+' · v'+sop.data.version_no,reason:x.actual===null?'Нет сопоставимого подтверждённого факта: '+(x.reason||'не оценено'):'Факт ниже цели месячного листа',basis};
 }
 export function monthlyMatrixNeeds(db,a,id,page=0){
@@ -132,8 +142,8 @@ function validateMonthlyBasis(db,a,input){
  const b=input.matrix_basis;
  must(exact(b,['kind','day','matrix_id','matrix_rev','period_id','period_rev','token'])&&b.kind==='monthly'&&b.day===a.day&&isId(b.matrix_id)&&isId(b.period_id)&&Number.isSafeInteger(b.matrix_rev)&&Number.isSafeInteger(b.period_rev)&&typeof b.token==='string'&&/^[0-9a-f]{64}$/.test(b.token),409,'Основание месячной матрицы изменилось; обновите подбор');
  const ctx=a.monthlyTrainingContext?.m.id===b.matrix_id?a.monthlyTrainingContext:monthlyMatrixTrainingContext(db,a,b.matrix_id),p=ctx.m.roster.find(r=>r.person_id===input.trainee_id),c=ctx.m.columns.find(r=>r.skill_id===input.skill_id);
- const row=p&&c&&monthlyRow(db,a,ctx,p,c),start=monthlyEmployment(db,input.trainee_id,input.assigned_on);
- must(row?.status==='ready'&&canonical(row.basis)===canonical(b)&&row.operation_id===input.operation_id&&row.revision_id===input.revision_id&&row.scale_id===input.scale_id&&row.target_level===input.target_level&&input.assigned_on<=ctx.m.target_on&&start?.id===ctx.employment.get(input.trainee_id)?.id&&start?.unit_id===ctx.m.unit_id,409,'Основание месячной матрицы изменилось или недоступно; обновите подбор');
+ const on=input.assigned_on??a.day,row=p&&c&&monthlyRow(db,a,ctx,p,c),start=monthlyEmployment(db,input.trainee_id,on);
+ must(row?.status==='ready'&&canonical(row.basis)===canonical(b)&&row.operation_id===input.operation_id&&row.revision_id===input.revision_id&&row.scale_id===input.scale_id&&row.target_level===input.target_level&&on>=a.day&&on<=ctx.m.target_on&&start?.id===ctx.employment.get(input.trainee_id)?.id&&start?.unit_id===ctx.m.unit_id,409,'Основание месячной матрицы изменилось или недоступно; обновите подбор');
  const key=p.person_id+':'+c.skill_id,x=ctx.projection.cells.get(key),g=x.required!==null?ctx.domain.cells.get(key)?.goal:null;
  return {...row.basis,actual:row.actual,reason:row.reason,target_level:row.target_level,revision_id:row.revision_id,assessment_id:x.fact?.session_id??null,requirement_id:g?.id??null,personal_goal_ids:(ctx.goals.get(key)||[]).map(g=>g.id)};
 }

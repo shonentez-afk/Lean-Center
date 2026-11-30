@@ -21,6 +21,7 @@ import {preparationDetail} from './program-commands.mjs';
 import {bankDetail} from './development-commands.mjs';
 import {trainingDetail,productionPlanExport,productionOverviewExport} from './training-commands.mjs';
 import {matrixDetail} from './matrix-commands.mjs';
+import {scopedMatrix} from './matrix-scoped.mjs';
 import {assessmentDetail} from './competency-commands.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {formsWorkspace} from './workspace-scope.mjs';
@@ -208,7 +209,28 @@ export function matrixSliceToken(db,a,v){
  if(!v.view?.filtered||!canExportForm(db,a,'matrix',v.id))return null;
  return createHash('sha256').update(canonical({id:v.id,rev:v.rev,day:v.day,view:v.view,roster:v.roster,columns:v.columns,cells:v.cells,totals:v.totals,byPerson:v.byPerson,bySkill:v.bySkill,snapshot:v.snapshot})).digest('hex');
 }
-export function prepareForm(db,a,f){
+function scopedMatrixBook(v){
+ const roster=v.roster.map((r,i)=>({...r,person_id:'row'+i})),columns=v.columns.map((c,i)=>({...c,skill_id:'column'+i})),cells=new Map();
+ for(let i=0;i<roster.length;i++)for(let j=0;j<columns.length;j++){
+  const x=v.cells[i][j];cells.set(roster[i].person_id+':'+columns[j].skill_id,{...x,targetLevel:x.target_level,applicability:x.applicability?{status:x.applicability}:null});
+ }
+ const title=v.kind==='self'?'Личный разрез':'Разрез смены';
+ const config={code:'LC9M:SCOPED',title:'Месячная матрица · '+title+' · '+v.unit+(v.correction?' · архивная корректировка':''),version_no:v.version,state:v.state,base_on:v.base_on,target_on:v.target_on,author_name:null,roster,columns};
+ const projection={day:v.day,cells,byPerson:new Map(roster.map((r,i)=>[r.person_id,v.byPerson[i]])),bySkill:new Map(columns.map((c,i)=>[c.skill_id,v.bySkill[i]])),total:v.totals,snapshot:v.closed_on?{closed_on:v.closed_on,unit:v.unit,author_name:null,columns:columns.map(()=>({revision_no:null})),correction:null}:null};
+ const book=matrixWorkbook(excelJS(),config,projection,v.day),basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
+ basis.addRows([['Вид выписки',title],['Подразделение',v.unit],['Период',v.month],['Версия',v.version],['Дата состояния',v.day],['Закрыто',v.closed_on],['Строк',roster.length],['Примечание','Только разрешённая проекция; без сведений об оценщиках, инструкторах других смен, других строках и внутренних идентификаторах.']]);
+ return book;
+}
+export function prepareForm(db,a,f,c=null){
+ if(f?.kind==='matrix_scoped'){
+  must(c&&exact(f,['kind','scope_kind','grant_id','id','token'])&&['self','shift'].includes(f.scope_kind)&&isId(f.id)&&(f.scope_kind==='self'?f.grant_id===null:isId(f.grant_id))&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token),400,'Выберите разрешённый разрез и его актуальный снимок');
+  const view=scopedMatrix(db,c,a,{kind:f.scope_kind,grant_id:f.grant_id,id:f.id});
+  must(view.export_token,403,'Выгрузка разреза недоступна');
+  must(view.export_token===f.token,409,'Разрез изменился; обновите лист перед выгрузкой');
+  must(view.roster.length*view.columns.length<=30000,413,'Матрица слишком велика для одной выгрузки');
+  const book=scopedMatrixBook(view);a.audit('forms.export.matrix_scoped',f.id);
+  return {book,extension:'xlsx',filename:'TWI-03-7-SCOPED-'+f.id.slice(0,8)+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+ }
  if(f?.kind==='matrix_slice'){
   must(exact(f,['kind','id','person_id','shift_id','token'])&&isId(f.id)&&(f.person_id===null||isId(f.person_id))&&(f.shift_id===null||f.shift_id==='none'||isId(f.shift_id))&&(f.person_id!==null||f.shift_id!==null)&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token),400,'Выберите разрез и его актуальный снимок');
   must(canExportForm(db,a,'matrix',f.id),404,'Выгрузка недоступна');

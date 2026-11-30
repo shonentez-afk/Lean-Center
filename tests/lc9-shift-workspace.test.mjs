@@ -73,6 +73,8 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   }
   assert(!Object.hasOwn(monthly,'view'));assert(!Object.hasOwn(monthly.cells[0][0],'fact'));
   assert.throws(()=>s.matrixDetail(a.id,1,sheet.id),reject(404));
+  assert.equal(monthly.export_token,null,'shift read/plan does not automatically grant export');
+  await assert.rejects(s.exportForm(a.id,1,{kind:'matrix_scoped',scope_kind:'shift',grant_id:issued.grant_id,id:sheet.id,token:'0'.repeat(64)}),reject(403));
   assert.throws(()=>s.scopedMatrix(a.id,1,{...scoped,grant_id:q.foreignShift}),reject(404));
   assert.throws(()=>s.scopedMatrix(c.access.id,1,scoped),reject(403));
   assert.equal(s.readResource(a.id,'training.read',work.assignment),null);
@@ -215,5 +217,54 @@ test('LC9.3C2B2: matrix batch in exact shift, source checks, atomic validation, 
   await assert.rejects(s.exportForm(manager,1,exportRequest),reject(409));
   assert.notEqual(overview().token,o.token);
   console.log('LC93_SHIFT_MATRIX_ATOMIC_BATCH_NATIVE_PLAN_TWO_SIGNATURES_OVERVIEW_XLSX_OK');
+ }finally{await x.cleanup()}
+});
+
+
+test('LC9.4E-F: shift candidates from approved month, personal goals, exact grant, two signatures and appendix 6',async()=>{
+ const q=await setupShiftAccess({workspace:true,matrixOnly:true}),{x,s,c,m,day,request,createLogin,approve,role}=q;
+ try{
+  const actor=c.requester.id,admin=c.admin,manager=x.users.manager.id,month=day.slice(0,7),unit_id=x.unit;
+  const r=await request(m.a.person,m.a.employment),primary=await createLogin(r,'shift-monthly-primary'),issued=await approve(r,primary.rev),grant_id=issued.grant_id;
+  const profession=s.listResources(admin,'profession.read').find(e=>e.code==='QA-PR')?.id;
+  assert(profession);
+  const create=(code,shift_id)=>s.changeDirectory(actor,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:code,display_name:code,unit_id,profession_id:profession,position_id:null,shift_id},initial:{valid_from:'2020-01-02',mode:'shift',workplace_ids:[],reason:'QA новый сотрудник'}});
+  const first=await create('LC94-MONTH-ONE',q.shift),second=await create('LC94-MONTH-TWO',q.shift),foreign=await create('LC94-MONTH-OTHER',q.localShift);
+  for(const person of [first,second])await s.lc9ChangePersonnelLinks(actor,1,{command:'assign_reporting',subject_employment_id:person.employment_id,manager_employment_id:m.a.employment,kind:'direct',valid_from:day,valid_to:null,note:'QA непосредственный руководитель'});
+  const view=()=>s.lc9ShiftMatrixCandidates(primary.id,1,grant_id,0),legacy=view(),old=legacy.items.find(t=>t.trainee_id===first.id);
+  assert(old);assert(!legacy.matrix_id);
+  const select=r=>({trainee_id:r.trainee_id,operation_id:r.operation_id,revision_id:r.revision_id,skill_id:r.skill_id,scale_id:r.scale_id,target_level:r.target_level,matrix_basis:r.basis});
+  const scale=await s.changeDirectory(manager,1,{type:'rating_scale',operation:'create',id:null,expected_revision:0,fields:{name:'Производственная компетенция (1–4)',version_no:'1',levels:'1: Обучен\n2: Выполняет работу самостоятельно\n3: Выполняет работу мастерски\n4: Инструктор-наставник'}});
+  await s.prepareMatrixPeriod(manager,1,{unit_id,month,scale_id:scale.id});
+  const draft=s.matrixPeriods(manager,1,unit_id,month),column=draft.draft.choices.find(v=>v.skill_id===x.skill&&v.document_id===x.document);assert(column);
+  await s.editMatrixPeriod(manager,1,{unit_id,month,expected_revision:draft.period.rev,keys:[column.key],reason:'QA выбран СОП смены'});
+  const reviewed=s.matrixPeriods(manager,1,unit_id,month);assert(reviewed.draft.can_confirm);
+  const confirmed=await s.confirmMatrixPeriod(manager,1,{unit_id,month,expected_revision:reviewed.period.rev,token:reviewed.draft.token}),id=confirmed.matrix_id,sheet=s.matrixDetail(manager,1,id);
+  await s.developmentFromMatrix(manager,1,{matrix_id:id,matrix_rev:sheet.rev,person_id:first.id,skill_id:x.skill,target_level:3,due_on:day});
+  await s.developmentFromMatrix(manager,1,{matrix_id:id,matrix_rev:sheet.rev,person_id:second.id,skill_id:x.skill,target_level:3,due_on:day});
+  await s.developmentFromMatrix(manager,1,{matrix_id:id,matrix_rev:sheet.rev,person_id:foreign.id,skill_id:x.skill,target_level:3,due_on:day});
+  assert.throws(()=>s.lc9ShiftMatrixOptions(primary.id,1,{grant_id,selection:select(old)}),reject(409));
+  const d=view(),a=d.items.find(t=>t.trainee_id===first.id),b=d.items.find(t=>t.trainee_id===second.id);
+  assert.equal(d.matrix_id,id);assert(a&&b);assert.equal(a.status,'ready');assert.equal(b.status,'ready');assert.equal(a.actual,null);assert.equal(a.need,null);assert.equal(a.target_level,3);assert.equal(a.scale_id,scale.id);assert.equal(a.basis.kind,'monthly');
+  assert(!d.items.some(t=>t.trainee_id===foreign.id||t.trainee_id===m.d.person));assert(!JSON.stringify(d).includes('LC94-MONTH-OTHER'));
+  const opts=s.lc9ShiftMatrixOptions(primary.id,1,{grant_id,selection:select(a)});assert(opts.mentors.length);
+  const input=r=>({...select(r),authorization_id:opts.mentors[0].id,assigned_on:day,due_on:plus(day,30),reason:r.reason,variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development'});
+  const batch={grant_id,inputs:[input(a),input(b)]};
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,{...batch,inputs:[input(a),{...input(b),target_level:2}]}),reject(409));
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,{...batch,inputs:[input(a),{...input(b),trainee_id:foreign.id}]}),reject(403));
+  assert.equal(view().items.find(t=>t.trainee_id===first.id).status,'ready');
+  const saved=await s.lc9CreateShiftMatrixBatch(primary.id,1,batch);assert.equal(saved.items.length,2);
+  assert([first.id,second.id].every(id=>view().items.some(t=>t.trainee_id===id&&t.status==='assigned')));
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,batch),reject(409));
+  const plans=s.lc9ShiftPlans(primary.id,1,grant_id),items=saved.items.map(t=>plans.candidates.find(r=>r.id===t.id));assert(items.every(Boolean));
+  const plan=await s.lc9CreateShiftPlan(primary.id,1,{grant_id,plan:{title:'QA месячная матрица',from:day,to:plus(day,30),rows:items.map(r=>({id:r.id,rev:r.rev}))}});
+  await s.lc9ApproveShiftPlan(primary.id,1,{grant_id,id:plan.id,note:'QA первый голос'});
+  await s.approveProductionPlan(x.users.leader.id,1,{id:plan.id,kind:'head',note:'QA второй голос'});
+  assert(saved.items.every(t=>s.trainingDetail(manager,1,t.id).approved));
+  const file=await s.exportForm(manager,1,{kind:'production_plan',appendix:null,id:plan.id}),book=new (excelJS().Workbook)();await book.xlsx.load(file.bytes);assert(book.getWorksheet('Согласованный план'));assert(book.getWorksheet('Основания строк'));
+  assert.throws(()=>s.matrixDetail(primary.id,1,id),reject(404));assert.throws(()=>s.lc9ShiftMatrixCandidates(primary.id,1,q.foreignShift,0),reject(403));
+  await s.lc9ConsoleRevoke(c.access.id,1,{grant_id,expected_policy_revision:role.revision,note:'QA отзыв',confirmed:true});
+  assert.throws(view,reject(403));await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,batch),reject(403));
+  console.log('LC94EF_MONTHLY_SHIFT_PERSONAL_GOALS_NO_LEGACY_BYPASS_NATIVE_PLAN_APPENDIX6_OK');
  }finally{await x.cleanup()}
 });

@@ -1364,6 +1364,12 @@ test('LC9.4E-F: confirmed monthly needs, native atomic batch, exact basis and XL
   const planned=store.productionPlans(manager.id,1).candidates.find(r=>r.id===created.items[ready.findIndex(r=>r.trainee_id===x.f.other)].id);
   assert(planned);const plan=await store.createProductionPlan(manager.id,1,{title:'QA из месячного листа',from:day,to:due,rows:[{id:planned.id,rev:planned.rev}]});assert.equal(plan.status,'draft');
   assert.equal(store.trainingDetail(manager.id,1,planned.id).approved,false);
+  const own=store.scopedMatrix(manager.id,1,{kind:'self',grant_id:null,id});assert.equal(own.roster.length,1);assert(own.export_token);
+  const ownRequest={kind:'matrix_scoped',scope_kind:'self',grant_id:null,id,token:own.export_token},ownBook=new (excelJS().Workbook)();await ownBook.xlsx.load((await store.exportForm(manager.id,1,ownRequest)).bytes);
+  assert.equal(ownBook.getWorksheet('Исходный срез').rowCount,2);assert.equal(ownBook.getWorksheet('Матрица компетенций').getCell('B7').text,own.roster[0].name);assert(ownBook.getWorksheet('Основание разреза'));
+  const workerOwn=store.scopedMatrix(worker.id,1,{kind:'self',grant_id:null,id});assert.equal(workerOwn.export_token,null);
+  await assert.rejects(store.exportForm(worker.id,1,{...ownRequest,token:'0'.repeat(64)}),/Выгрузка разреза недоступна/);
+  await assert.rejects(store.exportForm(manager.id,1,{...ownRequest,token:'0'.repeat(64)}),/Разрез изменился/);
   const slice=store.matrixDetail(manager.id,1,id,{person_id:x.f.other});
   assert(slice.slice_export_token);
   const file=await store.exportForm(manager.id,1,{kind:'matrix_slice',id,person_id:x.f.other,shift_id:null,token:slice.slice_export_token});

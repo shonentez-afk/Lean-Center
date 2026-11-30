@@ -1,6 +1,7 @@
 // Read-only views of the approved monthly sheet. No synthetic generic
 // matrix.read grant, no full-sheet metadata, no hidden evaluator/mentor links.
-import {one,rows,isId} from '../../src/core/primitives.js';
+import {createHash} from 'node:crypto';
+import {one,rows,isId,canonical} from '../../src/core/primitives.js';
 import {matrixFromRecord,matrixProjection,closedMatrixSnapshot,sliceMatrixProjection,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
 import {shiftWorkspaceGrants} from './lc9-shift-workspace.mjs';
 import {shiftDirectoryAllows} from './lc9-shift-boundary.mjs';
@@ -77,6 +78,16 @@ function info(db,a,s,raw){
  if(!unit)return null;
  return {m,snap,people,columns,summary:{id:m.id,unit,month:m.target_on.slice(0,7),version:m.version_no,state:m.state,base_on:m.base_on,closed_on:snap?.closed_on??null,correction:!!snap?.correction}};
 }
+function selection(db,a,s,id){
+ const raw=one(db,"SELECT * FROM competency_matrix WHERE substr(code,1,5)='LC9M:' AND id=?",[id]),v=raw&&info(db,a,s,raw);
+ must(v,404,'Матрица недоступна в выбранной области');
+ return {...v,scope:s};
+}
+// Internal server selection, never returned as an API response.
+export function scopedMatrixSelection(db,c,a,f){
+ must(exact(f,['kind','grant_id','id'])&&['self','shift'].includes(f.kind)&&isId(f.id),400,'Неверный разрез матрицы');
+ return selection(db,a,scope(db,c,a,f),f.id);
+}
 export function scopedMatrix(db,c,a,f){
  must(exact(f,['kind','grant_id','id'])&&['self','shift'].includes(f.kind)&&(f.id===null||isId(f.id)),400,'Неверный разрез матрицы');
  const s=scope(db,c,a,f),prefix="SELECT * FROM competency_matrix WHERE substr(code,1,5)='LC9M:'";
@@ -85,10 +96,14 @@ export function scopedMatrix(db,c,a,f){
   const items=found.flatMap(r=>{const x=info(db,a,s,r);return x?[x.summary]:[]}).slice(0,60);
   return {kind:s.kind,day:a.day,items,limit:60};
  }
- const raw=one(db,prefix+' AND id=?',[f.id]),v=raw&&info(db,a,s,raw);
- must(v,404,'Матрица недоступна в выбранной области');
+ const v=selection(db,a,s,f.id);
  const {m,snap,people,columns,summary}=v,selected=new Set(people.map(r=>r.person_id)),p=sliceMatrixProjection({...m,columns},matrixProjection(db,m,a.day),selected);
- return {kind:s.kind,day:p.day, ...summary,target_on:m.target_on,levels:LEVEL_TEXT,columns:columns.map(c=>({title:c.title})),roster:people.map(r=>({name:r.name,position:r.position,instructor:r.instructor})),cells:people.map(r=>columns.map(c=>{
+ const result={kind:s.kind,day:p.day, ...summary,target_on:m.target_on,levels:LEVEL_TEXT,columns:columns.map(c=>({title:c.title})),roster:people.map(r=>({name:r.name,position:r.position,instructor:r.instructor})),cells:people.map(r=>columns.map(c=>{
   const x=p.cells.get(r.person_id+':'+c.skill_id);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,applicability:x.applicability?.status??null};
  })),byPerson:people.map(r=>p.byPerson.get(r.person_id)),bySkill:columns.map(c=>p.bySkill.get(c.skill_id)),totals:p.total};
+ // Reading a scoped matrix does not automatically grant export. Check a
+ // separate existing export permission against only the authorized slice.
+ const resource={data:{},self:s.kind==='self'?s.person_id:null,units:[...new Set([m.unit_id,...(s.current?[s.current.unit_id]:[])])],assigned:[]};
+ const export_token=a.scope('forms.export',m.id,resource)?createHash('sha256').update(canonical({actor:a.accountId,grant:f.grant_id,rev:m.rev,rows:people.map(r=>r.person_id),columns:columns.map(r=>[r.skill_id,r.document_id]),result})).digest('hex'):null;
+ return {...result,export_token};
 }

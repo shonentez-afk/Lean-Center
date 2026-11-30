@@ -6,7 +6,8 @@ import {one,rows,isId} from '../../src/core/primitives.js';
 import {activeAuthorizations,authorizationValid} from '../../src/modules/training/domain.js';
 import {variants} from '../../src/modules/training/training-facts.js';
 import {readManagerProjection,assessmentResource,trainingResource} from './read-policy.mjs';
-import {matrixTrainingCandidates,validateMatrixTrainingBasis} from './lc9-training-planning.mjs';
+import {matrixTrainingCandidates,validateMatrixTrainingBasis,currentMonthlyMatrixId,monthlyMatrixNeeds,monthlyMatrixTrainingContext} from './lc9-training-planning.mjs';
+import {scopedMatrixSelection} from './matrix-scoped.mjs';
 import {shiftPlanAccess} from './lc9-shift-plan-access.mjs';
 import {productionScope} from './lc9-production-plan-scope.mjs';
 import {CREATE_FIELDS,resolveTrainingCreate} from './training-commands.mjs';
@@ -59,16 +60,21 @@ function context(db,c,base,grantId,chosen=null){
   if(action==='training.create'||action==='training.read')return id===s.unit_id||op(id);
   return false;
  };
- return {...a,permissions:['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'],read,allows,scope:allows,teacher,organization,matrixCandidateAllowed:(p,skill)=>organization(p.id,skill.operation_id)};
+ return {...a,permissions:['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'],read,allows,scope:allows,teacher,organization,matrixCandidateAllowed:(p,skill)=>organization(p.id,skill.operation_id),
+  monthlySelection:id=>scopedMatrixSelection(db,c,base,{kind:'shift',grant_id:grantId,id}),
+  monthlyGoalAllowed:(plan,resource)=>!!plan&&member(plan.person_id)&&member(plan.person_id,plan.start_on)&&inUnit(resource)};
+
 }
 export function shiftMatrixCandidates(db,c,base,grantId,page){
  const a=context(db,c,base,grantId);
- return matrixTrainingCandidates(db,a,a.shiftAuthority.unit_id,page);
+ const id=currentMonthlyMatrixId(db,a.shiftAuthority.unit_id,a.day);
+ return id?monthlyMatrixNeeds(db,a,id,page):matrixTrainingCandidates(db,a,a.shiftAuthority.unit_id,page);
 }
 export function shiftMatrixOptions(db,c,base,f){
  must(exact(f,['grant_id','selection'])&&exact(f.selection,keys),400,'Неверный выбор из матрицы');
  const a=context(db,c,base,f.grant_id),r=f.selection;
  must(a.organization(r.trainee_id,r.operation_id),403,'Сотрудник не входит в подтверждённый состав смены');
+ must(!currentMonthlyMatrixId(db,a.shiftAuthority.unit_id,a.day)||r.matrix_basis?.kind==='monthly',409,'Утверждён месячный лист; обновите подбор из него');
  validateMatrixTrainingBasis(db,a,r);
  const operation=a.read('operation.read',r.operation_id).data,sop=a.read('sop.read_effective',r.revision_id).data,skill=a.read('skill.read',r.skill_id).data,scale=a.read('scale.read',r.scale_id).data;
  const mentors=activeAuthorizations(db,r.operation_id,a.day).filter(x=>x.person_id!==r.trainee_id&&a.teacher(x.person_id,r.operation_id)).map(x=>({id:x.id,person_id:x.person_id,name:one(db,'SELECT display_name FROM person WHERE id=?',[x.person_id]).display_name}));
@@ -78,11 +84,15 @@ export function resolveShiftMatrixBatch(db,c,base,f){
  must(exact(f,['grant_id','inputs'])&&Array.isArray(f.inputs)&&f.inputs.length>=1&&f.inputs.length<=SHIFT_BATCH_MAX&&f.inputs.every(i=>exact(i,[...CREATE_FIELDS,'scenario','matrix_basis'])&&i.scenario==='development'&&isId(i.trainee_id)&&isId(i.skill_id)&&isId(i.authorization_id)&&isId(i.operation_id)),400,'Укажите от 1 до 40 назначений из матрицы');
  must(new Set(f.inputs.map(i=>i.trainee_id+':'+i.skill_id)).size===f.inputs.length,400,'Один сотрудник и навык повторяются в составе');
  const preliminary=context(db,c,base,f.grant_id);
+ const current=currentMonthlyMatrixId(db,preliminary.shiftAuthority.unit_id,preliminary.day),monthly=f.inputs.filter(i=>i.matrix_basis?.kind==='monthly');
+ must(!current&&!monthly.length||current&&monthly.length===f.inputs.length&&monthly.every(i=>i.matrix_basis.matrix_id===current),409,'Утверждён месячный лист; обновите подбор из него');
+ const shared=current?monthlyMatrixTrainingContext(db,preliminary,current):null;
  return f.inputs.map(i=>{
   must(preliminary.organization(i.trainee_id,i.operation_id,i.assigned_on),403,'Сотрудник вне подтверждённой области смены на дату начала');
   const auth=one(db,'SELECT * FROM mentor_authorization WHERE id=? AND operation_id=?',[i.authorization_id,i.operation_id]);
   must(auth&&auth.person_id!==i.trainee_id&&authorizationValid(db,auth.id,preliminary.day)&&preliminary.teacher(auth.person_id,i.operation_id,i.assigned_on),403,'Инструктор недоступен для этой операции');
-  const a=context(db,c,base,f.grant_id,auth),resolved=resolveTrainingCreate(db,i,a);
+  const a=context(db,c,base,f.grant_id,auth);if(shared)a.monthlyTrainingContext=shared;
+  const resolved=resolveTrainingCreate(db,i,a);
   resolved.payload.shift_id=a.shiftAuthority.shift_id;
   return {resolved,access:a};
  });

@@ -677,7 +677,7 @@ const remarksUI=createRemarksUI({api,button,panel,table,el,input,select,form,val
 libraryUI=createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh:refreshIndicator,render,discard,check,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),openLinked,twiReport:context=>finalUI.twiReport(context),assignRollout:(host,context,onSaved)=>trainingUI.rolloutAssignmentEditor(host,context,onSaved),downloadForm,openApproval:id=>approvalUI.detail($('content'),id),openFamiliarization,beginRemark:(host,source,back)=>{const previous=page;return remarksUI.begin(host,source,back?async()=>{const before=host.firstElementChild;await back();if(host===$('content')&&before!==host.firstElementChild){page=previous;buildNav();rememberPage()}}:null)},canRemark:()=>!!user?.person_id,openWork:(host,item,place)=>item.type==='audit'?centerUI.workplaceAudit(host,item.id,place):trainingUI.workplaceTraining(host,item.id,place)});
 async function downloadForm(kind,id=null,appendix=null,version=null){
  const generation=authGeneration;
- const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:kind==='production_overview'?{kind,filter:id.filter,token:id.token}:kind==='matrix_slice'?{kind,...id}:{kind,id,appendix})});
+ const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:kind==='production_overview'?{kind,filter:id.filter,token:id.token}:['matrix_slice','matrix_scoped'].includes(kind)?{kind,...id}:{kind,id,appendix})});
  if(!r.ok){const b=await r.json().catch(()=>({}));throw Object.assign(Error(b.error||'Выгрузка не подтверждена'),{status:r.status})}
  const filename=r.headers.get('Content-Disposition')?.match(/filename="(TWI-03-[A-Za-z0-9-]+\.(?:xlsx|docx|zip))"/)?.[1];
  if(!filename)throw Error('Сервер не подтвердил имя документа');
@@ -932,7 +932,12 @@ async function shiftMatrixPanel(grantId,onBack,page=0){
  const d=await api('lc9/shift-matrix-candidates?'+new URLSearchParams({grant_id:grantId,page:String(page)})),root=el('div');
  const refresh=async(next=0)=>{if(!root.isConnected)return;const n=await shiftMatrixPanel(grantId,onBack,next);root.replaceWith(n);refreshIndicator()};
  root.append(panel('Подбор обучения из матрицы смены',button('← Планы смены',onBack),el('p','Только подтверждённый состав выбранной смены, актуальные требования и СОП. Неоценённое не равно нулю. Выберите сотрудников с одинаковой операцией, целью и методикой, затем укажите инструктора. Из другой смены доступны только имена действующих инструкторов этой операции своего подразделения, без их карточек.','muted')));
- const by=new Map();for(const r of d.items){const k=JSON.stringify([r.operation_id,r.skill_id,r.scale_id,r.revision_id,r.target_level]);if(!by.has(k))by.set(k,[]);by.get(k).push(r)}
+ if(d.matrix_id){
+  root.append(panel('Подтверждённый месячный лист · '+d.month+' · v'+d.version,el('p','Готово: '+d.counts.ready+' · Открыто обучение: '+d.counts.assigned+' · Конфликты: '+d.counts.conflict+' · Требуют уточнения: '+d.counts.review+' · Общие навыки: '+d.counts.general+' · Н/П: '+d.counts.excluded)));
+  const blocked=d.items.filter(r=>r.status!=='ready');
+  if(blocked.length)root.append(panel('Требуют проверки / уже назначены',table(['Сотрудник','Компетенция','Факт','Цель','Основание'],blocked.map(r=>[r.trainee,r.skill,r.actual??'Не подтверждено',r.target_level??'—',r.reason]))));
+ }
+ const by=new Map();for(const r of d.items){if(r.status&&r.status!=='ready')continue;const k=JSON.stringify([r.operation_id,r.skill_id,r.scale_id,r.revision_id,r.target_level]);if(!by.has(k))by.set(k,[]);by.get(k).push(r)}
  for(const rs of by.values()){
   const first=rs[0];
   const choices=table(['Выбор','Сотрудник','Факт','Цель','Основание'],rs.map((r,i)=>[check('row_'+i,'Включить'),r.trainee,r.actual??'Не подтверждено',r.target_level,r.reason]));
@@ -944,8 +949,8 @@ async function shiftMatrixPanel(grantId,onBack,page=0){
    await trainingUI.shiftMatrixAssignmentEditor(editor,grantId,selected,()=>refresh(d.page));
   })));
  }
- if(!d.items.length)root.append(panel('Нет новых кандидатов',el('p','Проверьте требования, открытые назначения, организационные связи и действующие редакции СОП.')));
- const nav=el('div',undefined,'row');nav.append(el('span','Кандидатов: '+d.total+' · страница '+(d.page+1)));
+ if(!by.size)root.append(panel('Нет новых кандидатов',el('p','Проверьте требования, открытые назначения, организационные связи и действующие редакции СОП.')));
+ const nav=el('div',undefined,'row');nav.append(el('span',(d.matrix_id?'Потребностей и конфликтов: ':'Кандидатов: ')+d.total+' · страница '+(d.page+1)));
  if(d.page>0)nav.append(button('Назад',async()=>{if(discard())await refresh(d.page-1)}));
  if((d.page+1)*d.page_size<d.total)nav.append(button('Далее',async()=>{if(discard())await refresh(d.page+1)}));
  root.append(nav);return root;
