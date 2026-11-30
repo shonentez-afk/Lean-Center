@@ -7,6 +7,7 @@ import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/
 import {taskOwnerAtEvent} from '../../src/modules/training/task-ownership.js';
 import {lessonSchedule,observationProgress} from '../../src/modules/training/training-facts.js';
 import {pendingParticipation} from '../../src/modules/training/instruction-records.js';
+import {selfPlan} from '../../src/modules/training/self-plan.js';
 import {scheduleKind,scheduleDisplayState,scheduleLabels,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
 
 const table='lc824_domain_notice';
@@ -43,7 +44,8 @@ const evidence=(db,e,recipient=null)=>{
  if(t==='schedule_event'){
   const r=find(db,t,update&&p.command==='replan'?e.id:e.entity_id);
   if(!r||!['audit','practical','self_eval'].includes(scheduleKind(r)))return null;
-  if(create||update&&p.command==='replan')return {kind:'schedule_assigned',family:'schedule',target:r,person:r.owner_id};
+  if(create||update&&['replan','return_self','review_self'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:r.owner_id};
+  if(update&&scheduleKind(r)==='self_eval'&&isId(p.reviewer_id)&&['complete_assessment','assign_self_reviewer'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:p.reviewer_id};
   if(update&&p.command==='cancel')return {kind:'schedule_cancelled',family:'schedule',target:r,person:r.owner_id};
  }
  if(t==='audit_session'&&create){
@@ -131,6 +133,9 @@ export function domainNoticeView(db,a,n){
   title=source&&recordAccess(db,t,'training',source.id)?t.read('operation.read',source.operation_id)?.data.name||scheduleLabels[k]:scheduleLabels[k];
   reason='Вы назначены ответственным за плановое событие';due=r.due_on;state=scheduleStateLabel(db,r);
   pending=latest&&n.kind==='schedule_assigned'&&['planned','needs_replan'].includes(s)&&(k==='self_eval'||currentTraining(db,source));
+  if(k==='self_eval'&&['complete_assessment','assign_self_reviewer'].includes(p.command)){const plan=selfPlan(db,r.id);label='Самооценка TWI: требуется обратная связь';reason='Вы назначены независимым проверяющим';pending=latest&&plan?.reviewer_id===n.person_id&&plan.state==='submitted';state=pending?'Ожидает обратной связи':'История';due=null;}
+  if(k==='self_eval'&&p.command==='return_self'){label='Самооценка TWI: возвращена';reason='Откройте новую попытку';}
+  if(k==='self_eval'&&p.command==='review_self'){label='Самооценка TWI: обратная связь дана';reason='Откройте отправленный лист';pending=false;state='Обратная связь дана';due=null;}
  }else if(n.family==='audit'){
   if(r.state!=='final')return null;
   category='audit';label='Зарегистрирован результат аудита L1';title=t.read('operation.read',r.operation_id)?.data.name||'Аудит L1';reason='Аудит вашей работы наставника';state='Результат зарегистрирован';
@@ -151,7 +156,7 @@ export function domainNoticeView(db,a,n){
  // not earlier historical results. Existing recipients keep authorized
  // history, with stale actionable status cleared.
  if(!pending&&n.initial_account_id!==a.accountId)return null;
- return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state,category,deliverable:latest&&(pending||n.kind==='training_changed'&&(p.command==='cancel'||currentTraining(db,r)&&(p.command!=='schedule_lesson'||p.scheduled_on===null))||['schedule_cancelled','audit_result','practical_result','task_result','task_cancelled'].includes(n.kind)),route:{type:link.type,id:link.id}};
+ return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state,category,deliverable:latest&&(pending||n.kind==='training_changed'&&(p.command==='cancel'||currentTraining(db,r)&&(p.command!=='schedule_lesson'||p.scheduled_on===null))||['schedule_cancelled','audit_result','practical_result','task_result','task_cancelled'].includes(n.kind)||p.command==='review_self'),route:{type:link.type,id:link.id}};
 }
 export function checkDomainNoticeIntegrity(db){
  if(!exists(db))return;

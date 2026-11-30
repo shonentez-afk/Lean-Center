@@ -5,6 +5,7 @@ import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
 import {auditMethods,trainingMethods,practicalCriteria,selfLevelsForMethod,AUDIT_CODE,AUDIT_STANDARD_CODE,SELF_CODE,methodLabel} from '../../src/modules/training/domain.js';
 import {RC1_CRITERIA} from '../../src/modules/training/builtin-forms.js';
 import {SELF_V03} from '../../src/modules/training/standard-v03.js';
+import {workingSelfMethod,selfLevels as lc9SelfLevels,selfAttempt} from '../../src/modules/training/self-plan.js';
 import {auditDetails,actionRows,actionStatus,actionSource,actionSourceOf,evidenceForAction,practicalEvidenceForAction,ACTION_KINDS,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
 import {sopEvidence} from '../../src/modules/library/sop-assessment-review.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
@@ -46,6 +47,11 @@ export function seedWorkingAudit(db,at){
  const p={...METHODS.rc1.payload,title:'Аудит 1-го уровня',source_sha256:createHash('sha256').update(canonical(METHODS.rc1.payload.criteria)).digest('hex')};
  applyEvent(db,{id:uuid(),entity_type:'checklist_version',entity_id:uuid(),operation:'create',expected_revision:0,payload:p,occurred_at:at});
 }
+export function seedWorkingSelf(db,at){
+ const methods=activeMethods(db,'self');if(methods.length===1&&workingSelfMethod(db,methods[0].id))return;
+ must(!methods.length,409,'Действующая самооценка не совпадает с приложением 14');
+ applyEvent(db,{id:uuid(),entity_type:'checklist_version',entity_id:uuid(),operation:'create',expected_revision:0,payload:SELF_V03,occurred_at:at});
+}
 export function installMentorMethod(db,a,f){
  must(a.personId&&site(db,a,'mentor.method.install')&&exact(f,['kind'])&&Object.hasOwn(METHODS,f.kind),403,'Установка методики недоступна');
  const m=METHODS[f.kind];must(!trainingMethods(db,m.code).some(x=>x.state==='active'),409,'Действующая методика уже зарегистрирована; замена отдельно');
@@ -82,6 +88,7 @@ export function createAudit(db,a,f){
 }
 export function createSelf(db,a,f){
  must(a.personId&&exact(f,['method_id','evaluated_on','place','responses','feedback'])&&isId(f.method_id)&&date(f.evaluated_on)&&f.evaluated_on<=a.day&&txt(f.place)&&string(f.feedback)&&Array.isArray(f.responses)&&f.responses.length<=100,400,'Неверная самооценка');
+ must(workingSelfMethod(db,f.method_id)&&f.responses.length===16&&f.responses.every(x=>[1,2,3].includes(x.value)),422,'Самооценка TWI: только уровни 1–3 и все 16 вопросов');
  const r=selfResource(db,{person_id:a.personId,evaluated_on:f.evaluated_on},a.day);
  must(allowed(a,'self.create',a.personId,r)&&allowed(a,'self.read',a.personId,r),403,'Самооценка недоступна');
  return emit(db,a,'mentor_self_evaluation',uuid(),'create',0,{...f,person_id:a.personId},'self.create');
@@ -103,8 +110,9 @@ export function qualityDetail(db,a,kind,id){
  must(kind==='self',400,'Неизвестный вид');
  const s=find(db,'mentor_self_evaluation',id),r=selfResource(db,s,a.day);
  must(s&&a.read('self.read',id)&&allowed(a,'self.detail',id,r),404,'Самооценка недоступна');
- const answers=JSON.parse(s.responses_json),method=one(db,'SELECT version_no FROM checklist_version WHERE id=?',[s.method_id]);
- return {id,date:s.evaluated_on,person_name:name(a,s.person_id),place:s.place,feedback:s.feedback,version:method.version_no,levels:selfLevelsForMethod(db,s.method_id),questions:practicalCriteria(db,s.method_id).map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,value:answers.find(x=>x.criterion_id===q.id)?.value??null,note:answers.find(x=>x.criterion_id===q.id)?.note??''})),can_task:!!a.personId&&allowed(a,'task.create',id,r)};
+ const answers=JSON.parse(s.responses_json),method=one(db,'SELECT version_no FROM checklist_version WHERE id=?',[s.method_id]),attempt=selfAttempt(db,id);
+ must(attempt,404,'Самооценка недоступна вне назначения');
+ return {id,date:s.evaluated_on,person_name:s.person_name,place:s.place,feedback:s.feedback,review_feedback:attempt.feedback,reviewed_at:attempt.reviewed_at,disposition:attempt.disposition,plan_id:attempt.schedule_id,attempt_no:attempt.attempt_no,role:attempt.role,version:method.version_no,levels:lc9SelfLevels,questions:practicalCriteria(db,s.method_id).map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,value:answers.find(x=>x.criterion_id===q.id)?.value??null,note:answers.find(x=>x.criterion_id===q.id)?.note??''})),can_task:!!a.personId&&allowed(a,'task.create',id,r)};
 }
 // Source references are resolved server-side, not accepted as display labels,
 // person identities or permission attributes from the browser.
@@ -263,5 +271,5 @@ export function qualityView(db,a,action,data){
   return {...data,state:full?actionStatus(db,full):data.state,kind:t.kind,owner:name(a,t.owner_id),subject:name(a,t.subject_id),can_detail:allowed(a,'task.detail',data.id,r)};
  }
  if(action==='audit.read'){const t=find(db,'audit_session',data.id);return {...data,mentor_name:name(a,t.mentor_id),operation_name:a.read('operation.read',t.operation_id)?.data.name??null,historical:!!isHistoricalRC1(db,t.id),can_history:historyAllowed(db,a,t.id),can_detail:!isHistoricalRC1(db,t.id)&&allowed(a,'audit.detail',t.id,auditResource(db,t,a.day))}}
- const s=find(db,'mentor_self_evaluation',data.id);return {...data,person_name:name(a,s.person_id),can_detail:allowed(a,'self.detail',s.id,selfResource(db,s,a.day))};
+ const s=find(db,'mentor_self_evaluation',data.id);return {...data,person_name:s.person_name,can_detail:allowed(a,'self.detail',s.id,selfResource(db,s,a.day))};
 }

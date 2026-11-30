@@ -709,6 +709,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.familiarization_total)quick.append(button('Все ознакомления сотрудника · '+d.familiarization_total,()=>openFamiliarization(quickHost,{kind:'visible',person_id:id})));
   if(d.can_retraining)quick.append(button('Переобучение и развитие',async()=>{if(discard())quickHost.replaceChildren(await registerPanel('retraining',id))}));
   if(d.can_create_training)quick.append(button('Назначить обучение',()=>discard()&&assignmentEditor(quickHost,null,null,id),'primary'));
+  if(d.can_self_plans)quick.append(button('Самооценки TWI',()=>selfPlansPanel(quickHost,id)));
   if(d.can_plan)quick.append(button('План сотрудника',async()=>{if(discard())quickHost.replaceChildren(await personCalendar('plan',id))}));
   if(d.can_calendar)quick.append(button('Календарь сотрудника',async()=>{if(discard())quickHost.replaceChildren(await personCalendar('calendar',id))}));
   if(d.can_twi_report)quick.append(button('Метрики сотрудника',()=>choose('effect')));
@@ -1022,7 +1023,6 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   n.append(items.length?order?table(['Номер','Дата','Организация','Участников','Действует с','По','Действия'],items.map(r=>[r.order_number,r.order_on,r.organization,r.members,r.valid_from,r.valid_to,r.can_detail?button('Открыть приказ',()=>orderCard(host,r.id)):'—'])):table(['Сотрудник','Месяц','Роль','Состояние','Действия'],items.map(r=>[r.person_name,r.month,mentorRoles[r.role],supplementStates[r.state],r.can_detail?button('Открыть ходатайство',()=>supplementCard(host,r.id)):'—'])):empty(),host);return n;
  }
  const taskStates={open:'Открыто',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',cancelled:'Отменено'},taskKinds={corrective:'Корректирующее мероприятие',instructor_training:'Переобучение инструктора',trainee_training:'Повторное обучение',development:'Индивидуальное развитие'};
- const methodNames={self:'Приложение 14 · 16 критериев'};
  async function developmentEditor(host,initial=null){
   if(!discard())return;const d=await api('development/options');
   setContent(host,panel('Новый план развития',form([pick('person_id','Сотрудник',opts(initial?d.people.filter(p=>p.id===initial.person_id):d.people),initial?.person_id||''),fill(input('title','Цель плана'),initial?.title),dt('start_on','Начало',d.day),dt('due_on','Срок','')],'Создать план',async f=>{
@@ -1154,18 +1154,61 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.stale_draft)n.append(el('p','Сохранённый черновик относится к изменённому источнику. Начните повторную проверку; прежние ответы не подставлены автоматически.','lc81-notice'));
   n.append(f);update();setContent(host,n);
  }
- async function selfEditor(host){
-  if(!discard())return;const d=await api('quality/options?kind=self'),n=panel('Новая самооценка TWI'),sub=el('div');
-  for(const k of d.installable)n.append(button('Установить '+methodNames[k],async()=>{await api('quality/install',{kind:k});note('Методика зарегистрирована');await render()}));
-  if(!d.methods.length){n.append(el('p','Нет действующей методики. Зарегистрируйте утверждённую форму.'));setContent(host,n);return}
-  if(!d.can_create){setContent(host,n);return}
-  const method=pick('method_id','Методика',d.methods.map(m=>[m.id,m.label+' · '+m.criteria.length+' критериев']));
-  n.append(method,button('Открыть чек-лист',()=>{
-   if(!discard())return;const m=d.methods.find(x=>x.id===method.querySelector('select').value);if(!m)throw Error('Выберите методику');
-   const answers=m.criteria.flatMap((q,i)=>[pick('answer_'+i,q.position+'. '+q.section+' · '+q.question,Object.entries(m.levels)),input('note_'+i,'Комментарий / основание','text',false)]);
-   const get=f=>m.criteria.map((q,i)=>({criterion_id:q.id,value:Number(value(f,'answer_'+i)),note:value(f,'note_'+i)}));
-   sub.replaceChildren(form([el('p','Самооценка регистрируется от вашего имени.'),dt('evaluated_on','Дата',d.day),input('place','Место'),...answers,input('feedback','Обратная связь','text',false)],'Сохранить самооценку',async f=>{await api('quality/self',{method_id:m.id,evaluated_on:value(f,'evaluated_on'),place:value(f,'place'),responses:get(f),feedback:value(f,'feedback')});note('Самооценка зарегистрирована');await render()}));
+ const selfState={assigned:'Назначена',draft:'Черновик',submitted:'Отправлена',reviewed:'Обратная связь дана',returned:'Возвращена',cancelled:'Отменена'};
+ const selfRoleLabel=r=>r==='internal_trainer'?'Внутренний тренер':'Инструктор';
+ async function selfAssign(host,person=null){
+  if(!discard())return;
+  const d=await api('quality/self-plan-options'),n=panel('Назначить самооценку TWI'),sub=el('div'),choices=d.choices.filter(x=>!person||x.person_id===person);
+  if(!d.method||!choices.length){n.append(el('p','Нет доступных адресатов или действующей формы приложения 14.'));setContent(host,n);return}
+  const choice=pick('choice','Сотрудник и рабочая роль',choices.map((x,i)=>[String(i),x.label]));
+  n.append(choice,button('Выбрать',()=>{
+   if(!discard())return;
+   const c=choices[Number(choice.querySelector('select').value)];if(!c||choice.querySelector('select').value==='')throw Error('Выберите адресата');
+   const reviewer=pick('reviewer','Независимый проверяющий',[['none','Нет независимого проверяющего'],...c.reviewers.map(r=>[r.id,r.name])],c.default_reviewer||'none');
+   sub.replaceChildren(form([el('p',c.unit+' · 16 критериев · развитие, не сертификация'),reviewer,dt('due_on','Срок',d.day)],'Назначить',async f=>{
+    if(choices[Number(choice.querySelector('select').value)]!==c)throw Error('Адресат изменился. Повторите выбор.');
+    const reviewer_id=value(f,'reviewer');if(!reviewer_id)throw Error('Выберите проверяющего или явно укажите его отсутствие');
+    const r=await api('quality/self-plan/create',{person_id:c.person_id,role:c.role,reviewer_id:reviewer_id==='none'?null:reviewer_id,due_on:value(f,'due_on')});f.lcResetForm?.();note('Самооценка назначена');await selfPlanEditor(host,r.id);
+   }));
   }),sub);setContent(host,n);
+ }
+ async function selfPlansPanel(host,person=null){
+  if(!discard())return;const d=await api('quality/self-plans'+(person?'?person_id='+encodeURIComponent(person):'')),n=panel('Самооценки TWI',el('p','Приложение 14 · 16 критериев · развитие, без итогового балла.'));
+  if(d.can_assign)n.append(button('Назначить',()=>selfAssign(host,person),'primary'));
+  n.append(d.items.length?table(['Сотрудник','Роль','Подразделение','Срок','Проверяющий','Состояние','Действие'],d.items.map(r=>[r.person,selfRoleLabel(r.role),r.unit,r.due_on,r.reviewer||'Не назначен проверяющий',(r.overdue?'Просрочена · ':'')+(selfState[r.state]||r.state),button('Открыть',()=>selfPlanEditor(host,r.id,()=>selfPlansPanel(host,person)))])):empty());setContent(host,n);
+ }
+ async function selfPlanEditor(host,id,back=()=>selfPlansPanel(host)){
+  if(!discard())return;const d=await api('quality/self-plan?id='+encodeURIComponent(id)),n=panel('Самооценка TWI',button('← Назад',back),el('p',d.person+' · '+selfRoleLabel(d.role)+' · '+d.unit+' · срок '+d.due_on),el('p','Для развития · '+(selfState[d.state]||d.state)+' · попытка '+d.attempt_no+' · '+(d.reviewer||'Не назначен проверяющий')));
+  if(d.history.length)n.append(panel('История отправленных листов',table(['Попытка','Отправлена','Обратная связь','Действие'],d.history.map(x=>[x.attempt_no,x.submitted_at,x.feedback||'—',button('Открыть лист',()=>qualityCard(host,'self',x.fact_id))]))));
+  if(d.result){const r=d.result;n.append(table(['№','Критерий','Уровень','Комментарий'],r.questions.map(q=>[q.position,q.question,r.levels[q.value]||'—',q.note])));if(r.review_feedback)n.append(el('p','Обратная связь: '+r.review_feedback));if(r.can_task)n.append(button('Открыть лист и связанные мероприятия',()=>qualityCard(host,'self',r.id)));
+   if(d.can_review)n.append(form([input('feedback','Обратная связь / причина возврата'),pick('command','Решение',[['review','Дать обратную связь'],['return','Вернуть на доработку']],'review')],'Подтвердить',async f=>{await api('quality/self-plan/review',{id,expected_revision:d.rev,command:value(f,'command'),feedback:value(f,'feedback')});f.lcResetForm?.();note('Решение сохранено отдельно от ответов');await selfPlanEditor(host,id,back)}));
+  }
+  if(d.can_set_reviewer&&d.reviewer_options.length)n.append(groups('Назначить другого проверяющего',[pick('reviewer_id','Внутренний тренер',d.reviewer_options.map(x=>[x.id,x.name])),input('reason','Основание')],'Подтвердить назначение',async f=>{await api('quality/self-plan/reviewer',{id,expected_revision:d.rev,reviewer_id:value(f,'reviewer_id'),reason:value(f,'reason')});f.lcResetForm?.();note('Проверяющий изменён');await selfPlanEditor(host,id,back)}));
+  if(d.can_answer&&d.method){
+   const m=d.method,prior=d.draft||[],blocks=[],progress=el('p'),review=el('div'),labels=['Основы TWI','Инструктаж','Анализ операций и СОП','Рабочие отношения и планирование'];let rev=d.rev,requestId=crypto.randomUUID();
+   progress.setAttribute('role','status');
+   const group=i=>i<4?0:i===4?1:i<10?2:3;
+   const sections=labels.map((s,i)=>{const x=el('details');x.open=i===0;x.append(el('summary',s));return x});
+   for(const [i,q] of m.criteria.entries()){
+    const b=el('fieldset');b.dataset.lc95SelfQuestion=String(i+1);b.append(el('legend',q.position+'. '+q.question));const row=el('div',undefined,'row');
+    for(const [k,l] of Object.entries(m.levels)){const label=el('label'),r=el('input');r.type='radio';r.name='self_answer_'+i;r.value=k;r.checked=prior[i]?.value===Number(k);label.style.padding='10px';label.append(r,el('span',k+' · '+l));row.append(label)}
+    b.append(row,fill(input('self_note_'+i,'Комментарий / пример','text',false),prior[i]?.note||''));sections[group(i)].append(b);blocks.push(b);
+   }
+   for(const s of sections)s.addEventListener('toggle',()=>{if(s.open&&matchMedia('(max-width: 720px)').matches)for(const other of sections)if(other!==s)other.open=false});
+   const responses=f=>m.criteria.map((q,i)=>({criterion_id:q.id,value:f.elements.namedItem('self_answer_'+i).value?Number(f.elements.namedItem('self_answer_'+i).value):null,note:value(f,'self_note_'+i)}));
+   const f=form([progress,...sections,review],'Проверить и отправить',async f=>{
+    const x=responses(f),missing=x.flatMap((r,i)=>r.value===null?[i]:[]);review.replaceChildren(el('h3','Проверка перед отправкой'));
+    if(missing.length){review.append(el('p','Не заполнено '+missing.length+' из 16'));for(const i of missing)review.append(button('К вопросу '+(i+1),()=>{blocks[i].closest('details').open=true;blocks[i].scrollIntoView({block:'center'});blocks[i].querySelector('input').focus()}));return}
+    const overview=el('div');for(const [title,values] of [['Делаю постоянно',[3]],['Хочу развить',[1,2]]]){const rows=x.flatMap((r,i)=>values.includes(r.value)?[el('p',m.criteria[i].position+'. '+m.criteria[i].question+' · '+m.levels[r.value])]:[]);overview.append(panel(title,...(rows.length?rows:[el('p','Нет отмеченных критериев')])))}
+    review.append(overview,button('Подтвердить отправку',async()=>{await api('quality/self-plan/submit',{id,expected_revision:rev,request_id:requestId,responses:x});f.lcResetForm?.();note('Самооценка отправлена. Ответы сохранены неизменяемо.');await selfPlanEditor(host,id,back)},'primary'));
+   });f.noValidate=true;
+   const update=()=>{progress.textContent='Заполнено '+responses(f).filter(r=>r.value!==null).length+' из 16'};
+   f.addEventListener('input',()=>{review.replaceChildren();requestId=crypto.randomUUID();update()});
+   const save=button('Сохранить черновик',async()=>{const r=await api('quality/self-plan/draft',{id,expected_revision:rev,responses:responses(f)});rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
+   const bar=el('div',undefined,'row');bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2';bar.append(save,f.lastElementChild);f.append(bar);n.append(f);update();
+  }else if(d.can_answer)n.append(el('p','Действующая форма изменилась. Отправка недоступна.'));
+  if(d.can_cancel)n.append(button('Отменить назначение',async()=>{if(!confirm('Отменить назначение? Отправленные попытки сохранятся.'))return;await api('calendar/change',{id,expected_revision:d.schedule_rev,command:'cancel',fields:{}});note('Назначение отменено');await selfPlanEditor(host,id,back)}));
+  setContent(host,n);
  }
  async function qualityCard(host,kind,id){
   if(!discard())return;const d=await api('quality/detail?kind='+kind+'&id='+encodeURIComponent(id)),sub=el('div'),n=panel(kind==='audit'?'Аудит · '+(d.mentor||''):'Самооценка · '+(d.person_name||''),el('p',d.date+' · v'+d.version+' · '+(kind==='audit'?(d.method_label||d.method)+' · '+d.operation:'Место: '+d.place)));
@@ -1173,7 +1216,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(el('p','Наблюдалось '+d.stats.observed+' / '+d.stats.expected+' · Да '+d.stats.yes+' · Нет '+d.stats.no+' · Результат '+(d.stats.pct===null?'нет сопоставимого факта':d.stats.pct.toFixed(1)+'%')+' · '+(d.state==='void'?'Аннулирован':'Зарегистрирован')),table(['№','Раздел','Критерий','Ответ','Комментарий','Рекомендация','Действие'],d.questions.map(q=>[q.position,q.section,q.question,d.labels[q.response]||q.response,q.note,q.recommendation,d.can_task&&q.response==='no'?button('Создать мероприятие',()=>taskEditor(sub,{kind:'audit',id:d.id,criterion_id:q.id})):'—'])),el('p',d.summary||''));
    if(d.can_void)n.append(groups('Аннулировать ошибочную запись',[input('reason','Основание')],'Аннулировать',async f=>{await api('quality/void',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Запись аннулирована');await render()}));
    if(d.void_reason)n.append(el('p','Основание аннулирования: '+d.void_reason));
-  }else n.append(table(['№','Раздел','Критерий','Уровень','Комментарий','Действие'],d.questions.map(q=>[q.position,q.section,q.question,q.value===null?'—':q.value+' · '+d.levels[q.value],q.note,d.can_task?button('Мероприятие',()=>taskEditor(sub,{kind:'self_eval',id:d.id,criterion_id:q.id})):'—'])),el('p',d.feedback||''));
+  }else n.append(table(['№','Раздел','Критерий','Уровень','Комментарий','Действие'],d.questions.map(q=>[q.position,q.section,q.question,q.value===null?'—':q.value+' · '+(d.levels[q.value]||'—'),q.note,d.can_task?button('Мероприятие',()=>taskEditor(sub,{kind:'self_eval',id:d.id,criterion_id:q.id})):'—'])),el('p',d.feedback||''));
+  if(kind==='self'){if(d.review_feedback)n.append(el('p','Обратная связь: '+d.review_feedback));if(d.plan_id)n.append(button('К назначению',()=>selfPlanEditor(host,d.plan_id)))}
   n.append(sub);appendExports(n,d);n.append(assistant({type:kind,id}));setContent(host,n);
  }
  async function taskEditor(host,source=null){
@@ -1234,8 +1278,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  function qualityPanel(page,items,user){
   const titles={'development.read':'Планы развития','audit.read':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
-  const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.create','Новая самооценка',()=>selfEditor(host)],'task.read':['task.create','Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
-  const [permission,label,fn]=specs[page];if(user.person_id&&(user.permissions.includes(permission)||page==='self.read'&&user.permissions.includes('mentor.method.install')))n.append(button(label,fn,'primary'));
+  const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create','Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
+  const [permission,label,fn]=specs[page];if(user.person_id&&user.permissions.includes(permission))n.append(button(label,fn,'primary'));
   if(page==='audit.read'){
    n.append(el('p','Единая рабочая форма: 20 вопросов, четыре этапа TWI. Аудит проводится из назначенного события.'));
   }
@@ -1516,5 +1560,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

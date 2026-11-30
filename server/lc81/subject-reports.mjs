@@ -99,7 +99,12 @@ function build(db,a,f){
   tab('Повторы по конкретному контексту',['Инструктор','Операция','Редакция','Критерий','Различных фактов','Отрицательных отчётов','Без привязки'],[...x.repeated,...x.unlinked.filter(y=>!x.repeated.some(z=>z.key===y.key))].map(y=>{const [p,o,r,q]=y.context;return row([requiredName(p),labelRef('operation.read',o),revision(r),x.criteria.find(z=>z.id===q)?.question,y.factCount,y.negativeReports,y.unlinked])}));
   tab('Матрица наблюдений по инструкторам',['Инструктор',...x.criteria.map(q=>String(q.position))],x.byMentor.map(p=>row([requiredName(p.key),...x.criteria.map(q=>{const v=x.heatmap.get(JSON.stringify([p.key,q.id]));return v?v.yes+' / '+v.observed:null})])));
   tab('Исходные аудиты',['Дата','Инструктор','ВТ','Методика','Да','Наблюдалось'],x.audits.map(y=>row([y.observed_at,isHistoricalRC1(db,y.id)?JSON.parse(y.legacy_context_json).names.mentor:requiredName(y.mentor_id),isHistoricalRC1(db,y.id)?JSON.parse(y.legacy_context_json).names.auditor:requiredName(y.auditor_id),y.version_no,y.passed,y.observed],by.get(y.id))));
- }else if(['practical','self_eval'].includes(f.kind)){
+ }else if(f.kind==='self_eval'){
+  const records=assessmentRegistry(db,'self_eval').filter(y=>y.method_id===f.method_id&&between(y.date)&&(!f.person_id||y.person_id===f.person_id)&&(!f.unit_id||y.unit_id===f.unit_id)&&(!f.shift_id||y.shift_id===f.shift_id)&&recordAccess(db,a,'self',y.id));
+  note('Самооценка TWI: видны только собственные отправленные листы и листы, назначенные вам на проверку. Общий балл и рейтинг не рассчитываются.');
+  fact('Доступных отправленных листов',records.length);
+  tab('Исходные самооценки',['Дата','Сотрудник','Версия'],records.map(y=>row([y.date,y.person_name||who(a,y.person_id),y.version_no],link('self',y.id))));
+ }else if(f.kind==='practical'){
   const type=f.kind,x=assessmentSummary(db,type,filters),kind=type==='practical'?'assessment':'self',by=new Map(x.records.map(y=>[y.id,link(kind,y.id)]));note(type==='practical'?'Практическая оценка: положительные бинарные ответы; решение о допуске отдельно.':'Самооценка — собственная шкала выбранной версии, не процент аудита.');
   fact('Записей',x.records.length);fact('Ответов',x.stats.count);fact('Среднее по методике',x.stats.value);
   if(type==='practical')for(const [k,l] of [['not_meet','Не соответствует'],['basic','Базовый'],['exceeds','Выше базового']])fact(l,x.conclusions[k]);

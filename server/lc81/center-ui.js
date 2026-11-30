@@ -1,11 +1,11 @@
 // The protected browser consumes only authorized projections. Shared
 // controls, corporate styles and chart palette; no browser database.
 import {localChart} from '/shared/center-report.js';
-export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor}){
+export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
- const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка',self_eval:'Самооценка'};
+ const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка'};
  const typeLabels={training:'Открыть обучение',enrollment:'Открыть программу',preparation:'Открыть комплект',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',roi:'Открыть эффект',bank:'Открыть банк',supplement:'Открыть ходатайство'};
  const fill=(f,v)=>{f.querySelector('input,select').value=v??'';return f};
  const date=(k,l,v)=>fill(input(k,l,'date'),v);
@@ -24,19 +24,20 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const save=async(path,data,message)=>{await api(path,data);note(message);await render()};
  async function scheduleEditor(host,initialType='audit'){
   if(!discard())return;
+  if(initialType==='self_eval')return selfAssign(host);
   const type=pick('type','Вид планового события',Object.entries(scheduleNames),initialType),out=el('div');
   const choose=button('Выбрать вид',async()=>{
    if(!discard())return;const t=type.querySelector('select').value,d=await api(query('calendar/options',{type:t}));
    if(!d.sources.length){out.replaceChildren(empty('Нет доступных источников для планирования. Проверьте назначение обучения и роли.'));return}
-   const source=pick('source_id',t==='self_eval'?'Наставник':'Назначение обучения',opts(d.sources,'label')),sub=el('div');
+   const source=pick('source_id','Назначение обучения',opts(d.sources,'label')),sub=el('div');
    const chooseSource=button('Выбрать источник',async()=>{
     if(!discard())return;const id=source.querySelector('select').value,x=d.sources.find(x=>x.id===id);if(!x)throw Error('Выберите источник');
-    const info=t==='self_eval'?d:await api(query('calendar/options',{type:t,source_id:id}));
-    const owners=t==='self_eval'?[]:info.owners;
-    if(t!=='self_eval'&&!owners.length){sub.replaceChildren(empty('Нет доступного ответственного'));return}
-    sub.replaceChildren(form([...(t==='self_eval'?[]:[pick('owner_id','Ответственный',opts(owners))]),date('due_on','Плановая дата',info.day)],'Запланировать',async f=>{
+    const info=await api(query('calendar/options',{type:t,source_id:id}));
+    const owners=info.owners;
+    if(!owners.length){sub.replaceChildren(empty('Нет доступного ответственного'));return}
+    sub.replaceChildren(form([pick('owner_id','Ответственный',opts(owners)),date('due_on','Плановая дата',info.day)],'Запланировать',async f=>{
      if(type.querySelector('select').value!==t||source.querySelector('select').value!==id)throw Error('Источник изменился. Повторите выбор.');
-     await save('calendar/create',{type:t,source_id:id,source_rev:t==='self_eval'?null:x.rev,owner_id:t==='self_eval'?id:value(f,'owner_id'),due_on:value(f,'due_on')},'План зарегистрирован');
+     await save('calendar/create',{type:t,source_id:id,source_rev:x.rev,owner_id:value(f,'owner_id'),due_on:value(f,'due_on')},'План зарегистрирован');
     }));
    });
    out.replaceChildren(source,chooseSource,sub);
@@ -45,6 +46,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  }
  async function scheduleCard(host,id,place=null){
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
+  if(d.type==='self_eval')return selfPlanEditor(host,id,()=>selfPlansPanel(host));
   const cmd=async(command,fields,f=null)=>{
    if(!place)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');
    await api(query('calendar/change',{workplace_id:place.id}),{id:d.id,expected_revision:d.rev,command,fields});
@@ -122,8 +124,9 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    const d=await api(query('calendar/view',{mode,...period,...(personId?{person_id:personId}:{})})),sub=el('div'),list=el('div');
    centerDay=d.day;
    const open=d.items.filter(x=>x.pending),late=d.items.filter(x=>x.overdue),n=panel(personal?(personId?'План работы сотрудника':'Мой план работы'):(personId?'Календарь сотрудника · ':'Календарь · ')+period.from.slice(0,7),el('p','Дата центра '+d.day+' · '+d.items.length+' событий · открыто '+open.length+' · просрочено '+late.length));
-   if(d.can_plan){const commands=el('div',undefined,'row');commands.append(button('Запланировать аудит',()=>scheduleEditor(sub,'audit'),'primary'),button('Запланировать оценку',()=>scheduleEditor(sub,'practical')),button('Запланировать самооценку',()=>scheduleEditor(sub,'self_eval')));n.append(commands)}
+   if(d.can_plan){const commands=el('div',undefined,'row');commands.append(button('Запланировать аудит',()=>scheduleEditor(sub,'audit'),'primary'),button('Запланировать оценку',()=>scheduleEditor(sub,'practical')));if(d.can_self_assign)commands.append(button('Запланировать самооценку',()=>selfAssign(sub,personId)));n.append(commands)}
    if(personal){
+    if(d.can_self_plans)n.append(button('Самооценки TWI · назначения и история',()=>selfPlansPanel(sub,personId)));
     if(d.training_roles?.learning)n.append(trainingActivityPanel(d.training_roles.learning,'Я обучаюсь',sub));
     if(d.training_roles?.teaching)n.append(trainingActivityPanel(d.training_roles.teaching,'Я обучаю · инструктажи',sub));
     n.append(el('p','Открытые просроченные события до начала периода включаются в план. Календарь сохраняет выбранные границы.','muted'));

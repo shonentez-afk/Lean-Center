@@ -2,6 +2,7 @@
 // sent to the browser. Calculation and date semantics stay in LC5/LC7.
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,schedulePending,schedulePeople,plannedAuditFacts,plannedAssessmentFacts} from '../../src/modules/training/center-planning.js';
+import {selfPlans} from '../../src/modules/training/self-plan.js';
 import {standardCalendar} from '../../src/modules/training/standard-overview.js';
 import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {pendingParticipationPredicate} from '../../src/modules/training/instruction-records.js';
@@ -109,32 +110,29 @@ export function calendarDetail(db,a,id){
  const s=find(db,'schedule_event',id),r=scheduleResource(db,s,a.day);
  must(s&&detail(a,'calendar.read','calendar.detail',id,r),404,'План недоступен');
  const source=sourceLink(db,a,s),fact=factLink(db,a,s),state=scheduleDisplayState(db,s),cap=k=>!!a.personId&&allowed(a,k,id,r);
- const complete=state==='planned'&&cap('calendar.complete')&&a.personId===s.owner_id&&!!source;
+ const complete=state==='planned'&&scheduleKind(s)!=='self_eval'&&cap('calendar.complete')&&a.personId===s.owner_id&&!!source;
  return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabels[scheduleKind(s)],owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),candidates:complete?scheduleCandidates(db,a,s):[],cap:{complete,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
 }
-const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':type==='practical'?'practical_assignment':'self_person',source_id:source,owner_id:owner,due_on:due,state:'planned'});
+const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':'practical_assignment',source_id:source,owner_id:owner,due_on:due,state:'planned'});
 function planResource(db,a,type,source,owner,due){return scheduleResource(db,makePlan(type,source,owner,due),a.day)}
 const planAllowed=(a,id,r)=>allowed(a,'calendar.plan',id,r)&&allowed(a,'calendar.read',id,r);
 // Directory kind intentionally groups internal trainers with instructors.
 // Use the same stricter matcher as the original L1 fact registration.
-function ownerRole(type,p){return type==='audit'?p.roles.some(r=>matchesRoleKind(r,'internal_trainer')):type==='self_eval'?p.roles.some(r=>['instructor','mentor'].includes(r.kind)):true}
+function ownerRole(type,p){return type==='audit'?p.roles.some(r=>matchesRoleKind(r,'internal_trainer')):true}
 export function calendarOptions(db,a,type,sourceId=null){
- must(a.personId&&has(a,'calendar.plan')&&has(a,'calendar.read')&&['audit','practical','self_eval'].includes(type),403,'Планирование недоступно');
+ must(a.personId&&has(a,'calendar.plan')&&has(a,'calendar.read')&&['audit','practical'].includes(type),403,'Планирование недоступно');
  const people=directoryPeople(db,a.day).filter(p=>who(a,p.id)&&ownerRole(type,p)&&planAllowed(a,p.id,personWorkResource(db,[p.id],a.day)));
- if(type==='self_eval'){
-  return {day:a.day,type,sources:people.filter(p=>planAllowed(a,p.id,planResource(db,a,type,p.id,p.id,a.day))).map(p=>({id:p.id,label:p.display_name}))};
- }
  const assignments=rows(db,"SELECT * FROM training_assignment WHERE state<>'cancelled' AND approval_json IS NOT NULL AND source_sha256 IS NOT NULL ORDER BY assigned_on DESC,id").filter(t=>recordAccess(db,a,'training',t.id)&&people.some(p=>p.id!==t.trainee_id&&(type!=='audit'||p.id!==t.mentor_id)&&planAllowed(a,t.id,planResource(db,a,type,t.id,p.id,a.day))));
  if(sourceId!==null)must(assignments.some(t=>t.id===sourceId),404,'Назначение недоступно');
  const t=assignments.find(x=>x.id===sourceId);
  return {day:a.day,type,sources:assignments.map(x=>({id:x.id,rev:x.rev,label:[a.read('operation.read',x.operation_id)?.data.name||'Операция',name(a,x.trainee_id)||'Обучаемый',x.assigned_on].join(' · ')})),owners:t?people.filter(p=>p.id!==t.trainee_id&&(type!=='audit'||p.id!==t.mentor_id)&&planAllowed(a,t.id,planResource(db,a,type,t.id,p.id,a.day))).map(p=>({id:p.id,name:p.display_name})):[]};
 }
 export function createSchedule(db,a,f){
- must(a.personId&&exact(f,['type','source_id','source_rev','owner_id','due_on'])&&['audit','practical','self_eval'].includes(f.type)&&isId(f.source_id)&&isId(f.owner_id)&&validDate(f.due_on)&&f.due_on>=a.day,400,'Неверный план');
- const options=calendarOptions(db,a,f.type,f.type==='self_eval'?null:f.source_id);
+ must(a.personId&&exact(f,['type','source_id','source_rev','owner_id','due_on'])&&['audit','practical'].includes(f.type)&&isId(f.source_id)&&isId(f.owner_id)&&validDate(f.due_on)&&f.due_on>=a.day,400,'Неверный план');
+ const options=calendarOptions(db,a,f.type,f.source_id);
  const source=options.sources.find(x=>x.id===f.source_id);
- must(source&&(f.type==='self_eval'?f.owner_id===f.source_id&&f.source_rev===null:options.owners.some(x=>x.id===f.owner_id)),403,'Источник или ответственный недоступен');
- if(f.type!=='self_eval')must(source.rev===f.source_rev,409,'Назначение изменилось');
+ must(source&&options.owners.some(x=>x.id===f.owner_id),403,'Источник или ответственный недоступен');
+ must(source.rev===f.source_rev,409,'Назначение изменилось');
  const owner=directoryPeople(db,f.due_on).find(p=>p.id===f.owner_id);
  must(owner&&ownerRole(f.type,owner),422,'На плановую дату у ответственного нет действующего назначения нужной роли');
  must(planAllowed(a,f.source_id,planResource(db,a,f.type,f.source_id,f.owner_id,f.due_on)),403,'План выходит за область полномочий');
@@ -146,6 +144,7 @@ export function changeSchedule(db,a,f){
  const s=find(db,'schedule_event',f.id),r=scheduleResource(db,s,a.day),k='calendar.'+f.command;
  must(s&&detail(a,'calendar.read','calendar.detail',s.id,r)&&allowed(a,k,s.id,r),403,'План недоступен');
  must(s.rev===f.expected_revision,409,'План изменился');
+ must(scheduleKind(s)!=='self_eval'||f.command==='cancel',403,'Самооценка завершается только из назначенной формы');
  let p;
  if(f.command==='cancel'){must(exact(f.fields,[])&&s.state==='planned',422,'Отменяется только открытый план');p={command:'cancel'}}
  else if(f.command==='replan'){must(exact(f.fields,['due_on'])&&validDate(f.fields.due_on)&&f.fields.due_on>=a.day&&scheduleDisplayState(db,s)==='needs_replan'&&sourceLink(db,a,s),422,'Требуется новая дата аннулированного плана');p={command:'replan',due_on:f.fields.due_on}}
@@ -183,6 +182,11 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   }
   const view=scheduleView(db,a,v.data);
   add({anchor:s.id,key:'schedule:'+s.id,date:s.due_on,type:scheduleLabels[scheduleKind(s)],title:view.title,owner:view.owner??null,state:view.state,pending:schedulePending(db,s),route:view.can_detail?{type:'schedule',id:s.id}:null},r,[s.owner_id]);
+ }
+ // Independent review is an exact assigned obligation, not a second plan.
+ for(const p of selfPlans(db).filter(p=>p.reviewer_id===a.personId&&p.state==='submitted'&&(!wanted||wanted===a.personId))){
+  const link=recordAccess(db,a,'schedule',p.schedule_id);if(!link)continue;
+  const on=p.updated_at.slice(0,10);add({anchor:p.schedule_id,key:'self-review:'+p.schedule_id,date:on,type:'Обратная связь по самооценке TWI',title:'Назначенная самооценка',owner:name(a,a.personId),state:'planned',pending:true,no_deadline:true,route:routeOf(link)},link.resource,[a.personId]);
  }
  const addRecord=(type,id,date,title,owner,people,state,pending,key=null,extra={})=>{
   // Reject out-of-range and other-person rows before costly composite

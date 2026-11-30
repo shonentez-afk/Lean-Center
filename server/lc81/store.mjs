@@ -49,8 +49,9 @@ import {mentorOptions,changeMentor,mentorView} from './mentor-commands.mjs';
 import {mentorWorkspace} from './mentor-workspace.mjs';
 import {candidateOptions,candidateEvidence,recordCandidateEvidence,voidCandidateEvidence} from './certification-evidence.mjs';
 import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment,developmentFromMatrix,bankOptions,bankDetail,saveBank,developmentView} from './development-commands.mjs';
-import {qualityOptions,installMentorMethod,createSelf,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
+import {installMentorMethod,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
 import {plannedAuditList,plannedAuditOptions,savePlannedAuditDraft,submitPlannedAudit} from './lc9-audit-workflow.mjs';
+import {selfPlanOptions,createSelfPlan,listSelfPlans,selfPlanDetail,saveSelfDraft,submitSelfPlan,reviewSelf,setSelfReviewer,selfPlanVisibility} from './lc9-self-workflow.mjs';
 import {workflowView,orderOptions,registerOrder,orderDetail,supplementOptions,createSupplement,supplementDetail,changeSupplement} from './mentor-workflows.mjs';
 import {programView,programOptions,saveProgram,retireProgram,programDetail,enrollmentOptions,createEnrollment,changeEnrollment,enrollmentDetail,preparationOptions,createPreparation,preparationDetail,preparationFactOptions,recordPreparationFact} from './program-commands.mjs';
 import {requestDigest,getReceipt,addReceipt} from './library-receipts.mjs';
@@ -298,6 +299,7 @@ function trainingAccess(db,a,d){
   const raw=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[person]),other=raw&&account(db,raw.id);
   return !!other&&resource?.self===person&&['task.read','task.detail','task.implement_own','plan.read'].every(k=>canUseTrainingResource(db,security(db,other.id),other.id,k,id,d,resource));
  },
+ personAccess:id=>{const raw=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[id]),other=raw&&account(db,raw.id);return other?trainingAccess(db,other,d):null},
  actorAccess:(id,revision)=>{const other=account(db,id);return other&&other.credential_revision===revision?trainingAccess(db,other,d):null},
  shiftActorAccess:(id,revision,grantId)=>{const other=account(db,id);return other&&other.credential_revision===revision?shiftPlanAccess(db,lc9AdminContext(db,other),trainingAccess(db,other,d),grantId):null}};
 }
@@ -1049,7 +1051,6 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   assistantOptions(actor,revision){return read(db=>assistantOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   assistantContext(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantContext(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
   assistantRequest(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantRequest(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
-  qualityOptions(actor,revision,kind){return read(db=>{must(kind==='self',404,'Используйте назначенный аудит');return qualityOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind)})},
   plannedAuditList(actor,revision){return read(db=>plannedAuditList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   plannedAuditOptions(actor,revision,id,place=null){return read(db=>{
    const user=checkedAccount(db,actor,revision),a=trainingAccess(db,user,day(db));
@@ -1066,7 +1067,14 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return submitPlannedAudit(db,a,f,()=>{if(f.workplace_id!==null)requireWorkplaceWork(db,workplaceAccess(db,user,a.day),a,f.workplace_id,'audit',f.schedule_id)});
   })},
   installMentorMethod(actor,revision,input){return mutate(db=>installMentorMethod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  createSelf(actor,revision,input){return mutate(db=>createSelf(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  selfPlanOptions(actor,revision){return read(db=>selfPlanOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
+  createSelfPlan(actor,revision,input){return mutate(db=>createSelfPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  listSelfPlans(actor,revision,person=null){return read(db=>listSelfPlans(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),person))},
+  selfPlanDetail(actor,revision,id){return read(db=>selfPlanDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  saveSelfDraft(actor,revision,input){return mutate(db=>saveSelfDraft(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  submitSelfPlan(actor,revision,input){return mutate(db=>submitSelfPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  reviewSelf(actor,revision,input){return mutate(db=>reviewSelf(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  setSelfReviewer(actor,revision,input){return mutate(db=>setSelfReviewer(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   voidAudit(actor,revision,input){return mutate(db=>voidAudit(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   qualityDetail(actor,revision,kind,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...qualityDetail(db,a,kind,id),forms:documentLinks(db,a,id,[kind])}})},
   taskOptions(actor,revision,source){return read(db=>taskOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),source))},
@@ -1104,7 +1112,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    }else result=calendarWorkspace(db,access,{...query,person_id:id});
    const extra=familiarizationCalendar(db,approval,access,{...query,person_id:id},personal),decisions=personal?approvalPlanItems(db,approval,{...query,person_id:id}):[];
    const reviews=sopReviewCalendar(db,access,approval,{...query,person_id:id},personal),matrices=matrixPlanItems(db,access,{...query,person_id:id},personal);
-   return {...result,items:[...result.items,...extra,...decisions,...reviews,...matrices].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
+   return {...result,...selfPlanVisibility(db,access,id),items:[...result.items,...extra,...decisions,...reviews,...matrices].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
@@ -1226,6 +1234,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const canTwiReport=access.permissions.includes('analytics.read')&&subjectOptions(db,access).reports.some(r=>r.id==='twi_effect');
    const canPlan=a.person_id===id&&workspaceActions(db,access,a.bootstrap===1).includes('plan.read')||access.permissions.includes('calendar.read');
    const card=personCard(db,access,id,i=>cardAllowed(db,a,i,d),{libraryRead:v.read,canTwiReport,canPlan}),approval=approvalAccess(db,a,d);
+   card.can_self_plans=selfPlanVisibility(db,access,id).can_self_plans;
    card.organisation=personOrganisation(db,access,id,config(db).site,(action,rid)=>readManagerProjection(db,config(db).site,action,rid,d));
     if(approval.personId){
      const f=familiarizationList(db,approval,{kind:'visible',person_id:id},false);

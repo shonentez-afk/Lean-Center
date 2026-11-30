@@ -51,7 +51,10 @@ export async function seedAnnualModules(f,months){
   const audit=(await save('audit_session',{command:'observe_lc5',assignment_id:assignment,assignment_rev:f.getAssignment(assignment).rev,method_id:auditMethod,auditor_id:f.actor,session_id:session,observed_on:day,responses:answers(auditMethod,n=>n===0?0:1),feedback:'Учебное замечание'})).entity_id;
   assert.equal(auditDetails(db,audit).stats.no,1);
   await save('schedule_event',{command:'complete',audit_id:audit},schedule);
+  const selfSchedule=(await save('schedule_event',{command:'plan_assessment',type:'self_eval',source_id:f.mentor,owner_id:f.mentor,due_on:day,self_plan:{role:'instructor',unit_id:f.unit,assigned_by:f.actor,reviewer_id:f.actor,reviewer_unit_id:f.unit,method_id:selfMethod}})).entity_id;
   const self=(await save('mentor_self_evaluation',{person_id:f.mentor,method_id:selfMethod,evaluated_on:day,place:'Учебный участок',responses:answers(selfMethod,2),feedback:'Учебная самооценка'})).entity_id;
+  await save('schedule_event',{command:'complete_assessment',fact_id:self,reviewer_id:f.actor},selfSchedule);
+  await save('schedule_event',{command:'review_self',reviewer_id:f.actor,feedback:'Учебная независимая обратная связь'},selfSchedule);
   const task=(await save('action_item',{response_id:auditDetails(db,audit).questions[0].response_id,title:'Устранить замечание '+suffix,owner_id:f.trainee,subject_id:f.mentor,due_on:due,kind:'corrective',priority:'normal'})).entity_id;
   if(i%2===0){await save('action_item',{command:'implement',result:'Учебный результат без повторного аудита'},task);await save('action_item',{command:'verify',verifier_id:f.actor,audit_id:null,outcome:'insufficient',evidence:'Требуется последующий аудит'},task)}
   assert.equal(actionStatus(db,actionRows(db,task)[0]),i%2===0?'implemented':'open');

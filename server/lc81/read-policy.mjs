@@ -5,6 +5,7 @@ import {projectSopReviewRow} from '../../src/modules/library/sop-review.js';
 // All account, grant, policy and date inputs MUST come from trusted server state.
 // No client-supplied role, scope, actor, SQL, or resource attributes are accepted.
 import {scheduleKind,scheduleScopeDate} from '../../src/modules/training/center-planning.js';
+import {selfPlan,selfAttempt,selfRole,selfUnit} from '../../src/modules/training/self-plan.js';
 import {taskOwnershipEvents,validTaskOwnershipPayload} from '../../src/modules/training/task-ownership.js';
 import {one,rows,isId} from '../../src/core/primitives.js';
 
@@ -99,7 +100,7 @@ export function scheduleResource(db,s,day){
   if(s.completed_self_id){extra=selfResource(db,one(db,'SELECT * FROM mentor_self_evaluation WHERE id=?',[s.completed_self_id]),day);if(!extra)return null}
  }
  if(!r)return null;
- return {data:{},self:s.owner_id,units:[...new Set([...owner.units,...r.units,...(extra?.units||[])])],assigned:[]};
+ return {data:{},self:s.owner_id,units:[...new Set([...owner.units,...r.units,...(extra?.units||[])])],assigned:type==='self_eval'?[s.owner_id]:[]};
 }
 export function skillResource(db,s){
  if(!s||s.archived)return null;
@@ -139,7 +140,7 @@ export function auditResource(db,a,day){
 }
 export function selfResource(db,s,day){
  if(!s)return null;const r=personWorkResource(db,[s.person_id],day,[s.evaluated_on]);
- return r?{...r,self:s.person_id}:null;
+ return r?{...r,self:s.person_id,assigned:[s.person_id]}:null;
 }
 export function developmentResource(db,p,day,extraSkills=[]){
  if(!p)return null;
@@ -500,12 +501,31 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
 // Only called for the explicit server bootstrap manager profile. No request
 // can supply this identity or its scope. Unimplemented linked tasks stay denied.
 export function readManagerProjection(db,site,action,id,day){
+ if(action==='self.read'||action==='calendar.read'&&selfPlan(db,id))return null;
  if(!READ_ACTIONS.includes(action)||!isId(site)||!isId(id)||!validDay(day))return null;
  const resource=resolve(db,action,id,day);
  return resource&&scopeAllows(db,{kind:'unit_tree',unit_id:site},null,resource)?{data:resource.data}:null;
 }
 
+// Private content: a unit-wide grant alone is insufficient. Verify exact
+// participants with live rights and frozen units. No generic scope expansion.
+function selfParticipantDecision(db,security,accountId,action,id,day,record,content=false){
+ const person=security?.accounts?.find(a=>a.id===accountId)?.person_id;if(!person||!record)return null;
+ const author=record.person_id===person,reviewer=record.reviewer_id===person&&record.person_id!==person&&selfRole(db,person,'internal_trainer',day)&&selfUnit(db,person,day)===record.reviewer_unit_id&&selfUnit(db,record.person_id,day)===record.unit_id;
+ if(!author&&!reviewer)return null;
+ if(content&&reviewer&&!record.fact_id)return null;
+ const r=personWorkResource(db,[person],day);if(!r)return null;
+ return decide(db,security,accountId,action,id,day,action,{...r,self:person,assigned:[person],data:{}});
+}
 export function readAuthorized(db,security,accountId,action,resourceId,day){
+ if(action==='self.read'){
+  const attempt=selfAttempt(db,resourceId),d=selfParticipantDecision(db,security,accountId,action,resourceId,day,attempt,true);
+  return d?{...d,data:one(db,'SELECT id,person_id,method_id,evaluated_on,rev FROM mentor_self_evaluation WHERE id=?',[resourceId])}:null;
+ }
+ if(action==='calendar.read'){
+  const plan=selfPlan(db,resourceId),d=selfParticipantDecision(db,security,accountId,action,resourceId,day,plan);
+  if(d){const s=one(db,'SELECT id,kind,due_on,state,rev FROM schedule_event WHERE id=?',[resourceId]);return s?{...d,data:s}:null}
+ }
  return READ_ACTIONS.includes(action)?decide(db,security,accountId,action,resourceId,day):null;
 }
 export function canImplementOwnTask(db,security,accountId,id,day){
@@ -576,6 +596,11 @@ export function canUseScopedTaskHandoff(db,security,accountId,id,day,resource){
  return !!decide(db,{...security,grants},accountId,'task.handoff',id,day,'task.handoff',resource);
 }
 export function canUseTrainingResource(db,security,accountId,action,id,day,resource){
+ if(['self.read','self.detail','forms.export'].includes(action)){
+  const attempt=selfAttempt(db,id);if(attempt)return !!selfParticipantDecision(db,security,accountId,action,id,day,attempt,true);
+  if(['self.read','self.detail'].includes(action)&&one(db,'SELECT id FROM mentor_self_evaluation WHERE id=?',[id]))return false;
+ }
+ if(['calendar.read','calendar.detail'].includes(action)&&selfParticipantDecision(db,security,accountId,action,id,day,selfPlan(db,id)))return true;
  const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','credential.read','appointment.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','order.read','order.detail','supplement.read','supplement.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
  return !!resource&&allowed.includes(action)&&!!decide(db,security,accountId,action,id,day,action,resource);
 }

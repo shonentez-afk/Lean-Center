@@ -293,10 +293,12 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/quality/planned-audit'){reply(res,200,store.plannedAuditOptions(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/planned-audit/draft'){reply(res,200,await store.savePlannedAuditDraft(a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/planned-audit/submit'){reply(res,200,await store.submitPlannedAudit(a.id,a.credential_revision,await body(req,512*1024)));return}
-   if(req.method==='GET'&&p==='/api/lc81/quality/options'){reply(res,200,store.qualityOptions(a.id,a.credential_revision,url.searchParams.get('kind')));return}
+   if(req.method==='GET'&&p==='/api/lc81/quality/self-plans'){reply(res,200,store.listSelfPlans(a.id,a.credential_revision,url.searchParams.get('person_id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/quality/self-plan-options'){reply(res,200,store.selfPlanOptions(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/quality/self-plan'){reply(res,200,store.selfPlanDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='GET'&&p==='/api/lc81/quality/detail'){reply(res,200,store.qualityDetail(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/install'){reply(res,200,await store.installMentorMethod(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&p==='/api/lc81/quality/self'){reply(res,200,await store.createSelf(a.id,a.credential_revision,await body(req,512*1024)));return}
+   if(req.method==='POST'&&['/api/lc81/quality/self-plan/create','/api/lc81/quality/self-plan/draft','/api/lc81/quality/self-plan/submit','/api/lc81/quality/self-plan/review','/api/lc81/quality/self-plan/reviewer'].includes(p)){const method={create:'createSelfPlan',draft:'saveSelfDraft',submit:'submitSelfPlan',review:'reviewSelf',reviewer:'setSelfReviewer'}[p.split('/').at(-1)];reply(res,200,await store[method](a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/void'){reply(res,200,await store.voidAudit(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/tasks/detail'){reply(res,200,store.taskDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/tasks/options'){reply(res,200,await store.taskOptions(a.id,a.credential_revision,await body(req)));return}

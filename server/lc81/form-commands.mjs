@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {compileFunction} from 'node:vm';
 import {createHash} from 'node:crypto';
 import {one,rows,isId,canonical} from '../../src/core/db.js';
-import {STANDARD_FORMS,standardWorkbook} from '../../src/modules/training/standard-v03.js';
+import {SELF_V03,STANDARD_FORMS,standardWorkbook} from '../../src/modules/training/standard-v03.js';
 import {finalBlankWorkbook} from '../../src/modules/training/standard-final-prints.js';
 import {assessmentMatrixWorkbook,originalChecklistMatch,supplementMatrixWorkbook,preparationStructureWorkbook} from '../../src/modules/training/standard-prints.js';
 import {productionRows,productionWorkbook,productionPlanWorkbook,practicalWorkbook} from '../../src/modules/training/corporate-forms.js';
@@ -16,6 +16,7 @@ import {preparationRows} from '../../src/modules/training/standard-workflows.js'
 import {assessmentAnswers} from '../../src/modules/training/assessment-review.js';
 import {programResource,enrollmentResource,trainingAssignmentResource,matrixResource,assessmentResource,auditResource,selfResource,orderResource,supplementResource,preparationResource} from './read-policy.mjs';
 import {qualityDetail} from './quality-commands.mjs';
+import {selfLevels as lc9SelfLevels} from '../../src/modules/training/self-plan.js';
 import {orderDetail,supplementDetail} from './mentor-workflows.mjs';
 import {preparationDetail} from './program-commands.mjs';
 import {bankDetail} from './development-commands.mjs';
@@ -43,7 +44,7 @@ export function excelJS(){
  }
  return excel;
 }
-const forms=STANDARD_FORMS.filter(f=>f.id!==13).map(({id,title,notes,page})=>({id,title,notes,page,format:id===15?'DOCX':'XLSX'}));
+const forms=STANDARD_FORMS.filter(f=>f.id!==13).map(({id,title,notes,page})=>({id,title:id===14?'Самооценка TWI':title,notes:id===14?'16 требований приложения 14, шкала 1–3. Не сертификация.':notes,page,format:id===15?'DOCX':'XLSX'}));
 export function formsCatalog(db,a){
  must(formsWorkspace(db,a),403,'Бланки недоступны');
  return {version:'03',forms,batch_types:a.personId&&a.permissions.includes('forms.export')?Object.entries(recordTypes).filter(([kind,t])=>kind!=='preparation_pack'&&a.permissions.includes(t.read)&&a.permissions.includes(t.detail)&&(!programFormKinds.has(kind)||programFormsAvailable(db,a))).map(([kind,t])=>({kind,read:t.read,appendix:t.appendix,...(kind==='audit'?{label:'Аудит 1-го уровня'}:{})})):[]};
@@ -52,7 +53,7 @@ function blank(db,form){
  if(form.id===15)return {bytes:Buffer.from(builtinOrderDocx({organization:'________________',city:'________________',order_on:'',order_number:'____ /ОДП',approved_name:'________________',supplement_from:'',instructor_amount:5000,trainer_amount:7000},[])),extension:'docx'};
  const X=excelJS(),id=form.id;
  const blankJournal=()=>Array.from({length:12},()=>({values:Array(9).fill(''),facts:[],assignment:{assigned_on:'',due_on:'',state:''}}));
- const book=[9,14].includes(id)?assessmentMatrixWorkbook(X,id):id===16?supplementMatrixWorkbook(X,db):id===17?preparationStructureWorkbook(X):id===6?productionPlanWorkbook(X,{blank:true,rows:Array.from({length:12},()=>({}))}):id===8?productionWorkbook(X,blankJournal(),{title:form.title}):finalBlankWorkbook(X,id)||standardWorkbook(X,form);
+ const book=id===14?selfWorkbook(X):id===9?assessmentMatrixWorkbook(X,id):id===16?supplementMatrixWorkbook(X,db):id===17?preparationStructureWorkbook(X):id===6?productionPlanWorkbook(X,{blank:true,rows:Array.from({length:12},()=>({}))}):id===8?productionWorkbook(X,blankJournal(),{title:form.title}):finalBlankWorkbook(X,id)||standardWorkbook(X,form);
  if(id===6)productionWorkbook(X,blankJournal(),{book,title:'Приложение 6 · План и реализация',includeDetails:false});
  return {book,extension:'xlsx'};
 }
@@ -94,6 +95,17 @@ export function canExportForm(db,a,kind,id){
  const t=recordTypes[kind],r=resource(db,a,kind,id);
  return !!r&&!!a.read(t.read,id)&&allowed(a,t.detail,id,r)&&allowed(a,'forms.export',id,r);
 }
+function selfWorkbook(X,d=null){
+ const w=new X.Workbook(),s=w.addWorksheet('Самооценка TWI',{pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});
+ s.columns=[{width:7},{width:78},{width:27},{width:50}];s.mergeCells('A1:D1');s.getCell('A1').value='Самооценка TWI · приложение 14';s.getCell('A1').font={bold:true,size:14};
+ s.mergeCells('A2:D2');s.getCell('A2').value=d?[d.person_name,d.role==='internal_trainer'?'Внутренний тренер':'Инструктор',d.place,d.date,'Попытка '+d.attempt_no].join(' · '):'ФИО / роль / подразделение / дата';
+ s.mergeCells('A3:D3');s.getCell('A3').value=Object.entries(lc9SelfLevels).map(([k,l])=>k+' — '+l).join('; ');s.getRow(3).height=30;
+ s.addRow(['№','Критерий','Уровень','Комментарий / пример']).font={bold:true};
+ for(const [i,q] of SELF_V03.criteria.entries()){const answer=d?.questions[i];const row=s.addRow([q.code,q.question,answer?.value??null,answer?.note??'']);row.height=37;row.alignment={wrapText:true,vertical:'middle'}}
+ s.addRow(['','Независимая обратная связь',d?.reviewed_at??'',d?.review_feedback??'']);s.getRow(s.rowCount).alignment={wrapText:true};
+ s.addRow(['','Назначение: развитие, не сертификация. Общий балл не рассчитывается.']);
+ return w;
+}
 function methodOf(db,id){return JSON.parse(one(db,'SELECT methodology_json FROM checklist_version WHERE id=?',[id])?.methodology_json||'{}')}
 function l1Workbook(X,d){
  const w=new X.Workbook(),s=w.addWorksheet('Аудит 1-го уровня',{pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});
@@ -127,7 +139,7 @@ function populated(db,a,kind,id){
  }else if(kind==='self'){
   const d=qualityDetail(db,a,'self',id),method=methodOf(db,r.method_id);
   must(originalChecklistMatch(method,14),422,'Методика не соответствует приложению 14');
-  book=assessmentMatrixWorkbook(X,14,[{label:d.person_name,date:d.date,feedback:d.feedback,responses:d.questions.map(q=>({value:q.value,note:q.note}))}],{method,place:d.place,date:d.date});
+  book=selfWorkbook(X,d);
  }else if(kind==='practical'){
   const d=assessmentDetail(db,a,id),method=methodOf(db,r.method_id),answers=assessmentAnswers(db,r,'practical'),op=a.read('operation.read',r.operation_id)?.data.name||'Операция';
   const rec={label:d.person+' · '+op,operation:op,date:d.assessed_on,evaluator:d.evaluator,feedback:d.feedback,conclusion:d.conclusion,responses:answers.map(q=>({value:q.value,note:q.note}))};
