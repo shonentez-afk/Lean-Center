@@ -82,7 +82,15 @@ try{
    assert.equal(x.detail('safety',id).round.decisions.length,0);
    console.log('LC835_LC821_BROWSER_PLAN_AND_INBOX_SAME_ROUND_OK');
   }else{await q.go('sop.approvals');await q.button('Открыть согласование').click();}
-  await q.button('Просмотреть зафиксированный СОП').click();await q.content.getByText('Браузерная редакция LC83',{exact:true}).first().waitFor();
+  await q.ready();
+  // Synchronize with the protected preview response (not just the title,
+  // which is already visible in the card). Keep the original UI assertions.
+  const response=q.p.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/sop-approval/preview'&&r.request().method()==='GET');
+  await q.button('Просмотреть зафиксированный СОП').click();
+  const preview=await response;assert.equal(preview.status(),200,'protected preview HTTP '+name);
+  const rendered=await preview.json();assert(rendered.comparison,'previous binding missing for '+name);
+  console.log('LC9_APPROVAL_PREVIEW_RESPONSE_OK '+name+' v'+rendered.comparison.old_version+'→v'+rendered.comparison.new_version);
+  await q.content.getByText('Браузерная редакция LC83',{exact:true}).first().waitFor();
   await q.content.getByRole('heading',{name:'Сравнение с предыдущей действующей редакцией',exact:true}).waitFor();
   await q.button('Показать прежнее фото шага 1').click();
   await loadedImage(q.content.locator('img[alt="Прежнее фото шага 1"]'));

@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs
+          node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-org-links.test.mjs
       - name: E2 stable SOP QR, independent decode and protected mobile browser
         shell: bash
         run: |

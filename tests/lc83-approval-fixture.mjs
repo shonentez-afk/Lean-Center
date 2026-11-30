@@ -13,7 +13,7 @@ import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
 import {currentStandard} from '../src/modules/training/training-facts.js';
 export const context=(command,operation_id,id=null,revision_id=null)=>({kind:'sop',command,id,revision_id,operation_id,origin_id:null,origin_revision:null});
 export const request=(context,expected_revision,title,text)=>({request_id:uuid(),context,expected_revision,title,code:null,observed_at:null,text});
-export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false,workplaceWork=false}={}){
+export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false,workplaceWork=false,lc9Org=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc83-approval-'));
  let f,store;
  try{
@@ -31,6 +31,17 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
    const person=w.edit('person',null,{employee_code:'LC83-'+name,display_name:'Учебный '+name});
    w.edit('person_assignment',null,{person_id:person,unit_id:unit,profession_id:null,position_id:null,shift_id:null,shift_code:null,valid_from:'2020-01-01',valid_to:null});
    people[name]={person,assignment:assign(person,roles[role]),unit};
+  }
+  let orgPilot=null;
+  if(lc9Org){
+   const shiftA=w.edit('work_shift',null,{code:'LC9-A',name:'Смена №1'}),shiftB=w.edit('work_shift',null,{code:'LC9-B',name:'Смена №1'});
+   const members={};
+   for(const [name,unit,shift] of [['a',f.unit,shiftA],['b',f.unit,null],['c',unitB,shiftB],['d',f.unit,null]]){
+    const person=w.edit('person',null,{employee_code:'LC9-'+name,display_name:'Учебный LC9 '+name});
+    const employment=w.edit('person_assignment',null,{person_id:person,unit_id:unit,profession_id:null,position_id:null,shift_id:shift,shift_code:null,valid_from:'2020-01-01',valid_to:null});
+    members[name]={person,employment};
+   }
+   orgPilot={shiftA,shiftB,members};
   }
   const cert=(await f.save('mentor_credential',{person_id:people.twi.person,kind:'certificate',role:'internal_trainer',number:'LC83-VT',issuer:'Учебный центр',issued_on:'2020-01-01',valid_until:null,evidence:'Учебный сертификат',registered_by:f.actor})).entity_id;
   await f.save('mentor_appointment',{person_id:people.twi.person,credential_id:cert,role:'internal_trainer',order_number:'LC83-ORDER',order_on:'2020-01-01',approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,acknowledged_on:'2020-01-01',evidence:'Учебный приказ'});
@@ -94,7 +105,7 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   };
   const effective=(name='observer')=>store.listResources(users[name].id,'sop.read_effective').map(x=>x.revision_id);
   const cleanup=async()=>{await store.close();f.w.close();await fs.rm(root,{recursive:true,force:true})};
-  return {root,target,store,admin,users,people,password,day,history,modules,preparations,workplacePilot,workplaceWorkPilot,old,document,operation,assignment,skill:f.skill,scale:f.scale,unit:f.unit,unitB,detail,draft,passport,edit,route,submit,decision,change,impact,effective,cleanup};
+  return {root,target,store,admin,users,people,password,day,history,modules,preparations,workplacePilot,workplaceWorkPilot,orgPilot,old,document,operation,assignment,skill:f.skill,scale:f.scale,unit:f.unit,unitB,detail,draft,passport,edit,route,submit,decision,change,impact,effective,cleanup};
  }catch(e){if(store)await store.close();if(f)f.w.close();await fs.rm(root,{recursive:true,force:true});throw e}
 }
 

@@ -1,4 +1,5 @@
 import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
+import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity} from './lc9-org-links.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
 import fs from 'node:fs/promises';
@@ -371,6 +372,7 @@ function checkPrivate(db){
  checkRemarkIntegrity(db);
  remarkPhotoRefs(db);
  checkRemarkRoutingIntegrity(db);
+ checkOrgLinksIntegrity(db);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -639,6 +641,11 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     grants:rows(db,'SELECT id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at FROM lc81_grant ORDER BY issued_at DESC,id').map(g=>{const x={...g,scope:JSON.parse(g.scope_json)};return {...x,status:grantStatus(db,x,day(db),config(db).site)}}),
     actions:PERMISSIONS,audit:auditView(db),site:config(db).site,protectedRoles:[config(db).admin,config(db).manager],rolePresets:rolePresetStatus(db,[config(db).admin,config(db).manager])};
   })},
+  // Transitional QA entry. Final reference/access administrator profiles are
+  // separate work; do not grant these commands to ordinary role assignments.
+  lc9OrgLinks(actor,revision){return read(db=>{requireAdmin(db,actor,revision);return orgLinksAdmin(db,config(db).site,day(db))})},
+  lc9ChangeOrgLinks(actor,revision,f){return mutate(db=>{requireAdmin(db,actor,revision);const clock=siteClock(db);return changeOrgLinks(db,{accountId:actor,site:config(db).site,day:clock.day,at:clock.at,audit:(action,target)=>audit(db,actor,action,target)},f)})},
+  lc9OwnOrgLinks(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision),d=day(db);must(a.person_id&&canReadPersonCard(db,security(db,a.id),a.id,a.person_id,d),403,'Личная карточка недоступна');return ownOrgLinks(db,a.person_id,d,config(db).site)})},
   createReference(actor,type,payload,revision){
    return mutate(db=>{
     requireAdmin(db,actor,revision);

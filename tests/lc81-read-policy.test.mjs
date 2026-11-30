@@ -91,6 +91,11 @@ test('LC9 shift directory is isolated by exact unit and shift, not by labels or 
  }
  security.policies[0].permissions.push('person.read_directory','employment.read','role_assignment.read','person.read_card','matrix.detail','analytics.read');
  security.grants[0].scope={kind:'shift',unit_id:i.unitA,shift_id:shiftA};
+ assert.equal(read('person.read_basic',i.personA),null,'legacy shift ID alone is not ownership');
+ // Minimal mapping fixture; full schema and commands are covered through
+ // the real checkpoint and protected HTTP in lc9-org-links.test.
+ db.run('CREATE TABLE lc9_shift_unit(shift_id TEXT,unit_id TEXT,valid_from TEXT,valid_to TEXT)');
+ db.run('INSERT INTO lc9_shift_unit VALUES(?,?,?,NULL)',[shiftA,i.unitA,'2020-01-01']);
  assert(read('person.read_basic',i.personA));
  assert(read('person.read_directory',ownShiftWorker));
  assert(read('employment.read',employment[ownShiftWorker]));
