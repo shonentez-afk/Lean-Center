@@ -293,3 +293,91 @@ test('LC836 source revision replacement, forbidden operation move and withdrawal
   console.log('LC836_REPLACED_REVISION_FORBIDDEN_MOVE_AND_WITHDRAWAL_FAIL_CLOSED_OK');
  }finally{await x.cleanup()}
 });
+
+
+test('LC9.5 L1 planned audit from My plan: primary answers, hidden exceptions, draft reopen desktop/mobile, atomic completion',async()=>{
+ const x=await setupApproval({workplaceWork:true});let browser,server,proxy;
+ const {store:s,users:u,workplaceWorkPilot:w}=x;
+ try{
+  await grants(x);
+  const key=path.join(x.root,'lc95-key.pem'),cert=path.join(x.root,'lc95-cert.pem');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-days','1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
+  proxy=https.createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},(req,res)=>{
+   const up=http.request({hostname:'127.0.0.1',port:server.address().port,path:req.url,method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res)});
+   up.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()});req.pipe(up);
+  });
+  await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+  const origin='https://127.0.0.1:'+proxy.address().port;
+  server=createSecureQAServer({store:s,origin});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  browser=await chromium.launch({headless:true});const errors=[],initial=s.calendarDetail(u.twi.id,1,w.audit),before=s.listResources(u.twi.id,'audit.read').length;
+  async function profile(mobile){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),content=page.locator('#content');
+   page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
+   await page.goto(origin);await page.locator('#login input[name=login]').fill('twi');await page.locator('#login input[name=password]').fill(x.password);
+   await page.getByRole('button',{name:'Войти',exact:true}).click();
+   await page.locator('#workspace').waitFor();
+   const ready=async()=>{await page.bringToFront();await page.locator('html:not(.lc81-access-check)').waitFor();await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});await page.locator('#save-indicator[data-kind="saved"]').waitFor();assert.equal(await page.locator('#status.error').count(),0)};
+   await ready();
+   const nav=page.locator('#nav [data-action="plan.read"]'),group=nav.locator('xpath=ancestor::details');
+   await nav.waitFor({state:'attached'});
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   await nav.click();await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await ready();
+   const row=content.getByRole('row').filter({hasText:initial.date}).filter({has:page.getByRole('button',{name:'Открыть событие',exact:true})});
+   assert.equal(await row.count(),1);
+   await row.getByRole('button',{name:'Открыть событие',exact:true}).click();
+   await content.getByRole('button',{name:'Провести аудит 1-го уровня',exact:true}).click();
+   await content.getByRole('heading',{name:'Аудит 1-го уровня',exact:true}).waitFor();await ready();
+   const q=i=>content.locator('[data-lc95-audit-question="'+i+'"]');
+   const open=async i=>{const f=q(i);await f.evaluate(e=>{e.closest('details').open=true});await f.locator('input[value="1"]').waitFor();return f};
+   const check=async(i,val)=>{const f=await open(i);if(val==='not_observed'||val==='not_applicable'){if(await f.locator('[data-lc95-audit-exclusions]').isHidden())await f.getByRole('button',{name:'Исключение',exact:true}).click()}await f.locator('input[type=radio][value="'+val+'"]').check();assert.equal(await f.locator('input[type=radio]:checked').count(),1);return f};
+   const reason=(i,value)=>q(i).locator('input[name="note_'+(i-1)+'"]').fill(value);
+   const request=(suffix)=>page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/quality/planned-audit/'+suffix));
+   return {ctx,page,content,q,open,check,reason,request,ready};
+  }
+  const desk=await profile(false),q1=await desk.open(1);
+  assert.equal(await desk.content.locator('[data-lc95-audit-question]').count(),20);
+  assert.equal(await q1.locator('input[type=radio]:checked').count(),0);
+  assert(await q1.locator('input[value="1"]').isVisible());assert(await q1.locator('input[value="0"]').isVisible());
+  assert(await q1.locator('[data-lc95-audit-exclusions]').isHidden());
+  await desk.check(1,'1');await desk.check(1,'not_observed');await desk.reason(1,'QA причина наблюдения');
+  await desk.check(1,'0');assert(await q1.locator('[data-lc95-audit-exclusions]').isHidden());
+  await desk.check(1,'not_applicable');await desk.reason(1,'QA критерий неприменим');
+  await desk.check(2,'not_observed');await desk.reason(2,'');
+  await desk.content.locator('select[name=session_id]').selectOption(w.session);
+  await desk.content.locator('input[name=feedback]').fill('QA обратная связь аудита');
+  const save1=desk.request('draft');await desk.content.getByRole('button',{name:'Сохранить черновик',exact:true}).click();const saved=await save1;assert.equal(saved.status(),200,await saved.text());await desk.ready();
+  assert.equal(s.calendarDetail(u.twi.id,1,w.audit).state,'planned');assert.equal(s.listResources(u.twi.id,'audit.read').length,before);
+  const persisted=s.plannedAuditOptions(u.twi.id,1,w.audit).draft.audit;
+  assert.equal(persisted.responses[0].value,'not_applicable');assert.equal(persisted.responses[0].note,'QA критерий неприменим');
+  assert.equal(persisted.responses[1].value,'not_observed');assert.equal(persisted.responses[1].note,'');
+  await desk.ctx.close();
+  const phone=await profile(true),first=await phone.open(1);
+  assert(await first.locator('input[value=not_applicable]').isChecked());assert(await first.locator('[data-lc95-audit-exclusions]').isVisible());
+  assert.equal(await first.locator('input[name=note_0]').inputValue(),'QA критерий неприменим');
+  await phone.open(2);assert(await phone.q(2).locator('input[value=not_observed]').isChecked());
+  assert(await phone.q(2).locator('[data-lc95-audit-exclusions]').isVisible());
+  await phone.check(3,'0');await phone.reason(3,'QA замечание');
+  for(let i=4;i<=20;i++)await phone.check(i,'1');
+  await phone.content.getByRole('button',{name:'Проверить и завершить',exact:true}).click();
+  await phone.content.getByRole('button',{name:'К вопросу 2',exact:true}).waitFor();
+  assert.equal(await phone.content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).count(),0);
+  assert.equal(s.calendarDetail(u.twi.id,1,w.audit).state,'planned');
+  await phone.content.getByRole('button',{name:'К вопросу 2',exact:true}).click();await phone.reason(2,'QA этап не наблюдался');
+  await phone.content.getByRole('button',{name:'Проверить и завершить',exact:true}).click();
+  await phone.content.getByRole('heading',{name:'Проверка перед регистрацией',exact:true}).waitFor();
+  const submit=phone.request('submit');await phone.content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).click();
+  const response=await submit;assert.equal(response.status(),200,await response.text());const data=await response.json();await phone.ready();
+  const finished=s.calendarDetail(u.twi.id,1,w.audit);
+  assert.equal(finished.state,'done');assert.equal(finished.fact.id,data.audit_id);
+  const result=s.qualityDetail(u.twi.id,1,'audit',data.audit_id);assert.equal(result.stats.observed,18);assert.equal(result.stats.yes,17);assert.equal(result.stats.no,1);assert.equal(result.stats.not_observed,1);assert.equal(result.stats.not_applicable,1);assert.equal(result.stats.pct,100*17/18);
+  assert.deepEqual(result.questions.slice(0,3).map(q=>[q.response,q.note]),[['not_applicable','QA критерий неприменим'],['not_observed','QA этап не наблюдался'],['no','QA замечание']]);
+  assert.equal(s.listResources(u.twi.id,'audit.read').length,before+1);
+  // Repeat the exact browser request; the same authorized receipt is returned.
+  const body=JSON.parse(response.request().postData()),repeat=await s.submitPlannedAudit(u.twi.id,1,body);assert.equal(repeat.audit_id,data.audit_id);assert.equal(repeat.duplicate,true);
+  await phone.content.getByRole('button',{name:'Открыть зарегистрированный факт',exact:true}).click();
+  await phone.content.getByText('QA критерий неприменим',{exact:true}).waitFor();await phone.content.getByText('QA этап не наблюдался',{exact:true}).waitFor();
+  assert.equal(s.listResources(u.twi.id,'audit.read').length,before+1);assert.deepEqual(errors,[]);
+  await phone.ctx.close();console.log('LC95_MY_PLAN_DESKTOP_MOBILE_EXCLUSION_REOPEN_NATIVE_COMPLETION_OK');
+ }finally{if(browser)await browser.close();await close(proxy);await close(server);await x.cleanup()}
+});

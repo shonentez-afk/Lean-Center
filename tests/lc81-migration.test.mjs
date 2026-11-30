@@ -513,19 +513,29 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert.equal(plannedView.method.id,rc.id);assert.equal(plannedView.method.criteria.length,20);assert.equal(plannedView.assignment.id,newTraining.id);
   assert(store.plannedAuditList(manager.id,1).items.some(p=>p.id===planned.id&&p.can_conduct));
   assert.throws(()=>store.plannedAuditOptions(worker.id,1,planned.id),/недоступен/);
-  const payload={schedule_id:planned.id,expected_revision:planned.rev,workplace_id:null,expected_draft_revision:0,audit:{...auditInput,session_id:secondSession.id,responses:auditInput.responses.map((r,i)=>i===1?{...r,value:null}:r)}};
+  const plannedPayload={schedule_id:planned.id,expected_revision:planned.rev,workplace_id:null,expected_draft_revision:0,audit:{...auditInput,session_id:secondSession.id,responses:auditInput.responses.map((r,i)=>({...r,value:i===0?null:i%2?'not_observed':'not_applicable',note:i<3?'':'QA основание исключения '+i}))}};
   const beforeAudit=store.listResources(manager.id,'audit.read').length;
-  const draft=await store.savePlannedAuditDraft(manager.id,1,payload);assert.equal(draft.rev,1);
-  assert.deepEqual(store.plannedAuditOptions(manager.id,1,planned.id).draft.audit,payload.audit);
+  const draft=await store.savePlannedAuditDraft(manager.id,1,plannedPayload);assert.equal(draft.rev,1);
+  assert.deepEqual(store.plannedAuditOptions(manager.id,1,planned.id).draft.audit,plannedPayload.audit);
   assert.equal(store.calendarDetail(manager.id,1,planned.id).state,'planned');assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit);
-  await assert.rejects(store.savePlannedAuditDraft(manager.id,1,payload),/черновик изменился/);
-  const submission={...payload,expected_draft_revision:1,request_id:uuid()};
+  await assert.rejects(store.savePlannedAuditDraft(manager.id,1,plannedPayload),/черновик изменился/);
+  const submission={...plannedPayload,expected_draft_revision:1,request_id:uuid()};
   await assert.rejects(store.submitPlannedAudit(manager.id,1,submission),/ответ и основание/);
   assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit);
   assert.equal(store.calendarDetail(manager.id,1,planned.id).state,'planned');
-  const completedPayload={...submission,audit:{...submission.audit,responses:auditInput.responses}};
+  const completedResponses=submission.audit.responses.map((r,i)=>({...r,value:i%2?'not_observed':'not_applicable',note:'QA причина исключения '+i}));
+  for(const i of [1,2]){
+   await assert.rejects(store.submitPlannedAudit(manager.id,1,{...submission,audit:{...submission.audit,responses:completedResponses.map((r,j)=>j===i?{...r,note:''}:r)}}),/ответ и основание/);
+   assert.equal(store.calendarDetail(manager.id,1,planned.id).state,'planned');
+   assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit);
+  }
+  const completedPayload={...submission,audit:{...submission.audit,responses:completedResponses}};
   const complete=await store.submitPlannedAudit(manager.id,1,completedPayload);
   assert.equal(complete.state,'done');assert.equal(store.calendarDetail(manager.id,1,planned.id).fact.id,complete.audit_id);
+  const excludedResult=store.qualityDetail(manager.id,1,'audit',complete.audit_id);
+  assert.equal(excludedResult.stats.observed,0);assert.equal(excludedResult.stats.pct,null);
+  assert.equal(excludedResult.stats.not_observed,10);assert.equal(excludedResult.stats.not_applicable,10);
+  assert.deepEqual(excludedResult.questions.map(q=>({response:q.response,note:q.note})),completedResponses.map(r=>({response:r.value,note:r.note})));
   assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit+1);
   assert.equal((await store.submitPlannedAudit(manager.id,1,completedPayload)).duplicate,true);
   await assert.rejects(store.submitPlannedAudit(manager.id,1,{...completedPayload,audit:{...completedPayload.audit,feedback:'Изменённый повтор'}}),/другим содержимым/);

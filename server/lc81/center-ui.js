@@ -53,7 +53,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   const n=panel(d.label+' · '+d.title,el('p',d.date+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
   if(place){
    const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая'),'lc81-notice'));
-   if(w.can_record&&d.state==='planned'&&!d.candidates.length)n.append(button('Провести аудит 1-го уровня',()=>d.lc9?plannedAuditEditor(host,{workplace_id:place.id,schedule_id:id,back:place.back}):workplaceAuditEditor(host,{workplace_id:place.id,schedule_id:id,expected_revision:d.rev,back:()=>scheduleCard(host,id,place)}),'primary'));
+   if(w.can_record&&d.state==='planned'&&!d.candidates.length)n.append(button(d.lc9?'Провести аудит 1-го уровня':'Провести назначенный аудит L1',()=>d.lc9?plannedAuditEditor(host,{workplace_id:place.id,schedule_id:id,back:place.back}):workplaceAuditEditor(host,{workplace_id:place.id,schedule_id:id,expected_revision:d.rev,back:()=>scheduleCard(host,id,place)}),'primary'));
   }
   if(!place&&d.cap.conduct_audit&&!d.candidates.length)n.append(button('Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:()=>scheduleCard(host,id)}),'primary'));
   if(d.source)n.append(route(sub,d.source,'Открыть источник планирования'));

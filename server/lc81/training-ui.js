@@ -1099,13 +1099,34 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const names={1:'Да',0:'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[];
   for(const [i,q] of m.criteria.entries()){
    if(!groups.has(q.section)){const det=el('details');det.open=groups.size===0;det.append(el('summary',q.section));groups.set(q.section,det);sections.push(det)}
-   const block=el('fieldset'),legend=el('legend',q.position+'. '+q.question);block.append(legend);
-   const options=el('div',undefined,'row');
-   for(const [k,label] of [['1','Да'],['0','Нет'],['not_observed','Не наблюдалось'],['not_applicable','Не применимо']]){
-    const l=el('label'),r=el('input');r.type='radio';r.name='answer_'+i;r.value=k;r.checked=prior?.responses?.[i]?.value!==null&&String(prior?.responses?.[i]?.value)===k;l.style.padding='10px';l.append(r,el('span',label));options.append(l);
-   }
-   const comment=fill(input('note_'+i,'Замечание / основание','text',false),prior?.responses?.[i]?.note||''),recommend=el('p',q.recommendation||'Уточните отклонение и следующий шаг.','muted');
-   block.append(options,comment,recommend);groups.get(q.section).append(block);responses.push({block,comment,recommend});
+   const block=el('fieldset'),legend=el('legend',q.position+'. '+q.question);block.dataset.lc95AuditQuestion=String(i+1);block.append(legend);
+   // All four values still belong to ONE native radio group. Exclusions
+   // are a secondary action, never a second independent answer or a zero.
+   const options=el('div',undefined,'row'),exceptions=el('div'),choices=el('div',undefined,'row');
+   const previous=prior?.responses?.[i]?.value??null,excluded=v=>v==='not_observed'||v==='not_applicable';
+   exceptions.dataset.lc95AuditExclusions='1';exceptions.id='lc95-exclusions-'+d.plan.id+'-'+i;
+   const radio=(k,label)=>{
+    const l=el('label'),r=el('input');r.type='radio';r.name='answer_'+i;r.value=k;r.checked=previous!==null&&String(previous)===k;l.style.padding='10px';l.append(r,el('span',label));return l;
+   };
+   options.append(radio('1','Да'),radio('0','Нет'));
+   const toggle=el('button','Исключение');toggle.type='button';toggle.setAttribute('aria-controls',exceptions.id);options.append(toggle);
+   choices.append(radio('not_observed','Не наблюдалось'),radio('not_applicable','Не применимо'));exceptions.append(choices);
+   const show=open=>{exceptions.hidden=!open;toggle.setAttribute('aria-expanded',String(open))};
+   show(excluded(previous));
+   toggle.addEventListener('click',()=>{show(exceptions.hidden);if(!exceptions.hidden)choices.querySelector('input:checked')?.focus()});
+   const comment=fill(input('note_'+i,'Комментарий (необязательно)','text',false),prior?.responses?.[i]?.note||''),recommend=el('p',q.recommendation||'Уточните отклонение и следующий шаг.','muted');
+   const commentTitle=comment.firstChild;
+   const sync=r=>{
+    const isException=excluded(r.value);
+    commentTitle.textContent=isException?'Причина исключения (обязательно)':r.value===0?'Замечание (обязательно)':'Комментарий (необязательно)';
+    comment.querySelector('input').required=r.value!==null&&r.value!==1;
+    recommend.hidden=r.value!==0;
+    if(isException&&String(r.value)!==String(previousValue))show(true);
+    else if(!isException&&r.value!==null&&r.value!==previousValue)show(false);
+    previousValue=r.value;
+   };
+   let previousValue=previous;
+   block.append(options,exceptions,comment,recommend);groups.get(q.section).append(block);responses.push({block,sync});
   }
   for(const det of sections)det.addEventListener('toggle',()=>{if(det.open&&window.matchMedia('(max-width: 700px)').matches)for(const other of sections)if(other!==det)other.open=false});
   let rev=d.draft_revision,requestId=crypto.randomUUID(),lastReview=null;
@@ -1116,7 +1137,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    review.replaceChildren();
    if(!x.session_id||!x.observed_on||!x.feedback.trim()||missing.length){
     review.append(el('p','Проверьте фактический этап, дату, обратную связь и неотвеченные вопросы / основания: '+missing.map(i=>i+1).join(', '),'lc81-notice'));
-    for(const i of missing)review.append(button('К вопросу '+(i+1),()=>{responses[i].block.closest('details').open=true;responses[i].block.scrollIntoView({block:'center'});responses[i].block.querySelector('input').focus()}));
+    for(const i of missing)review.append(button('К вопросу '+(i+1),()=>{const block=responses[i].block;block.closest('details').open=true;block.scrollIntoView({block:'center'});const checked=block.querySelector('input[type=radio]:checked');if(checked&&checked.value!=='1')block.querySelector('input[name^=note_]').focus();else block.querySelector('input[type=radio]').focus()}));
     review.scrollIntoView({block:'nearest'});return;
    }
    lastReview=JSON.stringify(x);
@@ -1126,7 +1147,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    },'primary')));review.scrollIntoView({block:'nearest'});
   });
   f.noValidate=true;
-  const update=()=>{const x=audit(f),answered=x.responses.filter(r=>r.value!==null).length,observed=x.responses.filter(r=>r.value===1||r.value===0),yes=observed.filter(r=>r.value===1).length;progress.textContent='Заполнено '+answered+' из '+m.criteria.length+' · Наблюдалось '+observed.length+' · Балл '+(observed.length?(100*yes/observed.length).toFixed(1)+'%':'не определён');x.responses.forEach((r,i)=>{responses[i].recommend.hidden=r.value!==0;responses[i].comment.querySelector('input').required=r.value!==null&&r.value!==1})};
+  const update=()=>{const x=audit(f),answered=x.responses.filter(r=>r.value!==null).length,observed=x.responses.filter(r=>r.value===1||r.value===0),yes=observed.filter(r=>r.value===1).length;progress.textContent='Заполнено '+answered+' из '+m.criteria.length+' · Наблюдалось '+observed.length+' · Балл '+(observed.length?(100*yes/observed.length).toFixed(1)+'%':'не определён');x.responses.forEach((r,i)=>responses[i].sync(r))};
   f.addEventListener('input',()=>{lastReview=null;requestId=crypto.randomUUID();review.replaceChildren();update()});
   const save=button('Сохранить черновик',async()=>{const r=await api('quality/planned-audit/draft',envelope(f,{}));rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
   const bar=el('div',undefined,'row');bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2';bar.append(save,f.lastElementChild);f.append(bar);
