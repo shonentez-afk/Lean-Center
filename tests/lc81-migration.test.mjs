@@ -936,6 +936,34 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert(reports.audit.tables.some(t=>t.items.some(r=>r.route?.id===recordedAudit.id)));
   assert(reports.self_eval.tables.some(t=>t.items.some(r=>r.route?.id===selfResult.id)));
   assert(reports.comparison.tables.some(t=>t.items.some(r=>r.route?.id===selfResult.id)));
+  // App14 + the one working L1 form: each observation is an exact,
+  // authorized source, including both nonbinary exceptions. Returned
+  // attempts remain in personal history, never in the current comparison.
+  const comparisonScope=reports.comparison.scope,comparisonOptions=store.subjectOptions(manager.id,1,'comparison');
+  assert(comparisonOptions.selves.some(r=>r.id===selfResult.id));
+  assert(!comparisonOptions.selves.some(r=>r.id===firstSelfSaved.fact_id));
+  assert.throws(()=>store.subjectReport(manager.id,1,{...comparisonScope,self_id:firstSelfSaved.fact_id}));
+  assert.throws(()=>store.subjectReport(otherEditor.id,1,comparisonScope));
+  assert.throws(()=>store.subjectReport(worker.id,1,comparisonScope));
+  const comparison=reports.comparison,unmapped=comparison.tables.find(t=>t.title==='Критерии без сопоставления с L1');
+  assert.equal(unmapped.items.length,9);assert(unmapped.items.some(r=>r.cells[0]===4));
+  const summaryRows=comparison.tables.filter(t=>t.title.endsWith(' · сопоставление')).flatMap(t=>t.items);
+  assert(summaryRows.length>0&&summaryRows.every(r=>[5,7,8,9,11,15,16].includes(r.cells[0])));
+  assert(summaryRows.some(r=>r.cells[0]===7&&r.cells[4]==='Частичное'));
+  const evidence=comparison.tables.filter(t=>t.title.endsWith(' · основания по критериям')).flatMap(t=>t.items);
+  const observed=evidence.find(r=>r.route?.id===recordedAudit.id&&r.cells[0]===5&&r.cells[2]===1);
+  assert(observed);assert.equal(observed.cells[1],'Пока не могу оценить');assert.equal(observed.cells[5],'Нет');assert.equal(observed.cells[6],'Учебное отклонение');assert.equal(observed.cells[7],recordedAudit.id);assert.equal(observed.cells[4].slice(0,10),today);
+  const exceptions=evidence.filter(r=>r.route?.id===complete.audit_id&&r.cells[0]===5);
+  assert.equal(exceptions.length,20);
+  assert.equal(exceptions.filter(r=>r.cells[5]==='Не наблюдалось').length,10);
+  assert.equal(exceptions.filter(r=>r.cells[5]==='Не применимо').length,10);
+  assert(exceptions.every(r=>r.cells[6].startsWith('QA причина исключения')));
+  const absent=store.subjectReport(manager.id,1,{...comparisonScope,from:yesterday,to:yesterday});
+  const noEvidence=absent.tables.find(t=>t.title==='Сопоставление без наблюдений');
+  assert.equal(noEvidence.items.length,7);
+  assert(noEvidence.items.every(r=>r.cells[5]===null&&r.cells[6]===null&&r.cells[7]===null&&r.cells[8]==='Нет бинарных наблюдений'));
+  assert(noEvidence.items.some(r=>r.cells[0]===5&&r.cells[2]==='Пока не могу оценить'));
+  console.log('LC95B_APP14_L1_EXACT_EVIDENCE_EXCEPTIONS_NO_OBSERVATIONS_RETURNED_AND_SCOPE_OK');
   assert(reports.sop.tables.some(t=>t.items.some(r=>r.route?.id===evaluation.id)));
   assert.throws(()=>store.subjectReport(worker.id,1,{...reportScope,kind:'audit',method_id:rc.id}));
   assert.throws(()=>store.subjectReport(otherEditor.id,1,{...reportScope,kind:'audit',method_id:rc.id}));

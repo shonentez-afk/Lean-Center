@@ -15,7 +15,8 @@ const MAP={
  16:{codes:[2,19],kind:'partial',basis:'Наличие цели и плановых проверок, не оценка всего оперативного плана.'},
  18:{codes:[20],kind:'partial',basis:'Дополнительное обучение при необходимости; причины изменения полного плана не проверяются.'}
 };
-const MAP_V03={5:MAP[10],7:MAP[6],8:MAP[7],9:MAP[8],11:MAP[12],15:MAP[16],16:MAP[18]};
+// App14 #7 also covers time measurement, which L1 #8 does not observe.
+const MAP_V03={5:MAP[10],7:{...MAP[6],kind:'partial',basis:'Наблюдается называние этапов при показе; хронометраж и самостоятельное выделение действий не проверяются.'},8:MAP[7],9:MAP[8],11:MAP[12],15:MAP[16],16:MAP[18]};
 const same=(q,original)=>q&&original&&String(q.code)===String(original.code)&&q.question===original.question&&q.section_code===original.section;
 function exactMethod(db,id,original){
  const q=rows(db,'SELECT * FROM checklist_criterion WHERE version_id=? ORDER BY position',[id]);
@@ -37,22 +38,30 @@ export function matchedComparison(db,selfId,responseId){
  const next=nextSelfDate(db,c.self);
  return (!next||a.observed_at.slice(0,10)<next)&&Object.values(c.map).some(m=>m.codes.includes(Number(a.code)));
 }
-export function compareMentor(db,{selfId,versionId,from='',to='',revisionId=''}){
+export function compareMentor(db,{selfId,versionId,from='',to='',revisionId='',includeObservations=false}){
  const c=comparisonContext(db,selfId,versionId);if(!c?.compatible)return {compatible:false,rows:[],audits:[],groups:[],reason:'Для этих версий нет проверенной карты точных форм. Изменённые/исторические методики не сопоставляются автоматически.'};
  const {self,selfCriteria,auditCriteria,map:crosswalk}=c,answers=new Map(JSON.parse(self.responses_json).map(x=>[x.criterion_id,x.value]));
  const next=nextSelfDate(db,self);
  const audits=rows(db,`SELECT a.*,d.code sop_code,d.title sop_title,r.version_no sop_version FROM audit_session a JOIN document_revision r ON r.id=a.standard_revision_id JOIN document d ON d.id=r.document_id WHERE a.state='final' AND a.assignment_id IS NOT NULL AND a.mentor_id=? AND a.version_id=? AND a.observed_at>=? ORDER BY a.observed_at,a.id`,[self.person_id,versionId,self.evaluated_on]).filter(a=>(!next||a.observed_at.slice(0,10)<next)&&(!from||a.observed_at.slice(0,10)>=from)&&(!to||a.observed_at.slice(0,10)<=to)&&(!revisionId||a.standard_revision_id===revisionId));
  const ids=new Set(audits.map(a=>a.id)),all=rows(db,`SELECT r.*,a.observed_at,a.standard_revision_id FROM audit_response r JOIN audit_session a ON a.id=r.audit_id WHERE a.version_id=? AND a.mentor_id=? AND a.state='final'`,[versionId,self.person_id]).filter(r=>ids.has(r.audit_id));
- const index=new Map(auditCriteria.map(q=>[Number(q.code),q])),makeRows=(data,auditCount)=>selfCriteria.map(q=>{
+ const index=new Map(auditCriteria.map(q=>[Number(q.code),q])),makeRows=(data,groupAudits)=>selfCriteria.map(q=>{
   const map=crosswalk[q.position],level=answers.get(q.id)??null;
   if(!map)return {criterion:q,level,kind:'unmapped',basis:'В L1 нет достаточного наблюдения этого знания или навыка.',yes:0,no:0,unrated:0,observed:0,negative:[],criteria:[],status:'unmapped'};
   const criteria=map.codes.map(k=>index.get(k)),keys=new Set(criteria.map(q=>q.id)),r=data.filter(x=>keys.has(x.criterion_id)),yes=r.filter(x=>x.response==='yes').length,no=r.filter(x=>x.response==='no').length;
   // missing rows and nonbinary observations are not failures.
-  const unrated=Math.max(0,auditCount*criteria.length-yes-no);
+  const unrated=Math.max(0,groupAudits.length*criteria.length-yes-no);
   const negative=r.filter(x=>x.response==='no').map(x=>({id:x.id,auditId:x.audit_id,date:x.observed_at,criterion:criteria.find(q=>q.id===x.criterion_id)}));
   const status=!yes&&!no?'no_evidence':(level===null||level===SELF_UNASSESSED)?'no_self':level>=3&&no?'discuss':no?'development':yes?'observed':'no_evidence';
-  return {criterion:q,level,kind:map.kind,basis:map.basis,yes,no,unrated,observed:yes+no,negative,criteria,status}
+  // Detailed evidence is opt-in for the report. Never manufacture a
+  // binary response for an exception or an absent answer.
+  const evidence=includeObservations?new Map(r.map(x=>[x.audit_id+':'+x.criterion_id,x])):null;
+  const observations=evidence?groupAudits.flatMap(a=>criteria.map(criterion=>{
+   const answer=evidence.get(a.id+':'+criterion.id);
+   return {auditId:a.id,date:a.observed_at,criterion,response:answer?.response??null,note:answer?.note??null};
+  })):[];
+  return {criterion:q,level,kind:map.kind,basis:map.basis,yes,no,unrated,observed:yes+no,negative,criteria,status,observations}
  });
- const keys=[...new Set(audits.map(a=>a.standard_revision_id))],groups=keys.map(key=>{const context=audits.find(a=>a.standard_revision_id===key),aa=audits.filter(a=>a.standard_revision_id===key),set=new Set(aa.map(a=>a.id));return {revisionId:key,context,audits:aa,rows:makeRows(all.filter(x=>set.has(x.audit_id)),aa.length)}});
- return {compatible:true,version:c.crosswalk,self,nextDate:next||null,audits,groups,rows:revisionId?groups[0]?.rows||makeRows([],0):[],unmapped:selfCriteria.filter(q=>!crosswalk[q.position]).length};
+ const keys=[...new Set(audits.map(a=>a.standard_revision_id))],groups=keys.map(key=>{const context=audits.find(a=>a.standard_revision_id===key),aa=audits.filter(a=>a.standard_revision_id===key),set=new Set(aa.map(a=>a.id));return {revisionId:key,context,audits:aa,rows:makeRows(all.filter(x=>set.has(x.audit_id)),aa)}});
+ const selfRows=makeRows([],[]);
+ return {compatible:true,version:c.crosswalk,self,nextDate:next||null,audits,groups,selfRows,rows:revisionId?groups[0]?.rows||selfRows:[],unmapped:selfCriteria.filter(q=>!crosswalk[q.position]).length};
 }

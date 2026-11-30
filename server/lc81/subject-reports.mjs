@@ -5,12 +5,13 @@ import {validDate} from '../../src/modules/library/sop-review.js';
 import {auditRegistry,summarizeAudits,annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
 import {assessmentRegistry,assessmentSummary,assessmentAnswers,assessmentScore} from '../../src/modules/training/assessment-review.js';
 import {compareMentor} from '../../src/modules/training/mentor-comparison.js';
+import {selfLevels,SELF_UNASSESSED} from '../../src/modules/training/self-plan.js';
 import {preparationControl,preparationStats,prepLabels} from '../../src/modules/training/standard-overview.js';
 import {twiOverview} from '../../src/modules/training/twi-effectiveness.js';
 import {corporateEvaluations,corporateAnswers,weightedHistory} from '../../src/modules/library/sop-assessment-review.js';
 import {frvRegistry,frvLosses} from '../../src/modules/library/frv-effect.js';
 import {effectOverview,effectStatus} from '../../src/modules/effect/domain.js';
-import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
+import {actionRows,actionStatus,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
 import {matrixData,coverageData} from '../../src/modules/training/domain.js';
 import {personUnit,centerProjection} from '../../src/modules/training/center-overview.js';
 import {splitEvidence} from '../../src/modules/training/metric-catalog.js';
@@ -119,14 +120,30 @@ function build(db,a,f){
   const s=assessmentRegistry(db,'self_eval').find(y=>y.id===f.self_id);must(s&&(!f.person_id||f.person_id===s.person_id)&&(!f.unit_id||f.unit_id===s.unit_id),400,'Самооценка не соответствует фильтру');const sr=link('self',s.id);
   // The next self-evaluation determines the end of the comparison window.
   must(assessmentRegistry(db,'self_eval').filter(y=>y.person_id===s.person_id&&y.date>=s.date).every(y=>recordAccess(db,a,'self',y.id)),403,'Не вся история самооценок доступна');
-  const x=compareMentor(db,{selfId:s.id,versionId:f.method_id,from:f.from,to:f.to,revisionId:f.revision_id});
+  const x=compareMentor(db,{selfId:s.id,versionId:f.method_id,from:f.from,to:f.to,revisionId:f.revision_id,includeObservations:true});
   if(!x.compatible){note(x.reason);return out}
   const by=new Map(x.audits.map(y=>[y.id,auditLink(y)]));
-  note('Сопоставление описательное. Шкала самооценки и бинарный аудит не преобразуются. Разные редакции СОП разделены; отрицательное наблюдение — повод обсудить, не снижение квалификации.');
-  fact('Сотрудник',requiredName(s.person_id));fact('Начало сравнения',s.date);fact('Следующая самооценка',x.nextDate);fact('Несопоставимых критериев',x.unmapped);
-  tab('Исходная самооценка',['Дата','Методика'],[row([s.date,s.version_no],sr)]);
-  const status={unmapped:'Не проверяется L1',no_evidence:'Нет наблюдений',no_self:'Нет самооценки',discuss:'Требуется обсуждение',development:'Основание для развития',observed:'Положительные наблюдения'};
-  for(const g of x.groups){const rev=revision(g.revisionId);tab(rev+' · сопоставление',['Критерий','Уровень','Критерии L1','Да','Нет','Без оценки','Интерпретация','Основание'],g.rows.map(q=>row([q.criterion.question,q.level==='unassessed'?'Пока не могу оценить':q.level,q.criteria.map(c=>c.position).join(', '),q.kind==='unmapped'?null:q.yes,q.kind==='unmapped'?null:q.no,q.kind==='unmapped'?null:q.unrated,status[q.status],q.basis])));tab(rev+' · отрицательные наблюдения',['Дата','Критерий','Интерпретация'],g.rows.flatMap(q=>q.negative.map(n=>row([n.date,n.criterion.question,status[q.status]],by.get(n.auditId)))));tab(rev+' · фактические аудиты',['Дата','ВТ'],g.audits.map(y=>row([y.observed_at,requiredName(y.auditor_id)],by.get(y.id))))}
+  note('Сопоставление описательное. Шкала самооценки и бинарный аудит не преобразуются. Разные редакции СОП разделены; отрицательное наблюдение — повод обсудить, не снижение квалификации. Количество ответов по связанным критериям не является итоговым баллом; один ответ может относиться к нескольким темам, их не суммируют.');
+  fact('Сотрудник',requiredName(s.person_id));fact('Начало сравнения',s.date);fact('Следующая самооценка',x.nextDate);fact('Карта сопоставления',x.version);fact('Несопоставимых критериев',x.unmapped);
+  tab('Исходная самооценка',['Дата','Методика','ID отправленного листа'],[row([s.date,s.version_no,s.id],sr)]);
+  const status={no_evidence:'Нет бинарных наблюдений',no_self:'Нет числовой самооценки',discuss:'Требуется обсуждение',development:'Основание для развития',observed:'Положительные наблюдения'};
+  const level=q=>q.level===SELF_UNASSESSED?'Пока не могу оценить':q.level===null?'Нет ответа':selfLevels[q.level]?q.level+' · '+selfLevels[q.level]:String(q.level);
+  const mapped=q=>q.kind!=='unmapped',relation=q=>q.kind==='direct'?'Прямое по смыслу':'Частичное',criteria=q=>q.criteria.map(c=>c.position+'. '+c.question).join(' / ');
+  const headers=['№ самооценки','Критерий самооценки','Самооценка','Критерии L1','Связь','Да (кол-во)','Нет (кол-во)','Исключено / без ответа','Интерпретация','Граница сопоставления'];
+  const summary=(qs,hasAudits)=>qs.filter(mapped).map(q=>row([q.criterion.position,q.criterion.question,level(q),criteria(q),relation(q),q.observed?q.yes:null,q.observed?q.no:null,hasAudits?q.unrated:null,status[q.status],q.basis]));
+  const unrelated=x.selfRows.filter(q=>!mapped(q));
+  if(unrelated.length)tab('Критерии без сопоставления с L1',['№','Критерий самооценки','Самооценка','Причина'],unrelated.map(q=>row([q.criterion.position,q.criterion.question,level(q),q.basis])));
+  if(!x.groups.length){
+   note('В выбранном периоде нет сопоставимых фактических аудитов L1. Отсутствие наблюдений не означает нулевую оценку.');
+   tab('Сопоставление без наблюдений',headers,summary(x.selfRows,false));
+  }
+  for(const g of x.groups){
+   const rev=revision(g.revisionId);
+   tab(rev+' · сопоставление',headers,summary(g.rows,true));
+   tab(rev+' · основания по критериям',['№ самооценки','Самооценка','№ L1','Критерий L1','Дата наблюдения','Ответ L1','Комментарий / причина','ID аудита','Редакция СОП'],
+    g.rows.filter(mapped).flatMap(q=>q.observations.map(n=>row([q.criterion.position,level(q),n.criterion.position,n.criterion.question,n.date,RESPONSE_LABELS[n.response]||'Нет ответа',n.note,n.auditId,rev],by.get(n.auditId)))));
+   tab(rev+' · фактические аудиты',['Дата','ВТ','ID аудита'],g.audits.map(y=>row([y.observed_at,requiredName(y.auditor_id),y.id],by.get(y.id))));
+  }
  }else if(f.kind==='preparation'){
   const x=preparationControl(db,a.day,{...scope,role:'trainee',filter:f.state}),z=preparationStats(x),by=new Map(x.map(y=>[y.id,link('preparation',y.id)]));note('Когорта по началу адаптации; состояние и просрочка на дату предприятия.');
   for(const [k,l] of [['total','Комплектов'],['people','Обучаемых'],['complete','Завершено'],['overdue','Просрочено'],['review','Повторная проверка'],['shifts','Фактических смен']])fact(l,z[k]);
