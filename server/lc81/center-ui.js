@@ -63,7 +63,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   n.append(sub);hostSet(host,n);
  }
  function agenda(items,sub){
-  return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(state[x.state]||x.state),route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
+  return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:'')+(x.no_deadline?' · дата факта, без срока':''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(x.state==='awaiting_participation'?'Ожидает личного подтверждения':state[x.state]||x.state),route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
  }
  async function calendar(mode,personId=null){
   const month=fill(input('month','Месяц','month'),today().slice(0,7)),from=date('from','С даты',today()),to=date('to','По дату',plus(today(),30)),out=el('div'),root=el('div'),personal=mode==='plan';

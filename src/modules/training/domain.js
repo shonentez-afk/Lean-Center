@@ -1,5 +1,5 @@
 import {economicEventDay,businessDay} from '../../core/business-clock.js';
-import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule} from './training-facts.js';
+import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule,observationProgress} from './training-facts.js';
 export {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks} from './training-facts.js';
 import {REVISION_TITLE_SQL,documentTitle} from '../library/revision-title.js';
 // LC4: explicit facts, reviewed qualifications and separately recorded admission.
@@ -411,6 +411,17 @@ export function applyTrainingEvent(db,e,old){
    invariant(!previous||p.scheduled_on!==previous.date||p.scheduled_time!==previous.time,'Дата и время занятия не изменились');
    // The event itself is the durable schedule; increment native revision
    // for concurrency without changing approval, deadline, facts or grade.
+   update(db,t,id,{state:old.state});return
+  }
+  if(p.command==='schedule_observation'){
+   exact(p,['command','stage_code','scheduled_on','scheduled_time','reason','actor_id','business_offset_minutes']);
+   const pr=progressFor(db,old),today=businessDay(new Date(e.occurred_at),p.business_offset_minutes),v=observationProgress(db,old,today,pr).find(x=>x.code===p.stage_code);
+   invariant(p.actor_id===old.mentor_id&&v?.pending&&pr.supportOn,'Планирует назначенный инструктор после выдачи задания на самостоятельную отработку; наблюдение должно оставаться открытым');
+   invariant(required(p.reason,500),'Укажите причину назначения или переноса наблюдения');
+   invariant(p.scheduled_on===null?p.scheduled_time===null&&!!v.scheduled_on:date(p.scheduled_on)&&p.scheduled_on>=today&&p.scheduled_on>=pr.supportOn&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time)),'Укажите действительную дату наблюдения не ранее сегодняшнего дня и начала сопровождения');
+   invariant(p.scheduled_on===null||activeEmployment(db,old.trainee_id,p.scheduled_on)&&activeEmployment(db,old.mentor_id,p.scheduled_on)&&authorizationValid(db,old.authorization_id,p.scheduled_on),'На дату наблюдения нужны действующие назначения сотрудников и право инструктора');
+   invariant(p.scheduled_on!==v.scheduled_on||p.scheduled_time!==v.scheduled_time,'Дата и время наблюдения не изменились');
+   // Do not change the required month, approval, competence or admission.
    update(db,t,id,{state:old.state});return
   }
   if(p.command==='reschedule'){

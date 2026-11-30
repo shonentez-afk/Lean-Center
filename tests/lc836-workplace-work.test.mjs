@@ -177,7 +177,7 @@ test('LC836 source revision replacement, forbidden operation move and withdrawal
   const previous=s.trainingDetail(u.mentor.id,1,w.assignment,p.multi);
   const oldPlan=s.calendarDetail(u.twi.id,1,w.secondAudit,p.multi);
   const oldOptions=s.qualityOptions(u.twi.id,1,'audit',p.multi,w.secondAudit);
-  const protocol={id:w.assignment,expected_revision:previous.rev,facts:[{stage_code:previous.next,held_at:'2026-01-20T09:00',duration_minutes:10,result:'completed',notes:'QA stale QR',witness_id:null,mentor_ack:true,trainee_ack:false}]};
+  const protocol={id:w.assignment,expected_revision:previous.rev,facts:[{stage_code:previous.next,held_at:'2026-01-20T09:00',duration_minutes:10,result:'completed',notes:'QA stale QR',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:previous.next==='support'?'assigned':previous.next.startsWith('follow')?'conforms':previous.next.startsWith('try')?'independent':'ready',step_position:null,next_action:'',summary:null}}]};
   const next=(await x.passport(await x.draft('QA изменённая рабочая инструкция'))).revision_id;
   await x.submit(next);for(const stage of ['safety','engineering','twi','director'])await x.change(stage,next,stage);
   await x.impact(next);await x.change('director',next,'publish','publish');

@@ -371,7 +371,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await store.readNotification(worker.id,1,{id:trainingNotice.id});
   assert.equal(domainFeed(worker,'training_assigned',newTraining.id)[0].pending,true);
   const firstStage=store.trainingDetail(manager.id,1,newTraining.id).stages[0].code;
-  const fact=stage_code=>({stage_code,held_at:today+'T08:00',duration_minutes:10,result:'completed',notes:'Учебный факт',witness_id:null,mentor_ack:true,trainee_ack:false});
+  const fact=stage_code=>({stage_code,held_at:today+'T08:00',duration_minutes:10,result:'completed',notes:'Учебный факт',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:stage_code==='support'?'assigned':stage_code.startsWith('follow')?'conforms':stage_code.startsWith('try')?'independent':'ready',step_position:null,next_action:'',summary:null}});
   await assert.rejects(cmd(manager.id,'stage',fact(firstStage)),/назначенный инструктор/);
   await assert.rejects(cmd(instructor.id,'stage',fact('try1')),/предыдущий этап/);
   for(const stage of store.trainingDetail(manager.id,1,newTraining.id).stages)await cmd(instructor.id,'stage',fact(stage.code));
@@ -1097,7 +1097,7 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const acceptRequest={revision_id:rolloutRev,expected_version:1,roster_confirmed:true,quality:'QA контроль качества',report:'QA фактическое исполнение соответствует СОП'};
   await assert.rejects(store.acceptRollout(manager.id,1,acceptRequest),/не готов/);
   await assert.rejects(store.saveRollout(manager.id,1,draftRollout),/изменился/);
-  const d=store.trainingDetail(manager.id,1,first.id),fact=stage_code=>({stage_code,held_at:day+'T08:00',duration_minutes:10,result:'completed',notes:'Учебный факт',witness_id:null,mentor_ack:true,trainee_ack:false});
+  const d=store.trainingDetail(manager.id,1,first.id),fact=stage_code=>({stage_code,held_at:day+'T08:00',duration_minutes:10,result:'completed',notes:'Учебный факт',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:stage_code==='support'?'assigned':stage_code.startsWith('follow')?'conforms':stage_code.startsWith('try')?'independent':'ready',step_position:null,next_action:'',summary:null}});
   await assert.rejects(store.recordInstructionProtocol(manager.id,1,{id:first.id,expected_revision:d.rev,facts:[fact('prepare')]}),/назначенный инструктор/);
   await assert.rejects(store.recordInstructionProtocol(instructor.id,1,{id:first.id,expected_revision:d.rev,facts:[fact('prepare'),fact('try1')]}),/предыдущий этап/);
   assert.equal(store.trainingDetail(manager.id,1,first.id).facts.length,0,'The earlier valid fact must roll back together with the bad one');
@@ -1328,7 +1328,7 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
   const day=store.adminData(admin.id).clock.day,plus=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10),due=plus(30);
   const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc93c-worker',password:password(),generate:false});
-  await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','training.read','training.detail','plan.read','calendar.read']});
+  await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','training.read','training.detail','training.confirm_participation','plan.read','calendar.read']});
   await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
   const data=store.adminData(admin.id),instructorRole=data.roles.find(r=>r.code==='INSTRUCTOR').id,instructorAssignment=data.assignments.find(r=>r.person_id===x.f.mentor&&r.role_id===instructorRole).id;
   const instructor=await store.createAccount(admin.id,{person_id:x.f.mentor,login:'lc93c-instructor',password:password(),generate:false});
@@ -1379,6 +1379,54 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.equal(detail().lesson,null);assert.equal(detail().approved,false);assert.equal(detail().due_on,plus(25));
   assert(detail().lesson_history.some(h=>h.command==='reschedule'));
   console.log('LC93_LESSON_NATIVE_SCHEDULE_CALENDAR_NOTICE_HISTORY_OK');
+  const second=await store.createProductionPlan(manager.id,1,{title:'QA сопровождение',from:day,to:plus(25),rows:[{id,rev:detail().rev}]});
+  await store.approveProductionPlan(manager.id,1,{id:second.id,kind:'responsible',note:'QA'});await store.approveProductionPlan(head.id,1,{id:second.id,kind:'head',note:'QA'});
+  const fact=(stage_code,observation,step_position=null,next_action='')=>({stage_code,held_at:day+'T08:00',duration_minutes:5,result:['ready','independent','assigned','conforms'].includes(observation)?'completed':'incomplete',notes:'QA наблюдение TWI',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation,step_position,next_action,summary:null}});
+  const beforeSupport=detail(),schedule=(stage_code,scheduled_on,reason='QA дата')=>({stage_code,scheduled_on,scheduled_time:null,reason});
+  await assert.rejects(cmd(instructor,'schedule_observation',schedule('follow1',plus(3))),/после выдачи/);
+  const initialFacts=beforeSupport.stages.filter(s=>s.phase!=='followup').map(s=>fact(s.code,s.outcomes[0][0]));
+  await store.recordInstructionProtocol(instructor.id,1,{id,expected_revision:beforeSupport.rev,facts:initialFacts});
+  assert.equal(detail().support.started_on,day);assert.equal(detail().observations.length,2);
+  assert(detail().observations.every(v=>v.pending&&!v.scheduled_on));
+  assert.equal(detail().qualification,null);
+  await assert.rejects(cmd(manager,'schedule_observation',schedule('follow1',plus(3))),/назначенный инструктор/);
+  await assert.rejects(cmd(worker,'schedule_observation',schedule('follow1',plus(3))),/собственное/);
+  await cmd(instructor,'schedule_observation',schedule('follow1',plus(3)));
+  await cmd(instructor,'schedule_observation',schedule('follow2',plus(7)));
+  const firstKey='observation:'+id+':follow1',secondKey='observation:'+id+':follow2';
+  for(const actor of [worker,instructor]){
+   assert(calendar(actor,day,plus(8)).some(v=>v.key===firstKey&&v.date===plus(3)));
+   assert(calendar(actor,day,plus(8)).some(v=>v.key===secondKey&&v.date===plus(7)));
+  }
+  await cmd(instructor,'schedule_observation',schedule('follow1',plus(5),'QA перенос наблюдения'));
+  assert(!calendar(worker,plus(3),plus(3),'calendar').some(v=>v.key===firstKey));
+  assert(calendar(worker,plus(5),plus(5),'calendar').some(v=>v.key===firstKey));
+  assert.equal(detail().due_on,plus(25));
+  assert(detail().approved);
+  const notices=()=>store.notificationFeed(worker.id,1,{limit:50}).items.filter(v=>v.kind==='training_observation'&&v.route.id===id);
+  assert(notices().some(v=>v.pending&&v.due_on===plus(5)));assert(notices().some(v=>v.pending&&v.due_on===plus(7)));assert(!notices().some(v=>v.pending&&v.due_on===plus(3)));
+  const action=calendar(worker,day,plus(8)).find(v=>v.key==='participation:'+id);assert(action?.pending&&!action.overdue);
+  await cmd(instructor,'stage',fact('follow1','not_observed',null,'Наблюдать при следующем выполнении'));
+  assert.equal(detail().observations[0].not_observed,1);assert(detail().observations[0].pending);
+  assert.equal(detail().next,'follow1');
+  await cmd(instructor,'stage',fact('follow1','needs_help',1,'Повторить первый шаг'));
+  assert(detail().observations[0].needs_help);assert.equal(detail().next,'follow1');
+  await cmd(instructor,'schedule_observation',schedule('follow1',day,'QA наблюдение сегодня'));
+  await cmd(instructor,'stage',fact('follow1','conforms'));
+  assert(detail().observations[0].done);assert.equal(detail().observations[0].attempts,3);
+  assert(!notices().some(v=>v.pending&&v.due_on===day));
+  await assert.rejects(cmd(instructor,'schedule_observation',schedule('follow1',plus(8))),/открытым/);
+  await cmd(instructor,'schedule_observation',schedule('follow2',day,'QA второй контроль'));
+  await cmd(instructor,'stage',fact('follow2','conforms'));
+  assert.equal(detail().state,'completed');assert.equal(detail().support.done,2);assert.equal(detail().qualification,null);
+  const pending=store.trainingDetail(worker.id,1,id).participation.pending;
+  await cmd(worker,'confirm_participation',{fact_ids:pending,note:'QA личное участие'});
+  assert(!calendar(worker,day,plus(8)).some(v=>v.key==='participation:'+id));
+  await store.close();store=await openSecureQA({dataDir:x.target});
+  assert.equal(detail().state,'completed');assert.equal(detail().observations[0].attempts,3);assert.equal(detail().observations[0].not_observed,1);
+  assert.equal(detail().observations[0].scheduled_on,day);assert(detail().observation_history.some(v=>v.date===plus(5)));
+  assert.equal(detail().participation.pending.length,0);
+  console.log('LC93_FOLLOWUP_NATIVE_SCHEDULE_TRANSFER_MISSED_ATTEMPT_PARTICIPATION_OK');
  }finally{await store.close()}
 });
 

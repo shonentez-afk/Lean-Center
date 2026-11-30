@@ -7,7 +7,7 @@ import {shiftDirectoryAllows} from './lc9-shift-boundary.mjs';
 import {confirmedRegime} from './lc9-org-links.mjs';
 import {trainingAssignmentResource,assessmentResource,taskResource,scheduleResource} from './read-policy.mjs';
 import {matrixData} from '../../src/modules/training/domain.js';
-import {lessonSchedule,lessonCandidatesSql} from '../../src/modules/training/training-facts.js';
+import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {taskOwnershipEvents} from '../../src/modules/training/task-ownership.js';
 import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState} from '../../src/modules/training/center-planning.js';
@@ -66,8 +66,8 @@ export function shiftWorkspace(db,c,f){
   const op=operation.get(t.operation_id),revision=t.sop_revision_id&&one(db,"SELECT r.id,r.version_no,r.state FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.operation_id=? AND d.kind='sop' AND d.archived=0",[t.sop_revision_id,t.operation_id]);
   const enrollment=t.enrollment_id&&one(db,'SELECT trainee_id FROM training_enrollment WHERE id=?',[t.enrollment_id]);
   if(op&&revision&&t.source_sha256&&date(t.assigned_on)&&date(t.due_on)&&currentMember(t.trainee_id,t.assigned_on)&&(!t.shift_id||t.shift_id===s.shift_id)&&(!t.enrollment_id||enrollment?.trainee_id===t.trainee_id)&&allLocal(trainingAssignmentResource(db,t.id,day),s)){
-   const lesson=lessonSchedule(db,t);
-   result={id:t.id,date:t.due_on,lesson_date:lesson?.date??null,lesson_time:lesson?.time??null,lesson_pending:lesson?.pending??false,lesson_held:lesson?.held??false,person_id:t.trainee_id,person:name(t.trainee_id),operation:op.code+' · '+op.name,revision:revision.version_no,revision_state:revision.state,state:t.state,approved:!!t.approval_json,target:t.target_level??null,
+   const lesson=lessonSchedule(db,t),ack=one(db,'SELECT count(*) n FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL AND trainee_ack=0 AND mentor_ack=1',[t.id]),observations=observationProgress(db,t,day);
+   result={id:t.id,date:t.due_on,participation_pending:ack.n,observations_open:observations.filter(v=>v.pending).length,observations_overdue:observations.filter(v=>v.overdue).length,lesson_date:lesson?.date??null,lesson_time:lesson?.time??null,lesson_pending:lesson?.pending??false,lesson_held:lesson?.held??false,person_id:t.trainee_id,person:name(t.trainee_id),operation:op.code+' · '+op.name,revision:revision.version_no,revision_state:revision.state,state:t.state,approved:!!t.approval_json,target:t.target_level??null,
     // Participants from another shift/day schedule may teach this worker.
     // Their identity, notes, approvals and linked source IDs are not sent.
     instructor:currentMember(t.mentor_id,t.assigned_on)?name(t.mentor_id):null,overdue:trainingOpen(t.state)&&t.due_on<day};
@@ -78,6 +78,7 @@ export function shiftWorkspace(db,c,f){
  const window=(d,open)=>date(d)&&d<=to&&(d>=from||open&&d<day);
  const trainingRows=rows(db,'SELECT * FROM training_assignment WHERE due_on<=? ORDER BY due_on,id',[to]).flatMap(t=>{const v=training(t);return v&&window(v.date,trainingOpen(v.state))?[v]:[]});
  const lessons=rows(db,'SELECT * FROM training_assignment WHERE id IN ('+lessonCandidatesSql(true)+')',[to]).flatMap(t=>{const v=training(t);return v&&(v.lesson_pending||v.lesson_held)&&window(v.lesson_date,v.lesson_pending)?[{...v,date:v.lesson_date,time:v.lesson_time,title:v.operation,kind:'lesson',state:v.lesson_held?'done':'planned',overdue:v.lesson_pending&&v.lesson_date<day}]:[]});
+ const observations=rows(db,'SELECT * FROM training_assignment WHERE id IN ('+supportCandidatesSql+') AND state<>\'cancelled\'',[to]).flatMap(t=>{const v=training(t);if(!v)return [];return observationProgress(db,t,day).flatMap(o=>{const date=o.scheduled_on||o.completed_on||(o.pending?o.deadline:null);return (o.pending||o.done)&&window(date,o.pending)?[{id:t.id,date,time:o.scheduled_time,person_id:v.person_id,person:v.person,title:v.operation+' · '+o.label+(o.completed_on?' · факт '+o.completed_on:''),kind:o.scheduled_on?'observation':o.done?'observation_fact':'observation_due',state:o.done?'done':'planned',overdue:o.overdue,needs_help:o.needs_help}]:[]})});
  // Task source types which have not been independently scoped are denied.
  // No history/evidence/result notes and no generic task detail are granted.
  const taskRows=rows(db,'SELECT * FROM action_item WHERE due_on<=? ORDER BY due_on,id',[to]).flatMap(t=>{
@@ -100,7 +101,7 @@ export function shiftWorkspace(db,c,f){
  });
  // The same native deadline is used in each view; do not generate or save
  // shadow calendar rows. Count calendar entries by distinct type + ID.
- const calendar=[...trainingRows.filter(x=>x.state!=='cancelled').map(x=>({...x,title:x.operation,kind:'training'})),...lessons,...taskRows.filter(x=>x.state!=='cancelled').map(x=>({...x,kind:'task'})),...scheduled].map(({id,date,time,person_id,person,title,state,kind,overdue})=>({id,date,...(time?{time}:{}),person_id,person,title,state,kind,overdue})).sort(byDate);
+ const calendar=[...trainingRows.filter(x=>x.state!=='cancelled').map(x=>({...x,title:x.operation,kind:'training'})),...lessons,...observations,...taskRows.filter(x=>x.state!=='cancelled').map(x=>({...x,kind:'task'})),...scheduled].map(({id,date,time,person_id,person,title,state,kind,overdue})=>({id,date,...(time?{time}:{}),person_id,person,title,state,kind,overdue})).sort(byDate);
  // Reuse canonical LC7 fact/target calculations, then apply shift evidence
  // authorization per cell. A hidden or non-comparable fact is NEVER zero.
  const native=matrixData(db,day,{personIds:new Set(persons.keys()),skillFilter:k=>!k.operation_id||operation.has(k.operation_id)});
@@ -124,7 +125,7 @@ export function shiftWorkspace(db,c,f){
   cells.set(p.id+':'+k.id,{actual,target,gap:actual!==null&&target!==null?actual<target:null,state:actual!==null?'rated':visible?'not_comparable':'unconfirmed',admission});
  }
  const skills=native.skills.filter(k=>usedSkills.has(k.id));
- const totals={people:people.length,training:trainingRows.length,training_completed:trainingRows.filter(x=>x.state==='completed').length,training_open:trainingRows.filter(x=>trainingOpen(x.state)).length,training_overdue:trainingRows.filter(x=>x.overdue).length,tasks_open:taskRows.filter(x=>taskOpen(x.state)).length,tasks_overdue:taskRows.filter(x=>x.overdue).length,calendar_today:calendar.filter(x=>x.date===day).length,competency_gaps:[...cells.values()].filter(x=>x.gap===true).length,competency_unconfirmed:[...cells.values()].filter(x=>x.target!==null&&x.actual===null).length};
+ const totals={people:people.length,training:trainingRows.length,training_completed:trainingRows.filter(x=>x.state==='completed').length,training_open:trainingRows.filter(x=>trainingOpen(x.state)).length,training_overdue:trainingRows.filter(x=>x.overdue).length,participation_pending:trainingRows.filter(x=>x.participation_pending>0).length,observations_open:observations.filter(x=>x.state==='planned').length,observations_overdue:observations.filter(x=>x.overdue).length,observations_need_help:observations.filter(x=>x.needs_help).length,tasks_open:taskRows.filter(x=>taskOpen(x.state)).length,tasks_overdue:taskRows.filter(x=>x.overdue).length,calendar_today:calendar.filter(x=>x.date===day).length,competency_gaps:[...cells.values()].filter(x=>x.gap===true).length,competency_unconfirmed:[...cells.values()].filter(x=>x.target!==null&&x.actual===null).length};
  function page(list,n,size){const index=Math.min(n,Math.max(0,Math.ceil(list.length/size)-1));return {page:index,total:list.length,items:list.slice(index*size,index*size+size),size}}
  const pp=page(people,f.person_page,PEOPLE),sp=page(skills,f.skill_page,SKILLS);
  return {day,from,to,scope:g,grants,totals,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),

@@ -3,7 +3,7 @@
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,schedulePending,schedulePeople,plannedAuditFacts,plannedAssessmentFacts} from '../../src/modules/training/center-planning.js';
 import {standardCalendar} from '../../src/modules/training/standard-overview.js';
-import {lessonSchedule,lessonCandidatesSql} from '../../src/modules/training/training-facts.js';
+import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {actionRows,actionStatus} from '../../src/modules/training/audit-domain.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {matchesRoleKind} from '../../src/modules/master-data/role-matching.js';
@@ -153,7 +153,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   if(person_id&&!people.includes(person_id))return;
   if(personal){if(!people.includes(self))return}
   else if(!r||!allowed(a,'calendar.read',x.anchor,r))return;
-  const {anchor,...item}=x;items.push({...item,overdue:!!x.pending&&x.date<a.day});
+  const {anchor,...item}=x;items.push({...item,overdue:!!x.pending&&!x.no_deadline&&(x.date<a.day||!!x.observation_overdue)});
  };
  for(const s of rows(db,'SELECT * FROM schedule_event WHERE '+[...dateWhere('due_on'),...(wanted?['owner_id=?']:[])].join(' AND ')+' ORDER BY due_on,id',[...dateArgs(),...(wanted?[wanted]:[])])){
   const v=a.read('calendar.read',s.id);if(!v||personal&&s.owner_id!==self||person_id&&s.owner_id!==person_id)continue;
@@ -173,10 +173,16 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   const link=recordAccess(db,a,type,id);if(!link)return;
   add({anchor:id,key:key||type+':'+id,date,type:({training:'Инструктаж TWI',enrollment:'Персональная программа',task:'Мероприятие',development:'Цель развития',preparation:'Подготовка'})[type],title:typeof title==='function'?title():title,owner:name(a,owner),state,pending,route:routeOf(link),...extra},link.resource,people);
  };
- for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' AND (("+dateWhere('due_on').join(' AND ')+") OR id IN ("+lessonCandidatesSql(includeOverdue)+"))"+(wanted?' AND (trainee_id=? OR mentor_id=? OR supervisor_id=?)':''),[...dateArgs(),...dateArgs(),...(wanted?[wanted,wanted,wanted]:[])])){
+ for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND (state<>'cancelled' OR (?=1 AND id IN(SELECT assignment_id FROM training_session WHERE stage_code IS NOT NULL AND trainee_ack=0 AND mentor_ack=1))) AND (("+dateWhere('due_on').join(' AND ')+") OR id IN ("+lessonCandidatesSql(includeOverdue)+") OR id IN ("+supportCandidatesSql+")"+(includeOverdue?" OR id IN(SELECT assignment_id FROM training_session WHERE stage_code IS NOT NULL AND trainee_ack=0 AND mentor_ack=1)":"")+")"+(wanted?' AND (trainee_id=? OR mentor_id=? OR supervisor_id=?)':''),[includeOverdue?1:0,...dateArgs(),...dateArgs(),to,...(wanted?[wanted,wanted,wanted]:[])])){
   const p=['planned','in_progress'].includes(t.state),lesson=lessonSchedule(db,t),people=[t.trainee_id,t.mentor_id,t.supervisor_id],title=()=>a.read('operation.read',t.operation_id)?.data.name||'Назначение обучения';
-  addRecord('training',t.id,t.due_on,title,t.mentor_id,people,t.state,p,null,{type:'Срок обучения TWI',lesson_date:lesson?.date??null,lesson_time:lesson?.time??null});
+  if(t.state!=='cancelled')addRecord('training',t.id,t.due_on,title,t.mentor_id,people,t.state,p,null,{type:'Срок обучения TWI',lesson_date:lesson?.date??null,lesson_time:lesson?.time??null});
   if(lesson&&(lesson.pending||lesson.held))addRecord('training',t.id,lesson.date,title,t.mentor_id,people,lesson.held?'done':'planned',lesson.pending,'lesson:'+t.id,{type:'Занятие TWI',time:lesson.time,due_on:t.due_on});
+  if(t.state!=='cancelled')for(const v of observationProgress(db,t,a.day)){
+   const when=v.scheduled_on||v.completed_on||(includeOverdue&&v.pending?v.deadline:null);
+   if(!when||!v.pending&&!v.done)continue;
+   addRecord('training',t.id,when,()=>title()+' · '+v.label+(v.completed_on?' · факт '+v.completed_on:'')+(v.last_label&&!v.done?' · '+v.last_label:''),t.mentor_id,people,v.done?'done':'planned',v.pending,'observation:'+t.id+':'+v.code,{type:v.scheduled_on?'Контрольное наблюдение TWI':v.done?'Контрольное наблюдение · факт':'Срок наблюдения · дата не назначена',time:v.scheduled_time,due_on:v.deadline,observation_overdue:v.overdue});
+  }
+  if(includeOverdue){const ack=one(db,'SELECT count(*) n,max(substr(held_at,1,10)) day FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL AND trainee_ack=0 AND mentor_ack=1',[t.id]);if(ack.n)addRecord('training',t.id,ack.day,()=>title()+' · '+ack.n+' фактов',t.trainee_id,[t.trainee_id,t.mentor_id],'awaiting_participation',true,'participation:'+t.id,{type:'Подтверждение участия TWI',no_deadline:true});}
  }
  for(const n of rows(db,"SELECT n.*,p.title FROM training_enrollment n JOIN training_program p ON p.id=n.program_id WHERE n.state<>'cancelled' AND "+[...dateWhere('n.due_on'),...(wanted?['(n.trainee_id=? OR n.mentor_id=? OR n.manager_id=?)']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted,wanted,wanted]:[])]))addRecord('enrollment',n.id,n.due_on,n.title,n.mentor_id,[n.trainee_id,n.mentor_id,n.manager_id],n.state,n.state==='active');
  for(const t of actionRows(db,null,{ownerId:wanted,dueThrough:to,dueFrom:includeOverdue?null:from})){
