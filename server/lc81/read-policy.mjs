@@ -100,7 +100,13 @@ export function scheduleResource(db,s,day){
   if(s.completed_self_id){extra=selfResource(db,one(db,'SELECT * FROM mentor_self_evaluation WHERE id=?',[s.completed_self_id]),day);if(!extra)return null}
  }
  if(!r)return null;
- return {data:{},self:s.owner_id,units:[...new Set([...owner.units,...r.units,...(extra?.units||[])])],assigned:type==='self_eval'?[s.owner_id]:[]};
+ // A self-evaluation is pinned to the assignment's original unit, even
+ // when the generic calendar scope date resolves to a new employment
+ // (including a same-day transfer). Never let a receiving-unit grant
+ // alone authorize its calendar metadata or cancellation.
+ const plan=type==='self_eval'?selfPlan(db,s.id):null;
+ if(plan&&!lineage(db,plan.unit_id))return null;
+ return {data:{},self:s.owner_id,units:[...new Set([...owner.units,...r.units,...(extra?.units||[]),...(plan?[plan.unit_id]:[])])],assigned:type==='self_eval'?[s.owner_id]:[]};
 }
 export function skillResource(db,s){
  if(!s||s.archived)return null;
