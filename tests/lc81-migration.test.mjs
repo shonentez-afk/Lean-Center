@@ -1027,7 +1027,9 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await store.approveProductionPlan(manager.id,1,{id:stalePlan.id,kind:'responsible',note:'Первоначально'});
   await store.changeTraining(manager.id,1,{id:first.id,expected_revision:first.rev,command:'reschedule',fields:{due_on:due,reason:'Уточнение плана'}});
   assert.equal(store.productionPlans(manager.id,1).plans.find(p=>p.id===stalePlan.id).status,'stale');
-  await assert.rejects(store.approveProductionPlan(head.id,1,{id:stalePlan.id,kind:'head',note:'Устаревший состав'}),/изменились/);
+  // Staleness is disclosed only to a caller already authorized to see the plan.
+  await assert.rejects(store.approveProductionPlan(head.id,1,{id:stalePlan.id,kind:'head',note:'Чужой состав'}),e=>e?.status===404);
+  await assert.rejects(store.approveProductionPlan(manager.id,1,{id:stalePlan.id,kind:'head',note:'Устаревший доступный состав'}),e=>e?.status===409&&/изменились/.test(e.message));
   const row=store.trainingDetail(manager.id,1,first.id),p=await store.createProductionPlan(manager.id,1,{title:'План двух сотрудников',from:day,to:due,rows:[{id:first.id,rev:row.rev},{id:second.id,rev:second.rev}]});
   assert.equal(store.productionPlans(head.id,1).plans.some(z=>z.id===p.id),false,'An out-of-scope plan must not disclose rows');
   assert.equal(store.productionPlans(worker.id,1).plans.some(z=>z.id===p.id),false);
