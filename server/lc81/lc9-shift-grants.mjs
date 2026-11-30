@@ -12,11 +12,11 @@ const table='lc9_shift_grant_basis',exists=(db,t)=>!!one(db,"SELECT name FROM sq
 const schema="CREATE TABLE IF NOT EXISTS "+table+"(grant_id TEXT PRIMARY KEY REFERENCES lc81_grant(id),shift_binding_id TEXT NOT NULL REFERENCES lc9_shift_unit(id),kind TEXT NOT NULL CHECK(kind IN('own','substitute')),reporting_id TEXT REFERENCES lc9_reporting_line(id),principal_grant_id TEXT REFERENCES lc81_grant(id),CHECK((kind='own' AND reporting_id IS NULL AND principal_grant_id IS NULL) OR (kind='substitute' AND reporting_id IS NOT NULL AND principal_grant_id IS NOT NULL)))";
 export const SHIFT_HEAD_CODE='LC81_TWI_SHIFT_HEAD';
 export const SHIFT_CORE_ACTIONS=Object.freeze(['person.read_basic','person.read_directory','employment.read','employment.detail','role_assignment.read','org.read','shift.read','workplace.read','lc9.workplace.assign']);
-export const SHIFT_SCOPE_ACTIONS=Object.freeze([...SHIFT_CORE_ACTIONS,'lc9.shift.read']);
+export const SHIFT_SCOPE_ACTIONS=Object.freeze([...SHIFT_CORE_ACTIONS,'lc9.shift.read','lc9.shift.plan','lc9.shift.approve']);
 const normalize=s=>String(s??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');
 export function shiftRoleCode(db,id){const r=one(db,'SELECT code,name FROM business_role WHERE id=? AND archived=0',[id]);return !!r&&[r.code,r.name].some(v=>[SHIFT_HEAD_CODE,'shift_head','Начальник смены','нс'].some(k=>normalize(v)===normalize(k)))}
 export function safeShiftPolicy(db,id,permissions){
- return shiftRoleCode(db,id)&&Array.isArray(permissions)&&[SHIFT_CORE_ACTIONS,SHIFT_SCOPE_ACTIONS].some(version=>permissions.length===version.length&&version.every(k=>permissions.includes(k)));
+ return shiftRoleCode(db,id)&&Array.isArray(permissions)&&new Set(permissions).size===permissions.length&&SHIFT_CORE_ACTIONS.every(k=>permissions.includes(k))&&permissions.every(k=>SHIFT_SCOPE_ACTIONS.includes(k))&&(!permissions.includes('lc9.shift.plan')||permissions.includes('lc9.shift.read'))&&(!permissions.includes('lc9.shift.approve')||permissions.includes('lc9.shift.plan'));
 }
 export function shiftBasisRecord(db,id){return exists(db,table)?one(db,'SELECT * FROM '+table+' WHERE grant_id=?',[id]):null}
 const employment=(db,id)=>isId(id)?one(db,'SELECT * FROM person_assignment WHERE id=?',[id]):null;

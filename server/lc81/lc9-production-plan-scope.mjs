@@ -64,7 +64,9 @@ export function productionScopeCurrent(db,plan,items,current,day){
 }
 export function productionSigner(db,a,t,kind){
  const b=productionScope(db,t,a.day);
- return b.kind==='managed'&&(kind!=='responsible'||b.manager_id===a.personId);
+ if(b.kind!=='managed')return false;
+ if(a.shiftAuthority){const s=a.shiftAuthority;return kind==='responsible'&&b.mode==='shift'&&b.unit_id===s.unit_id&&b.shift_id===s.shift_id&&b.manager_id===s.principal_id&&b.manager_employment_id===s.principal_employment_id;}
+ return kind!=='responsible'||b.manager_id===a.personId;
 }
 
 export function completeProductionSnapshot(db,planId,items){

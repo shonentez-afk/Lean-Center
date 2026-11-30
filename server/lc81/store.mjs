@@ -8,6 +8,7 @@ import {personOrganisation} from './lc9-person-org.mjs';
 import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShiftGrantIntegrity} from './lc9-shift-grants.mjs';
 import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
 import {shiftWorkspaceGrants,shiftWorkspace} from './lc9-shift-workspace.mjs';
+import {shiftPlanAccess,shiftPlanView,shiftPlanCreate,shiftPlanApprove} from './lc9-shift-plan-access.mjs';
 import {matrixTrainingCandidates} from './lc9-training-planning.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
@@ -292,7 +293,8 @@ function trainingAccess(db,a,d){
   const raw=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[person]),other=raw&&account(db,raw.id);
   return !!other&&resource?.self===person&&['task.read','task.detail','task.implement_own','plan.read'].every(k=>canUseTrainingResource(db,security(db,other.id),other.id,k,id,d,resource));
  },
- actorAccess:(id,revision)=>{const other=account(db,id);return other&&other.credential_revision===revision?trainingAccess(db,other,d):null}};
+ actorAccess:(id,revision)=>{const other=account(db,id);return other&&other.credential_revision===revision?trainingAccess(db,other,d):null},
+ shiftActorAccess:(id,revision,grantId)=>{const other=account(db,id);return other&&other.credential_revision===revision?shiftPlanAccess(db,lc9AdminContext(db,other),trainingAccess(db,other,d),grantId):null}};
 }
 function assistantAccess(db,a,d){
  const shared=sharedLibrary(db,a,config(db).site,d);
@@ -737,6 +739,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return changeOrgLinks(db,c,f);
   })},
   lc9ShiftWorkspace(actor,revision,f){return read(db=>shiftWorkspace(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
+  lc9ShiftPlans(actor,revision,grantId){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanView(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),grantId)})},
+  lc9CreateShiftPlan(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanCreate(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},
+  lc9ApproveShiftPlan(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanApprove(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},
   lc9PersonnelLinks(actor,revision){return read(db=>personnelLinksView(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
   lc9ChangePersonnelLinks(actor,revision,f){return mutate(db=>changePersonnelLinks(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
   lc9Console(actor,revision){return read(db=>{

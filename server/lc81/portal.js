@@ -928,6 +928,33 @@ async function firstSetupPanel(){
  });
  n.append(el('p','Укажите не менее двух разных людей. При совмещении отметьте несколько ролей в одной карточке. Начальное кадровое назначение: дневной график 5/2, без смены. Импорт XLSX не требуется.'),f,review);return n;
 }
+async function shiftProductionPlansPanel(grantId,from,to,onBack){
+ const data=await api('lc9/shift-plans?'+new URLSearchParams({grant_id:grantId})),root=el('div');
+ const refresh=async()=>{if(!root.isConnected)return;const next=await shiftProductionPlansPanel(grantId,from,to,onBack);root.replaceWith(next);refreshIndicator()};
+ root.append(panel('Планы производственного обучения смены',button('← Моя смена',onBack),el('p',(data.scope==='substitute'?'Временное замещение · ':'Собственная смена · ')+'Составы из существующих назначений. Подпись доступна только назначенному непосредственному руководителю или его уполномоченному заместителю; руководитель подразделения согласует отдельно.','muted')));
+ const tableRows=rs=>rs.map(t=>[t.trainee,t.operation,t.instructor||'Не раскрывается',t.assigned_on,t.due_on,t.target_level??'—']);
+ const headers=['Обучаемый','Операция','Инструктор','Начало','Срок','Цель'];
+ if(data.candidates.length){
+  const by=new Map();for(const t of data.candidates){if(!by.has(t.scope.key))by.set(t.scope.key,[]);by.get(t.scope.key).push(t)}
+  for(const rs of by.values()){
+   const name=rs[0].scope.responsible||'Назначенный руководитель',title=input('title','Название состава'),start=input('from','Начало периода','date'),end=input('to','Конец периода','date');
+   start.querySelector('input').value=rs.reduce((v,t)=>t.assigned_on<v?t.assigned_on:v,from||data.day);
+   end.querySelector('input').value=rs.reduce((v,t)=>t.assigned_on>v?t.assigned_on:v,to||data.day);
+   const fields=table(['Выбор',...headers],tableRows(rs).map((row,i)=>[check('row_'+i,'Включить'),...row]));
+   root.append(panel('Подготовить состав · '+name,form([title,start,end,fields],'Сохранить состав',async f=>{
+    const rows=rs.flatMap((t,i)=>f.elements.namedItem('row_'+i).checked?[{id:t.id,rev:t.rev}]:[]);
+    await api('lc9/shift-plan-create',{grant_id:grantId,plan:{title:value(f,'title'),from:value(f,'from'),to:value(f,'to'),rows}});f.lcResetForm?.();note('Состав плана сохранён');await refresh();
+   })));
+  }
+ }else root.append(panel('Подготовка состава',el('p','Нет свободных доступных назначений для включения в план.')));
+ if(data.blocked.length)root.append(panel('Требуется настройка оргсвязей',table(['Сотрудник','Операция','Причина'],data.blocked.map(t=>[t.trainee,t.operation,t.reason]))));
+ for(const p of data.plans){
+  const v=p.votes.responsible,box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),table(headers,tableRows(p.rows)),el('p','Непосредственный руководитель: '+(v.done?'Подтверждено '+v.day:'Ожидается')),el('p','Руководитель подразделения: '+(p.votes.head.done?'Подтверждено '+p.votes.head.day:'Ожидается')));
+  if(v.can)box.append(form([input('note','Примечание','text',false)],'Согласовать состав своей смены',async f=>{await api('lc9/shift-plan-approve',{grant_id:grantId,id:p.id,note:value(f,'note')});f.lcResetForm?.();note('Первое согласование зарегистрировано');await refresh()}));
+  root.append(box);
+ }
+ return root;
+}
 async function shiftWorkspacePanel(){
  const root=el('div'),query={grant_id:'',from:'',to:'',training_page:0,task_page:0,calendar_page:0,person_page:0,skill_page:0};
  const states={planned:'Запланировано',in_progress:'В работе',completed:'Завершено',cancelled:'Отменено',open:'Открыто',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',done:'Выполнено',needs_replan:'Требуется перепланирование'};
@@ -956,7 +983,8 @@ async function shiftWorkspacePanel(){
    const n=el('div');n.append(el('strong',(c.actual??'—')+' / '+(c.target??'—')),el('p',c.gap===true?'Дефицит':c.state==='not_comparable'?'Несопоставимая оценка':c.actual===null?'Нет доступной оценки':'Подтверждённый факт','muted'));
    if(c.admission)n.append(el('p','Допуск: '+c.admission));return n;
   })]);
-  root.replaceChildren(panel('Моя смена · '+d.scope.unit+' · '+d.scope.shift,el('p',(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')+' · '+(d.scope.valid_to?'до '+d.scope.valid_to:'без срока')+' · рабочая дата '+d.day),filter,el('p','Сводка по доступным данным этой смены. Сроки за выбранный период и более ранние незакрытые записи; компетенции на текущую дату. Не является разрешением на подпись или допуск.','muted'),cards),
+  const planButton=user.permissions.includes('lc9.shift.plan')?button('Подготовить / согласовать план смены',async()=>{const p=await shiftProductionPlansPanel(d.scope.grant_id,d.from,d.to,()=>draw());root.replaceChildren(p)},'primary'):el('span');
+  root.replaceChildren(panel('Моя смена · '+d.scope.unit+' · '+d.scope.shift,el('p',(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')+' · '+(d.scope.valid_to?'до '+d.scope.valid_to:'без срока')+' · рабочая дата '+d.day),filter,el('p','Сводка по доступным данным этой смены. Сроки за выбранный период и более ранние незакрытые записи; компетенции на текущую дату. Полномочие согласовать конкретный состав проверяется отдельно.','muted'),planButton,cards),
    panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':''),t.target??'—'])),
    panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')])),
    panel('Календарь смены',...list(d.calendar,'calendar_page',['Дата','Вид','Сотрудник','Событие','Состояние'],t=>[t.date+(t.time?' '+t.time:''),types[t.kind],t.person,t.title,label(t.state)+(t.overdue?' · просрочено':'')])),

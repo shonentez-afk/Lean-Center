@@ -166,7 +166,7 @@ function pendingApprovals(db,a){
  return rows(db,'SELECT * FROM lc81_training_approval WHERE assignment_id=? AND assignment_rev=? ORDER BY kind',[a.id,a.rev]);
 }
 function approvalValid(db,a,v,access){
- const other=access.actorAccess(v.account_id,v.credential_revision);
+ const other=v.shift_grant_id?access.shiftActorAccess?.(v.account_id,v.credential_revision,v.shift_grant_id):access.actorAccess(v.account_id,v.credential_revision);
  return !!other&&other.personId===v.person_id&&v.person_id!==a.trainee_id&&other.read('training.read',a.id)&&allowed(db,other,a,'training.approve_'+v.kind)&&productionSigner(db,other,a,v.kind);
 }
 function vote(db,a,kind,note,access){
@@ -218,7 +218,7 @@ function planEligible(db,a,t){
  return !!a.personId&&a.personId!==t.trainee_id&&['planned','in_progress'].includes(t.state)&&!approved(t)&&s?.state==='effective'&&!s.archived&&allowed(db,a,t,'training.create')&&productionScope(db,t,a.day).kind!=='blocked'&&
  !pendingApprovals(db,t).some(v=>approvalValid(db,t,v,a))&&!livePlan(db,t,a);
 }
-const planRow=(db,t)=>({id:t.id,rev:t.rev,assigned_on:t.assigned_on,due_on:t.due_on,lesson_date:lessonSchedule(db,t)?.date??null,lesson_time:lessonSchedule(db,t)?.time??null,trainee:label(db,t.trainee_id),instructor:label(db,t.mentor_id),operation:one(db,'SELECT name FROM operation WHERE id=?',[t.operation_id])?.name??'',target_level:t.target_level,scenario:scenarioFor(db,t.id)});
+const planRow=(db,t,a)=>({id:t.id,rev:t.rev,assigned_on:t.assigned_on,due_on:t.due_on,lesson_date:lessonSchedule(db,t)?.date??null,lesson_time:lessonSchedule(db,t)?.time??null,trainee:label(db,t.trainee_id),instructor:a.shiftAuthority?(a.read('person.read_basic',t.mentor_id)?.data?.display_name??null):label(db,t.mentor_id),operation:one(db,'SELECT name FROM operation WHERE id=?',[t.operation_id])?.name??'',target_level:t.target_level,scenario:scenarioFor(db,t.id)});
 function planExportRows(db,a,p,items,current){
  if(!a.personId||!p.approved_at||!completeProductionSnapshot(db,p.id,items))return null;
  const result=[];
@@ -246,21 +246,22 @@ export function productionPlanExport(db,a,id){
 function projectPlan(db,a,p){
  const items=planItems(db,p.id),current=items.map(x=>planAccess(db,a,x.assignment_id));
  if(!items.length||current.some(x=>!x))return null;
+ if(a.shiftAuthority&&items.some(x=>{const b=savedProductionScope(db,p.id,x.assignment_id);return b?.kind!=='managed'||b.mode!=='shift'||b.unit_id!==a.shiftAuthority.unit_id||b.shift_id!==a.shiftAuthority.shift_id}))return null;
  const status=planState(db,p,items,a);
  const votes=Object.fromEntries(['responsible','head'].map(kind=>{
   const v=p[kind+'_vote']?JSON.parse(p[kind+'_vote']):null;
   return [kind,{done:!!v,day:v?.decided_at.slice(0,10)??null,can:status==='draft'&&!v&&!!a.personId&&(kind!=='head'||!!p.responsible_vote&&JSON.parse(p.responsible_vote).person_id!==a.personId)&&current.every(t=>a.personId!==t.trainee_id&&allowed(db,a,t,'training.approve_'+kind)&&productionSigner(db,a,t,kind))}];
  }));
  const scope=savedProductionScope(db,p.id,items[0].assignment_id);
- return {id:p.id,title:p.title,from:p.from_on,to:p.to_on,status,scope:productionScopeView(db,a,scope),can_export:!!planExportRows(db,a,p,items,current),rows:current.map((t,i)=>({...planRow(db,t),rev:items[i].expected_rev,assigned_on:items[i].assigned_on,due_on:items[i].due_on})),votes};
+ return {id:p.id,title:p.title,from:p.from_on,to:p.to_on,status,scope:productionScopeView(db,a,scope),can_export:!!planExportRows(db,a,p,items,current),rows:current.map((t,i)=>({...planRow(db,t,a),rev:items[i].expected_rev,assigned_on:items[i].assigned_on,due_on:items[i].due_on})),votes};
 }
 export function productionPlans(db,a){
  must(a.personId&&a.permissions.includes('training.read')&&a.permissions.includes('training.detail'),403,'План обучения недоступен');
  const plans=hasTable(db,'lc81_production_plan')?rows(db,'SELECT * FROM lc81_production_plan ORDER BY created_at DESC,id').map(p=>projectPlan(db,a,p)).filter(Boolean).slice(0,100):[];
  const can_create=a.permissions.includes('training.create');
  const visibleCandidates=can_create?rows(db,"SELECT id FROM training_assignment WHERE state IN('planned','in_progress') AND approval_json IS NULL ORDER BY assigned_on,id").map(x=>planAccess(db,a,x.id)).filter(t=>t&&allowed(db,a,t,'training.create')&&a.personId!==t.trainee_id):[];
- const candidates=visibleCandidates.filter(t=>planEligible(db,a,t)).slice(0,200).map(t=>({...planRow(db,t),scope:productionScopeView(db,a,productionScope(db,t,a.day))}));
- const blocked=visibleCandidates.flatMap(t=>{const b=productionScope(db,t,a.day);return b.kind==='blocked'?[{...planRow(db,t),reason:b.reason}]:[]}).slice(0,100);
+ const candidates=visibleCandidates.filter(t=>planEligible(db,a,t)).slice(0,200).map(t=>({...planRow(db,t,a),scope:productionScopeView(db,a,productionScope(db,t,a.day))}));
+ const blocked=visibleCandidates.flatMap(t=>{const b=productionScope(db,t,a.day);return b.kind==='blocked'?[{...planRow(db,t,a),reason:b.reason}]:[]}).slice(0,100);
  // Only already projected plans, not hidden rows or department-wide totals.
  const summary=new Map();
  for(const p of plans.filter(p=>p.scope.kind==='managed')){
@@ -292,7 +293,7 @@ export function approveProductionPlan(db,a,f){
  must(!other||other.person_id!==a.personId,403,'Два согласующих должны быть разными сотрудниками');
  must(f.kind!=='head'||!!p.responsible_vote,409,'Сначала требуется согласование непосредственного руководителя');
  must(view.votes[f.kind].can,403,'Согласование недоступно или уже зарегистрировано');
- const v={kind:f.kind,account_id:a.accountId,person_id:a.personId,person_name:label(db,a.personId),credential_revision:a.credentialRevision,note:f.note,decided_at:a.at};
+ const v={kind:f.kind,account_id:a.accountId,person_id:a.personId,person_name:label(db,a.personId),credential_revision:a.credentialRevision,note:f.note,decided_at:a.at,...(a.shiftAuthority?{shift_grant_id:a.shiftAuthority.grant_id,represented_manager_id:a.shiftAuthority.principal_id}: {})};
  db.run('UPDATE lc81_production_plan SET '+key+'=? WHERE id=?',[canonical(v),p.id]);a.audit('training.plan_approve_'+f.kind,p.id);
  if(!other)return {id:p.id,status:'draft'};
  const items=planItems(db,p.id),responsible=f.kind==='responsible'?v:other,head=f.kind==='head'?v:other;

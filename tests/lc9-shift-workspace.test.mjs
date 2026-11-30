@@ -75,3 +75,49 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   console.log('LC9_SHIFT_WORKSPACE_NATIVE_TRAINING_TASK_CALENDAR_MATRIX_MASKED_COUNTS_CORE_AND_REVOKE_OK');
  }finally{await close(server);await x.cleanup()}
 });
+
+test('LC9.3C2B: exact shift plan preparation and explicit replacement signature, no generic grant or foreign plan',async()=>{
+ const q=await setupShiftAccess({workspace:true}),{x,s,c,m,day,request,createLogin,approve,replacement,role}=q;
+ try{
+  const actor=c.requester.id,work=x.orgPilot.work;
+  const r=await request(m.a.person,m.a.employment),primary=await createLogin(r,'shift-plan-primary'),issued=await approve(r,primary.rev);
+  const grant_id=issued.grant_id;
+  assert(s.session(primary.id,1).permissions.includes('lc9.shift.plan'));
+  assert(!s.session(primary.id,1).permissions.includes('training.create'));
+  assert.throws(()=>s.productionPlans(primary.id,1),reject(403));
+  const view=()=>s.lc9ShiftPlans(primary.id,1,grant_id);
+  assert(view().blocked.some(t=>t.id===work.planned&&/руководитель/.test(t.reason)));
+  await s.lc9ChangePersonnelLinks(actor,1,{command:'assign_reporting',subject_employment_id:m.ws2.employment,manager_employment_id:m.a.employment,kind:'direct',valid_from:day,valid_to:null,note:'Явное назначение непосредственного руководителя'});
+  const row=view().candidates.find(t=>t.id===work.planned);assert(row);assert.equal(row.instructor,null);
+  assert(!view().candidates.some(t=>t.id===x.assignment));
+  assert.throws(()=>s.lc9ShiftPlans(primary.id,1,q.foreignShift),reject(403));
+  const body={grant_id,plan:{title:'План смены QA',from:row.assigned_on,to:row.due_on,rows:[{id:row.id,rev:row.rev}]}};
+  await assert.rejects(s.lc9CreateShiftPlan(primary.id,1,{...body,plan:{...body.plan,rows:[{id:x.assignment,rev:1}]}}),reject(409));
+  const p=await s.lc9CreateShiftPlan(primary.id,1,body);
+  await assert.rejects(s.lc9CreateShiftPlan(primary.id,1,body),reject(409));
+  assert(view().plans.find(v=>v.id===p.id).votes.responsible.can);
+  assert(!view().plans.find(v=>v.id===p.id).votes.head.can);
+  await assert.rejects(s.lc9ApproveShiftPlan(primary.id,1,{grant_id,id:p.id,note:'QA',kind:'head'}),reject(400));
+  await assert.rejects(s.approveProductionPlan(x.users.manager.id,1,{id:p.id,kind:'responsible',note:'Не непосредственный руководитель'}),reject(403));
+  await replacement();
+  const rr=await request(m.d.person,m.d.employment,plus(day,5)),deputy=await createLogin(rr,'shift-plan-replacement'),sub=await approve(rr,deputy.rev);
+  assert.throws(()=>s.lc9ShiftPlans(deputy.id,1,grant_id),reject(403));
+  assert(s.lc9ShiftPlans(deputy.id,1,sub.grant_id).plans.find(v=>v.id===p.id).votes.responsible.can);
+  await s.lc9ApproveShiftPlan(deputy.id,1,{grant_id:sub.grant_id,id:p.id,note:'Согласовано при замещении'});
+  const leader=x.users.leader.id;
+  assert(s.productionPlans(leader,1).plans.find(v=>v.id===p.id).votes.head.can);
+  await s.lc9ConsoleRevoke(c.access.id,1,{grant_id:sub.grant_id,expected_policy_revision:role.revision,note:'Отозвано замещение',confirmed:true});
+  assert.equal(s.productionPlans(leader,1).plans.find(v=>v.id===p.id).status,'stale');
+  await assert.rejects(s.approveProductionPlan(leader,1,{id:p.id,kind:'head',note:'Отозвано'}),reject(409));
+  const fresh=await s.lc9CreateShiftPlan(primary.id,1,body);
+  await s.lc9ApproveShiftPlan(primary.id,1,{grant_id,id:fresh.id,note:'Собственная смена'});
+  await s.approveProductionPlan(leader,1,{id:fresh.id,kind:'head',note:'Второе согласование'});
+  assert.equal(view().plans.find(v=>v.id===fresh.id).status,'approved');
+  assert(s.trainingDetail(leader,1,row.id).approved);
+  assert.equal(s.readResource(primary.id,'training.read',row.id),null);
+  await s.lc9ConsoleRevoke(c.access.id,1,{grant_id,expected_policy_revision:role.revision,note:'Отозвано полномочие',confirmed:true});
+  assert.throws(view,reject(403));
+  assert.equal(s.productionPlans(leader,1).plans.find(v=>v.id===fresh.id).status,'approved');
+  console.log('LC93_SHIFT_PLAN_EXACT_GRANT_DIRECT_MANAGER_DEPUTY_REVOCATION_OK');
+ }finally{await x.cleanup()}
+});
