@@ -139,3 +139,7 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc81-template-preview h3{margin-top:12px;font-size:1em}
 .lc81-template-preview p{margin:4px 0;padding-left:9px}
 @media(max-width:900px){.lc81-template-layout{grid-template-columns:minmax(0,1fr)}}
+
+/* LC9.2F: the one-time setup has no working sidebar. Keep the same corporate
+   chrome and readable mobile form, without an empty desktop navigation column. */
+.lc9-setup-mode{grid-template-columns:minmax(0,1fr)}.lc9-setup-mode .main{grid-column:1;grid-row:2}.lc9-setup-mode #content{max-width:980px;margin:0 auto}.lc9-setup-mode #content fieldset{max-height:none;overflow:visible;margin:10px 0}.lc9-setup-mode #content fieldset .field{display:flex;flex-direction:column;align-items:stretch}.lc9-setup-mode #content details{margin:12px 0}.lc9-setup-mode #content details>summary{cursor:pointer;font-weight:600}

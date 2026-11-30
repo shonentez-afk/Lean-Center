@@ -62,7 +62,7 @@ function refreshIndicator(){
 const note=(text,bad=false)=>{statusVersion++;const s=$('status');s.hidden=!text;s.textContent=text;s.className='status'+(bad?' error':'');refreshIndicator()};
 async function api(url,data,signal){
  const generation=authGeneration,priorSaveFailed=saveFailed;
- const options={cache:'no-store',credentials:'same-origin',...(signal?{signal}:{})},write=data!==undefined&&!['login','logout','library/open','tasks/options','matrix/suggest','matrix/overview','roi/twi-preview','import/inspect','import/preview','mobile-audit/preview','mobile-audit/receipt','assistant/context','assistant/preview','assistant/cloud','editor/ai','history/preview','analytics/report'].includes(url);
+ const options={cache:'no-store',credentials:'same-origin',...(signal?{signal}:{})},write=data!==undefined&&!['login','logout','library/open','tasks/options','matrix/suggest','matrix/overview','roi/twi-preview','import/inspect','import/preview','mobile-audit/preview','mobile-audit/receipt','lc9/first-setup/preview','assistant/context','assistant/preview','assistant/cloud','editor/ai','history/preview','analytics/report'].includes(url);
  if(data!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(data)});
  if(write){saving=true;saveFailed=false;refreshIndicator()}
  try{
@@ -90,8 +90,8 @@ async function run(fn){
  }finally{busy=false;refreshIndicator();if(accessRefreshPending&&user)void checkAccess(true);queueMicrotask(drainHash)}
 }
 function closeProtectedViews(){if($('lc82-bell')){$('lc82-bell').textContent='🔔 Уведомления';$('lc82-bell').setAttribute('aria-label','Уведомления');noticeCounterAt=0}for(const d of document.querySelectorAll('dialog.lc81-password-dialog,dialog.lc72-context-dialog,dialog.lc82-notification-dialog')){if(d.open)d.close();else d.remove()}libraryUI?.clear();$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren()}
-function showLogin(){recovery.clear();remarksUI?.reset();authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
-function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;$('identity').replaceChildren(el('span',a.display_name+' · '+a.login,'lc81-login-name'),button('Изменить пароль',ownPasswordDialog),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
+function showLogin(){recovery.clear();remarksUI?.reset();authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.remove('lc9-setup-mode');$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
+function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('shell').classList.toggle('lc9-setup-mode',!!a.first_setup);$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;$('identity').replaceChildren(el('span',a.display_name+' · '+a.login,'lc81-login-name'),...(!a.first_setup?[button('Изменить пароль',ownPasswordDialog)]:[]),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{if(!user?.first_setup)await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
 function panel(title,...children){const n=el('section',undefined,'panel');n.append(el('h2',title),...children);return n}
 function table(headers,values,{wide=false}={}){
  const wrap=el('div',undefined,'tablewrap lc81-rows'),t=el('table'),h=el('thead'),tr=el('tr');
@@ -887,6 +887,10 @@ async function firstSetupPanel(){
  const d=await api('lc9/first-setup'),n=panel('Первичная настройка',el('p','Одноразовый мастер новой базы. Технический вход не получает рабочие роли; после закрытия он перестанет действовать.'));
  if(d.phase==='configured'){
   n.append(el('h3',d.enterprise.name+' · '+d.unit.name),table(['Сотрудник','Логин','Полномочия','Проверка входа'],d.roster.map(r=>[r.display_name,r.login,r.grants.map(g=>(d.roles.find(p=>p.key===g.key)?.name||g.key)+' · '+(g.unit_id===d.site?'Предприятие':d.unit.name)+(g.effective?'':' (недействует)')).join('; '),r.login_verified?'Подтверждён':'Не подтверждён'])),el('p',d.independent?'Есть разные заявитель и согласующий.':'Назначьте другого согласующего или руководителя подразделения.'),el('p','Выйдите, выполните обычный вход под каждым ответственным, затем вернитесь сюда. Пароли не отображаются и не выдаются повторно.'),button('Обновить проверку входов',render));
+  const reset=el('details');reset.append(el('summary','Сбросить пароль первого ответственного'),el('p','Только пока мастер не закрыт. Прежний вход и подтверждение этого ответственного будут аннулированы.'),form([select('account_id','Ответственный',d.roster.map(r=>[r.account_id,r.display_name+' · '+r.login])),input('password','Новый пароль (не менее 12 байт)','password'),check('confirmed','Подтверждаю сброс начального пароля')],'Сбросить начальный пароль',async f=>{
+   if(!f.elements.namedItem('confirmed').checked)throw Error('Подтвердите сброс');const r=d.roster.find(r=>r.account_id===value(f,'account_id'));
+   await api('lc9/first-setup/reset',{account_id:r.account_id,expected_revision:r.credential_revision,password:value(f,'password'),confirmed:true});f.reset();f.lcResetForm?.();note('Пароль изменён; требуется повторный вход ответственного.');await render();
+  }));n.append(reset);
   if(d.can_close)n.append(form([check('confirmed','Проверены все входы, роли и области. Закрыть мастер навсегда.')],'Завершить первичную настройку',async f=>{
    if(!f.elements.namedItem('confirmed').checked)throw Error('Подтвердите закрытие');
    await api('lc9/first-setup/finish',{expected_revision:d.rev,confirmed:true});f.lcResetForm?.();showLogin();note('Первичная настройка завершена. Войдите под своим рабочим логином.');
@@ -901,15 +905,18 @@ async function firstSetupPanel(){
   rows.push(p);people.append(p);
   add.disabled=rows.length>=4;
  };
- const add=button('Добавить отдельного ответственного',()=>addPerson());
- addPerson();addPerson();
+ const add=button('Добавить отдельного ответственного',()=>{addPerson();remove.disabled=rows.length<=2});
+ const remove=button('Убрать последнего ответственного',()=>{if(rows.length<=2)return;rows.pop().remove();add.disabled=false;remove.disabled=rows.length<=2});
+ addPerson();addPerson();remove.disabled=true;
  const request_id=crypto.randomUUID(),review=el('div');
- const f=form([...fields,people,add],'Проверить план настройки',async f=>{
+ const f=form([...fields,people,add,remove],'Проверить план настройки',async f=>{
   const plan={request_id,expected_revision:d.rev,enterprise:{code:value(f,'enterprise_code'),name:value(f,'enterprise_name')},unit:{code:value(f,'unit_code'),name:value(f,'unit_name'),kind:value(f,'unit_kind'),branch:value(f,'unit_branch')},people:rows.map((_,i)=>({employee_code:value(f,'code_'+i),display_name:value(f,'name_'+i),login:value(f,'login_'+i),password:value(f,'pass_'+i),roles:d.roles.filter(r=>f.elements.namedItem('role_'+i+'_'+r.key).checked).map(r=>r.key)}))};
   const preview=await api('lc9/first-setup/preview',plan);
   const summary=table(['Сотрудник','Логин','Роль и область'],preview.people.map(p=>[p.display_name,p.login,p.roles.map(k=>{const r=preview.roles.find(x=>x.key===k);return r.name+' · '+(r.scope==='unit'?preview.unit.name:preview.enterprise.name)+' · версия '+r.revision}).join('; ')]));
+  const rights=el('details');rights.append(el('summary','Просмотреть точные права выбранных ролей'));
+  for(const role of preview.roles.filter(r=>preview.people.some(p=>p.roles.includes(r.key)))){const ul=el('ul');for(const k of role.permissions)ul.append(el('li',actionLabels[k]||k));rights.append(el('h3',role.name),ul)}
   const confirmation=check('setup_confirm','Подтверждаю карточки, входы, версии ролей и области');
-  review.replaceChildren(panel('Проверьте первые назначения',el('p',preview.enterprise.name+' → '+preview.unit.name),summary,confirmation,button('Создать первых ответственных',async()=>{
+  review.replaceChildren(panel('Проверьте первые назначения',el('p',preview.enterprise.name+' → '+preview.unit.name),summary,rights,confirmation,button('Создать первых ответственных',async()=>{
    if(!confirmation.querySelector('input').checked)throw Error('Подтвердите план');
    // Changes made after preview require a fresh preview.
    const now=rows.map((_,i)=>({employee_code:value(f,'code_'+i),display_name:value(f,'name_'+i),login:value(f,'login_'+i),password:value(f,'pass_'+i),roles:d.roles.filter(r=>f.elements.namedItem('role_'+i+'_'+r.key).checked).map(r=>r.key)}));
@@ -924,7 +931,8 @@ async function render(){
  try{
   const fresh=await api('session');if(serial!==sequence)return;
   if(user&&user.access_stamp!==fresh.user.access_stamp){authGeneration++;closeProtectedViews();}
-  user=fresh.user;recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
+  if(user?.first_setup==='verification'&&!fresh.user.first_setup){showUser(fresh.user);page=landingPage(fresh.user)}else user=fresh.user;
+  recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
   if(user.first_setup){$('nav').replaceChildren();$('nav').hidden=true;$('menu').hidden=true;$('page-heading').replaceChildren(el('h1','Первичная настройка'));const n=await firstSetupPanel();if(serial===sequence)$('content').replaceChildren(n);return}
   $('nav').hidden=false;$('menu').hidden=false;buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
@@ -1044,7 +1052,8 @@ async function checkAccess(mask=false){
    if(fresh.access_stamp!==user.access_stamp||JSON.stringify(fresh.workspace_actions)!==JSON.stringify(user.workspace_actions)){
     const unsaved=dirty()||saving||saveFailed||!$('issued').hidden;
     authGeneration++;sequence++;closeProtectedViews();checking=false;saving=false;saveFailed=false;
-    user=fresh;buildNav();accessRefreshPending=true;
+    if(user.first_setup==='verification'&&!fresh.first_setup){showUser(fresh);page=landingPage(fresh)}else user=fresh;
+    if(!user.first_setup)buildNav();accessRefreshPending=true;
     maskAccess(false);
     note(unsaved?'Полномочия изменились. Прежние данные и неподтверждённые формы закрыты. Проверьте результаты сохранения в разрешённых разделах.':'Полномочия изменились. Прежние данные закрыты.');
     if(!busy){accessRefreshPending=false;try{await render()}catch(e){if(e.status===401)showLogin();if(e.name!=='AbortError')note(e.message||'Ошибка',true)}}

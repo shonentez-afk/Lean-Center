@@ -87,7 +87,7 @@ function effectiveRole(db,r,g,ctx){
 function rosterView(db,s,ctx){
  return (s.roster||[]).map(r=>{
   const a=accountById(db,r.account_id),p=one(db,'SELECT display_name,employee_code FROM person WHERE id=?',[r.person_id]),login=currentLogin(db,r.account_id),grants=r.grants.map(g=>({...g,effective:effectiveRole(db,r,g,ctx)}));
-  return {...r,display_name:p?.display_name??null,employee_code:p?.employee_code??null,login:a?.login??null,login_verified:!!a&&a.person_id===r.person_id&&login?.credential_revision===a.credential_revision,grants};
+  return {...r,display_name:p?.display_name??null,employee_code:p?.employee_code??null,login:a?.login??null,credential_revision:a?.credential_revision??null,login_verified:!!a&&a.person_id===r.person_id&&login?.credential_revision===a.credential_revision,grants};
  });
 }
 function independent(db,s,roster,ctx){
