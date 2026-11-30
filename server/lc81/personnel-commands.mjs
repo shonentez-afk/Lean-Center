@@ -47,14 +47,30 @@ export function employmentDetail(db,a,id){
  if(!can)return result;
  result.units=rows(db,'SELECT id FROM org_unit WHERE archived=0 ORDER BY name,id').flatMap(({id})=>{
   const v=a.read('org.read',id),joined={...r,units:[...new Set([...r.units,id])]};
-  return v&&scope(a,'employment.transfer',old.id,joined)&&scope(a,'employment.read',old.id,joined)&&scope(a,'employment.detail',old.id,joined)?[{id,name:v.data.name}]:[];
+  return v&&a.transferAllowed(old.id,id)&&scope(a,'employment.transfer',old.id,joined)&&scope(a,'employment.read',old.id,joined)&&scope(a,'employment.detail',old.id,joined)?[{id,name:v.data.name}]:[];
  });
- for(const [key,t,action] of refs)result.references[key]=rows(db,'SELECT id FROM '+t+' WHERE archived=0 ORDER BY name,id').flatMap(({id})=>{const v=a.read(action,id);return v?[{id,name:v.data.name}]:[]});
- const visibleUnits=result.units.map(x=>x.id),visibleShifts=result.references.shift_id.map(x=>x.id);
- result.organisation={mode:confirmedRegime(db,old.id),shift_choices:datedShiftChoices(db,visibleUnits,visibleShifts),workplace_choices:rows(db,'SELECT id,unit_id FROM workplace WHERE archived=0 ORDER BY name,id').flatMap(w=>{
-  const v=visibleUnits.includes(w.unit_id)&&a.read('workplace.read',w.id);
+ const visibleUnits=result.units.map(x=>x.id);
+ result.can_transfer=visibleUnits.length>0;
+ if(!result.can_transfer)return result;
+ // Shared catalogue names are scoped to this form, not the general API.
+ const reference_units={},shiftChoices=[];
+ for(const [key,t,action] of refs){
+  const units=visibleUnits.filter(unit=>a.transferAllowed(old.id,unit,[action]));
+  reference_units[key]=units;
+  let choices=units.length?rows(db,'SELECT id,name FROM '+t+' WHERE archived=0 ORDER BY name,id'):[];
+  if(key==='shift_id'){
+   shiftChoices.push(...datedShiftChoices(db,units,choices.map(v=>v.id)));
+   const ids=new Set(shiftChoices.map(v=>v.shift_id));choices=choices.filter(v=>ids.has(v.id));
+  }
+  result.references[key]=choices;
+ }
+ result.organisation={mode:confirmedRegime(db,old.id),reference_units,shift_choices:shiftChoices,workplace_choices:rows(db,'SELECT id,unit_id FROM workplace WHERE archived=0 ORDER BY name,id').flatMap(w=>{
+  const v=visibleUnits.includes(w.unit_id)&&a.transferAllowed(old.id,w.unit_id,['workplace.read'])&&a.read('workplace.read',w.id);
   return v?[{id:w.id,unit_id:w.unit_id,name:v.data.name,code:v.data.code}]:[];
  }),review:transferReview(db,a,old.person_id)};
+ if(reference_units.profession_id.includes(old.unit_id))result.profession=result.references.profession_id.find(v=>v.id===old.profession_id)?.name??result.profession;
+ if(reference_units.position_id.includes(old.unit_id))result.position=result.references.position_id.find(v=>v.id===old.position_id)?.name??result.position;
+ if(reference_units.shift_id.includes(old.unit_id)&&shiftChoices.some(v=>v.unit_id===old.unit_id&&v.shift_id===old.shift_id))result.shift=result.references.shift_id.find(v=>v.id===old.shift_id)?.name??result.shift;
  return result;
 }
 export function transferEmployment(db,a,f,site){
@@ -68,7 +84,14 @@ export function transferEmployment(db,a,f,site){
  must(a.read('org.read',f.unit_id),403,'Подразделение недоступно');
  const joined={...r,units:[...new Set([...r.units,f.unit_id])]};
  must(['employment.transfer','employment.read','employment.detail'].every(k=>scope(a,k,old.id,joined)),403,'Нужно единое полномочие на исходное и целевое подразделения');
- for(const [key,t,action] of refs)must(f[key]===null||isId(f[key])&&a.read(action,f[key]),403,'Кадровый справочник недоступен');
+ if(extended){
+  const actions=refs.filter(([key])=>f[key]!==null).map(v=>v[2]);
+  if(f.workplace_ids.length)actions.push('workplace.read');
+  must(a.transferAllowed(old.id,f.unit_id,actions),403,'Нужно единое полномочие на кадровый перевод, оба подразделения и выбранные справочники');
+  for(const [key,t] of refs)must(f[key]===null||isId(f[key])&&one(db,'SELECT id FROM '+t+' WHERE id=? AND archived=0',[f[key]]),403,'Кадровый справочник недоступен');
+ }else{
+  for(const [key,t,action] of refs)must(f[key]===null||isId(f[key])&&a.read(action,f[key]),403,'Кадровый справочник недоступен');
+ }
  // Never bypass the dated organisation model with the old request shape.
  must(extended||!managedEmployment(db,old)&&!knownShift(db,f.shift_id),422,'Для подтверждённых организационных связей используйте новый кадровый перевод');
  checkKnownShift(db,f.unit_id,f.shift_id,f.valid_from);

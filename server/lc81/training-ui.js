@@ -915,14 +915,27 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('employment/detail?id='+encodeURIComponent(id)),n=panel('Кадровое назначение · '+(d.person_name||'Сотрудник'),el('p',[d.unit,d.profession,d.position,d.shift,d.valid_from,d.valid_to].filter(Boolean).join(' · ')));
   if(d.can_transfer){
-   const options=(key,label,current)=>{const list=d.references[key]||[];const found=list.some(x=>x.id===current);const choices=opts(list);if(current&&!found)choices.push([current,'Существующая ссылка (нет доступа)']);const field=optional(key,label,choices);field.querySelector('select').value=current||'';return field};
+   const prof=optional('profession_id','Профессия',[]),pos=optional('position_id','Должность',[]);
    const unit=pick('unit_id','Новое подразделение',opts(d.units),d.unit_id),start=dt('valid_from','Дата начала нового назначения',d.earliest);
    start.querySelector('input').min=d.earliest;
-   const o=d.organisation||{mode:null,shift_choices:[],workplace_choices:[],review:{tasks:[],training:[]}};
+   const o=d.organisation||{mode:null,reference_units:{},shift_choices:[],workplace_choices:[],review:{tasks:[],training:[]}};
    const mode=select('mode','Режим работы',[['','— Выберите режим —'],['day_5_2','График 5/2 · без смены'],['shift','Сменный график']]),shift=optional('shift_id','Смена подразделения',[]),places=el('fieldset',undefined,'lc81-form'),why=input('reason','Основание перевода'),hint=el('p',undefined,'muted');
    why.querySelector('input').maxLength=500;
    const u=unit.querySelector('select'),dateField=start.querySelector('input'),m=mode.querySelector('select'),s=shift.querySelector('select');
    m.value=o.mode||'';
+   const unavailable='__unavailable__';
+   const syncCatalogues=initial=>{
+    for(const [key,field] of [['profession_id',prof],['position_id',pos]]){
+     const control=field.querySelector('select'),old=initial?d[key]||'':control.value;
+     const list=(o.reference_units?.[key]||[]).includes(u.value)?d.references[key]||[]:[];
+     control.replaceChildren();
+     const blank=el('option','— Не указано —');blank.value='';control.append(blank);
+     for(const x of list){const option=el('option',x.name);option.value=x.id;control.append(option)}
+     if(old&&!list.some(x=>x.id===old)){
+      const opt=el('option','Прежняя ссылка недоступна — выберите явно');opt.value=unavailable;control.append(opt);control.value=unavailable;
+     }else control.value=old;
+    }
+   };
    const sync=()=>{
     const old=s.value||d.shift_id,choices=o.shift_choices.filter(x=>x.unit_id===u.value&&x.valid_from<=dateField.value&&!x.valid_to);
     s.replaceChildren();const blank=el('option','— Выберите смену —');blank.value='';s.append(blank);
@@ -933,11 +946,12 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     hint.textContent=m.value==='shift'&&!choices.length?'Нет подтверждённых бессрочных смен на эту дату. Уточните справочник смен.':'Новые рабочие места выбираются явно. Старые назначения остаются в истории.';
    };
    const syncPlaces=()=>{places.replaceChildren(el('legend','Закрепление за рабочими местами (необязательно)'));for(const w of o.workplace_choices.filter(x=>x.unit_id===u.value)){const l=el('label'),c=el('input');c.type='checkbox';c.name='new_place';c.value=w.id;l.append(c,el('span',w.code+' · '+w.name));places.append(l)}if(places.childElementCount===1)places.append(el('p','Нет доступных рабочих мест','muted'))};
-   u.addEventListener('change',()=>{s.value='';sync();syncPlaces()});m.addEventListener('change',sync);dateField.addEventListener('change',sync);sync();syncPlaces();
+   u.addEventListener('change',()=>{s.value='';syncCatalogues(false);sync();syncPlaces()});m.addEventListener('change',sync);dateField.addEventListener('change',sync);syncCatalogues(true);sync();syncPlaces();
    const review=panel('Открытые поручения и обучение',el('p','Перед переводом проверьте доступные записи. Перевод не отменяет и не переназначает их автоматически. Передача поручений оформляется отдельно.','muted'));
    const taskHost=el('div'),items=[...o.review.tasks.map(t=>['Мероприятие',t.title,t.due_on,button('Открыть',()=>openLinked(taskHost,{type:'task',id:t.id}))]),...o.review.training.map(t=>['Обучение',t.title,t.due_on,button('Открыть',()=>assignment(taskHost,t.id))])];
    review.append(items.length?table(['Вид','Запись','Срок','Действие'],items):el('p','Нет доступных открытых записей','muted'),taskHost);
-   n.append(el('p','Предыдущее назначение закрывается днём перед новым. Старые кадровые полномочия перестают действовать с даты перевода; отдельно подтверждённые независимые права сохраняют исходную область и срок. Новые полномочия автоматически не выдаются.'),form([unit,options('profession_id','Профессия',d.profession_id),options('position_id','Должность',d.position_id),start,mode,shift,hint,places,why],'Оформить новое назначение',async f=>{
+   n.append(el('p','Предыдущее назначение закрывается днём перед новым. Старые кадровые полномочия перестают действовать с даты перевода; отдельно подтверждённые независимые права сохраняют исходную область и срок. Новые полномочия автоматически не выдаются.'),form([unit,prof,pos,start,mode,shift,hint,places,why],'Оформить новое назначение',async f=>{
+    if([value(f,'profession_id'),value(f,'position_id')].includes(unavailable))throw Error('Выберите профессию и должность или явно оставьте поле пустым.');
     await api('employment/transfer',{id:d.id,expected_revision:d.rev,unit_id:value(f,'unit_id'),profession_id:value(f,'profession_id')||null,position_id:value(f,'position_id')||null,shift_id:value(f,'mode')==='shift'?s.value||null:null,valid_from:value(f,'valid_from'),mode:value(f,'mode'),workplace_ids:[...places.querySelectorAll('input:checked')].map(x=>x.value),reason:value(f,'reason')});note('Кадровое назначение сохранено');await render();
    }),review);
   }else n.append(el('p','Перемещение недоступно: закрытое, будущее или уже имеющее преемника назначение, либо недостаточно полномочий.'));

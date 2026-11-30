@@ -508,6 +508,18 @@ export function canReadPersonnelCatalogAtUnit(db,security,accountId,action,unit,
  });
  return !!decide(db,{...security,grants},accountId,'person.create',unit,day,'org.read');
 }
+// LC9.2E2: one live grant must cover both units and all selected catalogue actions.
+export function canUseScopedEmploymentTransfer(db,security,accountId,id,unit,day,extras=[]){
+ if(!isId(id)||!isId(unit)||!Array.isArray(extras)||extras.some(k=>!['profession.read','position.read','shift.read','workplace.read'].includes(k))||!one(db,'SELECT id FROM org_unit WHERE id=? AND archived=0',[unit]))return false;
+ const old=one(db,'SELECT * FROM person_assignment WHERE id=?',[id]),r=employmentResource(db,old,day);
+ if(!r||old.valid_from>day||old.valid_to!==null)return false;
+ const required=['employment.transfer','employment.read','employment.detail','person.read_directory','org.read',...extras];
+ const grants=security.grants.filter(g=>{
+  const p=security.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
+  return g.scope?.kind==='unit_tree'&&p&&required.every(k=>p.permissions.includes(k));
+ });
+ return !!decide(db,{...security,grants},accountId,'employment.transfer',id,day,'employment.transfer',{...r,units:[...new Set([...r.units,unit])]});
+}
 export function canChangeDirectory(db,security,accountId,action,anchorAction,id,day){
  return DIRECTORY_COMMANDS.includes(action)&&!!decide(db,security,accountId,action,id,day,anchorAction);
 }
