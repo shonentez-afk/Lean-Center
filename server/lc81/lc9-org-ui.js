@@ -6,7 +6,7 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
  const kindLabels={direct:'Непосредственный руководитель',substitute:'Замещение'};
  const tabs=[['branches','Ветки'],['shifts','Смены'],['regimes','Графики'],['places','Рабочие места'],['reporting','Руководители и замещения'],['history','История']];
  const end=r=>r.valid_to||'9999-12-31';
- const status=(r,day)=>r.valid_from>day?'Запланировано':end(r)<day?'Завершено':'Действует';
+ const status=(r,day)=>r.effective_empty?'Не вступило в силу · кадровое назначение завершено':(r.effective_from||r.valid_from)>day?'Запланировано':(Object.hasOwn(r,'effective_to')?r.effective_to||'9999-12-31':end(r))<day?'Завершено':'Действует';
  const field=(name,label,opts,chosen='')=>{const f=select(name,label,[['','— Выберите —'],...opts]),s=f.querySelector('select');s.value=opts.some(([id])=>id===chosen)?chosen:'';return f};
  const date=(name,label,day='',required=true)=>{const f=input(name,label,'date',required);f.querySelector('input').value=day;return f};
  const val=(f,name)=>value(f,name);
@@ -58,11 +58,11 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
    return o;
   }
   function closeButton(kind,r){
-   if(end(r)<=data.day)return '—';
+   if(r.effective_empty||r.effective_to&&r.effective_to<=data.day||end(r)<=data.day)return '—';
    const day=r.valid_from>data.day?r.valid_from:data.day;
    return button('Завершить',()=>showForm('Завершение связи',[date('valid_to','Последний день действия',day),reason()],f=>({command:'close',kind,id:r.id,expected_revision:r.rev,valid_to:val(f,'valid_to'),note:val(f,'note')})));
   }
-  const periodCells=r=>[r.valid_from,r.valid_to||'Бессрочно',status(r,data.day)];
+  const periodCells=r=>[r.valid_from,r.valid_to||'Бессрочно',status(r,data.day)+(r.effective_to&&r.effective_to!==r.valid_to?' · фактически по '+r.effective_to:'')];
   const grid=(headers,records)=>records.length?table(headers,records):el('p','Нет записей в выбранной области.','empty');
   function draw(){
    for(const b of nav.querySelectorAll('button')){b.classList.toggle('active',b.dataset.tab===active);b.setAttribute('aria-pressed',String(b.dataset.tab===active))}

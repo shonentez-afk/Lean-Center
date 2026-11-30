@@ -2,6 +2,7 @@
 import {definitions,applyEvent,recordPayload,uuid,one,isId} from '../../src/core/db.js';
 import {DIRECTORIES,SITE_REFERENCE_TYPES} from './access-contract.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {checkKnownShift} from './lc9-org-links.mjs';
 const must=(ok,status,message)=>{if(!ok)throw new PilotError(status,message)};
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const fieldNames=t=>Object.keys(definitions[t].fields);
@@ -36,6 +37,7 @@ export function applyDirectoryCommand(db,input,{day,at,read,allows,audit,site}){
   }
  }
  if(initial){for(const [key,action] of [['profession_id','profession.read'],['position_id','position.read'],['shift_id','shift.read']])if(fields[key])must(isId(fields[key])&&read(action,fields[key]),403,'Кадровый справочник недоступен')}
+ if(initial)checkKnownShift(db,fields.unit_id,fields.shift_id??null,day);
  if(!archiving&&type==='operation'){
   for(const [key,action] of [['equipment_id','equipment.read'],['workplace_id','workplace.read']]){
    if(fields[key]&&(creating||fields[key]!==old[key]))must(isId(fields[key])&&read(action,fields[key]),403,'Связанная запись недоступна');

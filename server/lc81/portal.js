@@ -448,7 +448,23 @@ function adminPanel(d){
   if(preset){scopeField.value=preset.scope;unitField.value='';if(preset.scope==='unit_tree'){const a=usableAccounts.find(x=>x.id===grantForm.elements.account_id.value),emp=d.employment.find(x=>x.person_id===a?.person_id&&x.valid_from<=d.clock.day&&(!x.valid_to||x.valid_to>=d.clock.day));unitField.value=emp?.unit_id||''}wasManager=false}
   updateScope();
  });scopeField.addEventListener('change',updateScope);updateScope();grantForm.lcResetForm?.();
- const grants=table(['Пользователь','Роль','Область','Период','Версия прав','Состояние доступа','Действие'],d.grants.map(g=>[accounts.get(g.account_id),roles.get(g.role_id),g.scope.kind==='unit_tree'?units.get(g.scope.unit_id):g.scope.kind==='self'?'Своё':'Назначенное обучение',g.valid_from+' — '+(g.valid_to||'без срока'),g.policy_revision,grantLabels[g.status]||'Проверить',g.state==='active'?button('Отозвать',async()=>{if(discard()&&confirm('Немедленно отозвать этот доступ?'))await post('revoke',{id:g.id},'Доступ отозван')}):'—']));
+ const bindingEditor=el('div');
+ const grantButtons=g=>{
+  if(g.state!=='active')return '—';
+  const actions=el('div',undefined,'row');actions.append(button('Отозвать',async()=>{if(discard()&&confirm('Немедленно отозвать этот доступ?'))await post('revoke',{id:g.id},'Доступ отозван')}));
+  if(g.can_confirm_independent)actions.append(button('Независимая привязка',()=>{
+   if(!discard())return;
+   const why=input('reason','Основание независимого полномочия');why.querySelector('input').maxLength=500;
+   const f=form([why,check('confirmed','Подтверждаю сохранение именно этой области и срока при кадровом переводе')],'Подтвердить привязку',async f=>{
+    if(!f.elements.confirmed.checked)throw Error('Подтвердите основание и область');
+    await post('lc9-grant-binding',{grant_id:g.id,expected_policy_revision:g.policy_revision,expected_employment_id:g.employment_id,reason:value(f,'reason'),confirmed:true},'Независимое полномочие подтверждено');
+   });
+   f.append(button('Отмена',()=>{if(discard())bindingEditor.replaceChildren()}));
+   bindingEditor.replaceChildren(panel('Независимое полномочие',el('p',accounts.get(g.account_id)+' · '+roles.get(g.role_id)+' · '+units.get(g.scope.unit_id)+' · до '+g.valid_to),el('p','Только действующие срочные права чтения справочников; область, срок и набор действий не расширяются. При завершении роли, отзыве или изменении политики доступ прекращается.','muted'),f));refreshIndicator();
+  }));
+  return actions;
+ };
+ const grants=table(['Пользователь','Роль','Область','Период','Версия прав','Привязка','Состояние доступа','Действие'],d.grants.map(g=>[accounts.get(g.account_id),roles.get(g.role_id),g.scope.kind==='unit_tree'?units.get(g.scope.unit_id):g.scope.kind==='self'?'Своё':'Назначенное обучение',g.valid_from+' — '+(g.valid_to||'без срока'),g.policy_revision,g.binding==='independent'?'Независимая · '+g.binding_reason:'Кадровое назначение',grantLabels[g.status]||'Проверить',grantButtons(g)]));
  const history=el('div'),endForm=(type,x)=>{
   if(!discard())return;
   const dateField=input('valid_to',type==='role'?'Последний день действия роли':'Последний рабочий день','date');dateField.querySelector('input').min=x.valid_from>d.clock.day?x.valid_from:d.clock.day;dateField.querySelector('input').value=dateField.querySelector('input').min;
@@ -494,7 +510,7 @@ function adminPanel(d){
  })));
  if(presetList.some(p=>p.status==='missing'))presetPanel.append(button('Добавить недостающие роли TWI',async()=>{if(!discard()||!confirm('Добавить недостающие роли и начальные настройки прав? Существующие роли и доступы останутся прежними.'))return;const r=await api('admin/role-presets',{confirmed:true});await renew('Добавлено ролей: '+r.created)},'primary'));
  if(page==='admin.roles')return [presetPanel,panel('Роли и права',el('p','Роль — набор разрешённых действий. Выберите роль, чтобы настроить права. Системные роли защищены. Изменение прав требует подтверждения доступа в разделе «Назначения и доступ».'),roleRef,...policyForms),button('Справочник ролей',openPage('role.read'))];
- if(page==='admin.access')return [panel('Назначение доступа',el('p','Выберите пользователя, рабочую роль и область. Система создаст недостающее назначение роли и подтвердит доступ одной операцией. Роль без настроенных прав здесь не появляется.'),grantForm),panel('Действующие и завершённые доступы',grants),peopleHistory, panel('Дополнительные кадровые назначения',assignmentRef,employmentRef)];
+ if(page==='admin.access')return [panel('Назначение доступа',el('p','Выберите пользователя, рабочую роль и область. Система создаст недостающее назначение роли и подтвердит доступ одной операцией. Роль без настроенных прав здесь не появляется.'),grantForm),panel('Действующие и завершённые доступы',grants,bindingEditor),peopleHistory, panel('Дополнительные кадровые назначения',assignmentRef,employmentRef)];
  if(page==='admin.storage')return [storage,auditPanel];
  return [guide];
 

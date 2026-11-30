@@ -129,6 +129,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     const methods={'password-reset':'resetPassword','login-change':'renameAccount','role-end':'endRole','employment-end':'endEmployment','clock':'configureClock'};
     const f=await body(req);reply(res,200,await store[methods[p.split('/').at(-1)]](a.id,a.credential_revision,f));return;
    }
+   if(req.method==='POST'&&p==='/api/lc81/admin/lc9-grant-binding'){must(a.admin,403,'Требуются полномочия администратора');reply(res,200,await store.lc9ConfirmIndependent(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/own-organisation'){reply(res,200,store.lc9OwnOrgLinks(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-organisation'){must(a.admin,403,'Требуются полномочия администратора');reply(res,200,store.lc9OrgLinks(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/lc9-organisation'){must(a.admin,403,'Требуются полномочия администратора');reply(res,200,await store.lc9ChangeOrgLinks(a.id,a.credential_revision,await body(req)));return}

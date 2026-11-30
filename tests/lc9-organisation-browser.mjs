@@ -90,7 +90,34 @@ try{
  assert.equal(await both.count(),1);await both.getByRole('button',{name:'Открыть обучение',exact:true}).waitFor();
  assert.equal(snapshot().places.length,1,'no synthetic work placement');
  assert.equal((await mobile.ctx.request.get(origin+'/api/lc81/admin/lc9-organisation')).status(),403);
+ await mobile.ctx.close();
+ // Transfer via the actual same employee assignment editor. The existing
+ // QR/learning records and mobile card above are not modified by this test.
+ for(const [shift_id,unit_id] of [[o.shiftA,x.unit],[o.shiftB,x.unitB]])await s.lc9ChangeOrgLinks(admin.id,1,{command:'bind_shift',shift_id,unit_id,local_code:'02',valid_from:'2020-01-01',valid_to:null,note:'Учебные смены перевода'});
+ const manager=await profile('manager');await manager.go('employment.read');
+ const member=snapshot().people.find(r=>r.id===o.members.a.person);
+ const empRow=manager.content.getByRole('row').filter({has:manager.content.getByRole('cell',{name:member.display_name,exact:true})});
+ await empRow.getByRole('button',{name:'Изменить назначение',exact:true}).click();
+ const edit=manager.content.locator('form').filter({has:manager.content.getByRole('button',{name:'Оформить новое назначение',exact:true})});
+ await edit.waitFor();await manager.ready();
+ const mf=name=>edit.locator('[name="'+name+'"]');
+ await mf('mode').selectOption('shift');
+ assert.equal(await mf('shift_id').locator('option[value="'+o.shiftB+'"]').count(),0);
+ await mf('unit_id').selectOption(x.unitB);
+ assert.equal(await mf('shift_id').locator('option[value="'+o.shiftA+'"]').count(),0);
+ await mf('shift_id').selectOption(o.shiftB);
+ assert.equal(await edit.locator('input[name="new_place"][value="'+p.multi+'"]').count(),0);
+ await edit.locator('input[name="new_place"][value="'+p.other+'"]').check();
+ await mf('reason').fill('Учебный перевод в другой участок');
+ const transfer=manager.page.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/employment/transfer'&&r.request().method()==='POST');
+ await edit.getByRole('button',{name:'Оформить новое назначение',exact:true}).click();
+ const tr=await transfer;assert.equal(tr.status(),200,await tr.text());const moved=await tr.json();
+ await manager.ready();
+ const newRow=snapshot().employment.find(r=>r.id===moved.id);
+ assert.equal(newRow.unit_id,x.unitB);assert.equal(newRow.shift_id,o.shiftB);
+ assert.deepEqual(snapshot().places.filter(r=>r.employment_id===moved.id).map(r=>r.workplace_id),[p.other]);
+ await manager.ctx.close();
  assert.deepEqual(errors,[]);
  console.log('LC9_ORGANISATION_DESKTOP_EDIT_MOBILE_CARD_OK');
- await mobile.ctx.close();
+ console.log('LC9_TRANSFER_BROWSER_FILTERED_SHIFT_AND_PLACES_OK');
 }finally{await browser?.close();await close(proxy);await close(server);await x.cleanup()}

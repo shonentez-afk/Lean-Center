@@ -64,6 +64,38 @@ function shiftForInterval(db,e){
  const r=shiftUnitAt(db,e.unit_id,e.shift_id,e.valid_from);
  return r&&covers(r,e)?r:null;
 }
+export function confirmedRegime(db,id){
+ return exists(db,'lc9_work_regime')?one(db,'SELECT mode FROM lc9_work_regime WHERE employment_id=?',[id])?.mode??null:null;
+}
+export function knownShift(db,shift){
+ return !!shift&&exists(db,'lc9_shift_unit')&&!!one(db,'SELECT id FROM lc9_shift_unit WHERE shift_id=? LIMIT 1',[shift]);
+}
+// Legacy creation remains available for unclassified shifts during migration.
+// Once classified, no alternate API may assign that shift outside its period/unit.
+export function checkKnownShift(db,unit,shift,from,to=null){
+ if(!knownShift(db,shift))return;
+ must(!!shiftForInterval(db,{unit_id:unit,shift_id:shift,valid_from:from,valid_to:to}),422,'Смена не закреплена за этим подразделением на весь период назначения');
+}
+export function requireTransferRegime(db,f){
+ must(['shift','day_5_2'].includes(f.mode),422,'Укажите режим работы');
+ must(f.mode==='day_5_2'?f.shift_id===null:!!shiftForInterval(db,{unit_id:f.unit_id,shift_id:f.shift_id,valid_from:f.valid_from,valid_to:null}),422,'Для сменного графика выберите подтверждённую смену подразделения на весь срок; для 5/2 смена не требуется');
+}
+export function datedShiftChoices(db,allowedUnits,allowedShifts){
+ if(!exists(db,'lc9_shift_unit'))return [];
+ const u=new Set(allowedUnits),s=new Set(allowedShifts);
+ return list(db,'lc9_shift_unit').filter(r=>u.has(r.unit_id)&&s.has(r.shift_id)).map(({shift_id,unit_id,local_code,valid_from,valid_to})=>({shift_id,unit_id,local_code,valid_from,valid_to}));
+}
+export function managedEmployment(db,e){
+ if(!e)return false;
+ return !!confirmedRegime(db,e.id)||knownShift(db,e.shift_id)||
+  exists(db,'lc9_place_assignment')&&!!one(db,'SELECT id FROM lc9_place_assignment WHERE employment_id=? LIMIT 1',[e.id])||
+  exists(db,'lc9_reporting_line')&&!!one(db,'SELECT id FROM lc9_reporting_line WHERE subject_employment_id=? OR manager_employment_id=? LIMIT 1',[e.id,e.id]);
+}
+function clippedPeriod(r,...es){
+ if(es.some(e=>!e))return {effective_from:null,effective_to:null,effective_empty:true};
+ const lo=[r.valid_from,...es.map(e=>e.valid_from)].sort().at(-1),hi=[end(r),...es.map(end)].sort()[0];
+ return {effective_from:lo,effective_to:hi===MAX?null:hi,effective_empty:lo>hi};
+}
 function effectiveLine(db,r){
  const s=employment(db,r.subject_employment_id),m=employment(db,r.manager_employment_id);
  if(!s||!m)return null;
@@ -174,7 +206,7 @@ export function orgLinksAdmin(db,site,day){
   shifts:rows(db,'SELECT id,code,name FROM work_shift WHERE archived=0 ORDER BY name,id'),
   workplaces:rows(db,'SELECT id,unit_id,code,name FROM workplace WHERE archived=0 ORDER BY name,id').filter(x=>local(db,x.unit_id,site)),
   employment:rows(db,'SELECT id,person_id,unit_id,shift_id,shift_code,valid_from,valid_to FROM person_assignment ORDER BY valid_from,id').filter(e=>local(db,e.unit_id,site)),
-  shift_units:list(db,'lc9_shift_unit'),regimes:list(db,'lc9_work_regime'),places:list(db,'lc9_place_assignment'),reporting:list(db,'lc9_reporting_line'),closures:list(db,'lc9_link_closure')};
+  shift_units:list(db,'lc9_shift_unit'),regimes:list(db,'lc9_work_regime'),places:list(db,'lc9_place_assignment').map(r=>({...r,...clippedPeriod(r,employment(db,r.employment_id))})),reporting:list(db,'lc9_reporting_line').map(r=>({...r,...clippedPeriod(r,employment(db,r.subject_employment_id),employment(db,r.manager_employment_id))})),closures:list(db,'lc9_link_closure')};
 }
 export function ownOrgLinks(db,person,day,site){
  const e=activeEmployment(db,person,day);

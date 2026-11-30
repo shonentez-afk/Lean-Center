@@ -3,6 +3,7 @@
 import {one,rows,isId,uuid,applyEvent,recordPayload} from '../../src/core/db.js';
 import {normalizeLogin,validPassword,hashPassword,generatePassword,verifyPassword} from './credentials.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {isIndependent,bindingRecord} from './lc9-grant-binding.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
@@ -48,8 +49,10 @@ export function grantStatus(db,g,day,site){
  if(!role||!r||r.person_id!==a.person_id||r.role_id!==role.id||!period(r,day))return 'role_ended';
  const p=one(db,'SELECT revision FROM lc81_policy WHERE role_id=?',[g.role_id]);
  if(!p||p.revision!==g.policy_revision)return 'policy_changed';
- const active=rows(db,'SELECT id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[a.person_id,day,day]);
- if(active.length!==1||active[0].id!==g.employment_id||!one(db,'SELECT id FROM person WHERE id=? AND archived=0',[a.person_id]))return 'employment_changed';
+ const active=rows(db,'SELECT id,unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[a.person_id,day,day]);
+ if(active.length!==1||!one(db,'SELECT id FROM person WHERE id=? AND archived=0',[a.person_id]))return 'employment_changed';
+ const marked=!!bindingRecord(db,g.id);
+ if(marked&&!isIndependent(db,g,site,active[0])||!marked&&active[0].id!==g.employment_id)return 'employment_changed';
  if(g.scope?.kind==='unit_tree'){
   const visited=new Set();let id=g.scope.unit_id;
   while(id&&!visited.has(id)){visited.add(id);const u=one(db,'SELECT id,parent_id FROM org_unit WHERE id=? AND archived=0',[id]);if(!u)return 'scope_changed';if(u.parent_id===null){if(u.id!==site)return 'scope_changed';break}id=u.parent_id}

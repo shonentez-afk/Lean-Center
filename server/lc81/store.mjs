@@ -1,5 +1,6 @@
 import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
-import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity} from './lc9-org-links.mjs';
+import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKnownShift} from './lc9-org-links.mjs';
+import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingIntegrity} from './lc9-grant-binding.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
@@ -113,7 +114,8 @@ function sessionView(db,a,withWorkspace=true){
  const types=restricted?['org_unit','person_assignment','person','operation','role_assignment',...(assigned?['training_assignment','training_enrollment','action_item','schedule_event']:[])]:a.person_id?['org_unit','operation']:[];
  if(view.permissions.includes('sop.approval.twi'))types.push('mentor_credential','mentor_appointment');
  const epoch=types.length?one(db,'SELECT count(*) n FROM change_event WHERE entity_type IN ('+types.map(()=>'?').join(',')+')',types).n:0;
- const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch])).digest('hex');
+ const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
+ const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment])).digest('hex');
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
  return {...view,notifications_enabled:notificationsEnabled()&&!!approval.personId,workspace_actions:[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort(),access_stamp:stamp};
@@ -133,10 +135,12 @@ function loadSecurity(db,accountId){
  const a=account(db,accountId);if(!a||a.bootstrap===1)return {accounts:[],policies:[],grants:[]};
  const emp=employment(db,a.person_id,day(db))[0];
  const policies=rows(db,'SELECT * FROM lc81_policy').map(({role_id,revision,permissions_json})=>({role_id,revision,permissions:JSON.parse(permissions_json)}));
- const grants=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND state='active' AND employment_id=?",[a.id,emp.id]).filter(g=>{
-  const s=JSON.parse(g.scope_json);
-  return s.kind!=='unit_tree'||rootUnit(db,s.unit_id)===rootUnit(db,emp.unit_id);
- }).map(g=>({...g,scope:JSON.parse(g.scope_json)}));
+ const grants=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND state='active'",[a.id]).flatMap(raw=>{
+  const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
+  if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
+  if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
+  return g.employment_id===emp.id?[g]:[];
+ });
  return {accounts:[a],policies,grants};
 }
 function readFor(db,a,action,id,d){
@@ -330,7 +334,7 @@ function grantRecord(db,actor,input,revision){
  if(assignment.role_id===config(db).manager)must(s.kind==='unit_tree'&&s.unit_id===config(db).site,422,'Управляющий назначается на площадку');
  const end=input.valid_to;
  must(end===null||typeof end==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(end)&&Number.isFinite(Date.parse(end+'T00:00:00Z'))&&new Date(end+'T00:00:00Z').toISOString().slice(0,10)===end&&end>=d,422,'Неверный срок');
- const prior=rows(db,"SELECT id,scope_json,valid_from,valid_to FROM lc81_grant WHERE account_id=? AND assignment_id=? AND employment_id=? AND policy_revision=? AND state='active'",[a.id,assignment.id,emp.id,p.revision]).find(g=>period(g,d)&&JSON.parse(g.scope_json).kind===s.kind&&(s.kind!=='unit_tree'||JSON.parse(g.scope_json).unit_id===s.unit_id));
+ const prior=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND assignment_id=? AND policy_revision=? AND state='active'",[a.id,assignment.id,p.revision]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).find(g=>grantStatus(db,g,d,config(db).site)==='effective'&&g.scope.kind===s.kind&&(s.kind!=='unit_tree'||g.scope.unit_id===s.unit_id));
  must(!prior,409,'Такой доступ уже действует; отзовите прежнее назначение перед изменением срока');
  const id=uuid();db.run("INSERT INTO lc81_grant(id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at,issued_by,issued_at) VALUES(?,?,?,?,?,?,?,'active',?,?,NULL,?,?)",[id,a.id,assignment.role_id,assignment.id,emp.id,JSON.stringify(s),p.revision,d,end,actor,at()]);
  audit(db,actor,'grant.create',id);return {id};
@@ -374,6 +378,7 @@ function checkPrivate(db){
  remarkPhotoRefs(db);
  checkRemarkRoutingIntegrity(db);
  checkOrgLinksIntegrity(db);
+ checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -639,11 +644,12 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     assignments:rows(db,'SELECT id,person_id,role_id,valid_from,valid_to,rev FROM role_assignment ORDER BY valid_from DESC,id'),
     employment:rows(db,'SELECT id,person_id,unit_id,valid_from,valid_to,rev FROM person_assignment ORDER BY valid_from DESC,id'),
     policies:rows(db,'SELECT * FROM lc81_policy').map(p=>({role_id:p.role_id,revision:p.revision,permissions:JSON.parse(p.permissions_json)})),
-    grants:rows(db,'SELECT id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at FROM lc81_grant ORDER BY issued_at DESC,id').map(g=>{const x={...g,scope:JSON.parse(g.scope_json)};return {...x,status:grantStatus(db,x,day(db),config(db).site)}}),
+    grants:rows(db,'SELECT id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at FROM lc81_grant ORDER BY issued_at DESC,id').map(g=>{const x={...g,scope:JSON.parse(g.scope_json)};const cfg=config(db),status=grantStatus(db,x,day(db),cfg.site);return {...x,status,...grantBindingView(db,x,cfg.site,[cfg.admin,cfg.manager],status)}}),
     actions:PERMISSIONS,audit:auditView(db),site:config(db).site,protectedRoles:[config(db).admin,config(db).manager],rolePresets:rolePresetStatus(db,[config(db).admin,config(db).manager])};
   })},
   // Transitional QA entry. Final reference/access administrator profiles are
   // separate work; do not grant these commands to ordinary role assignments.
+  lc9ConfirmIndependent(actor,revision,f){return mutate(db=>{requireAdmin(db,actor,revision);const cfg=config(db),clock=siteClock(db);return confirmIndependent(db,{accountId:actor,site:cfg.site,protectedRoles:[cfg.admin,cfg.manager],at:clock.at,status:g=>grantStatus(db,g,clock.day,cfg.site),audit:(action,target)=>audit(db,actor,action,target)},f)})},
   lc9OrgLinks(actor,revision){return read(db=>{requireAdmin(db,actor,revision);return orgLinksAdmin(db,config(db).site,day(db))})},
   lc9ChangeOrgLinks(actor,revision,f){return mutate(db=>{requireAdmin(db,actor,revision);const clock=siteClock(db);return changeOrgLinks(db,{accountId:actor,site:config(db).site,day:clock.day,at:clock.at,audit:(action,target)=>audit(db,actor,action,target)},f)})},
   lc9OwnOrgLinks(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision),d=day(db);must(a.person_id&&canReadPersonCard(db,security(db,a.id),a.id,a.person_id,d),403,'Личная карточка недоступна');return ownOrgLinks(db,a.person_id,d,config(db).site)})},
@@ -656,7 +662,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     if(type==='org_unit')must(payload.parent_id&&rootUnit(db,payload.parent_id)===config(db).site&&payload.kind!=='Предприятие',400,'Подразделение вне учебной площадки');
     if(type==='business_role')must(typeof payload.code==='string'&&!payload.code.toUpperCase().startsWith('LC81_'),400,'Системный код защищён');
     if(type==='role_assignment')must(payload.role_id!==config(db).admin,403,'Системный администратор защищён');
-    if(type==='person_assignment')must(rootUnit(db,payload.unit_id)===config(db).site,400,'Подразделение вне учебной площадки');
+    if(type==='person_assignment'){must(rootUnit(db,payload.unit_id)===config(db).site,400,'Подразделение вне учебной площадки');checkKnownShift(db,payload.unit_id,payload.shift_id,payload.valid_from,payload.valid_to??null)}
     let id;try{id=domainCreate(db,type,payload)}catch{throw new PilotError(422,'Запись не прошла доменную проверку')}
     audit(db,actor,'directory.create.'+type,id);return {id};
    });
@@ -1447,7 +1453,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return mutate(db=>{result=prepareForm(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input);return result},async()=>{await serializeForm(result)});
   },
   employmentDetail(actor,revision,id){return read(db=>employmentDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
-  transferEmployment(actor,revision,input){return mutate(db=>transferEmployment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  transferEmployment(actor,revision,input){return mutate(db=>transferEmployment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input,config(db).site))},
   changeDirectory(actor,revision,input){
    return mutate(db=>{
     const a=account(db,actor);must(a&&a.credential_revision===revision,401,'Сеанс завершён');

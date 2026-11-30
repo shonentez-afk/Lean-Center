@@ -221,6 +221,9 @@ try{
  const employeeRow=m.p.getByRole('row').filter({has:m.p.getByRole('cell',{name:'Учебный сотрудник Б',exact:true})});
  await employeeRow.getByRole('button',{name:'Изменить назначение',exact:true}).click();
  await m.p.locator('#content select[name=profession_id]').selectOption({label:'Учебная профессия браузера'});
+ await m.p.locator('#content select[name=mode]').selectOption('day_5_2');
+ await m.p.locator('#content input[name=reason]').fill('Учебное изменение профессии');
+ assert(await m.p.locator('#content select[name=shift_id]').isDisabled());
  await button(m.p,'Оформить новое назначение').click();
  await m.p.getByRole('cell',{name:'Учебная профессия браузера',exact:true}).waitFor();
  await goSection('instruction.view');await m.p.getByRole('heading',{name:'Реестр инструктажей TWI',exact:true}).waitFor();
