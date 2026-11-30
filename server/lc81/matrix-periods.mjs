@@ -3,9 +3,10 @@
 // identities, never invented scores, copied goals or new training assignments.
 import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical} from '../../src/core/primitives.js';
-import {matrixRoster,columnChoices,matrixProjection,matrixFromRecord} from '../../src/modules/training/matrix-view.js';
+import {matrixRoster,columnChoices,matrixProjection,matrixFromRecord,closedMatrixSnapshot,archiveCorrectionProposal} from '../../src/modules/training/matrix-view.js';
+import {applyEvent} from '../../src/core/db.js';
 import {autoMatrix} from '../../src/modules/training/matrix-assistant.js';
-import {matrixResource,trainingAssignmentResource,developmentResource} from './read-policy.mjs';
+import {matrixResource,trainingAssignmentResource,developmentResource,assessmentResource} from './read-policy.mjs';
 import {saveMatrix,matrixScaleOptions} from './matrix-commands.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {matrixPreparationStart,matrixReviewDue,matrixResponsibleView} from './matrix-cycle.mjs';
@@ -33,6 +34,7 @@ const canRead=(a,id)=>!!a.read('org.read',id)&&a.scope('matrix.read',id,unitReso
 const canPrepare=(a,id)=>!!a.personId&&canRead(a,id)&&a.allows('matrix.create',id,unitResource(id))&&a.allows('matrix.detail',id,unitResource(id));
 const readablePerson=(a,id)=>a.read('person.read_directory',id)||a.read('person.read_basic',id);
 const canRevise=(a,r,m)=>!!m&&m.state==='active'&&r.month===a.day.slice(0,7)&&canPrepare(a,r.unit_id)&&a.allows('matrix.retire',r.unit_id,unitResource(r.unit_id));
+const canCorrect=(db,a,r,m)=>!!m&&m.state==='retired'&&a.day>=m.target_on&&canPrepare(a,r.unit_id)&&a.allows('matrix.retire',r.unit_id,unitResource(r.unit_id))&&descriptor(db,a,r).can_open&&closedMatrixSnapshot(db,m.id)?.closed_on===m.target_on;
 const hasVersions=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[versions]);
 const versionRecord=(db,id)=>hasVersions(db)?one(db,'SELECT * FROM '+versions+' WHERE matrix_id=?',[id]):null;
 const membershipSlice=roster=>roster.map(({person_id,membership_id,shift_id,profession_id,position_id})=>({person_id,membership_id,shift_id,profession_id,position_id}));
@@ -113,7 +115,7 @@ function periodVersions(db,a,r){
   const d=descriptor(db,a,{...r,matrix_id:m.id});
   if(!d.can_open)return [];
   const v=versionRecord(db,m.id);
-  return [{id:m.id,version:m.version_no,state:m.id===r.matrix_id?d.state:'superseded',base_on:m.base_on,created_at:m.created_at,reason:v?.reason??null}];
+  return [{id:m.id,version:m.version_no,state:m.id===r.matrix_id?d.state:'superseded',base_on:m.base_on,created_at:m.created_at,reason:v?.reason??null,correction:!!closedMatrixSnapshot(db,m.id)?.correction}];
  });
 }
 function preview(db,a,r){
@@ -174,7 +176,7 @@ export function matrixPeriods(db,a,unit=null,month=null){
   can_prepare:may&&!p&&[current,next].includes(m),scales:may?scaleOptions(db,a,unit):[],prior_scale:may?prior?.scale_id??null:null,
   draft:p&&!p.matrix_id&&may?preview(db,a,p):null,
   versions:periodVersions(db,a,p),revision:p&&canRevise(a,p,native(db,p.matrix_id))?revisionView(db,a,p,native(db,p.matrix_id),readKeys(p)):null,
-  responsible:matrixResponsibleView(db,a,unit),schedule:a.clockConfigured?{prepare_on:matrixPreparationStart(m,leadDays(),db),review_due:matrixReviewDue(db,m)}:null};
+  can_correct:!!p&&canCorrect(db,a,p,native(db,p.matrix_id)),responsible:matrixResponsibleView(db,a,unit),schedule:a.clockConfigured?{prepare_on:matrixPreparationStart(m,leadDays(),db),review_due:matrixReviewDue(db,m)}:null};
 }
 export function matrixPeriodById(db,a,id){
  must(isId(id)&&exists(db),404,'Период недоступен');
@@ -271,6 +273,42 @@ export function reviseMatrixPeriod(db,a,f){
  const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,matrix.id,m.id,a,p.roster,reason);syncNextDraft(db,next,a);a.audit('matrix.period.revise',r.id);
  return descriptor(db,a,next);
 }
+// Archive corrections create another retired native version. No closed
+// period is reopened, and a late closing date is never backdated.
+function archivedForCorrection(db,a,f){
+ must(isId(f.unit_id)&&monthValid(f.month)&&Number.isSafeInteger(f.expected_revision)&&f.expected_revision>0,400,'Неверный период или версия');
+ must(canPrepare(a,f.unit_id)&&a.allows('matrix.retire',f.unit_id,unitResource(f.unit_id)),403,'Архивная корректировка недоступна');
+ const r=lookup(db,f.unit_id,f.month),m=native(db,r?.matrix_id);
+ must(r&&canCorrect(db,a,r,m),409,'Нужна последняя закрытая версия с сохранённым срезом на последний день периода и полным доступом');
+ must(r.rev===f.expected_revision,409,'Период изменён; откройте его заново');
+ const s=closedMatrixSnapshot(db,m.id),v=versionRecord(db,m.id),members=v?JSON.parse(v.membership_json):s.roster.map(x=>({person_id:x.person_id,membership_id:x.base_membership?.id??null,shift_id:x.base_membership?.shift_id??null,profession_id:x.base_membership?.profession_id??null,position_id:x.base_membership?.position_id??null}));
+ must(members.every(x=>isId(x.membership_id)),409,'Нет подтверждённого кадрового основания исходной версии');
+ return {r,m,members};
+}
+function correctionView(db,a,r,m){
+ let q;try{q=archiveCorrectionProposal(db,m,a.at)}catch(e){throw new PilotError(409,String(e.message||'Архивная корректировка недоступна'))}
+ // A corrector must have the complete approved sheet and full access to
+ // every late source; do not reveal the identity/value of hidden facts.
+ const visible=q.changes.every(c=>{const f=one(db,'SELECT * FROM assessment_session WHERE id=?',[c.assessment_id]),resource=assessmentResource(db,f,a.day);return !!resource&&!!a.read('assessment.read',c.assessment_id)&&a.scope('assessment.detail',c.assessment_id,resource)});
+ must(visible,403,'Необходим полный доступ к источникам архивной корректировки');
+ const token=createHash('sha256').update(canonical({period:r.id,rev:r.rev,matrix:m.id,matrix_rev:m.rev,changes:q.changes})).digest('hex');
+ const cfg=matrixFromRecord(m),people=new Map(cfg.roster.map(x=>[x.person_id,x.name])),skills=new Map(cfg.columns.map(x=>[x.skill_id,x.title]));
+ return {matrix_id:m.id,version:m.version_no,closed_on:q.old.closed_on,closed_at:q.old.closed_at,changes:q.changes.map(c=>({...c,person:people.get(c.person_id),skill:skills.get(c.skill_id)})),totals_before:q.old.total,totals_after:q.total,can_confirm:q.changes.length>0,token};
+}
+export function matrixPeriodCorrectionPreview(db,a,f){
+ must(exact(f,['unit_id','month','expected_revision']),400,'Неверный период');
+ const {r,m}=archivedForCorrection(db,a,f);return correctionView(db,a,r,m);
+}
+export function correctMatrixPeriod(db,a,f){
+ must(exact(f,['unit_id','month','expected_revision','token','reason'])&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token)&&typeof f.reason==='string'&&f.reason.trim()&&f.reason.length<=500,400,'Укажите проверенный предпросмотр и основание архивной корректировки');
+ const {r,m,members}=archivedForCorrection(db,a,f),q=correctionView(db,a,r,m);
+ must(q.can_confirm&&q.token===f.token,409,'Нет новых оценок либо данные изменились; обновите предпросмотр');
+ const id=uuid(),eventId=uuid(),reason=f.reason.trim();
+ try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:id,operation:'create',expected_revision:0,payload:{command:'correct_closed',previous_id:m.id,previous_rev:m.rev,actor_id:a.personId,reason,assessment_ids:q.changes.map(c=>c.assessment_id),business_offset_minutes:a.offsetMinutes??0},occurred_at:a.at})}catch(e){throw new PilotError(422,'Корректировка не прошла проверку: '+String(e.message||'ошибка').split('\n')[0].slice(0,220))}
+ db.run('UPDATE '+table+' SET matrix_id=?,rev=rev+1,updated_at=?,manual=1 WHERE id=?',[id,a.at,r.id]);
+ const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,id,m.id,a,members,reason);a.audit('matrix.period.correct_closed',eventId);
+ return descriptor(db,a,next);
+}
 // Process-only preparation. No synthetic user, no approval, no copied values.
 // A missed start is caught up in the current month from its immediate prior
 // confirmed period. The default Mon–Fri calendar can be explicitly overridden.
@@ -309,6 +347,18 @@ export function checkMatrixPeriodIntegrity(db){
     const e=confirmed[i],v=versionRecord(db,n.id),cfg=matrixFromRecord(n);
     must(n.version_no===i+1&&n.unit_id===r.unit_id&&n.scale_id===r.scale_id&&!n.shift_id&&n.base_on.slice(0,7)===r.month&&n.target_on===monthBounds(r.month).end&&canonical(cfg.columns.map(key))===e.selection_json&&(!i||!!v),503,'Повреждена версия месячной матрицы');
     if(i<nativeVersions.length-1)must(n.state==='retired'&&!!one(db,'SELECT matrix_id FROM matrix_closed_snapshot WHERE matrix_id=?',[n.id]),503,'Отсутствует закрытый срез предыдущей версии');
+    const snap=closedMatrixSnapshot(db,n.id);
+    if(snap?.correction){
+     const prior=nativeVersions[i-1],source=prior&&closedMatrixSnapshot(db,prior.id),c=snap.correction,evt=one(db,"SELECT e.* FROM matrix_closed_snapshot s JOIN change_event e ON e.id=s.event_id WHERE s.matrix_id=?",[n.id]),payload=evt&&JSON.parse(evt.payload_json);
+     must(source&&n.state==='retired'&&snap.closed_on===n.target_on&&snap.closed_on===source.closed_on&&snap.closed_at===source.closed_at&&c.previous_matrix_id===prior.id&&c.registered_at===n.created_at&&c.registered_at===(evt?.occurred_at??null)&&c.registered_by===e.actor_id&&c.reason===e.reason&&evt?.entity_type==='competency_matrix'&&evt.entity_id===n.id&&payload?.command==='correct_closed'&&payload.previous_id===prior.id&&payload.reason===c.reason&&payload.actor_id===c.registered_by&&Array.isArray(c.changes)&&c.changes.length>0&&canonical(payload.assessment_ids)===canonical(c.changes.map(x=>x.assessment_id))&&n.roster_json===prior.roster_json&&n.columns_json===prior.columns_json&&n.baseline_json===prior.baseline_json,503,'Повреждена архивная корректировка');
+     // Historical integrity does not depend on new present-day evidence.
+     const previousCells=new Map(source.cells),currentCells=new Map(snap.cells),changed=new Map(c.changes.map(x=>[x.person_id+':'+x.skill_id,x]));
+     must(currentCells.size===previousCells.size&&changed.size===c.changes.length&&canonical(snap.roster)===canonical(source.roster)&&canonical(snap.columns)===canonical(source.columns)&&canonical(snap.assignments)===canonical(source.assignments),503,'Изменены основания архивного листа');
+     for(const [k,x] of previousCells){
+      const y=currentCells.get(k),change=changed.get(k);
+      must(y&&(change?x.actual===change.before&&y.actual===change.after&&y.fact?.session_id===change.assessment_id&&(x.fact?.session_id??null)===change.previous_assessment_id&&['base','explicit','required','targetLevel','admission'].every(field=>x[field]===y[field])&&!!one(db,"SELECT id FROM change_event WHERE id=? AND entity_id=? AND entity_type='assessment_session' AND operation='create'",[change.source_event_id,change.assessment_id]):canonical(x)===canonical(y)),503,'Повреждена ячейка архивной корректировки');
+     }
+    }
     if(v){
      const members=JSON.parse(v.membership_json);
      must(v.period_id===r.id&&v.period_rev===e.rev&&v.previous_matrix_id===(nativeVersions[i-1]?.id??null)&&v.actor_id===e.actor_id&&v.reason===e.reason&&v.occurred_at===e.occurred_at&&Array.isArray(members)&&members.length===cfg.roster.length&&members.every((x,j)=>x.person_id===cfg.roster[j].person_id&&isId(x.membership_id)&&[x.shift_id,x.profession_id,x.position_id].every(id=>id===null||isId(id))),503,'Нарушен журнал версий матрицы');

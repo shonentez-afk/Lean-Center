@@ -1,5 +1,5 @@
 import {economicEventDay,businessDay} from '../../core/business-clock.js';
-import {freezeMatrixVersion} from './matrix-view.js';
+import {freezeMatrixVersion,archiveCorrectionProposal,archiveCorrectionSnapshot} from './matrix-view.js';
 import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule,observationProgress,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingChildren} from './training-facts.js';
 export {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks} from './training-facts.js';
 import {REVISION_TITLE_SQL,documentTitle} from '../library/revision-title.js';
@@ -220,6 +220,20 @@ export function applyTrainingEvent(db,e,old){
    if(Object.hasOwn(p,'actor_id'))person(db,p.actor_id);
    freezeMatrixVersion(db,old,{day:closedOn,at:e.occurred_at,actorId:p.actor_id??null,eventId:e.id,reason:p.reason});
    update(db,t,id,{state:'retired'});return
+  }
+  if(p.command==='correct_closed'){
+   createOnly(e,old);exact(p,['command','previous_id','previous_rev','actor_id','reason','assessment_ids',...offset]);
+   person(db,p.actor_id);
+   const previous=one(db,'SELECT * FROM competency_matrix WHERE id=?',[p.previous_id]),latest=previous&&one(db,'SELECT id FROM competency_matrix WHERE code=? ORDER BY version_no DESC LIMIT 1',[previous.code]);
+   invariant(previous?.state==='retired'&&previous.rev===p.previous_rev&&latest?.id===previous.id&&!one(db,"SELECT id FROM competency_matrix WHERE code=? AND state='active'",[previous.code])&&required(p.reason,500),'Корректируется только последняя закрытая версия; укажите основание');
+   invariant(closedOn>=previous.target_on,'Архивная корректировка не может предшествовать концу периода');
+   const q=archiveCorrectionProposal(db,previous,e.occurred_at);
+   invariant(Array.isArray(p.assessment_ids)&&canonical(p.assessment_ids)===canonical(q.changes.map(x=>x.assessment_id)),'Источники архивной корректировки изменились');
+   const version=previous.version_no+1,snapshot=archiveCorrectionSnapshot(q,{id,version,actor:p.actor_id,at:e.occurred_at,reason:p.reason});
+   // The new native version is closed from birth. The original slice, labels,
+   // baseline, roster, targets, admissions and source training remain intact.
+   store(db,t,{id,code:previous.code,title:previous.title,author_id:previous.author_id,unit_id:previous.unit_id,shift_id:previous.shift_id,scale_id:previous.scale_id,base_on:previous.base_on,target_on:previous.target_on,roster_json:previous.roster_json,columns_json:previous.columns_json,baseline_json:previous.baseline_json,created_at:e.occurred_at,state:'retired',version_no:version,rev:1});
+   db.run('INSERT INTO matrix_closed_snapshot(matrix_id,event_id,payload_json) VALUES(?,?,?)',[id,e.id,canonical(snapshot)]);return
   }
   createOnly(e,old);exact(p,['code','title','author_id','unit_id','shift_id','scale_id','base_on','target_on','roster','columns','baseline','previous_id','previous_rev',...offset,...(Object.hasOwn(p,'revision_reason')?['revision_reason']:[])]);
   invariant(required(p.code,80)&&required(p.title,200)&&period(p.base_on,p.target_on)&&p.target_on&&p.base_on<=eventDay(e),'Укажите код, название, дату среза и целевую дату');

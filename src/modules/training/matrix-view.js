@@ -109,6 +109,55 @@ export function freezeMatrixVersion(db,row,{day,at,actorId=null,eventId,reason})
  db.run('INSERT INTO '+snapshotTable+'(matrix_id,event_id,payload_json) VALUES(?,?,?)',[row.id,eventId,canonical(s)]);
  return s;
 }
+// Late evidence must be an actual, immutable assessment recorded after the
+// original closing slice, not a reconstruction from today's live matrixData.
+// A late close is NOT represented as a month-end slice.
+export function archiveCorrectionProposal(db,row,at){
+ const cfg=row&&matrixFromRecord(row),old=cfg&&closedMatrixSnapshot(db,cfg.id);
+ invariant(cfg?.state==='retired'&&cfg.code.startsWith('LC9M:')&&old?.format==='matrix-close-v1'&&old.closed_on===cfg.target_on&&old.closed_at<=at,'Нужен закрытый месячный лист с сохранённым срезом на последний день периода');
+ const floor=old.correction?.registered_at??old.closed_at;
+ invariant(floor<=at,'Дата регистрации предшествует архивной версии');
+ const late=new Map(rows(db,`SELECT * FROM (
+  SELECT i.*,s.person_id,s.assessed_at,s.standard_revision_id,s.evaluator_id,s.assignment_id,s.operation_id,s.recorded_at,s.assessment_kind,s.recorded_names_json,
+  ROW_NUMBER() OVER(PARTITION BY s.person_id,i.skill_id ORDER BY s.assessed_at DESC,coalesce(s.recorded_at,'') DESC,s.id DESC) rn
+  FROM assessment_item i JOIN assessment_session s ON s.id=i.session_id
+  WHERE s.state='confirmed' AND substr(s.assessed_at,1,10)<=? AND (s.recorded_at IS NULL OR s.recorded_at<=?)
+ ) WHERE rn=1 AND recorded_at>?`,[old.closed_on,at,floor]).map(x=>[matrixKey(x.person_id,x.skill_id),x]));
+ const before=new Map(old.cells),columns=new Map(old.columns.map(c=>[c.skill_id,c])),changes=[],cells=[];
+ const byPerson=new Map(cfg.roster.map(r=>[r.person_id,empty()])),bySkill=new Map(cfg.columns.map(c=>[c.skill_id,empty()])),total=empty();
+ for(const r of cfg.roster)for(const col of cfg.columns){
+  const k=matrixKey(r.person_id,col.skill_id),x=before.get(k),f=late.get(k),c=columns.get(col.skill_id);
+  invariant(x&&c,'Повреждён исходный архивный срез');
+  let v=x;
+  // Do not infer cross-revision equivalence, or convert an assessment made
+  // before the current frozen baseline into a newly invented baseline.
+  const source=f&&one(db,"SELECT id FROM change_event WHERE entity_type='assessment_session' AND entity_id=? AND operation='create' AND occurred_at=?",[f.session_id,f.recorded_at]);
+  const comparable=!!source&&f.scale_id===cfg.scale_id&&f.assessed_at.slice(0,10)>=cfg.base_on&&(!col.document_id?f.assessment_kind==='general_skill'&&!f.standard_revision_id&&!f.operation_id:f.assessment_kind==='qualification'&&!!c.revision_id&&f.standard_revision_id===c.revision_id&&f.operation_id===c.operation_id);
+  if(comparable&&f.session_id!==x.fact?.session_id&&['rated','not_observed','not_applicable'].includes(f.observation_state)){
+   const actual=f.observation_state==='rated'&&(!f.valid_until||f.valid_until>=old.closed_on)&&[1,2,3,4].includes(f.level)?f.level:null;
+   const why=actual!==null?'':f.observation_state==='not_applicable'?'Неприменимо':f.observation_state==='not_observed'?'Не наблюдалось':'Истёк срок оценки';
+   const target=actual===null?x.targetLevel:x.targetLevel===null?actual:Math.max(actual,x.targetLevel),need=actual===null?null:Math.max(0,(x.targetLevel??actual)-actual);
+   let evaluator=null;try{evaluator=JSON.parse(f.recorded_names_json??'{}').evaluator??null}catch{}
+   v={...x,actual,target,need,reason:why,fact:{session_id:f.session_id,assessed_at:f.assessed_at,evaluator_id:f.evaluator_id??null,evaluator_name:typeof evaluator==='string'?evaluator:null,standard_revision_id:f.standard_revision_id??null,assignment_id:f.assignment_id??null,scale_id:f.scale_id,observation_state:f.observation_state,level:f.level??null,valid_until:f.valid_until??null,recorded_at:f.recorded_at}};
+   changes.push({person_id:r.person_id,skill_id:col.skill_id,before:x.actual,after:v.actual,previous_assessment_id:x.fact?.session_id??null,assessment_id:f.session_id,source_event_id:source.id,assessed_on:f.assessed_at.slice(0,10),recorded_at:f.recorded_at,revision_id:f.standard_revision_id??null});
+  }
+  cells.push([k,v]);aggregate(byPerson.get(r.person_id),v);aggregate(bySkill.get(col.skill_id),v);aggregate(total,v);
+ }
+ return {old,changes,cells,byPerson:[...byPerson],bySkill:[...bySkill],total};
+}
+export function archiveCorrectionSnapshot(proposal,{id,version,actor,at,reason}){
+ const {old,changes,cells,byPerson,bySkill,total}=proposal;
+ invariant(changes.length>0,'Нет новых сопоставимых подтверждённых оценок для архивной корректировки');
+ return {...old,matrix_id:id,version_no:version,cells,byPerson,bySkill,total,correction:{previous_matrix_id:old.matrix_id,registered_by:actor,registered_at:at,reason,changes}};
+}
+// A slice is a projection of the SAME cells, not another matrix or a
+// new set of training facts. Recompute all four totals from visible rows.
+export function sliceMatrixProjection(config,p,personIds){
+ const roster=config.roster.filter(r=>personIds.has(r.person_id)),columns=config.columns;
+ const cells=new Map(),byPerson=new Map(roster.map(r=>[r.person_id,empty()])),bySkill=new Map(columns.map(c=>[c.skill_id,empty()])),total=empty();
+ for(const r of roster)for(const c of columns){const k=matrixKey(r.person_id,c.skill_id),x=p.cells.get(k);invariant(x,'Нет ячейки исходного листа');cells.set(k,x);aggregate(byPerson.get(r.person_id),x);aggregate(bySkill.get(c.skill_id),x);aggregate(total,x)}
+ return {...p,cells,byPerson,bySkill,total};
+}
 export function matrixFromRecord(row){return {...row,roster:JSON.parse(row.roster_json),columns:JSON.parse(row.columns_json),baseline:JSON.parse(row.baseline_json)}}
 export function matrixWorkbook(ExcelJS,config,projection,day){
  day=projection.day??day;
@@ -119,10 +168,10 @@ export function matrixWorkbook(ExcelJS,config,projection,day){
  s.columns=[{width:6},{width:30},{width:26},...columns.map(()=>({width:8})),...Array.from({length:4},()=>({width:14}))];
  const set=(sheet,r,c,value,fill=null,bold=false)=>{const x=sheet.getCell(r,c);x.value=value??null;x.font={name:'Arial',size:10,bold};x.alignment={vertical:'middle',horizontal:'center',wrapText:true};const b={style:'thin',color:{argb:'FFB4B4B4'}};x.border={top:b,bottom:b,left:b,right:b};if(fill)x.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+fill}};return x};
  const merge=(r,a,b,v)=>{s.mergeCells(r,a,r,b);set(s,r,a,v,'E7E9EC',true)};
- merge(1,1,last,(config.title||'Матрица компетенций')+(frozen?.unit?' · '+frozen.unit:''));merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on+(frozen?' · Закрытая версия':config.state==='retired'?' · Архив без сохранённого среза':''));
+ merge(1,1,last,(config.title||'Матрица компетенций')+(frozen?.unit?' · '+frozen.unit:''));merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on+(frozen?.correction?' · Архивная корректировка '+frozen.correction.registered_at.slice(0,10):frozen?' · Закрытая версия':config.state==='retired'?' · Архив без сохранённого среза':''));
 
  merge(3,1,last,'Утверждаю: ____________________     Разработал: '+(config.author_name||'____________________')+'     Подписи: ____________________');
- merge(4,1,last,'Оценки только подтверждённые, пустая ячейка — нет сопоставимого факта. Потребность — известный прирост баллов, отдельно отмечены цели без факта.');
+ merge(4,1,last,'Оценки только подтверждённые, пустая ячейка — нет сопоставимого факта. Потребность — известный прирост баллов, отдельно отмечены цели без факта.'+(frozen?.correction?' Допуски и цели сохранены из исходного закрытого листа; поздние оценки не изменяют решение о допуске.':'')+(frozen&&config.code?.startsWith('LC9M:')&&frozen.closed_on!==config.target_on?' Снимок не на последний день периода.':''));
  for(const [i,h] of ['№','ФИО','Должность'].entries()){s.mergeCells(5,i+1,6,i+1);set(s,5,i+1,h,'E7E9EC',true)}
  columns.forEach((c,i)=>{s.mergeCells(5,i+4,6,i+4);const x=set(s,5,i+4,c.title+(frozen?.columns[i]?.revision_no?' · ред. '+frozen.columns[i].revision_no:''),'F2F2F2',true);x.alignment={vertical:'middle',horizontal:'center',textRotation:90,wrapText:true}});
  merge(5,right,right+2,'Компетенции сотрудника');s.mergeCells(5,last,6,last);set(s,5,last,'Потребности сотрудника','FFCCFF',true);
@@ -146,5 +195,12 @@ export function matrixWorkbook(ExcelJS,config,projection,day){
  const legend=end+6;Object.entries(LEVEL_TEXT).forEach(([v,label],i)=>{set(s,legend+i,1,Number(v),LEVEL_COLORS[v]);s.mergeCells(legend+i,2,legend+i,Math.min(last,8));set(s,legend+i,2,label)});
  merge(legend+4,1,last,'Красная рамка — требуется обучение. Целей без факта: '+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.');
  s.views=[{state:'frozen',xSplit:3,ySplit:6}];s.pageSetup.printTitlesRow='5:6';s.pageSetup.printArea='A1:'+s.getCell(legend+4,last).address;
+ if(frozen?.correction){
+  const c=frozen.correction,a=w.addWorksheet('Архивная корректировка'),people=new Map(roster.map(r=>[r.person_id,r.name])),skills=new Map(columns.map(r=>[r.skill_id,r.title]));
+  a.columns=[{width:32},{width:60},{width:14},{width:14}];
+  a.addRow(['Дата исходного закрытия',frozen.closed_on]);a.addRow(['Дата регистрации корректировки',c.registered_at]);a.addRow(['Основание',c.reason]);a.addRow(['Состав, цели и допуски','Сохранены из предыдущего архивного листа']);a.addRow(['Сотрудник','Компетенция','Было','Стало']);
+  for(const x of c.changes)a.addRow([people.get(x.person_id),skills.get(x.skill_id),x.before,x.after]);
+  a.views=[{state:'frozen',ySplit:5}];
+ }
  return w
 }

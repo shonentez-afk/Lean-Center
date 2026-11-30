@@ -1,6 +1,6 @@
 // Existing corporate matrix calculation, no manually assigned scores.
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
-import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRecord,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
+import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRecord,sliceMatrixProjection,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
 import {autoMatrix,profileEdits} from '../../src/modules/training/matrix-assistant.js';
 import {matrixData,latestQualification,corporateScaleValid,CORPORATE_SCALE_NAME} from '../../src/modules/training/domain.js';
 import {competencyChange} from './competency-commands.mjs';
@@ -76,26 +76,46 @@ export function retireMatrix(db,input,a){
  try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:m.id,operation:'update',expected_revision:m.rev,payload:{command:'retire',reason:input.reason.trim(),actor_id:a.personId,business_offset_minutes:a.offsetMinutes??0},occurred_at:a.at})}catch(e){throw new PilotError(422,'Матрица не прошла проверку')}
  a.audit('matrix.retire',eventId);return {id:m.id,rev:m.rev+1,state:'retired'};
 }
-export function matrixDetail(db,a,id){
+export function matrixDetail(db,a,id,{person_id=null,shift_id=null}={}){
  must(isId(id)&&a.read('matrix.read',id),404,'Матрица недоступна');
  const m=matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[id]));
  authorizeMatrix(db,a,m,'matrix.detail');
- const p=matrixProjection(db,m,a.day),resource=matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on),facts=new Map(),assignments=new Map();
+ const full=matrixProjection(db,m,a.day),resource=matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on),facts=new Map(),assignments=new Map();
+ must((person_id===null||isId(person_id))&&(shift_id===null||shift_id==='none'||isId(shift_id)),400,'Неверный фильтр матрицы');
+ const frozen=full.snapshot,known=frozen?new Map(frozen.roster.map(x=>[x.person_id,x.closing_membership])):null;
+ const membershipDate=frozen?.closed_on??(m.state==='active'?a.day:null),groups=new Map(),members=new Map();
+ if(membershipDate)for(const r of m.roster){
+  const found=known?[]:rows(db,"SELECT id,shift_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[r.person_id,membershipDate,membershipDate]),x=known?known.get(r.person_id):found.length===1?found[0]:null;
+  if(!x)continue;
+  if(!x.shift_id){members.set(r.person_id,'none');groups.set('none','Без смены');continue}
+  const readable=a.read('shift.read',x.shift_id)||a.scope('shift.read',x.shift_id,unitResource(m.unit_id));
+  if(!readable)continue;
+  const label=known?x.shift:one(db,'SELECT name FROM work_shift WHERE id=? AND archived=0',[x.shift_id])?.name;
+  if(!label)continue;
+  members.set(r.person_id,x.shift_id);groups.set(x.shift_id,label);
+ }
+ must(person_id===null||m.roster.some(r=>r.person_id===person_id),404,'Сотрудник отсутствует в доступном листе');
+ must(shift_id===null||groups.has(shift_id),404,'Смена недоступна в сохранённом составе');
+ const selected=new Set(m.roster.filter(r=>(!person_id||r.person_id===person_id)&&(!shift_id||members.get(r.person_id)===shift_id)).map(r=>r.person_id));
+ must(selected.size>0,404,'Нет строк по выбранному сочетанию фильтров');
+ const filtered=person_id!==null||shift_id!==null,roster=m.roster.filter(r=>selected.has(r.person_id)),p=filtered?sliceMatrixProjection(m,full,selected):full;
+ const view={filtered,person_id,shift_id,membership_on:membershipDate,membership_basis:frozen?'frozen':membershipDate?'current':'unavailable',people:m.roster.map(r=>({id:r.person_id,name:r.name})),shifts:[...groups].map(([id,name])=>({id,name,count:[...members.values()].filter(x=>x===id).length})),unclassified:m.roster.length-members.size,total_people:m.roster.length};
+ const correction=frozen?.correction?{previous_matrix_id:a.read('matrix.read',frozen.correction.previous_matrix_id)?frozen.correction.previous_matrix_id:null,registered_at:frozen.correction.registered_at,reason:frozen.correction.reason,changed_cells:frozen.correction.changes.length}:null;
  const mayAssessment=id=>{if(!facts.has(id))facts.set(id,readableAssessment(db,a,id));return facts.get(id)};
  const mayTraining=id=>{if(!assignments.has(id)){const r=trainingAssignmentResource(db,id,a.day);assignments.set(id,!!r&&!!a.read('training.read',id)&&a.scope('training.detail',id,r))}return assignments.get(id)};
  const factView=f=>f&&mayAssessment(f.session_id)?{id:f.session_id,date:f.assessed_at?.slice(0,10)??null,evaluator:readablePerson(a,f.evaluator_id)?(p.snapshot?f.evaluator_name:readablePerson(a,f.evaluator_id)?.data.display_name)??null:null,revision_id:f.standard_revision_id&&a.read('sop.read_history',f.standard_revision_id)?f.standard_revision_id:null}:null;
  const sourceAssignments=p.snapshot?.assignments??rows(db,"SELECT t.id,t.trainee_id,t.skill_id,t.sop_revision_id,t.due_on,t.state,r.document_id FROM training_assignment t LEFT JOIN document_revision r ON r.id=t.sop_revision_id WHERE t.source_sha256 IS NOT NULL AND t.scale_id=? AND t.state IN('planned','in_progress')",[m.scale_id]);
  const sourceByCell=new Map();
- const people=new Set(m.roster.map(r=>r.person_id)),cols=new Map(m.columns.map(c=>[c.skill_id,c]));
+ const people=selected,cols=new Map(m.columns.map(c=>[c.skill_id,c]));
  for(const t of sourceAssignments){const col=cols.get(t.skill_id);if(!people.has(t.trainee_id)||!col||col.document_id&&col.document_id!==t.document_id||!mayTraining(t.id))continue;const key=t.trainee_id+':'+t.skill_id;if(!sourceByCell.has(key))sourceByCell.set(key,[]);sourceByCell.get(key).push({id:t.id,due_on:t.due_on,state:t.state})}
- return {id:m.id,code:m.code,title:m.title,version_no:m.version_no,rev:m.rev,state:m.state,unit_id:m.unit_id,shift_id:m.shift_id,scale_id:m.scale_id,base_on:m.base_on,target_on:m.target_on,day:p.day??a.day,columns:m.columns.map((c,i)=>({...c,revision_no:p.snapshot?.columns[i]?.revision_no??null})),roster:m.roster,levels:LEVEL_TEXT,
+ return {id:m.id,code:m.code,title:m.title,version_no:m.version_no,rev:m.rev,state:m.state,unit_id:m.unit_id,shift_id:m.shift_id,scale_id:m.scale_id,base_on:m.base_on,target_on:m.target_on,day:p.day??a.day,columns:m.columns.map((c,i)=>({...c,revision_no:p.snapshot?.columns[i]?.revision_no??null})),roster,levels:LEVEL_TEXT,view,
  unit:p.snapshot?.unit??a.read('org.read',m.unit_id)?.data.name??null,shift:p.snapshot?.shift??(m.shift_id?a.read('shift.read',m.shift_id)?.data.name??null:null),author:p.snapshot?readablePerson(a,m.author_id)?p.snapshot.author_name:null:readablePerson(a,m.author_id)?.data.display_name??null,
- snapshot:p.snapshot?{state:'frozen',closed_on:p.snapshot.closed_on,closed_at:p.snapshot.closed_at,reason:p.snapshot.reason,unit:p.snapshot.unit,shift:p.snapshot.shift}:m.state==='retired'?{state:'legacy_unfrozen'}:null,
- cells:m.roster.map(r=>m.columns.map(c=>{const key=r.person_id+':'+c.skill_id,x=p.cells.get(key);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,fact:factView(x.fact),training:sourceByCell.get(key)||[]}})),
- totals:p.total,byPerson:m.roster.map(r=>p.byPerson.get(r.person_id)),bySkill:m.columns.map(c=>p.bySkill.get(c.skill_id)),
+ snapshot:p.snapshot?{state:'frozen',closed_on:p.snapshot.closed_on,closed_at:p.snapshot.closed_at,reason:p.snapshot.reason,unit:p.snapshot.unit,shift:p.snapshot.shift,correction}:m.state==='retired'?{state:'legacy_unfrozen'}:null,
+ cells:roster.map(r=>m.columns.map(c=>{const key=r.person_id+':'+c.skill_id,x=p.cells.get(key);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,fact:factView(x.fact),training:sourceByCell.get(key)||[]}})),
+ totals:p.total,byPerson:roster.map(r=>p.byPerson.get(r.person_id)),bySkill:m.columns.map(c=>p.bySkill.get(c.skill_id)),
  can_develop:!!a.personId&&m.state==='active'&&a.allows('development.from_matrix',m.id,resource),
  monthly:m.code.startsWith('LC9M:')?m.target_on.slice(0,7):null,
- can_revise:!!a.personId&&m.state==='active'&&!m.code.startsWith('LC9M:')&&a.allows('matrix.create',m.id,resource),can_retire:!!a.personId&&m.state==='active'&&(!m.code.startsWith('LC9M:')||a.day>=m.target_on)&&a.allows('matrix.retire',m.id,resource)};
+ can_revise:!filtered&&!!a.personId&&m.state==='active'&&!m.code.startsWith('LC9M:')&&a.allows('matrix.create',m.id,resource),can_retire:!filtered&&!!a.personId&&m.state==='active'&&(!m.code.startsWith('LC9M:')||a.day>=m.target_on)&&a.allows('matrix.retire',m.id,resource)};
 }
 
 

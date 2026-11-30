@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {fixture,SQL,makeSop} from './lc4-fixture.mjs';
-import {prepareSnapshot,readSnapshot,openDb,one,rows,uuid,meta} from '../src/core/db.js';
+import {prepareSnapshot,readSnapshot,openDb,one,rows,uuid,meta,applyEvent,tx} from '../src/core/db.js';
 import {openPilot,copyPilotCheckpoint,PILOT_STATE} from '../server/lc74-store.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {migratePilotCopy,copySecureCheckpoint} from '../server/lc81/maintenance.mjs';
@@ -15,7 +15,9 @@ import {builtinRC1Method} from '../src/modules/training/rc1-import.js';
 import {QUESTION_BANK_V03} from '../src/modules/training/question-bank-v03.js';
 import {READ_ACTIONS,PERMISSIONS,LC9_ADMIN_ACTIONS} from '../server/lc81/access-contract.mjs';
 import {readManagerProjection} from '../server/lc81/read-policy.mjs';
-import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from '../server/lc81/matrix-periods.mjs';
+import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixPeriodCorrectionPreview,correctMatrixPeriod} from '../server/lc81/matrix-periods.mjs';
+import {closedMatrixSnapshot,matrixFromRecord,matrixProjection,matrixWorkbook} from '../src/modules/training/matrix-view.js';
+import {latestQualification} from '../src/modules/training/domain.js';
 import {matrixWorkingDay,matrixReviewDue,changeMatrixCalendar,checkMatrixCycleIntegrity} from '../server/lc81/matrix-cycle.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -1696,6 +1698,21 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   const sheet=store.matrixDetail(manager.id,1,confirmed.matrix_id);
   assert.equal(sheet.monthly,month);assert.equal(sheet.shift_id,null);assert.equal(sheet.target_on,monthBounds(month).end);assert.equal(sheet.base_on,day);
   assert.deepEqual(sheet.columns.map(c=>c.skill_id+':'+c.document_id),keys);
+  // Individual and shift slices use the same source ID and exact rows.
+  const traineeIndex=sheet.roster.findIndex(r=>r.person_id===x.f.trainee);
+  assert(traineeIndex>=0);
+  const individual=store.matrixDetail(manager.id,1,sheet.id,{person_id:x.f.trainee});
+  assert.equal(individual.id,sheet.id);assert.equal(individual.roster.length,1);assert.deepEqual(individual.cells[0],sheet.cells[traineeIndex]);
+  assert.deepEqual(individual.totals,sheet.byPerson[traineeIndex]);assert.deepEqual(individual.forms,[]);
+  assert(individual.view.filtered);assert.equal(individual.view.membership_basis,'current');
+  assert.throws(()=>store.matrixDetail(manager.id,1,sheet.id,{person_id:x.personB}),/отсутствует/);
+  assert.throws(()=>store.matrixDetail(worker.id,1,sheet.id,{person_id:x.f.trainee}),/недоступна/);
+  const shift=sheet.view.shifts.find(s=>s.id===x.f.shift);
+  assert(shift);const shiftView=store.matrixDetail(manager.id,1,sheet.id,{shift_id:shift.id});
+  assert.equal(shiftView.roster.length,shift.count);assert.equal(shiftView.id,sheet.id);
+  for(const [i,r] of shiftView.roster.entries())assert.deepEqual(shiftView.cells[i],sheet.cells[sheet.roster.findIndex(p=>p.person_id===r.person_id)]);
+  assert.throws(()=>store.matrixPeriodCorrectionPreview(manager.id,1,{...scope,expected_revision:confirmed.rev}),/последняя закрытая версия/);
+  assert.throws(()=>store.matrixPeriodCorrectionPreview(worker.id,1,{...scope,expected_revision:confirmed.rev}),/недоступна/);
   assert.equal((await prepare()).matrix_id,sheet.id);
   if(day<sheet.target_on)await assert.rejects(store.retireMatrix(manager.id,1,{id:sheet.id,expected_revision:sheet.rev,reason:'Слишком рано'}),/последнего дня/);
   await assert.rejects(store.saveMatrix(manager.id,1,{code:sheet.code,title:'Подмена',unit_id,scale_id:x.matrixScale,base_on:day,target_on:sheet.target_on,person_ids:sheet.roster.map(r=>r.person_id),columns:sheet.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:sheet.id,previous_rev:sheet.rev}),/месячный период/);
@@ -1717,6 +1734,9 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   assert.equal(firstClosed.snapshot.reason,'Приём нового сотрудника');assert.equal(firstClosed.state,'retired');assert(!firstClosed.roster.some(r=>r.person_id===newPerson.id));assert(second.roster.some(r=>r.person_id===newPerson.id));assert.equal(second.code,sheet.code);
   assert.equal(second.cells[second.roster.findIndex(r=>r.person_id===newPerson.id)][0].actual,null);
   assert(!review.revision.can_confirm);assert(!review.revision.changed);
+  const archiveSlice=store.matrixDetail(manager.id,1,sheet.id,{person_id:x.f.trainee});
+  assert.equal(archiveSlice.view.membership_basis,'frozen');assert.equal(archiveSlice.view.membership_on,firstClosed.snapshot.closed_on);
+  assert.deepEqual(archiveSlice.cells[0],firstClosed.cells[firstClosed.roster.findIndex(r=>r.person_id===x.f.trainee)]);
   await assert.rejects(store.reviseMatrixPeriod(manager.id,1,{...revInput(review.period.rev,keys),token:review.revision.token,reason:'Без изменений'}),/Нет изменений/);
   // A prepared future period has no native matrix or cloned training. The
   // worker is tested on an isolated private checkpoint with a fixed clock.
@@ -1740,6 +1760,46 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
    changeMatrixCalendar(db,fixed,admin.id,{day:'2030-10-26',expected_revision:0,kind:'work',reason:'QA рабочая суббота'},audit);
    assert(matrixWorkingDay(db,'2030-10-26'));
    checkMatrixPeriodIntegrity(db);checkMatrixCycleIntegrity(db);
+   // An isolated persisted copy allows testing the actual month-end and late
+   // recording, independent of the runner's current calendar date.
+   const before=one(db,'SELECT * FROM competency_matrix WHERE id=?',[review.period.matrix_id]),end=monthBounds(month).end;
+   const closedAt=end+'T23:59:59.999Z',after=next+'-01T10:00:00.000Z',correctedAt=next+'-01T12:00:00.000Z';
+   assert.equal(before.state,'active');
+   const write=(entity_type,entity_id,operation,expected_revision,payload,occurred_at)=>{const id=uuid();applyEvent(db,{id,entity_type,entity_id,operation,expected_revision,payload,occurred_at});return id};
+   write('competency_matrix',before.id,'update',before.rev,{command:'retire',reason:'QA закрытие последним днём',actor_id:x.f.actor,business_offset_minutes:0},closedAt);
+   const frozen=closedMatrixSnapshot(db,before.id),cellKey=x.f.trainee+':'+x.generalSkill,originalCell=new Map(frozen.cells).get(cellKey);
+   assert.equal(frozen.closed_on,end);assert(originalCell);
+   const assessment=uuid();
+   const payload={command:'general_skill',person_id:x.f.trainee,evaluator_id:x.f.actor,skill_id:x.generalSkill,scale_id:x.matrixScale,assessed_on:end,observation_state:'rated',level:4,valid_until:null,evidence:'QA подтверждённая оценка последним днём периода',feedback:'QA поздняя регистрация',previous_assessment_id:latestQualification(db,x.f.trainee,x.generalSkill)?.session_id??null};
+   const event=write('assessment_session',assessment,'create',0,payload,after);
+   // A real assessment performed the following month is not a late fact.
+   write('assessment_session',uuid(),'create',0,{...payload,person_id:newPerson.id,assessed_on:next+'-01',level:3,previous_assessment_id:null},after);
+   const actor={personId:x.f.actor,accountId:manager.id,day:next+'-01',at:correctedAt,offsetMinutes:0,permissions:['matrix.read','matrix.create','matrix.detail','matrix.retire','org.read','assessment.read','assessment.detail'],read:(action,id)=>readManagerProjection(db,x.site,action,id,next+'-01'),allows:()=>true,scope:()=>true,audit:()=>{}};
+   const archived=one(db,'SELECT * FROM lc9_matrix_period WHERE unit_id=? AND month=?',[unit_id,month]),req={...scope,expected_revision:archived.rev};
+   const restricted={...actor,scope:(action)=>action!=='assessment.detail'};
+   assert.throws(()=>matrixPeriodCorrectionPreview(db,restricted,req),/полный доступ/);
+   const proposal=matrixPeriodCorrectionPreview(db,actor,req);
+   assert(proposal.can_confirm);assert.equal(proposal.changes.length,1);
+   assert.equal(proposal.changes[0].assessment_id,assessment);assert.equal(proposal.changes[0].source_event_id,event);
+   assert.equal(proposal.changes[0].before,originalCell.actual);assert.equal(proposal.changes[0].after,4);
+   assert.throws(()=>correctMatrixPeriod(db,actor,{...req,token:'0'.repeat(64),reason:'QA устаревший предпросмотр'}),/данные изменились/);
+   const countsBefore=one(db,'SELECT count(*) n FROM assessment_session').n;
+   const corrected=tx(db,()=>correctMatrixPeriod(db,actor,{...req,token:proposal.token,reason:'QA зарегистрирована оценка за закрытый период'}));
+   assert.equal(corrected.version,before.version_no+1);assert.equal(corrected.state,'closed');assert.equal(corrected.id,archived.id);
+   assert.equal(one(db,'SELECT count(*) n FROM assessment_session').n,countsBefore);
+   const correctedRow=one(db,'SELECT * FROM competency_matrix WHERE id=?',[corrected.matrix_id]),snap=closedMatrixSnapshot(db,correctedRow.id);
+   assert.deepEqual(closedMatrixSnapshot(db,before.id),frozen);assert.equal(snap.closed_on,frozen.closed_on);assert.equal(snap.closed_at,frozen.closed_at);assert.equal(snap.correction.registered_at,correctedAt);
+   assert.deepEqual(snap.roster,frozen.roster);assert.deepEqual(snap.columns,frozen.columns);assert.deepEqual(snap.assignments,frozen.assignments);
+   const value=new Map(snap.cells).get(cellKey);assert.equal(value.actual,4);assert.equal(value.targetLevel,originalCell.targetLevel);assert.equal(value.admission,originalCell.admission);assert.equal(value.base,originalCell.base);
+   assert.equal(one(db,"SELECT count(*) n FROM competency_matrix WHERE code=? AND state='active'",[before.code]).n,0);
+   assert.throws(()=>correctMatrixPeriod(db,actor,{...req,token:proposal.token,reason:'QA повтор'}),/изменён/);
+   const repeat=matrixPeriodCorrectionPreview(db,actor,{...scope,expected_revision:corrected.rev});assert(!repeat.can_confirm);
+   checkMatrixPeriodIntegrity(db);
+   const config=matrixFromRecord(correctedRow),projection=matrixProjection(db,config,next+'-10');
+   assert.equal(projection.day,end);assert.equal(projection.cells.get(cellKey).actual,4);
+   const book=matrixWorkbook(await excelJS(),config,projection,next+'-10');
+   const auditSheet=book.getWorksheet('Архивная корректировка');assert(auditSheet);assert.equal(auditSheet.getCell('D6').value,4);assert.equal(auditSheet.getCell('B2').value,correctedAt);
+   assert.throws(()=>db.run('UPDATE matrix_closed_snapshot SET payload_json=payload_json WHERE matrix_id=?',[correctedRow.id]),/immutable matrix snapshot/);
    assert.throws(()=>db.run('UPDATE lc9_matrix_period_event SET reason=reason'),/immutable matrix period event/);
    assert.throws(()=>db.run('UPDATE lc9_matrix_period_version SET reason=reason'),/immutable matrix period version/);
    assert.throws(()=>db.run('UPDATE lc9_matrix_calendar_day SET reason=reason'),/immutable calendar event/);
@@ -1780,6 +1840,7 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   assert.deepEqual(store.matrixPeriods(again.id,1,unit_id,next).draft.selected,finalKeys);
   assert.equal(store.matrixPeriods(again.id,1,unit_id,next).responsible.state,'assigned');
   assert.equal(matrixNotices(again,future.id).length,1);
+  console.log('LC94B2B_ARCHIVE_CORRECTION_PINNED_LATE_FACT_AND_SCOPED_VIEWS_OK');
   console.log('LC94B3_PRODUCTION_CALENDAR_OWNER_SINGLE_NOTICE_SUCCESSOR_LOCK_RESTART_OK');
   console.log('LC94B2A_MONTH_REVISION_NATIVE_VERSION_FROZEN_SNAPSHOT_CONCURRENT_ROSTER_OK');
   console.log('LC94B_MONTH_UNIQUE_EXPLICIT_REVIEW_BACKGROUND_NO_CLONING_RESTART_OK');

@@ -338,9 +338,11 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(p?.can_open)n.append(button('Открыть рабочий лист',()=>matrix(host,p.matrix_id),'primary'));
   else if(p&&p.state!=='draft')n.append(el('p','Рабочий лист сохранён, но полный состав недоступен по текущим полномочиям.','lc81-notice'));
   if(d.versions?.length){
-   const versions=el('details');versions.append(el('summary','Версии листа за месяц'),table(['Версия','Состояние','Исходный срез','Основание',''],d.versions.map(v=>['v'+v.version,v.state==='superseded'?'Заменена':periodStatus(v),v.base_on,v.reason||'Ранее подтверждённая версия',button('Открыть v'+v.version,()=>matrix(host,v.id))])));n.append(versions);
+   const versions=el('details');versions.append(el('summary','Версии листа за месяц'),table(['Версия','Состояние','Исходный срез','Основание',''],d.versions.map(v=>['v'+v.version+(v.correction?' · корректировка':''),v.state==='superseded'?'Заменена':periodStatus(v),v.base_on,v.reason||'Ранее подтверждённая версия',button('Открыть v'+v.version,()=>matrix(host,v.id))])));n.append(versions);
   }
   if(d.revision)n.append(button('Пересмотреть состав и перечень',()=>matrixRevisionPanel(host,unitId,d.month,p,d.revision),'primary'));
+  if(d.can_correct)n.append(button('Проверить поздние оценки закрытого периода',()=>matrixCorrectionPanel(host,unitId,d.month,p),'primary'));
+  if(p?.state==='active'&&d.month<d.current_month)n.append(el('p','Период истёк, но лист не закрыт. Закрытие сегодня не создаёт достоверный снимок задним числом.','lc81-notice'));
   if(d.can_prepare){
    if(!d.scales.length)n.append(el('p','Корпоративная шкала 1–4 недоступна.','lc81-notice'));
    else{
@@ -384,6 +386,18 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   n.append(detail);setContent(host,n);
  }
 
+ async function matrixCorrectionPanel(host,unitId,month,period){
+  if(!discard())return;
+  const request={unit_id:unitId,month,expected_revision:period.rev},q=await api('matrix/period/correction-preview',request),n=panel('Архивная корректировка · '+month,el('p','Исходная закрытая версия v'+q.version+' · дата факта '+q.closed_on+'. Состав, исходные значения, цели, допуски и обучение сохраняются. Новая версия включает только подтверждённые оценки, позднее зарегистрированные за этот период.','lc81-notice'),button('← К месячному периоду',()=>matrixPeriodsPanel(host,unitId,month)),button('Открыть исходный лист',()=>matrix(host,q.matrix_id)));
+  const total=(x,k)=>x[k+'Count']?x[k]:'—';
+  if(q.changes.length){
+   const links=el('div');n.append(table(['Сотрудник','Компетенция','Было','Стало','Дата оценки','Зарегистрировано','Источник'],q.changes.map(c=>[c.person,c.skill,c.before??'—',c.after??'—',c.assessed_on,c.recorded_at.slice(0,16).replace('T',' ')+' UTC',button('Открыть оценку',()=>openLinked(links,{type:'assessment',id:c.assessment_id}))])),links,table(['Итог','Было','Стало'],[['Факт','actual'],['Целевое состояние','target'],['Известная потребность','need']].map(([l,k])=>[l,total(q.totals_before,k),total(q.totals_after,k)])));
+   if(q.can_confirm)n.append(form([input('reason','Основание архивной корректировки')],'Сохранить новую закрытую версию',async f=>{
+    const v=await api('matrix/period/correct',{...request,token:q.token,reason:value(f,'reason')});f.lcResetForm?.();note('Корректировка сохранена отдельной архивной версией');await matrix(host,v.matrix_id);
+   }));
+  }else n.append(el('p','Нет позднее зарегистрированных сопоставимых подтверждённых оценок. Исходный лист не изменяется.','muted'));
+  setContent(host,n);
+ }
  async function matrixRevisionPanel(host,unitId,month,period,initial){
   if(!discard())return;
   const n=panel('Пересмотр действующей матрицы · '+month,el('p','Новая версия заменяет только рабочий лист. Прежняя версия закрывается с сохранением фактов и итогов; обучение, оценки, цели и допуски не создаются и не меняются.','lc81-notice'),button('← К месячному периоду',()=>matrixPeriodsPanel(host,unitId,month)));
@@ -441,13 +455,21 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   unit.querySelector('select').addEventListener('change',()=>{workplace.querySelector('select').value=''});
   setContent(host,panel(previous?'Новая версия матрицы':'Конструктор матрицы',unit,base,shift,profession,workplace,category,button('Выбрать состав',chooseComposition,'primary'),out));
  }
- async function matrix(host,id){
+ async function matrix(host,id,filters={}){
   if(!discard())return;
-  const d=await api('matrix/detail?id='+encodeURIComponent(id)),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
+  const query=new URLSearchParams({id,...filters}),d=await api('matrix/detail?'+query),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
   n.append(button('← К списку матриц',()=>render()));
   if(d.monthly)n.append(button('Периоды подразделения',()=>matrixPeriodsPanel(host,d.unit_id,d.monthly)));
   if(d.snapshot?.state==='frozen')n.append(el('p','Закрытая версия · '+d.snapshot.closed_on+' · '+d.snapshot.reason+'. Факты, цели и итоговые значения сохранены на дату закрытия.','lc81-notice'));
   if(d.snapshot?.state==='legacy_unfrozen')n.append(el('p','Старая архивная версия без сохранённого среза. Значения пересчитаны на текущую дату; это не подтверждённая история закрытия.','lc81-notice'));
+  if(d.snapshot?.correction){const c=d.snapshot.correction;n.append(el('p','Архивная корректировка · зарегистрирована '+c.registered_at.slice(0,16).replace('T',' ')+' UTC · '+c.reason+' · ячеек: '+c.changed_cells+'. Допуски и цели относятся к исходному закрытому снимку.','lc81-notice'));if(c.previous_matrix_id)n.append(button('Открыть предыдущую архивную версию',()=>matrix(host,c.previous_matrix_id)))}
+  if(d.monthly&&d.snapshot?.state==='frozen'&&d.snapshot.closed_on!==d.target_on)n.append(el('p','Снимок сохранён '+d.snapshot.closed_on+', а не на последний день периода. Не использовать как точное состояние на конец месяца.','lc81-notice'));
+  const v=d.view;
+  if(v){const group=select('matrix_shift','Смена',[['','Все смены и сотрудники'],...v.shifts.map(s=>[s.id,s.name+' · '+s.count])]),person=select('matrix_person','Сотрудник',[['','Все сотрудники'],...v.people.map(p=>[p.id,p.name])]);
+   group.querySelector('select').value=v.shift_id??'';person.querySelector('select').value=v.person_id??'';
+   const apply=()=>{const s=group.querySelector('select').value,p=person.querySelector('select').value;return matrix(host,id,{...(s?{shift_id:s}:{}),...(p?{person_id:p}:{})})};
+   n.append(panel('Разрез исходной матрицы',el('p',v.membership_basis==='frozen'?'Смены на дату сохранённого закрытия '+v.membership_on:v.membership_basis==='current'?'Смены по текущим кадровым данным на '+v.membership_on:'Исторический состав смен не сохранён. Доступен индивидуальный разрез.'),group,person,button('Показать выбранный разрез',apply,'primary'),...(v.filtered?[button('Вернуть полный лист',()=>matrix(host,id))]:[]),el('p','Строк '+d.roster.length+' из '+v.total_people+(v.unclassified?' · без доступной классификации по смене: '+v.unclassified:'')+(v.filtered?' · итоги пересчитаны только для выбранных строк; экспорт доступен из полного листа.':''),'muted')));
+  }
   const headings=['№','ФИО','Должность',...d.columns.map(c=>c.title+(c.revision_no?' · ред. '+c.revision_no:'')),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'];
   const detail=el('div'),total=(s,k)=>s[k+'Count']?s[k]:'—';
   function cellDetail(r,c,x){

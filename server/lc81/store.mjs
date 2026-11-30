@@ -36,7 +36,7 @@ import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,ca
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
-import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
+import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,matrixPeriodCorrectionPreview,correctMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
 import {matrixCalendarView,changeMatrixCalendar,changeMatrixResponsible,ownMatrixPlanAvailable,matrixPlanItems,checkMatrixCycleIntegrity} from './matrix-cycle.mjs';
 import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
@@ -1170,6 +1170,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   confirmMatrixPeriod(actor,revision,f){return mutate(db=>confirmMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   matrixPeriodRevisionPreview(actor,revision,f){return read(db=>matrixPeriodRevisionPreview(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   reviseMatrixPeriod(actor,revision,f){return mutate(db=>reviseMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  matrixPeriodCorrectionPreview(actor,revision,f){return read(db=>matrixPeriodCorrectionPreview(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  correctMatrixPeriod(actor,revision,f){return mutate(db=>correctMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   // Process-only: the same unique draft constructor as the manual route.
   async runMatrixPeriodBackground(){
    const result={prepared:0,deferred:0};
@@ -1182,7 +1184,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   },
   saveMatrix(actor,revision,input){return mutate(db=>saveMatrix(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   retireMatrix(actor,revision,input){return mutate(db=>retireMatrix(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  matrixDetail(actor,revision,id){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,user,d),v=matrixDetail(db,a,id);return {...v,roster:v.roster.map(row=>({...row,can_card:cardAllowed(db,user,row.person_id,d)})),forms:documentLinks(db,a,id,["matrix"])}})},
+  matrixDetail(actor,revision,id,filters={}){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,user,d),v=matrixDetail(db,a,id,filters);return {...v,roster:v.roster.map(row=>({...row,can_card:cardAllowed(db,user,row.person_id,d)})),forms:v.view.filtered?[]:documentLinks(db,a,id,["matrix"])}})},
   personCard(actor,revision,id){return read(db=>{
    const a=checkedAccount(db,actor,revision),d=day(db),access=trainingAccess(db,a,d),v=libraryAccess(db,a,d);
    must(cardAllowed(db,a,id,d),404,'Карточка сотрудника недоступна');
