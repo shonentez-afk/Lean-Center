@@ -3,6 +3,7 @@ import {REVISION_TITLE_SQL} from '../library/revision-title.js';
 // Blank/unconfirmed is not a zero. Planning never grants a qualification.
 import {rows,one,canonical,invariant} from '../../core/db.js';
 import {matrixData} from './domain.js';
+import {matrixApplicability,activeTrainingPairs,applyCellApplicability} from './matrix-applicability.js';
 import {directoryPeople} from '../master-data/people-directory.js';
 import {personalTargets} from './corporate-forms.js';
 export const LEVEL_COLORS={1:'D9E2F3',2:'FFFF00',3:'FFD966',4:'FF7C80'};
@@ -42,6 +43,8 @@ export function matrixBaseline(db,roster,columns,scaleId,day){
 }
 const empty=()=>({base:0,baseCount:0,actual:0,actualCount:0,target:0,targetCount:0,need:0,needCount:0,unknown:0,planned:0});
 function aggregate(a,x){
+ if(x.applicability?.status==='exclude')a.excluded=(a.excluded??0)+1;
+ if(x.applicability?.status==='conflict')a.applicabilityConflicts=(a.applicabilityConflicts??0)+1;
  for(const [k,count] of [['base','baseCount'],['actual','actualCount'],['target','targetCount'],['need','needCount']])if(x[k]!==null){a[k]+=x[k];a[count]++}
  if(x.targetLevel!==null&&x.actual===null)a.unknown++;
  if(x.explicit!==null)a.planned++;
@@ -65,12 +68,13 @@ function liveMatrixProjection(db,config,day){
  const {roster,columns,scale_id,target_on,baseline=[]}=config,m=matrixData(db,day),base=new Map(baseline.map(x=>[matrixKey(x.person_id,x.skill_id),x.value])),goals=new Map();
  for(const g of personalTargets(db,day,target_on))if(g.scale_id===scale_id&&[1,2,3,4].includes(g.target_level)){const k=matrixKey(g.person_id,g.skill_id);goals.set(k,Math.max(goals.get(k)||0,g.target_level))}
  const cells=new Map(),byPerson=new Map(roster.map(r=>[r.person_id,empty()])),bySkill=new Map(columns.map(c=>[c.skill_id,empty()])),total=empty();
+ const plan=config.applicability??matrixApplicability(db,config.id)??[],decisions=new Map(plan.map(x=>[matrixKey(x.person_id,x.skill_id),x])),training=plan.length?activeTrainingPairs(db,roster,columns):new Set();
  for(const r of roster)for(const c of columns){
   const k=matrixKey(r.person_id,c.skill_id),v=factValue(db,m,r.person_id,c,scale_id),actual=v.value;
   const explicit=goals.get(k)??null,required=v.x?.goal?.scale_id===scale_id&&[1,2,3,4].includes(v.x.goal.required_level)?v.x.goal.required_level:null;
   const targetLevel=explicit===null?required:required===null?explicit:Math.max(explicit,required);
   const target=actual===null?targetLevel:targetLevel===null?actual:Math.max(actual,targetLevel),need=actual===null?null:Math.max(0,(targetLevel??actual)-actual);
-  const x={base:base.get(k)??null,actual,target,need,explicit,required,targetLevel,reason:v.reason,admission:v.x?.admission?.status||'',fact:v.fact};
+  const x=applyCellApplicability({base:base.get(k)??null,actual,target,need,explicit,required,targetLevel,reason:v.reason,admission:v.x?.admission?.status||'',fact:v.fact},decisions.get(k),training.has(k));
   cells.set(k,x);aggregate(byPerson.get(r.person_id),x);aggregate(bySkill.get(c.skill_id),x);aggregate(total,x)
  }
  return {cells,byPerson,bySkill,total,day}
@@ -133,12 +137,12 @@ export function archiveCorrectionProposal(db,row,at){
   // before the current frozen baseline into a newly invented baseline.
   const source=f&&one(db,"SELECT id FROM change_event WHERE entity_type='assessment_session' AND entity_id=? AND operation='create' AND occurred_at=?",[f.session_id,f.recorded_at]);
   const comparable=!!source&&f.scale_id===cfg.scale_id&&f.assessed_at.slice(0,10)>=cfg.base_on&&(!col.document_id?f.assessment_kind==='general_skill'&&!f.standard_revision_id&&!f.operation_id:f.assessment_kind==='qualification'&&!!c.revision_id&&f.standard_revision_id===c.revision_id&&f.operation_id===c.operation_id);
-  if(comparable&&f.session_id!==x.fact?.session_id&&['rated','not_observed','not_applicable'].includes(f.observation_state)){
+  if(x.applicability?.status!=='exclude'&&comparable&&f.session_id!==x.fact?.session_id&&['rated','not_observed','not_applicable'].includes(f.observation_state)){
    const actual=f.observation_state==='rated'&&(!f.valid_until||f.valid_until>=old.closed_on)&&[1,2,3,4].includes(f.level)?f.level:null;
    const why=actual!==null?'':f.observation_state==='not_applicable'?'Неприменимо':f.observation_state==='not_observed'?'Не наблюдалось':'Истёк срок оценки';
    const target=actual===null?x.targetLevel:x.targetLevel===null?actual:Math.max(actual,x.targetLevel),need=actual===null?null:Math.max(0,(x.targetLevel??actual)-actual);
    let evaluator=null;try{evaluator=JSON.parse(f.recorded_names_json??'{}').evaluator??null}catch{}
-   v={...x,actual,target,need,reason:why,fact:{session_id:f.session_id,assessed_at:f.assessed_at,evaluator_id:f.evaluator_id??null,evaluator_name:typeof evaluator==='string'?evaluator:null,standard_revision_id:f.standard_revision_id??null,assignment_id:f.assignment_id??null,scale_id:f.scale_id,observation_state:f.observation_state,level:f.level??null,valid_until:f.valid_until??null,recorded_at:f.recorded_at}};
+   v={...x,actual,target,need,reason:x.applicability?.status==='conflict'?'Конфликт применимости: проверьте правило, цель и открытое обучение. '+why:why,fact:{session_id:f.session_id,assessed_at:f.assessed_at,evaluator_id:f.evaluator_id??null,evaluator_name:typeof evaluator==='string'?evaluator:null,standard_revision_id:f.standard_revision_id??null,assignment_id:f.assignment_id??null,scale_id:f.scale_id,observation_state:f.observation_state,level:f.level??null,valid_until:f.valid_until??null,recorded_at:f.recorded_at}};
    changes.push({person_id:r.person_id,skill_id:col.skill_id,before:x.actual,after:v.actual,previous_assessment_id:x.fact?.session_id??null,assessment_id:f.session_id,source_event_id:source.id,assessed_on:f.assessed_at.slice(0,10),recorded_at:f.recorded_at,revision_id:f.standard_revision_id??null});
   }
   cells.push([k,v]);aggregate(byPerson.get(r.person_id),v);aggregate(bySkill.get(col.skill_id),v);aggregate(total,v);
@@ -185,7 +189,7 @@ export function matrixWorkbook(ExcelJS,config,projection,day){
  roster.forEach((r,i)=>{
   const rr=start+i,aux=i+2,a=projection.byPerson.get(r.person_id);set(s,rr,1,i+1);set(s,rr,2,r.name,null,r.instructor).alignment={vertical:'middle',horizontal:'left',wrapText:true};set(s,rr,3,r.position).alignment={vertical:'middle',horizontal:'left',wrapText:true};
   for(const sh of [sheets.base,sheets.target,sheets.need])set(sh,aux,1,r.name);
-  columns.forEach((c,j)=>{const x=projection.cells.get(matrixKey(r.person_id,c.skill_id));const cell=set(s,rr,j+4,x.actual,x.actual===null?null:LEVEL_COLORS[x.actual]);if(x.targetLevel!==null&&(x.need>0||x.actual===null)){cell.border={top:{style:'medium',color:{argb:'FFD02020'}},bottom:{style:'medium',color:{argb:'FFD02020'}},left:{style:'medium',color:{argb:'FFD02020'}},right:{style:'medium',color:{argb:'FFD02020'}}};cell.note='Целевой уровень: '+x.targetLevel}set(sheets.base,aux,j+2,x.base);set(sheets.target,aux,j+2,x.target);set(sheets.need,aux,j+2,x.need);sheets.details.addRow([r.name,c.title,x.base,x.actual,x.targetLevel,x.need,x.reason,x.admission])});
+  columns.forEach((c,j)=>{const x=projection.cells.get(matrixKey(r.person_id,c.skill_id));const cell=set(s,rr,j+4,x.applicability?.status==='exclude'?'Н/П':x.actual,x.applicability?.status==='exclude'?'E7E9EC':x.actual===null?null:LEVEL_COLORS[x.actual]);if(x.applicability?.status==='exclude'||x.applicability?.status==='conflict')cell.note=x.reason;if(x.targetLevel!==null&&(x.need>0||x.actual===null)){cell.border={top:{style:'medium',color:{argb:'FFD02020'}},bottom:{style:'medium',color:{argb:'FFD02020'}},left:{style:'medium',color:{argb:'FFD02020'}},right:{style:'medium',color:{argb:'FFD02020'}}};cell.note='Целевой уровень: '+x.targetLevel}set(sheets.base,aux,j+2,x.base);set(sheets.target,aux,j+2,x.target);set(sheets.need,aux,j+2,x.need);sheets.details.addRow([r.name,c.title,x.base,x.actual,x.targetLevel,x.need,x.reason,x.admission])});
   const aa=sh=>"'"+sh.name+"'!"+sh.getCell(aux,2).address+':'+sh.getCell(aux,n+1).address;
   sumCell(rr,right,aa(sheets.base),a,'base');sumCell(rr,right+1,s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,a,'actual');sumCell(rr,right+2,aa(sheets.target),a,'target');const c=sumCell(rr,last,aa(sheets.need),a,'need','FFCCFF');if(a.unknown)c.note='Целей без подтверждённого факта: '+a.unknown;
   s.getRow(rr).height=32
@@ -193,7 +197,7 @@ export function matrixWorkbook(ExcelJS,config,projection,day){
  const footer=[['Состояние подразделения · '+config.base_on,'base',sheets.base],['Состояние подразделения · '+day,'actual',null],['Целевое состояние · '+config.target_on,'target',sheets.target],['Потребности процесса (баллы)','need',sheets.need]];
  footer.forEach(([label,k,sh],i)=>{const rr=end+i+1;s.mergeCells(rr,1,rr,3);set(s,rr,1,label,i===3?'FFCCFF':'E7E9EC',true);columns.forEach((c,j)=>{const a=projection.bySkill.get(c.skill_id),range=sh?"'"+sh.name+"'!"+sh.getCell(2,j+2).address+':'+sh.getCell(roster.length+1,j+2).address:s.getCell(start,j+4).address+':'+s.getCell(end,j+4).address;const cell=sumCell(rr,j+4,range,a,k,i===3?'FFCCFF':'E7E9EC');if(i===3&&a.unknown)cell.note='Целей без подтверждённого факта: '+a.unknown});sumCell(rr,right+Math.min(i,3),s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,projection.total,k,i===3?'FFCCFF':'E7E9EC')});
  const legend=end+6;Object.entries(LEVEL_TEXT).forEach(([v,label],i)=>{set(s,legend+i,1,Number(v),LEVEL_COLORS[v]);s.mergeCells(legend+i,2,legend+i,Math.min(last,8));set(s,legend+i,2,label)});
- merge(legend+4,1,last,'Красная рамка — требуется обучение. Целей без факта: '+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.');
+ merge(legend+4,1,last,'Красная рамка — требуется обучение. Целей без факта: '+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.'+(projection.total.excluded?' Н/П — исключено по правилу: '+projection.total.excluded+'.':'')+(projection.total.applicabilityConflicts?' Конфликтов применимости: '+projection.total.applicabilityConflicts+'.':''));
  s.views=[{state:'frozen',xSplit:3,ySplit:6}];s.pageSetup.printTitlesRow='5:6';s.pageSetup.printArea='A1:'+s.getCell(legend+4,last).address;
  if(frozen?.correction){
   const c=frozen.correction,a=w.addWorksheet('Архивная корректировка'),people=new Map(roster.map(r=>[r.person_id,r.name])),skills=new Map(columns.map(r=>[r.skill_id,r.title]));

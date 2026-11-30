@@ -1,5 +1,6 @@
 import {economicEventDay,businessDay} from '../../core/business-clock.js';
 import {freezeMatrixVersion,archiveCorrectionProposal,archiveCorrectionSnapshot} from './matrix-view.js';
+import {storeMatrixApplicability} from './matrix-applicability.js';
 import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule,observationProgress,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingChildren} from './training-facts.js';
 export {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks} from './training-facts.js';
 import {REVISION_TITLE_SQL,documentTitle} from '../library/revision-title.js';
@@ -235,7 +236,7 @@ export function applyTrainingEvent(db,e,old){
    store(db,t,{id,code:previous.code,title:previous.title,author_id:previous.author_id,unit_id:previous.unit_id,shift_id:previous.shift_id,scale_id:previous.scale_id,base_on:previous.base_on,target_on:previous.target_on,roster_json:previous.roster_json,columns_json:previous.columns_json,baseline_json:previous.baseline_json,created_at:e.occurred_at,state:'retired',version_no:version,rev:1});
    db.run('INSERT INTO matrix_closed_snapshot(matrix_id,event_id,payload_json) VALUES(?,?,?)',[id,e.id,canonical(snapshot)]);return
   }
-  createOnly(e,old);exact(p,['code','title','author_id','unit_id','shift_id','scale_id','base_on','target_on','roster','columns','baseline','previous_id','previous_rev',...offset,...(Object.hasOwn(p,'revision_reason')?['revision_reason']:[])]);
+  createOnly(e,old);exact(p,['code','title','author_id','unit_id','shift_id','scale_id','base_on','target_on','roster','columns','baseline','previous_id','previous_rev',...offset,...(Object.hasOwn(p,'revision_reason')?['revision_reason']:[]),...(Object.hasOwn(p,'applicability')?['applicability']:[])]);
   invariant(required(p.code,80)&&required(p.title,200)&&period(p.base_on,p.target_on)&&p.target_on&&p.base_on<=eventDay(e),'Укажите код, название, дату среза и целевую дату');
   person(db,p.author_id);if(p.unit_id)active(db,'org_unit',p.unit_id);if(p.shift_id)active(db,'work_shift',p.shift_id);
   invariant(corporateScaleValid(db,p.scale_id),'Для матрицы нужна точная корпоративная шкала 1–4');
@@ -269,7 +270,7 @@ export function applyTrainingEvent(db,e,old){
   if(Object.hasOwn(p,'revision_reason'))invariant(current&&p.code.startsWith('LC9M:')&&required(p.revision_reason,500),'Основание пересмотра допустимо только для действующего месячного листа');
   if(current)freezeMatrixVersion(db,current,{day:closedOn,at:e.occurred_at,actorId:p.author_id,eventId:e.id,reason:p.revision_reason??'Создание следующей версии матрицы'});
   db.run("UPDATE competency_matrix SET state='retired',rev=rev+1 WHERE code=? AND state='active'",[p.code]);
-  store(db,t,{id,code:p.code,title:p.title,author_id:p.author_id,unit_id:p.unit_id,shift_id:p.shift_id,scale_id:p.scale_id,base_on:p.base_on,target_on:p.target_on,roster_json:canonical(p.roster),columns_json:canonical(p.columns),baseline_json:canonical(p.baseline),created_at:e.occurred_at,state:'active',version_no:prev+1,rev:1});return
+  store(db,t,{id,code:p.code,title:p.title,author_id:p.author_id,unit_id:p.unit_id,shift_id:p.shift_id,scale_id:p.scale_id,base_on:p.base_on,target_on:p.target_on,roster_json:canonical(p.roster),columns_json:canonical(p.columns),baseline_json:canonical(p.baseline),created_at:e.occurred_at,state:'active',version_no:prev+1,rev:1});if(Object.hasOwn(p,'applicability')){invariant(p.code.startsWith('LC9M:'),'Применимость закрепляется только в месячной матрице');storeMatrixApplicability(db,id,e.id,p.roster,p.columns,p.applicability)}return
  }
  if(t==='mentor_self_evaluation'){
   createOnly(e,old);exact(p,['person_id','method_id','evaluated_on','place','responses','feedback']);noFuture(p.evaluated_on,e);

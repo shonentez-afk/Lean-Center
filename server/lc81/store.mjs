@@ -36,7 +36,9 @@ import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,ca
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
-import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,matrixPeriodCorrectionPreview,correctMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixLayoutOptions,saveMatrixLayout,archiveMatrixLayout,applyMatrixLayout,checkMatrixLayoutIntegrity} from './matrix-periods.mjs';
+import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,matrixPeriodCorrectionPreview,correctMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixLayoutOptions,saveMatrixLayout,archiveMatrixLayout,applyMatrixLayout,checkMatrixLayoutIntegrity,matrixPeriodRuleOptions,changeMatrixPeriodRule} from './matrix-periods.mjs';
+import {checkMatrixRuleIntegrity} from './matrix-rules.mjs';
+import {scopedMatrix} from './matrix-scoped.mjs';
 import {matrixCalendarView,changeMatrixCalendar,changeMatrixResponsible,ownMatrixPlanAvailable,matrixPlanItems,checkMatrixCycleIntegrity} from './matrix-cycle.mjs';
 import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
@@ -436,6 +438,7 @@ function checkPrivate(db){
  checkOrgLinksIntegrity(db);
  checkMatrixPeriodIntegrity(db);
  checkMatrixLayoutIntegrity(db);
+ checkMatrixRuleIntegrity(db);
  checkMatrixCycleIntegrity(db);
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
@@ -1177,6 +1180,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   saveMatrixLayout(actor,revision,f){return mutate(db=>saveMatrixLayout(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   archiveMatrixLayout(actor,revision,f){return mutate(db=>archiveMatrixLayout(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   applyMatrixLayout(actor,revision,f){return mutate(db=>applyMatrixLayout(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  matrixPeriodRuleOptions(actor,revision,unit,month){return read(db=>matrixPeriodRuleOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),unit,month))},
+  changeMatrixPeriodRule(actor,revision,f){return mutate(db=>changeMatrixPeriodRule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  scopedMatrix(actor,revision,f){return read(db=>{const a=checkedAccount(db,actor,revision);return scopedMatrix(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},
   // Process-only: the same unique draft constructor as the manual route.
   async runMatrixPeriodBackground(){
    const result={prepared:0,deferred:0};

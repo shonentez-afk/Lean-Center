@@ -5,6 +5,8 @@ import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical} from '../../src/core/primitives.js';
 import {matrixRoster,columnChoices,matrixProjection,matrixFromRecord,closedMatrixSnapshot,archiveCorrectionProposal} from '../../src/modules/training/matrix-view.js';
 import {applyEvent} from '../../src/core/db.js';
+import {matrixApplicability} from '../../src/modules/training/matrix-applicability.js';
+import {matrixRulePlan,matrixRuleOptions,changeMatrixRule} from './matrix-rules.mjs';
 import {autoMatrix} from '../../src/modules/training/matrix-assistant.js';
 import {matrixResource,trainingAssignmentResource,developmentResource,assessmentResource} from './read-policy.mjs';
 import {saveMatrix,matrixScaleOptions} from './matrix-commands.mjs';
@@ -132,10 +134,11 @@ function preview(db,a,r){
  const safeResource=currentRows.length&&columns.length&&matrixResource(db,r.unit_id,currentRows,columns,a.day,a.day);
  const canProject=!!safeResource&&a.allows('matrix.detail',r.unit_id,safeResource);
  const sizeOk=roster.length<=300&&columns.length<=150&&roster.length*columns.length<=12000;
- const projection=canProject&&sizeOk?matrixProjection(db,{roster:currentRows,columns,scale_id:r.scale_id,target_on:end,baseline:[]},a.day):null;
+ const applicability=canProject&&sizeOk?matrixRulePlan(db,r.unit_id,currentRows,columns,a.day):[];
+ const projection=canProject&&sizeOk?matrixProjection(db,{roster:currentRows,columns,scale_id:r.scale_id,target_on:end,baseline:[],applicability},a.day):null;
  const data=sizeOk?roster.map(p=>columns.map(c=>{
   const x=projection?.cells.get(p.person_id+':'+c.skill_id);
-  return x?{actual:x.actual,target:x.targetLevel,reason:x.reason,admission:x.admission}:{actual:null,target:null,reason:p.current?'Нет доступного среза':'Будущее рабочее назначение',admission:''};
+  return x?{actual:x.actual,target:x.targetLevel,reason:x.reason,admission:x.admission,...(x.applicability?{applicability:x.applicability.status}: {})}:{actual:null,target:null,reason:p.current?'Нет доступного среза':'Будущее рабочее назначение',admission:''};
  })):[];
  const previous=lookup(db,r.unit_id,previousMonth(r.month)),before=descriptor(db,a,previous);
  // Use only visible original assignments/targets. Never clone or reschedule.
@@ -157,10 +160,10 @@ function preview(db,a,r){
  const oldIds=new Set(oldRoster.map(x=>x.person_id)),newIds=new Set(roster.map(x=>x.person_id));
  const differences={joining:roster.filter(x=>!oldIds.has(x.person_id)).map(x=>x.name),leaving:oldRoster.filter(x=>!newIds.has(x.person_id)&&readablePerson(a,x.person_id)).map(x=>x.name),changed:roster.filter(x=>x.current&&on!==a.day&&membership(db,x.person_id,a.day)?.shift_id!==x.shift_id).map(x=>x.name)};
  const canConfirm=r.month===a.day.slice(0,7)&&visible.length===future.length&&roster.length>0&&sizeOk&&selected.length===columns.length&&columns.length>0&&canProject&&scaleOptions(db,a,r.unit_id).some(s=>s.id===r.scale_id);
- const result={day:a.day,roster_on:on,end,scale_id:r.scale_id,columns,choices,selected:columns.map(c=>c.key),unresolved:selected.length-columns.length,roster,cells:data,training,review_goals:reviewGoals,differences,previous:before,previous_preliminary:!!before&&before.state!=='closed',incomplete:visible.length!==future.length||!canProject&&!!(currentRows.length&&columns.length),size_ok:sizeOk,can_confirm:!!canConfirm};
+ const result={day:a.day,roster_on:on,end,scale_id:r.scale_id,columns,choices,selected:columns.map(c=>c.key),unresolved:selected.length-columns.length,roster,cells:data,applicability,training,review_goals:reviewGoals,differences,previous:before,previous_preliminary:!!before&&before.state!=='closed',incomplete:visible.length!==future.length||!canProject&&!!(currentRows.length&&columns.length),size_ok:sizeOk,can_confirm:!!canConfirm};
  // Review token protects the exact displayed data including current dates,
  // facts, roster/shift identity and SOP revision, not just the draft revision.
- const token=createHash('sha256').update(canonical({id:r.id,rev:r.rev,day:a.day,roster,columns,cells:data,training,reviewGoals,previous:before?.state??null})).digest('hex');
+ const token=createHash('sha256').update(canonical({id:r.id,rev:r.rev,day:a.day,roster,columns,cells:data,applicability,training,reviewGoals,previous:before?.state??null})).digest('hex');
  return {...result,token};
 }
 export function matrixPeriods(db,a,unit=null,month=null){
@@ -222,7 +225,7 @@ export function confirmMatrixPeriod(db,a,f){
  must(p.can_confirm,409,'Подтверждение возможно в текущем месяце после проверки полного состава, шкалы и СОП');
  must(p.token===f.token,409,'Исходные данные изменились; повторно проверьте лист');
  const title='Матрица компетенций · '+r.month+' · '+a.read('org.read',r.unit_id).data.name;
- const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:null,previous_rev:0},a,{monthly:true});
+ const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:null,previous_rev:0},a,{monthly:true,applicability:p.applicability});
  db.run('UPDATE '+table+' SET matrix_id=?,rev=rev+1,updated_at=? WHERE id=?',[matrix.id,a.at,r.id]);
  const v=lookup(db,r.unit_id,r.month);log(db,v,'confirm',a.personId,a.at,'Подтверждение рабочего листа');recordVersion(db,v,matrix.id,null,a,p.roster,'Подтверждение рабочего листа');syncNextDraft(db,v,a);a.audit('matrix.period.confirm',r.id);
  return descriptor(db,a,v);
@@ -250,11 +253,12 @@ function revisionView(db,a,r,m,keys){
  const changed=p.roster.filter(x=>{const b=oldByPerson.get(x.person_id);return b&&(b.name!==x.name||b.position!==x.position||b.instructor!==x.instructor||canonical(oldLinks.get(x.person_id)??null)!==canonical(linkMap.get(x.person_id)))});
  const joining=p.roster.filter(x=>!oldByPerson.has(x.person_id)),leaving=old.roster.filter(x=>!newIds.has(x.person_id));
  const visibleLeaving=leaving.filter(x=>readablePerson(a,x.person_id));
- const altered=!v||canonical(oldKeys)!==canonical(keys)||joining.length>0||leaving.length>0||changed.length>0||canonical(old.roster.map(x=>x.person_id))!==canonical(p.roster.map(x=>x.person_id));
+ const applicabilityChanged=canonical(matrixApplicability(db,m.id)??[])!==canonical(p.applicability);
+ const altered=applicabilityChanged||!v||canonical(oldKeys)!==canonical(keys)||joining.length>0||leaving.length>0||changed.length>0||canonical(old.roster.map(x=>x.person_id))!==canonical(p.roster.map(x=>x.person_id));
  const token=createHash('sha256').update(canonical({preview:p.token,matrix_id:m.id,matrix_rev:m.rev,keys})).digest('hex');
  // Never disclose keys for inaccessible old columns. The unresolved count
  // and explicit selection of accessible columns are sufficient to review.
- return {...p,token,keys:keys.filter((k,i)=>!!selected[i]),comparison_exact:!!v,changed:!!altered,can_confirm:p.can_confirm&&altered,
+ return {...p,token,keys:keys.filter((k,i)=>!!selected[i]),comparison_exact:!!v,applicability_changed:applicabilityChanged,changed:!!altered,can_confirm:p.can_confirm&&altered,
   differences:{joining:joining.map(x=>x.name),leaving:visibleLeaving.map(x=>x.name),changed:changed.map(x=>x.name),hidden_leaving:visibleLeaving.length!==leaving.length}};
 }
 export function matrixPeriodRevisionPreview(db,a,f){
@@ -268,7 +272,7 @@ export function reviseMatrixPeriod(db,a,f){
  must(p.can_confirm,409,'Нет изменений либо неполный состав, шкала или перечень');
  must(p.token===f.token,409,'Исходные данные изменились; повторно проверьте лист');
  const title='Матрица компетенций · '+r.month+' · '+a.read('org.read',r.unit_id).data.name;
- const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:m.id,previous_rev:m.rev},a,{monthly:true,monthlyRevision:{previous_id:m.id,reason}});
+ const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:m.id,previous_rev:m.rev},a,{monthly:true,monthlyRevision:{previous_id:m.id,reason},applicability:p.applicability});
  db.run('UPDATE '+table+' SET matrix_id=?,selection_json=?,rev=rev+1,updated_at=?,manual=1 WHERE id=?',[matrix.id,canonical(f.keys),a.at,r.id]);
  const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,matrix.id,m.id,a,p.roster,reason);syncNextDraft(db,next,a);a.audit('matrix.period.revise',r.id);
  return descriptor(db,a,next);
@@ -347,6 +351,14 @@ function layoutSuggestions(db,a,r,choices){
 export function matrixLayoutOptions(db,a,unit,month){
  const {r,choices}=layoutContext(db,a,unit,month),suggestions=layoutSuggestions(db,a,r,choices);
  return {unit_id:unit,month,period_revision:r.rev,scale_id:r.scale_id,...suggestions,templates:latestLayouts(db,unit).map(x=>layoutView(db,x,choices,r.scale_id)),legacy:legacyLayouts(db,a,r,choices)};
+}
+export function matrixPeriodRuleOptions(db,a,unit,month){
+ const {r,choices}=layoutContext(db,a,unit,month);
+ return {...matrixRuleOptions(db,a,unit,a.day,choices),period_revision:r.rev};
+}
+export function changeMatrixPeriodRule(db,a,f){
+ const {r,choices}=layoutContext(db,a,f?.unit_id,f?.month);
+ return changeMatrixRule(db,a,r.unit_id,a.day,choices,f);
 }
 export function saveMatrixLayout(db,a,f){
  const {r,choices}=layoutContext(db,a,f?.unit_id,f?.month);

@@ -1,7 +1,7 @@
 // LC8.1: protected development plans and versioned corporate question banks.
 import {one,rows,isId,uuid,applyEvent} from '../../src/core/db.js';
 import {matrixData} from '../../src/modules/training/domain.js';
-import {matrixFromRecord} from '../../src/modules/training/matrix-view.js';
+import {matrixFromRecord,matrixProjection} from '../../src/modules/training/matrix-view.js';
 import {bankRows,bankChanges,bankBaseline} from '../../src/modules/training/standard-workflows.js';
 import {QUESTION_BANK_V03} from '../../src/modules/training/question-bank-v03.js';
 import {developmentResource,matrixResource,programResource,personWorkResource} from './read-policy.mjs';
@@ -92,6 +92,8 @@ export function developmentFromMatrix(db,a,f){
  const cfg=matrixFromRecord(m),r=matrixResource(db,m.unit_id,cfg.roster,cfg.columns,a.day,m.base_on);
  must(allowed(a,'matrix.detail',m.id,r)&&allowed(a,'development.from_matrix',m.id,r),403,'Нет полномочий на развитие из матрицы');
  must(m.state==='active'&&m.rev===f.matrix_rev&&cfg.roster.some(x=>x.person_id===f.person_id)&&cfg.columns.some(x=>x.skill_id===f.skill_id),409,'Матрица или состав изменились');
+ const cell=matrixProjection(db,cfg,a.day).cells.get(f.person_id+':'+f.skill_id);
+ must(cell?.applicability?.status!=='exclude',409,'Компетенция исключена правилом применимости; сначала пересмотрите месячную матрицу');
  const p={person_id:f.person_id,title:'Развитие по матрице '+m.code,start_on:a.day,due_on:f.due_on};
  must(who(a,p.person_id)&&planAllowed(db,a,p,'development.create',[f.skill_id])&&planAllowed(db,a,p,'development.read',[f.skill_id]),403,'План недоступен');
  const plan=emit(db,a,'development_plan',uuid(),'create',0,p,'development.create');

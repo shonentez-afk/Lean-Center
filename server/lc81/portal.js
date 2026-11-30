@@ -1006,7 +1006,7 @@ async function shiftWorkspacePanel(){
    if(c.admission)n.append(el('p','Допуск: '+c.admission));return n;
   })]);
   const planButton=d.scope.can_plan?button('Подготовить / согласовать план смены',async()=>{if(!discard())return;const p=await shiftProductionPlansPanel(d.scope.grant_id,d.from,d.to,async()=>{if(discard())await reload()});root.replaceChildren(p)},'primary'):el('span');
-  root.replaceChildren(panel('Моя смена · '+d.scope.unit+' · '+d.scope.shift,el('p',(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')+' · '+(d.scope.valid_to?'до '+d.scope.valid_to:'без срока')+' · рабочая дата '+d.day),filter,el('p','Сводка по доступным данным этой смены. Сроки за выбранный период и более ранние незакрытые записи; компетенции на текущую дату. Полномочие согласовать конкретный состав проверяется отдельно.','muted'),planButton,cards),
+  root.replaceChildren(panel('Моя смена · '+d.scope.unit+' · '+d.scope.shift,el('p',(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')+' · '+(d.scope.valid_to?'до '+d.scope.valid_to:'без срока')+' · рабочая дата '+d.day),filter,el('p','Сводка по доступным данным этой смены. Сроки за выбранный период и более ранние незакрытые записи; компетенции на текущую дату. Полномочие согласовать конкретный состав проверяется отдельно.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())),cards),
    centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div')),
    panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':'')+(t.participation_pending?' · ожидает подтверждения участия':'')+(t.observations_open?' · наблюдений открыто '+t.observations_open:''),t.target??'—'])),
    panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')])),
@@ -1101,6 +1101,7 @@ async function render(){
   }
   if(page==='person.read_basic'){
    const host=el('div'),content=panel('Сотрудники',data.items.length?table(['Сотрудник','Действия'],data.items.map(r=>[r.display_name,r.can_card?button('Карточка',()=>trainingUI.card(host,r.id)):'Только чтение'])):el('p','Нет доступных записей'),host);
+   if(user.person_id&&(user.permissions.includes('matrix.read')||['person.read_basic','assessment.read','development.read'].every(k=>user.permissions.includes(k))))content.prepend(button('Мои месячные матрицы',()=>trainingUI.scopedMatrixPanel(host),'primary'));
    $('content').replaceChildren(content);return;
   }
   if(page==='sop.read_effective'){$('content').replaceChildren(libraryUI.effective(data.items));return;}

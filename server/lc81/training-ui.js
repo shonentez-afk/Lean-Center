@@ -332,6 +332,40 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   box.append(el('summary','Подбор компетенций и шаблоны'),el('p','Шаблон хранит только перечень компетенций и порядок. Сотрудники, уровни, цели и назначения не переносятся.','muted'),button('Открыть инструменты конструктора',load),selectionNote,out);
   return {box,matchingSource};
  }
+ async function matrixRulesPanel(host,unitId,month,onBack){
+  if(!discard())return;
+  const scope={unit_id:unitId,month},d=await api('matrix/period/rules?'+new URLSearchParams(scope)),out=el('div'),n=panel('Правила применимости компетенций',el('p','Правило закрепляется только при подтверждении или пересмотре месячного листа. Отсутствие профиля или закрепления не означает неприменимость. При конфликте с целью или открытым обучением ячейка остаётся в расчёте.','lc81-notice'),button('← К матрице',onBack));
+  const names={include:'Применяется',exclude:'Не применяется',default:'Снять правило'},byKey=new Map(d.columns.map(c=>[c.key,c])),refs={profession:new Map(d.professions.map(x=>[x.id,x.name])),workplace:new Map(d.workplaces.map(x=>[x.id,x.name]))};
+  if(d.rules.length)n.append(table(['Компетенция','Основание отбора','Правило','Версия','Причина'],d.rules.map(r=>[byKey.get(r.key)?.title??'Недоступно',(r.selector_kind==='profession'?'Профессия: ':'Рабочее место: ')+(refs[r.selector_kind].get(r.selector_id)??'Недоступно'),names[r.mode],r.rev,r.reason])));
+  if(d.unresolved)n.append(el('p','Правил с недоступными сейчас связями: '+d.unresolved+'. Они не удаляются автоматически.','muted'));
+  if(d.can_manage&&d.columns.length){
+   const col=select('rule_key','Компетенция',d.columns.map(c=>[c.key,c.title])),kind=select('rule_kind','Область',[['profession','Профессия'],['workplace','Закреплённое рабочее место']]),selector=select('rule_selector','Значение области',[]),mode=select('rule_mode','Правило',Object.entries(names)),reason=input('rule_reason','Обязательное основание'),status=el('p','','muted');
+   const cv=()=>col.querySelector('select').value,kv=()=>kind.querySelector('select').value,sv=()=>selector.querySelector('select').value;
+   const existing=()=>d.rules.find(r=>r.key===cv()&&r.selector_kind===kv()&&r.selector_id===sv());
+   const updateMode=()=>{const r=existing();mode.querySelector('select').value=r?.mode??'include';status.textContent=r?'Действующая версия v'+r.rev+' · '+r.reason:'Новое правило. Не изменяет ранее подтверждённый лист.'};
+   const update=()=>{const c=byKey.get(cv()),list=kv()==='profession'?d.professions:d.workplaces.filter(x=>x.id===c?.workplace_id);selector.querySelector('select').replaceChildren(...list.map(x=>{const o=el('option',x.name);o.value=x.id;return o}));updateMode()};
+   col.querySelector('select').addEventListener('change',update);kind.querySelector('select').addEventListener('change',update);selector.querySelector('select').addEventListener('change',updateMode);update();
+   n.append(form([col,kind,selector,mode,reason,status],'Сохранить правило',async f=>{
+    if(!sv())throw Error('Для этой компетенции нет выбранной подтверждённой области');
+    await api('matrix/period/rule',{...scope,key:cv(),selector_kind:kv(),selector_id:sv(),expected_revision:existing()?.rev??0,mode:value(f,'rule_mode'),reason:value(f,'rule_reason')});
+    f.lcResetForm?.();note('Правило зарегистрировано. Проверьте перечень и подтвердите новую версию листа.');await matrixRulesPanel(host,unitId,month,onBack)
+   }));
+  }
+  setContent(host,n);
+ }
+ async function scopedMatrixPanel(host,kind='self',grantId=null,onBack=null,id=null){
+  if(!discard())return;
+  const query=new URLSearchParams({kind,...(grantId?{grant_id:grantId}:{}),...(id?{id}:{})}),d=await api('matrix/scoped?'+query),title=kind==='self'?'Мои месячные матрицы':'Месячные матрицы моей смены';
+  const n=panel(title,el('p','Разрешённый разрез исходного утверждённого листа. Только чтение, без доступа к другим сотрудникам, исходным документам и оценщикам.','muted'));
+  if(id)n.append(button('← К списку',()=>scopedMatrixPanel(host,kind,grantId,onBack)));
+  else if(onBack)n.append(button('← Назад',onBack));
+  if(!id){n.append(d.items.length?table(['Подразделение','Месяц','Версия','Состояние',''],d.items.map(r=>[r.unit,r.month,'v'+r.version+(r.correction?' · корректировка':''),r.state==='active'?'Действует':'Архив',button('Открыть разрешённый лист',()=>scopedMatrixPanel(host,kind,grantId,onBack,r.id))])):el('p','Нет подтверждённых листов с доступными строками.','muted'),el('p','Показано до '+d.limit+' последних доступных версий.','muted'));setContent(host,n);return}
+  const total=(x,k)=>x[k+'Count']?x[k]:'—';
+  n.append(el('p',d.unit+' · '+d.month+' · v'+d.version+' · факт '+d.day+(d.closed_on?' · закрыто '+d.closed_on:'')+(d.correction?' · архивная корректировка':'')));
+  const sheet=table(['Сотрудник','Должность',...d.columns.map(c=>c.title),'Факт','Целевое состояние','Потребность'],d.roster.map((p,i)=>[p.name,p.position,...d.cells[i].map(x=>{const c=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)c.dataset.level=String(x.actual);c.title=x.reason+' · '+(x.admission||'Нет решения о допуске');return c}),...['actual','target','need'].map(k=>total(d.byPerson[i],k))]),{wide:true});
+  sheet.classList.add('lc9-full-matrix');n.append(sheet,el('p','Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
+  setContent(host,n);
+ }
  // A single department/month index opens the existing native worksheet.
  const periodStatus=p=>!p?'Не подготовлен':({draft:'Черновик',active:'Подтверждён',closed:'Закрыт'})[p.state]||p.state;
  async function matrixCalendarPanel(host,day){
@@ -399,13 +433,14 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(panel('Изменения состава',...(changed.length?changed:[el('p','Нет доступных изменений состава.','muted')])));
    const list=el('div');
    if(q.size_ok&&q.roster.length&&q.columns.length){
-    const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name+(r.instructor?' · И':''),r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',(x.actual??'—')+(x.target!==null?' / '+x.target:''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');list.append(sheet);
+    const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name+(r.instructor?' · И':''),r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target!==null?' / '+x.target:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');list.append(sheet);
    }else if(q.roster.length)list.append(table(['ФИО','Должность','Смена'],q.roster.map(r=>[r.name,r.position,r.shift||'Без смены'])));
    n.append(panel('Предпросмотр полного листа',list,el('p','Факт / цель; тире означает отсутствие подтверждённого значения.','muted')));
    const people=new Map(q.roster.map(r=>[r.person_id,r.name])),skills=new Map(q.columns.map(c=>[c.skill_id,c.title]));
    n.append(panel('Продолжающееся обучение',q.training.length?table(['Сотрудник','Компетенция','Исходный срок','Инструктор','Состояние',''],q.training.map(t=>[people.get(t.person_id),skills.get(t.skill_id),t.due_on,t.instructor||'—',(state[t.state]||t.state)+(t.review?' · пересмотр СОП':''),button('Открыть назначение',()=>assignment(detail,t.id))])):el('p','Нет доступных открытых назначений по выбранным компетенциям.','muted')));
    n.append(panel('Цели предыдущих периодов без открытого обучения',q.review_goals.length?table(['Сотрудник','Компетенция','Исходный срок','Цель',''],q.review_goals.map(g=>[people.get(g.person_id),skills.get(g.skill_id),g.due_on,g.target,button('Открыть план развития',()=>openLinked(detail,{type:'development',id:g.plan_id}))])):el('p','Нет доступных целей, требующих такой проверки.','muted')));
    if([d.current_month,d.next_month].includes(d.month)){
+    n.append(button('Правила применимости',()=>matrixRulesPanel(host,unitId,d.month,()=>matrixPeriodsPanel(host,unitId,d.month))));
     const picker=matrixPicker('Перечень компетенций и порядок',q.choices.map(c=>({key:c.key,label:c.title+' · '+c.skill})), 'period_',q.selected);
     const tools=matrixLayoutTools(unitId,d.month,p,picker,host,{draft:true});
     n.append(tools.box,groups('Настроить перечень',[picker.box,input('reason','Основание изменения')],'Сохранить перечень',async f=>{
@@ -446,8 +481,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const diff=q.differences,parts=Object.entries({joining:'Добавляются',leaving:'Выбывают',changed:'Меняется кадровая связь, смена, должность или роль'}).filter(([k])=>diff[k].length).map(([k,l])=>el('p',l+': '+diff[k].join(', ')));
    if(diff.hidden_leaving)parts.push(el('p','Часть прежнего состава больше недоступна; персональные данные не раскрываются.','muted'));
    if(!q.comparison_exact)parts.push(el('p','Прежняя версия создана до фиксации кадровой связи в журнале; сравнение этой связи предварительное.','muted'));
-   const fields=[panel('Изменения состава',...(parts.length?parts:[el('p','Нет видимых кадровых изменений.','muted')]))];
-   if(q.size_ok&&q.roster.length&&q.columns.length){const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name,r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',(x.actual??'—')+(x.target!==null?' / '+x.target:''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');fields.push(panel('Новый лист · факт / цель на '+q.day,sheet))}
+   const fields=[panel('Изменения состава',...(parts.length?parts:[el('p','Нет видимых кадровых изменений.','muted')]))];if(q.applicability_changed)fields.push(el('p','Изменились закрепляемые правила применимости.','lc81-notice'));
+   if(q.size_ok&&q.roster.length&&q.columns.length){const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name,r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target!==null?' / '+x.target:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');fields.push(panel('Новый лист · факт / цель на '+q.day,sheet))}
    if(q.can_confirm)fields.push(form([input('reason','Основание новой версии')],'Подтвердить новую версию',async f=>{
     if(JSON.stringify(picker.keys())!==JSON.stringify(keys))throw Error('Перечень изменился. Обновите предпросмотр');
     const saved=await api('matrix/period/revise',{...request,keys,token:q.token,reason:value(f,'reason')});f.lcResetForm?.();note('Новая версия подтверждена; прежний лист сохранён');await matrix(host,saved.matrix_id);
@@ -456,7 +491,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    out.replaceChildren(...fields);
   };
   const tools=matrixLayoutTools(unitId,month,period,picker,host);
-  n.append(tools.box,picker.box,button('Проверить новый состав',load,'primary'),out);setContent(host,n);
+  n.append(button('Правила применимости',()=>matrixRulesPanel(host,unitId,month,()=>matrixPeriodsPanel(host,unitId,month))),tools.box,picker.box,button('Проверить новый состав',load,'primary'),out);setContent(host,n);
   if(!initial.unresolved)await load();
  }
  async function matrixEditor(host,previous=null){
@@ -515,16 +550,17 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   function cellDetail(r,c,x){
    if(!discard())return;
    const box=panel(r.name+' · '+c.title,el('p','Срез: '+(x.base??'—')+' · Факт: '+(x.actual??'—')+' · Целевой уровень: '+(x.target_level??'—')+' · Известная потребность: '+(x.need??'—')),el('p',x.reason||'Сопоставимая оценка'),el('p','Допуск: '+(x.admission||'Нет доступного решения')));
+   if(x.applicability==='exclude')box.append(el('p','Сохранённый исходный балл: '+(x.source_base??'—')+' · Подтверждённый факт вне расчёта: '+(x.source_actual??'—'),'muted'));
    if(x.fact){box.append(el('p','Основание оценки: '+(x.fact.date||'—')+(x.fact.evaluator?' · '+x.fact.evaluator:'')),button('Открыть оценку',()=>openLinked(detail,{type:'assessment',id:x.fact.id})));if(x.fact.revision_id)box.append(button('СОП оценки',()=>openLinked(detail,{type:'sop',id:x.fact.revision_id})))}
    else box.append(el('p','Подробное основание оценки не раскрывается или отсутствует.','muted'));
    box.append(panel(d.snapshot?.state==='frozen'?'Связанное обучение на дату закрытия':'Доступные открытые назначения обучения',x.training.length?table(['Срок','Состояние','Действие'],x.training.map(t=>[t.due_on,state[t.state]||t.state,button('Открыть назначение',()=>assignment(detail,t.id))])):empty()),button('Закрыть ячейку',()=>detail.replaceChildren()));
    setContent(detail,box);
   }
-  const lines=d.roster.map((r,i)=>[i+1,r.can_card?button(r.name+(r.instructor?' · И':'') ,()=>card(detail,r.person_id)):el('span',r.name+(r.instructor?' · И':''),r.instructor?'lc9-matrix-instructor':''),r.position,...d.cells[i].map((x,j)=>{const label=(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:''),cell=button(label,()=>cellDetail(r,d.columns[j],x),'lc81-matrix-cell lc9-matrix-value');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title='Факт / цель · '+(x.reason||'')+' · '+x.admission;cell.setAttribute('aria-label',r.name+' · '+d.columns[j].title+' · факт '+(x.actual??'нет')+' · цель '+(x.target_level??'нет'));return cell}),...['base','actual','target','need'].map(k=>total(d.byPerson[i],k))]);
+  const lines=d.roster.map((r,i)=>[i+1,r.can_card?button(r.name+(r.instructor?' · И':'') ,()=>card(detail,r.person_id)):el('span',r.name+(r.instructor?' · И':''),r.instructor?'lc9-matrix-instructor':''),r.position,...d.cells[i].map((x,j)=>{const label=x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':''),cell=button(label,()=>cellDetail(r,d.columns[j],x),'lc81-matrix-cell lc9-matrix-value');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title='Факт / цель · '+(x.reason||'')+' · '+x.admission;cell.setAttribute('aria-label',r.name+' · '+d.columns[j].title+' · факт '+(x.actual??'нет')+' · цель '+(x.target_level??'нет'));return cell}),...['base','actual','target','need'].map(k=>total(d.byPerson[i],k))]);
   const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
   for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...['base','actual','target','need'].map(v=>v===k?total(d.totals,k):'')]);
   const sheet=table(headings,lines,{wide:true});sheet.classList.add('lc9-full-matrix');n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
-  n.append(el('p',Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · Цели без факта: '+d.totals.unknown,'muted'));
+  n.append(el('p',Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · Цели без факта: '+d.totals.unknown+' · Н/П: '+(d.totals.excluded??0)+' · Конфликтов применимости: '+(d.totals.applicabilityConflicts??0),'muted'));
   if(d.can_develop){
    n.append(groups('Поставить персональную цель по ячейке',[pick('person_id','Сотрудник',d.roster.map(r=>[r.person_id,r.name])),pick('skill_id','Навык',d.columns.map(c=>[c.skill_id,c.title])),pick('target_level','Цель',Object.entries(d.levels)),dt('due_on','Срок',d.target_on)],'Создать план и цель',async f=>{
     await api('development/from-matrix',{matrix_id:d.id,matrix_rev:d.rev,person_id:value(f,'person_id'),skill_id:value(f,'skill_id'),target_level:Number(value(f,'target_level')),due_on:value(f,'due_on')});note('Персональная цель создана');await render()
@@ -609,6 +645,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  function matrices(items,user){
   const host=el('div'),n=panel('Матрицы компетенций');
+  if(user.person_id&&user.permissions.includes('matrix.read'))n.append(button('Мои месячные матрицы',()=>scopedMatrixPanel(host),'primary'));
   if(user.permissions.includes('org.read'))n.append(el('p','Основной конструктор: месячные листы подразделений, шаблоны, подбор компетенций, проверка и версии.','muted'),button('Месячные периоды матриц',()=>matrixPeriodsPanel(host),'primary'));
   if(user.person_id&&user.permissions.includes('matrix.create'))n.append(panel('Разовые матрицы вне месячного цикла',el('p','Сохранены для отдельных задач. Их перечень можно перенести в месячный лист через инструменты конструктора.','muted'),button('Создать матрицу',()=>matrixEditor(host))));
   if(['skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>user.permissions.includes(k)))n.append(button('Общая матрица всех навыков',()=>generalMatrix(host)));
@@ -1396,5 +1433,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),workplaceAuditEditor:(host,place)=>qualityEditor(host,'audit',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),workplaceAuditEditor:(host,place)=>qualityEditor(host,'audit',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

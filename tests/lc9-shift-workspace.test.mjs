@@ -48,6 +48,33 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   assert.equal(unknown.actual,null);assert.equal(unknown.target,3);assert.equal(unknown.gap,null);assert.equal(unknown.admission,null);
   assert(!JSON.stringify(d).includes('Ученик Тестовый'));assert(!JSON.stringify(d).includes('Инструктор Тестовый'));
   assert(!JSON.stringify(d).includes('Скрытое мероприятие'));
+  // An approved monthly worksheet contains more people than this shift.
+  // The restricted endpoint must not confer the native full-sheet right.
+  const manager=x.users.manager.id,month=day.slice(0,7),unit_id=x.unit;
+  const scale=await s.changeDirectory(manager,1,{type:'rating_scale',operation:'create',id:null,expected_revision:0,fields:{name:'Производственная компетенция (1–4)',version_no:'1',levels:'1: Обучен\n2: Выполняет работу самостоятельно\n3: Выполняет работу мастерски\n4: Инструктор-наставник'}});
+  await s.prepareMatrixPeriod(manager,1,{unit_id,month,scale_id:scale.id});
+  const prepared=s.matrixPeriods(manager,1,unit_id,month);
+  const selected=prepared.draft.choices.find(v=>v.skill_id===x.skill&&v.document_id===x.document);
+  assert(selected);
+  await s.editMatrixPeriod(manager,1,{unit_id,month,expected_revision:prepared.period.rev,keys:[selected.key],reason:'QA один навык рабочего участка'});
+  const reviewed=s.matrixPeriods(manager,1,unit_id,month);assert(reviewed.draft.can_confirm);
+  const confirmed=await s.confirmMatrixPeriod(manager,1,{unit_id,month,expected_revision:reviewed.period.rev,token:reviewed.draft.token});
+  const sheet=s.matrixDetail(manager,1,confirmed.matrix_id);assert(sheet.roster.length>d.totals.people);
+  const scoped={kind:'shift',grant_id:issued.grant_id,id:null},summary=s.scopedMatrix(a.id,1,scoped);
+  assert(summary.items.some(v=>v.id===sheet.id));
+  const monthly=s.scopedMatrix(a.id,1,{...scoped,id:sheet.id});
+  assert.equal(monthly.roster.length,d.totals.people);
+  assert.deepEqual(monthly.roster.map(p=>p.name).sort(),d.matrix.people.items.map(p=>p.display_name).sort());
+  assert.equal(monthly.columns.length,1);assert.equal(monthly.cells.length,d.totals.people);
+  for(const [i,p] of monthly.roster.entries()){
+   const j=sheet.roster.findIndex(r=>r.name===p.name);assert(j>=0);
+   assert.equal(monthly.cells[i][0].actual,sheet.cells[j][0].actual);
+   assert.equal(monthly.cells[i][0].target_level,sheet.cells[j][0].target_level);
+  }
+  assert(!Object.hasOwn(monthly,'view'));assert(!Object.hasOwn(monthly.cells[0][0],'fact'));
+  assert.throws(()=>s.matrixDetail(a.id,1,sheet.id),reject(404));
+  assert.throws(()=>s.scopedMatrix(a.id,1,{...scoped,grant_id:q.foreignShift}),reject(404));
+  assert.throws(()=>s.scopedMatrix(c.access.id,1,scoped),reject(403));
   assert.equal(s.readResource(a.id,'training.read',work.assignment),null);
   assert.equal(s.readResource(a.id,'task.read',own.id),null);
   assert.throws(()=>get(a.id,{grant_id:q.foreignShift}),reject(404));
@@ -65,6 +92,8 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   const temporary=get(b.id,{grant_id:sub.grant_id});
   assert.equal(temporary.scope.basis,'substitute');assert.deepEqual(temporary.totals,d.totals);
   assert.deepEqual(temporary.training_activity,d.training_activity);
+  assert.deepEqual(s.scopedMatrix(b.id,1,{...scoped,grant_id:sub.grant_id,id:sheet.id}),monthly);
+  assert.throws(()=>s.scopedMatrix(b.id,1,{...scoped,id:sheet.id}),reject(404));
   // A core-only earlier profile must remain useful without obtaining the new
   // workbench authority implicitly. It cannot confer that extra authority.
   const legacy=await s.createReference(admin,'business_role',{code:'LC9-OLD-SHIFT-CORE',name:'НС'},1);
@@ -81,6 +110,8 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   const foreignResponse=await fetch(base+url,{headers:{...headers,cookie:bc}});assert.equal(foreignResponse.status,404);
   await s.lc9ConsoleRevoke(access,1,{grant_id:issued.grant_id,expected_policy_revision:role.revision,note:'Отозвано исходное полномочие',confirmed:true});
   for(const cookie of [ac,bc])assert.equal((await fetch(base+'lc9/shift-workspace',{headers:{...headers,cookie}})).status,403);
+  for(const [cookie,grant_id] of [[ac,issued.grant_id],[bc,sub.grant_id]])assert.equal((await fetch(base+'matrix/scoped?'+new URLSearchParams({kind:'shift',grant_id,id:sheet.id}),{headers:{...headers,cookie}})).status,403);
+  console.log('LC94D2_MONTHLY_SHIFT_EXACT_ROWS_SUBSTITUTE_AND_REVOCATION_OK');
   await s.lc9ChangePersonnelLinks(actor,1,{command:'assign_reporting',subject_employment_id:same.employment_id,manager_employment_id:m.d.employment,kind:'substitute',valid_from:day,valid_to:plus(day,4),note:'Замещение начальника старого профиля'});
   await assert.rejects(request(m.d.person,m.d.employment,plus(day,4)),reject(422),'old core cannot delegate new workspace authority');
   console.log('LC9_SHIFT_WORKSPACE_NATIVE_TRAINING_TASK_CALENDAR_MATRIX_MASKED_COUNTS_CORE_AND_REVOKE_OK');

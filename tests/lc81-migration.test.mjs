@@ -19,6 +19,7 @@ import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeri
 import {closedMatrixSnapshot,matrixFromRecord,matrixProjection,matrixWorkbook} from '../src/modules/training/matrix-view.js';
 import {latestQualification} from '../src/modules/training/domain.js';
 import {matrixWorkingDay,matrixReviewDue,changeMatrixCalendar,checkMatrixCycleIntegrity} from '../server/lc81/matrix-cycle.mjs';
+import {checkMatrixRuleIntegrity} from '../server/lc81/matrix-rules.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function synthetic(t,{twiR2=false,lc93Plan=false,sameTrainingGroup=false}={}){
@@ -1639,7 +1640,7 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   await assert.rejects(store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null}),/Управляющий назначается на площадку/);
   const localRole=(await store.createReference(admin.id,'business_role',{code:'LC94B-MATRIX-COORDINATOR',name:'QA ответственный за матрицу участка'})).id;
   const localAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.actor,role_id:localRole,valid_from:'2020-01-01',valid_to:null})).id;
-  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','workplace.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail','person.create']});
+  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','workplace.read','profession.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail','person.create']});
   await store.grant(admin.id,{account_id:manager.id,assignment_id:localAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
   const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc94b-worker',password:password(),generate:false});
   await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','matrix.read']});
@@ -1722,6 +1723,25 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   await assert.rejects(store.editMatrixPeriod(manager.id,1,{...scope,expected_revision:oldRev,keys:[...keys].reverse(),reason:'Устаревший черновик'}),/изменён/);
   d=get();assert.deepEqual(d.draft.selected,keys);assert(d.period.manual);assert(d.draft.can_confirm);
   await assert.rejects(store.confirmMatrixPeriod(manager.id,1,{...scope,expected_revision:d.period.rev,token:'0'.repeat(64)}),/изменились/);
+  // Applicability has its own immutable rules; only an explicit matrix
+  // confirmation pins them. The original source facts are never edited.
+  const ruleOptions=()=>store.matrixPeriodRuleOptions(manager.id,1,unit_id,month);
+  assert(ruleOptions().professions.some(p=>p.id===x.f.profession));
+  const rule={...scope,key:keys[0],selector_kind:'profession',selector_id:x.f.profession,expected_revision:0,mode:'exclude',reason:'QA общий навык вне рабочего профиля'};
+  const byPlace={...scope,key:keys[1],selector_kind:'workplace',selector_id:x.f.workplace,expected_revision:0,mode:'include',reason:'QA операция рабочего места'};
+  const opRule={...rule,key:keys[1],reason:'QA противоречивое правило профессии'};
+  const stale={...scope,expected_revision:d.period.rev,token:d.draft.token};
+  await assert.rejects(store.changeMatrixPeriodRule(worker.id,1,rule),/недоступен/);
+  assert.throws(()=>store.matrixPeriodRuleOptions(worker.id,1,unit_id,month),/недоступен/);
+  await assert.rejects(store.changeMatrixPeriodRule(manager.id,1,{...byPlace,selector_id:uuid()}),/недоступна/);
+  const ruleSaved=await store.changeMatrixPeriodRule(manager.id,1,rule);assert.equal(ruleSaved.rev,1);
+  await store.changeMatrixPeriodRule(manager.id,1,byPlace);
+  await store.changeMatrixPeriodRule(manager.id,1,opRule);
+  await assert.rejects(store.changeMatrixPeriodRule(manager.id,1,{...rule,mode:'include'}),/изменено/);
+  await assert.rejects(store.confirmMatrixPeriod(manager.id,1,stale),/изменились/);
+  d=get();const ti=d.draft.roster.findIndex(r=>r.person_id===x.f.trainee);
+  assert(ti>=0);assert.equal(d.draft.cells[ti][0].applicability,'exclude');assert.equal(d.draft.cells[ti][0].actual,null);
+  assert.equal(d.draft.cells[ti][1].applicability,'conflict');
   const request={...scope,expected_revision:d.period.rev,token:d.draft.token};
   const confirmed=await store.confirmMatrixPeriod(manager.id,1,request);
   assert.equal(confirmed.state,'active');assert(confirmed.matrix_id);
@@ -1733,6 +1753,19 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   // Individual and shift slices use the same source ID and exact rows.
   const traineeIndex=sheet.roster.findIndex(r=>r.person_id===x.f.trainee);
   assert(traineeIndex>=0);
+  assert.equal(sheet.cells[traineeIndex][0].applicability,'exclude');assert.equal(sheet.cells[traineeIndex][0].actual,null);
+  assert.equal(sheet.cells[traineeIndex][1].applicability,'conflict');assert(sheet.totals.excluded>0);assert(sheet.totals.applicabilityConflicts>0);
+  const ownParams={kind:'self',grant_id:null,id:null},ownList=store.scopedMatrix(worker.id,1,ownParams);
+  assert(ownList.items.some(x=>x.id===sheet.id));assert(!ownList.items.some(x=>x.state==='draft'));
+  const selfView=store.scopedMatrix(worker.id,1,{...ownParams,id:sheet.id});
+  assert.equal(selfView.roster.length,1);assert.equal(selfView.roster[0].name,sheet.roster[traineeIndex].name);
+  assert.deepEqual(selfView.totals,sheet.byPerson[traineeIndex]);assert.equal(selfView.cells[0][0].applicability,'exclude');
+  assert(!Object.hasOwn(selfView.cells[0][0],'fact'));assert(!Object.hasOwn(selfView.cells[0][1],'training'));assert(!Object.hasOwn(selfView,'view'));
+  assert.throws(()=>store.scopedMatrix(worker.id,1,{...ownParams,id:uuid()}),/недоступна/);
+  assert.throws(()=>store.scopedMatrix(worker.id,1,{kind:'shift',grant_id:uuid(),id:sheet.id}),/Нет полномочий/);
+  for(const old of [rule,opRule,byPlace])await store.changeMatrixPeriodRule(manager.id,1,{...old,expected_revision:1,mode:'default',reason:'QA возвращён стандартный расчёт'});
+  assert.equal(store.matrixDetail(manager.id,1,sheet.id).cells[traineeIndex][0].applicability,'exclude','rules never rewrite an approved version');
+  assert(get().revision.applicability_changed);assert(get().revision.can_confirm);
   const individual=store.matrixDetail(manager.id,1,sheet.id,{person_id:x.f.trainee});
   assert.equal(individual.id,sheet.id);assert.equal(individual.roster.length,1);assert.deepEqual(individual.cells[0],sheet.cells[traineeIndex]);
   assert.deepEqual(individual.totals,sheet.byPerson[traineeIndex]);assert.deepEqual(individual.forms,[]);
@@ -1769,6 +1802,10 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   const archiveSlice=store.matrixDetail(manager.id,1,sheet.id,{person_id:x.f.trainee});
   assert.equal(archiveSlice.view.membership_basis,'frozen');assert.equal(archiveSlice.view.membership_on,firstClosed.snapshot.closed_on);
   assert.deepEqual(archiveSlice.cells[0],firstClosed.cells[firstClosed.roster.findIndex(r=>r.person_id===x.f.trainee)]);
+  const selfArchive=store.scopedMatrix(worker.id,1,{...ownParams,id:sheet.id});
+  assert.equal(selfArchive.state,'retired');assert.equal(selfArchive.cells[0][0].applicability,'exclude');assert.equal(selfArchive.roster.length,1);
+  assert.equal(second.cells[second.roster.findIndex(r=>r.person_id===x.f.trainee)][0].applicability,undefined);
+  assert.equal(store.scopedMatrix(worker.id,1,{...ownParams,id:second.id}).cells[0][0].applicability,null);
   await assert.rejects(store.reviseMatrixPeriod(manager.id,1,{...revInput(review.period.rev,keys),token:review.revision.token,reason:'Без изменений'}),/Нет изменений/);
   // A prepared future period has no native matrix or cloned training. The
   // worker is tested on an isolated private checkpoint with a fixed clock.
@@ -1791,7 +1828,9 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
    assert.equal(matrixPreparationStart(m,3,db),original);
    changeMatrixCalendar(db,fixed,admin.id,{day:'2030-10-26',expected_revision:0,kind:'work',reason:'QA рабочая суббота'},audit);
    assert(matrixWorkingDay(db,'2030-10-26'));
-   checkMatrixPeriodIntegrity(db);checkMatrixCycleIntegrity(db);checkMatrixLayoutIntegrity(db);
+   checkMatrixPeriodIntegrity(db);checkMatrixCycleIntegrity(db);checkMatrixLayoutIntegrity(db);checkMatrixRuleIntegrity(db);
+   assert.throws(()=>db.run('UPDATE lc9_matrix_rule_version SET reason=reason'),/immutable matrix rule/);
+   assert.throws(()=>db.run('UPDATE lc9_matrix_applicability_snapshot SET payload_json=payload_json'),/immutable applicability snapshot/);
    assert.throws(()=>db.run('UPDATE lc9_matrix_layout_version SET reason=reason'),/immutable matrix template/);
    assert.equal(one(db,'SELECT count(*) n FROM lc9_matrix_layout_version WHERE layout_id=?',[template.id]).n,3);
    assert.deepEqual(JSON.parse(one(db,'SELECT selection_json FROM lc9_matrix_layout_version WHERE layout_id=? AND rev=1',[template.id]).selection_json),[...keys].reverse());
@@ -1877,6 +1916,9 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   assert.equal(matrixNotices(again,future.id).length,1);
   const persisted=store.matrixLayoutOptions(again.id,1,unit_id,month).templates.find(t=>t.id===template.id);
   assert.equal(persisted.state,'archived');assert.equal(persisted.history_count,3);
+  assert.equal(store.matrixPeriodRuleOptions(again.id,1,unit_id,month).rules.filter(r=>r.mode==='default').length,3);
+  assert.equal(store.matrixDetail(again.id,1,sheet.id).cells[traineeIndex][0].applicability,'exclude');
+  console.log('LC94C2_D2_PINNED_APPLICABILITY_CONFLICT_AND_SELF_ARCHIVE_OK');
   console.log('LC94C_VERSIONED_TEMPLATE_EXPLICIT_SELECTION_WORKPLACE_BASIS_RESTART_OK');
   console.log('LC94B2B_ARCHIVE_CORRECTION_PINNED_LATE_FACT_AND_SCOPED_VIEWS_OK');
   console.log('LC94B3_PRODUCTION_CALENDAR_OWNER_SINGLE_NOTICE_SUCCESSOR_LOCK_RESTART_OK');
