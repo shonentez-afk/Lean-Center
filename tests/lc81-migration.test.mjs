@@ -1232,3 +1232,41 @@ test('LC9.3A: canonical matrix candidate, unknown not zero, stale basis and dupl
   console.log('LC93_MATRIX_CANDIDATE_CURRENT_BASIS_NO_DUPLICATE_NATIVE_PLAN_OK');
  }finally{await store.close()}
 });
+
+test('LC9.3B: external instructor authority without certificate/order, explicit role, direct onboarding and revocation',async t=>{
+ const x=await synthetic(t,{twiR2:true}),pass=password();
+ await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass});
+ let store=await openSecureQA({dataDir:x.target});
+ try{
+  const admin=store.authenticate('admin',pass),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc93b-manager',password:password(),generate:false});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
+  const day=store.adminData(admin.id).clock.day,due=new Date(Date.parse(day+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
+  const fields={person_id:x.f.other,operation_id:x.f.operation,valid_from:day,valid_to:null,external_basis:'QA: подтверждено вне портала уполномоченным руководителем'};
+  const register=f=>store.changeMentor(manager.id,1,{kind:'authorization',command:'register',id:null,expected_revision:0,fields:f});
+  await assert.rejects(register({...fields,person_id:x.f.actor}),/Самоназначение/);
+  await assert.rejects(register(fields),/явная роль инструктора/);
+  const instructorRole=store.adminData(admin.id).roles.find(r=>r.code==='INSTRUCTOR').id;
+  await store.createReference(admin.id,'role_assignment',{person_id:x.f.other,role_id:instructorRole,valid_from:day,valid_to:null});
+  assert(store.mentorOptions(manager.id,1,'authorization').external_people.some(p=>p.id===x.f.other));
+  assert(!store.trainingOptions(manager.id,1,x.f.operation).mentors.some(p=>p.person_id===x.f.other));
+  await assert.rejects(register({...fields,external_basis:''}),/внешнее основание/);
+  const auth=await register(fields);
+  await assert.rejects(register(fields),/пересекающееся/);
+  assert(store.trainingOptions(manager.id,1,x.f.operation).mentors.some(p=>p.id===auth.id&&p.person_id===x.f.other));
+  const req={operation_id:x.f.operation,trainee_id:x.f.mentor,authorization_id:auth.id,revision_id:x.revision.revision,skill_id:x.f.skill,scale_id:x.matrixScale,target_level:2,assigned_on:day,due_on:due,reason:'QA обычное TWI',variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'onboarding',direct_onboarding:true};
+  await assert.rejects(store.createTraining(manager.id,1,{...req,trainee_id:x.f.other}),/различаться/);
+  await assert.rejects(store.createTraining(manager.id,1,{...req,direct_onboarding:false}),/Обычное TWI/);
+  const created=await store.createTraining(manager.id,1,req);
+  assert.equal(store.trainingDetail(manager.id,1,created.id).scenario,'onboarding');
+  assert.equal(store.trainingDetail(manager.id,1,created.id).approved,false);
+  // A registered external basis is replayed from the native event, not
+  // a fake credential or order, and remains valid after checkpoint reopen.
+  await store.close();store=await openSecureQA({dataDir:x.target});
+  assert(store.trainingOptions(manager.id,1,x.f.operation).mentors.some(p=>p.id===auth.id));
+  await store.changeMentor(manager.id,1,{kind:'authorization',command:'revoke',id:auth.id,expected_revision:auth.rev,fields:{reason:'QA: внешнее полномочие отозвано'}});
+  assert(!store.trainingOptions(manager.id,1,x.f.operation).mentors.some(p=>p.id===auth.id));
+  assert.equal(store.trainingDetail(manager.id,1,created.id).scenario,'onboarding');
+  await assert.rejects(store.createTraining(manager.id,1,{...req,trainee_id:x.f.trainee}),/действующим правом|инструктора/);
+  console.log('LC93_EXTERNAL_INSTRUCTOR_NO_DOCUMENTS_DIRECT_ONBOARDING_REVOKE_OK');
+ }finally{await store.close()}
+});

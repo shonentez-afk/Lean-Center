@@ -1,7 +1,7 @@
 // Register actual mentoring records; reuse the domain and never issue system grants.
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
 import {personWorkResource} from './read-policy.mjs';
-import {authorizationValid} from '../../src/modules/training/domain.js';
+import {authorizationValid,externalAuthorizationBasis,externalInstructorEligible} from '../../src/modules/training/domain.js';
 import {PilotError} from '../lc74-store.mjs';
 const must=(v,status,msg)=>{if(!v)throw new PilotError(status,msg)};
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
@@ -20,7 +20,7 @@ function revokeResource(db,kind,r,day){
 }
 export function mentorView(db,a,kind,data){
  const r=row(db,kind,data.id);
- return {...data,person_name:who(a,data.person_id)?name(db,data.person_id):null,...(kind==='authorization'?{operation_name:a.read('operation.read',r.operation_id)?.data.name??null,valid_now:authorizationValid(db,r.id,a.day)}:{}),can_revoke:!!a.personId&&a.personId!==r.person_id&&!r.revoked_at&&allowed(a,kind+'.revoke',r.id,revokeResource(db,kind,r,a.day))};
+ return {...data,person_name:who(a,data.person_id)?name(db,data.person_id):null,...(kind==='authorization'?{operation_name:a.read('operation.read',r.operation_id)?.data.name??null,valid_now:authorizationValid(db,r.id,a.day),basis_kind:externalAuthorizationBasis(db,r)?'external':r.credential_id&&r.appointment_id?'registered_documents':'unconfirmed'}:{}),can_revoke:!!a.personId&&a.personId!==r.person_id&&!r.revoked_at&&allowed(a,kind+'.revoke',r.id,revokeResource(db,kind,r,a.day))};
 }
 export function mentorOptions(db,a,kind){
  must(Object.hasOwn(tables,kind)&&a.personId&&a.permissions.includes(kind+'.register')&&a.permissions.includes(kind+'.read'),403,'Регистрация недоступна');
@@ -29,6 +29,7 @@ export function mentorOptions(db,a,kind){
  const candidates=people.filter(p=>p.id!==a.personId),out={day:a.day,people:candidates,signers:people};
  if(kind==='appointment')out.credentials=rows(db,"SELECT id,person_id,role,number FROM mentor_credential WHERE kind='certificate' AND revoked_at IS NULL ORDER BY issued_on,id").filter(r=>candidates.some(p=>p.id===r.person_id)&&a.read('credential.read',r.id)).map(r=>({id:r.id,label:name(db,r.person_id)+' · '+r.role+' · '+r.number}));
  if(kind==='authorization'){
+  out.external_people=candidates.filter(p=>externalInstructorEligible(db,p.id,a.day));
   out.appointments=rows(db,'SELECT id,person_id,role,order_number FROM mentor_appointment WHERE revoked_at IS NULL ORDER BY order_on,id').filter(r=>candidates.some(p=>p.id===r.person_id)&&a.read('appointment.read',r.id)).map(r=>({id:r.id,label:name(db,r.person_id)+' · '+r.role+' · '+r.order_number}));
   out.operations=rows(db,'SELECT id,name,code,unit_id FROM operation WHERE archived=0 ORDER BY code,id').filter(o=>a.read('operation.read',o.id)&&allowed(a,action,o.id,{data:{},self:null,units:[o.unit_id],assigned:[]})).map(({id,name,code})=>({id,name,code}));
  }
@@ -47,7 +48,8 @@ export function changeMentor(db,a,input){
   must(r.rev===expected_revision&&!r.revoked_at,409,'Запись изменена или отозвана');
   entityId=id;payload={command:'revoke',reason:f.reason.trim()};
  }else{
-  must(id===null&&expected_revision===0&&exact(f,fields[kind]),400,'Неверные реквизиты регистрации');
+  const external=kind==='authorization'&&exact(f,['person_id','operation_id','valid_from','valid_to','external_basis']);
+  must(id===null&&expected_revision===0&&(external||exact(f,fields[kind])),400,'Неверные реквизиты регистрации');
   let dates=[],ops=[],participants=[];
   if(kind==='credential'){
    must(isId(f.person_id)&&['certificate','attendance'].includes(f.kind)&&['instructor','mentor','internal_trainer'].includes(f.role)&&txt(f.number,200)&&txt(f.issuer)&&date(f.issued_on)&&f.issued_on<=a.day&&end(f.valid_until)&&txt(f.evidence),400,'Заполните реквизиты фактического документа');
@@ -56,6 +58,11 @@ export function changeMentor(db,a,input){
    must(isId(f.credential_id)&&isId(f.approved_by)&&txt(f.order_number,200)&&date(f.order_on)&&f.order_on<=a.day&&date(f.valid_from)&&end(f.valid_to)&&date(f.acknowledged_on)&&f.acknowledged_on<=a.day&&txt(f.evidence),400,'Заполните реквизиты подписанного приказа');
    const c=row(db,'credential',f.credential_id);must(c&&a.read('credential.read',c.id)&&who(a,f.approved_by),404,'Сертификат или подписант недоступны');
    subject=c.person_id;dates=[f.order_on,f.valid_from,f.acknowledged_on];participants=[f.approved_by];payload={...f,person_id:subject,role:c.role};
+  }else if(external){
+   must(isId(f.person_id)&&isId(f.operation_id)&&date(f.valid_from)&&f.valid_from>=a.day&&end(f.valid_to)&&txt(f.external_basis)&&a.read('operation.read',f.operation_id),400,'Укажите операцию, срок и внешнее основание полномочия');
+   must(f.person_id!==a.personId&&who(a,f.person_id),403,'Самоназначение или сотрудник недоступны');
+   must(externalInstructorEligible(db,f.person_id,f.valid_from),422,'Нужны действующее кадровое назначение и явная роль инструктора');
+   subject=f.person_id;dates=[f.valid_from];ops=[f.operation_id];payload={...f,external_basis:f.external_basis.trim(),credential_id:null,appointment_id:null,approved_by:a.personId};
   }else{
    must(isId(f.appointment_id)&&isId(f.operation_id)&&date(f.valid_from)&&f.valid_from>=a.day&&end(f.valid_to),400,'Полномочие оформляется с текущей или будущей даты');
    const r=row(db,'appointment',f.appointment_id);must(r&&a.read('appointment.read',r.id)&&a.read('credential.read',r.credential_id)&&a.read('operation.read',f.operation_id),404,'Приказ, сертификат или операция недоступны');

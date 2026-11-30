@@ -29,16 +29,16 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    }
    if(!d.people.length||!d.mentors.length||!d.revisions.length||!d.skills.length||!d.scales.length||context&&!d.scales[0]?.levels.length){out.replaceChildren(el('p','Для операции нужны обучаемые, действующий инструктор с полномочием, СОП, навык и шкала.'));return}
    const revision=select('revision_id','Действующая редакция СОП',opts(d.revisions,'title'));
-   const scenario=select('scenario','Основание обучения по TWI 03',[['','— Выберите —'],...Object.entries(d.scenarios||{}).filter(([k])=>k!=='onboarding')]);
-   const scenarioHelp=el('p','Новичок / перевод: откройте задание персональной программы подготовки.','muted');
+   const scenario=select('scenario','Основание обучения по TWI 03',[['','— Выберите —'],...Object.entries(d.scenarios||{})]);
+   const scenarioHelp=el('p','Обычное обучение TWI по СОП, без оформления стажировки в портале.','muted');
    const rapidConfirm=check('rapid_confirm','Сразу подтвердить назначение как непосредственный руководитель / ответственный');
    rapidConfirm.hidden=true;
    const scenarioMode=()=>{
     const k=scenario.querySelector('select').value;
     rapidConfirm.hidden=k!=='rapid';
     if(k!=='rapid')rapidConfirm.querySelector('input').checked=false;
-    const hints={development:'План развития компетенции: согласование, инструктаж, фактическое наблюдение и уровень МК.',changed_operation:'Новая операция / изменение технологии: ФРВ, актуальный СОП, апробация, обучение всех исполнителей и отчёт руководителю.',rapid:'Отклонение от действующего СОП: обучение как можно быстрее, контроль качества и времени (3–5 замеров). Оперативное подтверждение заменяет отдельный шаг первого согласующего; второй согласующий остаётся обязательным.'};
-    scenarioHelp.textContent=hints[k]||'Новичок / перевод: откройте задание персональной программы подготовки. Если выявлено узкое место или вариабельность — выберите новую операцию / изменение технологии.';
+    const hints={onboarding:'Обычное TWI нового работника / переведённого сотрудника, без создания стажировки, приказов или сертификатов в портале.',development:'План развития компетенции: согласование, инструктаж, фактическое наблюдение и уровень МК.',changed_operation:'Новая операция / изменение технологии: ФРВ, актуальный СОП, апробация, обучение всех исполнителей и отчёт руководителю.',rapid:'Отклонение от действующего СОП: обучение как можно быстрее, контроль качества и времени (3–5 замеров). Оперативное подтверждение заменяет отдельный шаг первого согласующего; второй согласующий остаётся обязательным.'};
+    scenarioHelp.textContent=hints[k]||'Выберите основание назначения. Существующую персональную программу не дублируйте отдельным обучением.';
    };
    scenario.querySelector('select').addEventListener('change',scenarioMode);scenarioMode();
    const scale=select('scale_id','Шкала',opts(d.scales)),level=select('target_level','Целевой уровень',[]);
@@ -51,7 +51,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    variant.querySelector('select').addEventListener('change',mode);mode();
    out.replaceChildren(form([select('trainee_id','Обучаемый',opts(d.people)),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',link&&link.start_on>d.day?link.start_on:d.day),dt('due_on','Срок',link?.due_on||''),...(!context?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason||matrix?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],'Создать назначение',async f=>{
     const v=value(f,'variant'),parts=v==='fractional'?value(f,'segments').split(',').map(s=>{const m=/^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(s);if(!m)throw Error('Укажите группы шагов, например 1-3,4-6');return {from:Number(m[1]),to:Number(m[2])}}):[];
-    const created=await api('training/create',{operation_id:id,trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context?{scenario:value(f,'scenario'),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})});
+    const created=await api('training/create',{operation_id:id,trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context?{scenario:value(f,'scenario'),...(value(f,'scenario')==='onboarding'?{direct_onboarding:true}:{}),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})});
     note(created.rapid_confirmed?'Назначение создано и первое согласование подтверждено. Требуется решение второго руководителя.':'Назначение сохранено. Добавьте его в план производственного обучения для согласования.');if(onSaved)await onSaved();else await render();
    }));
   },'primary');
@@ -455,9 +455,9 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const roles={instructor:'Инструктор',mentor:'Наставник',internal_trainer:'Внутренний тренер'},types={certificate:'Сертификат',attendance:'Свидетельство'};
   const host=el('div'),n=panel(names[kind]),status=r=>r.revoked_at?'Отозван':kind==='authorization'?(r.valid_now?'Действует':'Не действует на текущую дату'):'Зарегистрирован';
   if(kind==='credential')n.append(button('Подготовка к сертификации',()=>candidatePanel(host),'primary'));
-  const headers=kind==='credential'?['Сотрудник','Вид','Роль','Выдан','Действует до']:kind==='appointment'?['Сотрудник','Роль','Дата приказа','С','По']:['Сотрудник','Операция','С','По'];
+  const headers=kind==='credential'?['Сотрудник','Вид','Роль','Выдан','Действует до']:kind==='appointment'?['Сотрудник','Роль','Дата приказа','С','По']:['Сотрудник','Операция','Основание','С','По'];
   n.append(items.length?table([...headers,'Состояние','Действия'],items.map(r=>[
-   ...(kind==='credential'?[r.person_name,types[r.kind]||r.kind,roles[r.role]||r.role,r.issued_on,r.valid_until]:kind==='appointment'?[r.person_name,roles[r.role]||r.role,r.order_on,r.valid_from,r.valid_to]:[r.person_name,r.operation_name,r.valid_from,r.valid_to]),
+   ...(kind==='credential'?[r.person_name,types[r.kind]||r.kind,roles[r.role]||r.role,r.issued_on,r.valid_until]:kind==='appointment'?[r.person_name,roles[r.role]||r.role,r.order_on,r.valid_from,r.valid_to]:[r.person_name,r.operation_name,({external:'Внешнее подтверждение',registered_documents:'Документы зарегистрированы',unconfirmed:'Не подтверждено'})[r.basis_kind]||'—',r.valid_from,r.valid_to]),
    status(r),r.can_revoke?button('Отозвать',()=>{if(!discard())return;host.replaceChildren(panel('Отзыв записи',form([input('reason','Основание отзыва')],'Подтвердить отзыв',async f=>{await api('mentor/change',{kind,command:'revoke',id:r.id,expected_revision:r.rev,fields:{reason:value(f,'reason')}});note('Отзыв зарегистрирован');await render()})))}):'Только чтение'])):empty());
   if(info){
    const pick=(k,l,arr)=>select(k,l,[['','Выберите'],...arr]),people=opts(info.people,'display_name'),signers=opts(info.signers,'display_name'),optionalDate=(k,l)=>input(k,l,'date',false);
@@ -472,7 +472,16 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     controls=[pick('appointment_id','Действующий приказ',opts(info.appointments,'label')),pick('operation_id','Операция',info.operations.map(r=>[r.id,r.code+' · '+r.name])),dt('valid_from','Действует с',info.day),optionalDate('valid_to','Действует до')];
     keys=['appointment_id','operation_id','valid_from','valid_to'];optionalKeys=['valid_to'];
    }
-   n.append(button(kind==='authorization'?'Оформить полномочие':'Зарегистрировать документ',()=>{if(!discard())return;host.replaceChildren(panel(kind==='authorization'?'Право обучать по операции':'Фактический документ (не электронная подпись)',form(controls,'Сохранить',async f=>{const fields=Object.fromEntries(keys.map(k=>[k,optionalKeys.includes(k)?value(f,k)||null:value(f,k)]));await api('mentor/change',{kind,command:'register',id:null,expected_revision:0,fields});note('Запись подтверждена сервером');await render()})))},'primary'));
+   if(kind==='authorization'){
+    n.append(button('Подтвердить полномочие инструктора',()=>{
+     if(!discard())return;
+     const controls=[pick('person_id','Инструктор',opts(info.external_people||[],'display_name')),pick('operation_id','Операция',info.operations.map(r=>[r.id,r.code+' · '+r.name])),dt('valid_from','Действует с',info.day),optionalDate('valid_to','Действует до'),input('external_basis','Внешнее основание (ссылка / реквизиты / подтверждение)')];
+     host.replaceChildren(panel('Право обучать операции',el('p','Фиксируется подтверждённое вне портала основание. Приказ и сертификат загружать не требуется. Запись не выдаёт системных прав.','muted'),form(controls,'Подтвердить полномочие',async f=>{
+      await api('mentor/change',{kind:'authorization',command:'register',id:null,expected_revision:0,fields:{person_id:value(f,'person_id'),operation_id:value(f,'operation_id'),valid_from:value(f,'valid_from'),valid_to:value(f,'valid_to')||null,external_basis:value(f,'external_basis')}});note('Полномочие зарегистрировано');await render();
+     })));
+    },'primary'));
+   }
+   n.append(button(kind==='authorization'?'По ранее зарегистрированным документам':'Зарегистрировать документ',()=>{if(!discard())return;host.replaceChildren(panel(kind==='authorization'?'Право обучать по операции':'Фактический документ (не электронная подпись)',form(controls,'Сохранить',async f=>{const fields=Object.fromEntries(keys.map(k=>[k,optionalKeys.includes(k)?value(f,k)||null:value(f,k)]));await api('mentor/change',{kind,command:'register',id:null,expected_revision:0,fields});note('Запись подтверждена сервером');await render()})))},'primary'));
   }
   n.append(host);return n;
  }

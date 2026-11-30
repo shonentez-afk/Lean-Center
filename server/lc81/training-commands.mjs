@@ -96,7 +96,7 @@ export function trainingOptions(db,access,operationId=null){
 export const CREATE_FIELDS=Object.freeze(['operation_id','trainee_id','authorization_id','revision_id','skill_id','scale_id','target_level','assigned_on','due_on','reason','variant','method_config','plan_reviewed']);
 export function resolveTrainingCreate(db,input,access){
  const familiar=Object.hasOwn(input||{},'familiarization_id');
- const fields=[...CREATE_FIELDS,...(Object.hasOwn(input||{},'scenario')?['scenario']:[]),...(Object.hasOwn(input||{},'rapid_confirm')?['rapid_confirm']:[]),...(familiar?['familiarization_id']:[]),...(Object.hasOwn(input||{},'matrix_basis')?['matrix_basis']:[])];
+ const fields=[...CREATE_FIELDS,...(Object.hasOwn(input||{},'scenario')?['scenario']:[]),...(Object.hasOwn(input||{},'rapid_confirm')?['rapid_confirm']:[]),...(familiar?['familiarization_id']:[]),...(Object.hasOwn(input||{},'matrix_basis')?['matrix_basis']:[]),...(Object.hasOwn(input||{},'direct_onboarding')?['direct_onboarding']:[])];
  const linked=exact(input,[...fields,'enrollment_id','program_task_id','enrollment_rev']),repeat=exact(input,[...fields,'retraining_source_id']);
  must((exact(input,fields)||linked||repeat)&&access.personId&&isId(input.operation_id)&&isId(input.trainee_id)&&isId(input.authorization_id)&&isId(input.revision_id)&&date(input.assigned_on)&&date(input.due_on)&&input.assigned_on>=access.day&&input.plan_reviewed===true,400,'Заполните назначение и подтверждение плана');
  must(access.read('operation.read',input.operation_id)&&access.read('sop.read_effective',input.revision_id)&&allowedPerson(db,access,input.trainee_id),403,'Данные назначения недоступны');
@@ -135,7 +135,9 @@ export function resolveTrainingCreate(db,input,access){
  must(!fromMatrix||!linked&&!repeat&&!familiar&&!Object.hasOwn(input,'rapid_confirm')&&scenario==='development',422,'Некорректное основание обучения из матрицы');
  const matrixBasis=fromMatrix?validateMatrixTrainingBasis(db,access,input):null;
  must(!inferred||!input.scenario||input.scenario===inferred,422,'Основание не соответствует связанной программе или переобучению');
- must(scenario!=='onboarding'||linked&&inferred==='onboarding',422,'Для новичка или перевода сначала оформите персональную программу подготовки и назначайте инструктаж из её задания');
+ const direct=Object.hasOwn(input,'direct_onboarding');
+ must(!direct||input.direct_onboarding===true&&scenario==='onboarding'&&!linked&&!repeat&&!familiar&&!fromMatrix&&!Object.hasOwn(input,'rapid_confirm'),422,'Обычное TWI нового работника не должно дублировать программу подготовки');
+ must(scenario!=='onboarding'||linked&&inferred==='onboarding'||direct,422,'Для прежнего маршрута оформите персональную программу подготовки; для обычного TWI выберите отдельное назначение нового работника');
  if(Object.hasOwn(input,'rapid_confirm')){
   must(input.rapid_confirm===true&&scenario==='rapid'&&!linked&&!repeat&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
   must(access.personId!==input.trainee_id&&access.allows('training.approve_responsible',input.operation_id,resource),403,'Нет полномочий непосредственного руководителя / ответственного согласовать это обучение');

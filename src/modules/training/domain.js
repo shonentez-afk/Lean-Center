@@ -75,8 +75,25 @@ function qualifiedAppointment(db,personId,day,role){
 }
 export function instructorAppointment(db,personId,day){return qualifiedAppointment(db,personId,day,'instructor')}
 export function internalTrainerAppointment(db,personId,day){return qualifiedAppointment(db,personId,day,'internal_trainer')}
+// LC9: an externally confirmed instructor assignment is a native operation
+// authorization, not a certificate, order, access grant or training fact.
+// Only an explicit instructor role qualifies; do not infer it from ВТ,
+// mentoring or a manager's title. Recognize the canonical profile and aliases.
+const externalInstructorKeys=new Set(['lc81_twi_instructor','instructor','twi_instructor','инструктор','инструктор twi']);
+const externalRoleKey=x=>String(x??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');
+export function externalInstructorEligible(db,id,day){
+ return activeEmployment(db,id,day)&&rows(db,"SELECT b.code,b.name FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE r.person_id=? AND b.archived=0 AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[id,day,day]).some(r=>[r.code,r.name].some(v=>externalInstructorKeys.has(externalRoleKey(v))));
+}
+export function externalAuthorizationBasis(db,a){
+ if(!a||a.credential_id!==null||a.appointment_id!==null)return null;
+ const e=one(db,"SELECT payload_json FROM change_event WHERE entity_type='mentor_authorization' AND entity_id=? AND operation='create' AND expected_revision=0",[a.id]);
+ if(!e)return null;
+ const p=JSON.parse(e.payload_json);
+ return p.person_id===a.person_id&&p.operation_id===a.operation_id&&p.approved_by===a.approved_by&&p.valid_from===a.valid_from&&p.valid_to===a.valid_to&&p.credential_id===null&&p.appointment_id===null&&required(p.external_basis,500)?p.external_basis:null;
+}
 export function authorizationValid(db,id,day){
- const a=one(db,'SELECT * FROM mentor_authorization WHERE id=?',[id]);if(!a||!a.credential_id||!a.appointment_id||!within(day,a.valid_from,a.valid_to)||!beforeRevocation(a.revoked_at,day))return false;
+ const a=one(db,'SELECT * FROM mentor_authorization WHERE id=?',[id]);if(!a||!within(day,a.valid_from,a.valid_to)||!beforeRevocation(a.revoked_at,day))return false;
+ if(!a.credential_id||!a.appointment_id)return !!(externalAuthorizationBasis(db,a)&&externalInstructorEligible(db,a.person_id,day)&&one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[a.operation_id]));
  const o=appointmentValid(db,a.appointment_id,day),c=certificateValid(db,a.credential_id,day);
  return !!(o&&c&&o.person_id===a.person_id&&c.person_id===a.person_id&&o.credential_id===c.id&&roleMatches(db,a.person_id,day,roleForCredential(c.role))&&one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[a.operation_id]))
 }
@@ -280,12 +297,17 @@ export function applyTrainingEvent(db,e,old){
  }
  if(t==='mentor_authorization'){
   if(old)return revoke(db,t,e,old);
-  createOnly(e,old);exact(p,['person_id','operation_id','approved_by','valid_from','valid_to','credential_id','appointment_id']);
+  createOnly(e,old);const external=Object.hasOwn(p,'external_basis');exact(p,['person_id','operation_id','approved_by','valid_from','valid_to','credential_id','appointment_id',...(external?['external_basis']:[])]);
   person(db,p.approved_by);active(db,'operation',p.operation_id);invariant(period(p.valid_from,p.valid_to),'Укажите период права обучать');
-  const o=appointmentValid(db,p.appointment_id,p.valid_from),c=certificateValid(db,p.credential_id,p.valid_from);
-  invariant(o&&c&&o.person_id===p.person_id&&o.credential_id===c.id,'Право обучать требует действующего сертификата и приказа');hasRole(db,p.person_id,p.valid_from,roleForCredential(c.role));
+  if(external){
+   invariant(p.credential_id===null&&p.appointment_id===null&&required(p.external_basis,500)&&p.approved_by!==p.person_id,'Укажите подтверждённое внешнее основание без самоназначения');
+   invariant(externalInstructorEligible(db,p.person_id,p.valid_from),'Нужны действующее кадровое назначение и явная роль инструктора');
+  }else{
+   const o=appointmentValid(db,p.appointment_id,p.valid_from),c=certificateValid(db,p.credential_id,p.valid_from);
+   invariant(o&&c&&o.person_id===p.person_id&&o.credential_id===c.id,'Право обучать требует действующего сертификата и приказа');hasRole(db,p.person_id,p.valid_from,roleForCredential(c.role));
+  }
   invariant(!rows(db,'SELECT * FROM mentor_authorization WHERE person_id=? AND operation_id=?',[p.person_id,p.operation_id]).some(a=>!a.revoked_at&&a.valid_from<=(p.valid_to||'9999-12-31')&&(!a.valid_to||a.valid_to>=p.valid_from)),'Есть пересекающееся полномочие по операции');
-  store(db,t,{id,...p,rev:1});return
+  const {external_basis:ignored,...record}=p;store(db,t,{id,...record,rev:1});return
  }
  if(t==='training_program'){
   if(old){changeOnly(e,old);exact(p,['command','reason']);invariant(p.command==='retire'&&required(p.reason)&&old.state==='active','Версия программы уже завершена');update(db,t,id,{state:'retired'});return}
