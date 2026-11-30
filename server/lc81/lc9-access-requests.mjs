@@ -5,6 +5,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {templateAllowsGrant} from './lc9-role-templates.mjs';
 import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
+import {ROLE_PRESETS} from './role-presets.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -56,6 +57,17 @@ function requestGrant(db,c,person,employmentId=null,grantId=null){
  return found?{employment:e,grant:found.g}:null;
 }
 export function canRequestAccessFor(db,c,person){return !!requestGrant(db,c,person)}
+// Used by initial setup before a first ordinary employee exists. Evaluate
+// the same live requester policy and scope, also require creation authority.
+export function canRequestAccessAtUnit(db,c,unit){
+ const l=lineage(db,unit);
+ return !!c.personId&&!!l&&l.root===c.site&&activeGrants(db,c).some(({g,p})=>g.scope.kind==='unit_tree'&&l.ids.has(g.scope.unit_id)&&[...requesterPermissions,'person.create','workplace.create'].every(k=>p.permissions.includes(k)));
+}
+// Exact штатный personal profiles only, not a configurable write allowlist.
+export function safePersonalPreset(db,roleId,permissions){
+ const role=one(db,'SELECT code FROM business_role WHERE id=? AND archived=0',[roleId]);
+ return !!role&&ROLE_PRESETS.filter(r=>['employee','trainee'].includes(r.key)).some(r=>r.code===role.code&&r.permissions.length===permissions.length&&r.permissions.every(k=>permissions.includes(k)));
+}
 // First delegated issuance deliberately covers only non-privileged read
 // templates. Work commands, approvals, financial facts and admin roles remain
 // with bootstrap until the full versioned template contract is introduced.
@@ -66,7 +78,7 @@ function roleOptions(db,c){
   if(c.protectedRoles.includes(r.id))return [];
   const p=readPolicy(db,r.id);if(!p)return [];
   const scopes=[];
-  if(subset(p.permissions,personal)&&templateAllowsGrant(db,r.id,{kind:'self'}))scopes.push('self');
+  if((subset(p.permissions,personal)||safePersonalPreset(db,r.id,p.permissions))&&templateAllowsGrant(db,r.id,{kind:'self'}))scopes.push('self');
   if(subset(p.permissions,directory)&&p.permissions.some(k=>!personal.includes(k))&&templateAllowsGrant(db,r.id,{kind:'unit_tree'}))scopes.push('unit_tree');
   return scopes.length?[{...r,policy_revision:p.revision,scopes,permissions:p.permissions}]:[];
  });

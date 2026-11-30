@@ -3,7 +3,7 @@
 import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {grantStatus,resetAccountPassword,renameAccount} from './admin-commands.mjs';
-import {administrativeCapabilities} from './lc9-access-requests.mjs';
+import {safePersonalPreset,administrativeCapabilities} from './lc9-access-requests.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const reason=s=>typeof s==='string'&&s.trim().length>0&&s.length<=500;
@@ -29,7 +29,7 @@ function safeRole(db,c,id){
  if(c.protectedRoles.includes(id))return false;
  const p=one(db,'SELECT permissions_json FROM lc81_policy WHERE role_id=?',[id]);
  if(!p)return false;
- const permissions=JSON.parse(p.permissions_json);return Array.isArray(permissions)&&permissions.every(k=>allowedRead.has(k));
+ const permissions=JSON.parse(p.permissions_json);return Array.isArray(permissions)&&(permissions.every(k=>allowedRead.has(k))||safePersonalPreset(db,id,permissions));
 }
 function safeAccount(db,c,a){
  if(!a||a.bootstrap||a.id===c.accountId||a.person_id===c.personId||!siteEmployment(db,c,a.person_id))return false;

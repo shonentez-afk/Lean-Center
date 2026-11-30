@@ -65,12 +65,14 @@ async function main(){
  const port=Number(env.PORT||8080);
  requireSetting(Number.isInteger(port)&&port>0&&port<=65535,'PORT_INVALID');
  const initialize=env.LC81_INIT==='1',login=env.LC_BOOTSTRAP_ADMIN_LOGIN||'admin',password=env.LC_BOOTSTRAP_ADMIN_PASSWORD;
+ requireSetting(env.LC9_FIRST_SETUP===undefined||env.LC9_FIRST_SETUP==='1','FIRST_SETUP_SETTING_INVALID');
+ const firstSetup=env.LC9_FIRST_SETUP==='1';
  // Read-only preflight. Never delete data, clear a lock, reinitialize an
  // existing empty directory, or replace an existing administrator.
  phase='STORAGE_PREFLIGHT';
  const importFile=env.LC81_IMPORT_FILE||null,importDigest=env.LC81_IMPORT_SHA256||null;
  requireSetting((importFile===null)===(importDigest===null),'IMPORT_SETTINGS_INVALID');
- if(importFile){requireSetting(!initialize&&path.isAbsolute(importFile)&&path.resolve(importFile)===importFile&&path.resolve(dataDir)===dataDir&&path.dirname(importFile)===path.dirname(dataDir)&&importFile!==dataDir&&/^[a-f0-9]{64}$/.test(importDigest),'IMPORT_SETTINGS_INVALID')}
+ if(importFile){requireSetting(!firstSetup&&!initialize&&path.isAbsolute(importFile)&&path.resolve(importFile)===importFile&&path.resolve(dataDir)===dataDir&&path.dirname(importFile)===path.dirname(dataDir)&&importFile!==dataDir&&/^[a-f0-9]{64}$/.test(importDigest),'IMPORT_SETTINGS_INVALID')}
  let dir=await exists(dataDir);
  if(!dir&&importFile){
   requireSetting(validPassword(password),'BOOTSTRAP_SECRET_INVALID');
@@ -91,7 +93,7 @@ async function main(){
   requireSetting(checkpoint?.isFile()&&marker?.isFile(),'STORAGE_INCOMPLETE');
  }
  phase='STORAGE_OPEN';
- const store=await openSecureQA({dataDir,initialize,login,password,siteTimeZone,importDigest,pushConfig,emailConfig});
+ const store=await openSecureQA({dataDir,initialize,login,password,siteTimeZone,importDigest,pushConfig,emailConfig,firstSetup});
  phase='HTTP_CREATE';
  let server;
  try{server=createSecureQAServer({store,origin,cloudAiEnabled:env.LC81_CLOUD_AI==='1',editorAiEnabled:env.LC81_EDITOR_AI==='1'});}catch(e){await store.close();throw e}

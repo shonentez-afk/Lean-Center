@@ -882,6 +882,43 @@ function navButton(act,available){
  },'nav');
  n.dataset.action=act;n.disabled=busy||checking||document.documentElement.classList.contains('lc81-access-check');return n;
 }
+async function firstSetupPanel(){
+ if(user.first_setup==='verification')return panel('Вход первого ответственного подтверждён',el('p','Вход зарегистрирован сервером. Выйдите и вернитесь к техническому входу, чтобы проверить остальных ответственных и завершить мастер. Рабочие разделы откроются после закрытия.'));
+ const d=await api('lc9/first-setup'),n=panel('Первичная настройка',el('p','Одноразовый мастер новой базы. Технический вход не получает рабочие роли; после закрытия он перестанет действовать.'));
+ if(d.phase==='configured'){
+  n.append(el('h3',d.enterprise.name+' · '+d.unit.name),table(['Сотрудник','Логин','Полномочия','Проверка входа'],d.roster.map(r=>[r.display_name,r.login,r.grants.map(g=>(d.roles.find(p=>p.key===g.key)?.name||g.key)+' · '+(g.unit_id===d.site?'Предприятие':d.unit.name)+(g.effective?'':' (недействует)')).join('; '),r.login_verified?'Подтверждён':'Не подтверждён'])),el('p',d.independent?'Есть разные заявитель и согласующий.':'Назначьте другого согласующего или руководителя подразделения.'),el('p','Выйдите, выполните обычный вход под каждым ответственным, затем вернитесь сюда. Пароли не отображаются и не выдаются повторно.'),button('Обновить проверку входов',render));
+  if(d.can_close)n.append(form([check('confirmed','Проверены все входы, роли и области. Закрыть мастер навсегда.')],'Завершить первичную настройку',async f=>{
+   if(!f.elements.namedItem('confirmed').checked)throw Error('Подтвердите закрытие');
+   await api('lc9/first-setup/finish',{expected_revision:d.rev,confirmed:true});f.lcResetForm?.();showLogin();note('Первичная настройка завершена. Войдите под своим рабочим логином.');
+  }));
+  return n;
+ }
+ const fields=[input('enterprise_code','Код предприятия'),input('enterprise_name','Название предприятия'),input('unit_code','Код подразделения'),input('unit_name','Название подразделения'),select('unit_kind','Тип подразделения',[['Цех','Цех'],['Участок','Участок'],['Служба','Служба'],['Группа','Группа']]),select('unit_branch','Ветка',[['production','Производство'],['commercial','Коммерческая служба'],['shared','Общая служба']])],people=el('div'),rows=[];
+ const addPerson=()=>{
+  const i=rows.length;if(i>=4)return;
+  const p=el('fieldset');p.append(el('legend','Ответственный '+(i+1)),input('code_'+i,'Табельный номер'),input('name_'+i,'ФИО'),input('login_'+i,'Логин'),input('pass_'+i,'Пароль (не менее 12 байт)','password'));
+  for(const role of d.roles)p.append(check('role_'+i+'_'+role.key,role.name+(role.key==='unit_head'?' · подразделение':' · предприятие')));
+  rows.push(p);people.append(p);
+  add.disabled=rows.length>=4;
+ };
+ const add=button('Добавить отдельного ответственного',()=>addPerson());
+ addPerson();addPerson();
+ const request_id=crypto.randomUUID(),review=el('div');
+ const f=form([...fields,people,add],'Проверить план настройки',async f=>{
+  const plan={request_id,expected_revision:d.rev,enterprise:{code:value(f,'enterprise_code'),name:value(f,'enterprise_name')},unit:{code:value(f,'unit_code'),name:value(f,'unit_name'),kind:value(f,'unit_kind'),branch:value(f,'unit_branch')},people:rows.map((_,i)=>({employee_code:value(f,'code_'+i),display_name:value(f,'name_'+i),login:value(f,'login_'+i),password:value(f,'pass_'+i),roles:d.roles.filter(r=>f.elements.namedItem('role_'+i+'_'+r.key).checked).map(r=>r.key)}))};
+  const preview=await api('lc9/first-setup/preview',plan);
+  const summary=table(['Сотрудник','Логин','Роль и область'],preview.people.map(p=>[p.display_name,p.login,p.roles.map(k=>{const r=preview.roles.find(x=>x.key===k);return r.name+' · '+(r.scope==='unit'?preview.unit.name:preview.enterprise.name)+' · версия '+r.revision}).join('; ')]));
+  const confirmation=check('setup_confirm','Подтверждаю карточки, входы, версии ролей и области');
+  review.replaceChildren(panel('Проверьте первые назначения',el('p',preview.enterprise.name+' → '+preview.unit.name),summary,confirmation,button('Создать первых ответственных',async()=>{
+   if(!confirmation.querySelector('input').checked)throw Error('Подтвердите план');
+   // Changes made after preview require a fresh preview.
+   const now=rows.map((_,i)=>({employee_code:value(f,'code_'+i),display_name:value(f,'name_'+i),login:value(f,'login_'+i),password:value(f,'pass_'+i),roles:d.roles.filter(r=>f.elements.namedItem('role_'+i+'_'+r.key).checked).map(r=>r.key)}));
+   if(JSON.stringify(now)!==JSON.stringify(plan.people)||['enterprise_code','enterprise_name','unit_code','unit_name','unit_kind','unit_branch'].some((k,i)=>value(f,k)!==[plan.enterprise.code,plan.enterprise.name,plan.unit.code,plan.unit.name,plan.unit.kind,plan.unit.branch][i]))throw Error('Данные изменились. Повторите проверку плана.');
+   await api('lc9/first-setup/configure',{plan,confirmation:preview.confirmation,confirmed:true});f.reset();f.lcResetForm?.();note('Первые ответственные созданы. Проверьте их входы.');await render();
+  },'primary')));
+ });
+ n.append(el('p','Укажите не менее двух разных людей. При совмещении отметьте несколько ролей в одной карточке. Начальное кадровое назначение: дневной график 5/2, без смены. Импорт XLSX не требуется.'),f,review);return n;
+}
 async function render(){
  const serial=++sequence,oldStatus=statusVersion,clearOldError=$('status').classList.contains('error')&&!saveFailed;let succeeded=false;checking=true;refreshIndicator();
  try{
@@ -889,7 +926,8 @@ async function render(){
   if(user&&user.access_stamp!==fresh.user.access_stamp){authGeneration++;closeProtectedViews();}
   user=fresh.user;recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
-  buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
+  if(user.first_setup){$('nav').replaceChildren();$('nav').hidden=true;$('menu').hidden=true;$('page-heading').replaceChildren(el('h1','Первичная настройка'));const n=await firstSetupPanel();if(serial===sequence)$('content').replaceChildren(n);return}
+  $('nav').hidden=false;$('menu').hidden=false;buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
   if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');const templates=page==='admin.roles'?await templateUI.screen(data.people):null;if(serial===sequence)$('content').replaceChildren(...(templates?[templates]:[]),...adminPanel(data));return}
   if(!page){$('content').replaceChildren(panel('Личное рабочее пространство',el('p','Вам пока не назначены права на рабочие разделы. Обратитесь к администратору.')));return}
   if(Object.hasOwn(lc9AdminPages,page)&&user.lc9_admin?.access){const methods={'lc9.admin.overview':'overview','lc9.admin.accounts':'accounts','lc9.access.manage':'access','lc9.admin.integrations':'integrations','lc9.admin.journal':'journal'},n=await consoleUI[methods[page]]();if(serial===sequence)$('content').replaceChildren(n);return}
@@ -1112,6 +1150,7 @@ async function openScannedWorkplace(){
  }
 }
 async function afterNotificationLogin(){
+ if(user?.first_setup)return;
  try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
  if(scannedWorkplace)await openScannedWorkplace();else if(scannedSop)await openScannedSop();else await openClickedNotice();
 }

@@ -109,6 +109,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
      const a=store.authenticate(b.login,b.password);if(!a){failed(keys);throw new PilotError(401,'Неверный логин или пароль')}
      const old=rawCookie(req);if(old)sessions.delete(tokenDigest(old));
      prune(Date.now());must(sessions.size<MAX_SESSIONS,429,'Слишком много активных сеансов');
+     await store.lc9ConfirmLogin(a.id,a.credential_revision);
+     must(store.session(a.id,a.credential_revision,false),401,'Сеанс завершён');
      const raw=randomBytes(32).toString('hex'),expires=Date.now()+SESSION_MS;
      // This random AES key is NOT a credential or session token. It is
      // available only to the same authenticated live browser session.
@@ -120,6 +122,16 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    const {a,key,recovery}=getSession(req,p==='/api/lc81/session');
    if(req.method==='GET'&&p==='/api/lc81/session'){reply(res,200,{user:a,mode:'LC8.1-QA',sourceCommit,recovery});return}
    if(req.method==='POST'&&p==='/api/lc81/logout'){sessions.delete(key);reply(res,200,{ok:true},undefined,{'Set-Cookie':cookie('',0)});return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/first-setup'){reply(res,200,store.lc9FirstSetup(a.id,a.credential_revision));return}
+   if(req.method==='POST'&&['preview','configure','finish','reset'].some(k=>p==='/api/lc81/lc9/first-setup/'+k)){
+    const method={preview:'lc9FirstSetupPreview',configure:'lc9FirstSetupConfigure',finish:'lc9FirstSetupFinish',reset:'lc9FirstSetupReset'}[p.split('/').at(-1)];
+    const result=await store[method](a.id,a.credential_revision,await body(req));
+    if(method==='lc9FirstSetupFinish'){sessions.delete(key);reply(res,200,result,undefined,{'Set-Cookie':cookie('',0)});return}
+    reply(res,200,result);return;
+   }
+   // The initial operator and the real verification logins have no legacy
+   // endpoint escape hatch, even if an old browser knows its exact URL.
+   if(a.first_setup)throw new PilotError(403,'Сначала завершите первичную настройку');
    if(req.method==='POST'&&p==='/api/lc81/password/change'){
     const f=await body(req);must(keys(f,['current_password','new_password']),400,'Неверные поля пароля');
     const budgetKeys=limitKeys('password',a.id,req.socket.remoteAddress||'unknown');limited(budgetKeys);

@@ -60,6 +60,7 @@ import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
 import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-person.mjs';
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
 import {taskOwnershipIntegrity} from '../../src/modules/training/task-ownership.js';
+import {firstSetupState,firstSetupPending,initializeFirstSetup,setupActor,setupSession,viewFirstSetup,previewFirstSetup,configureFirstSetup,finishFirstSetup,resetFirstSetupLogin,needsSetupLoginReceipt,confirmSetupLogin,protectLastAccessAdmin,ownerAccessAppointment,ownerAccessRevoke,checkFirstSetupIntegrity} from './lc9-first-setup.mjs';
 import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
@@ -101,7 +102,7 @@ const employment=(db,id,d)=>memoRead(db,'store.employment',[id,d],()=>rows(db,'S
 function account(db,id){
  const a=one(db,'SELECT * FROM lc81_account WHERE id=?',[id]);
  if(!a||a.state!=='active')return null;
- if(a.bootstrap===1)return roleRow(db,config(db).admin)?a:null;
+ if(a.bootstrap===1)return !firstSetupState(db)&&roleRow(db,config(db).admin)?a:null;
  return activePerson(db,a.person_id)&&employment(db,a.person_id,day(db)).length===1?a:null;
 }
 function requireAdmin(db,id,revision=undefined){const a=account(db,id);must(a?.bootstrap===1,403,'Требуются полномочия администратора');must(revision===undefined||a.credential_revision===revision,401,'Сеанс завершён');return a}
@@ -114,6 +115,7 @@ function sanitized(db,a){
 // includes changes to organizational/assigned resource relationships.
 function sessionView(db,a,withWorkspace=true){
  const view=sanitized(db,a);
+ if(firstSetupPending(db))view.first_setup='verification';
  const lc9_admin=administrativeCapabilities(db,lc9AdminContext(db,a));
  view.lc9_admin=lc9_admin;
  if(!withWorkspace)return view;
@@ -132,7 +134,7 @@ function sessionView(db,a,withWorkspace=true){
  const effectiveIds=new Set(effective.map(g=>g[0]));
  const lc9_menu=effectiveTemplateMenu(db,sec.grants.filter(g=>effectiveIds.has(g.id)),sec.policies,workspace_actions);
  const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu])).digest('hex');
- return {...view,notifications_enabled:notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
+ return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
 }
 function auditView(db){return rows(db,"SELECT a.id,a.actor_account_id,a.action,a.target_id,a.occurred_at,m.value reason FROM lc81_audit a LEFT JOIN lc81_meta m ON m.key='reason:'||a.target_id ORDER BY a.occurred_at DESC,a.id LIMIT 100")}
 // A synchronous read may perform hundreds of decisions for one account.
@@ -388,6 +390,7 @@ function assignAccessRecord(db,actor,input,revision,delegated=false){
 }
 function checkPrivate(db){
  verifyDb(db);
+ checkFirstSetupIntegrity(db);
  must(one(db,"SELECT value FROM lc81_meta WHERE key='service_schema'")?.value==='1',503,'Неизвестная схема авторизации');
  const tz=one(db,'SELECT value FROM lc81_meta WHERE key=?',[SITE_ZONE_KEY])?.value;
  must(tz===undefined||normalizeZone(tz)!==null,503,'Некорректный часовой пояс хранилища');
@@ -484,6 +487,7 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
  must(keys(pkg,v2?['format','checkpoint','marker','documents','photos']:['format','checkpoint','marker','documents'])&&(v2||pkg.format==='LC81-QA-UPLOAD-1')&&typeof pkg.marker==='string'&&pkg.documents&&typeof pkg.documents==='object'&&!Array.isArray(pkg.documents)&&(!v2||pkg.photos&&typeof pkg.photos==='object'&&!Array.isArray(pkg.photos)),400,'Неверный формат загрузки QA');
  const {SQL}=await pilotSql(),db=unpackBytes(SQL,uploadBytes(pkg.checkpoint,MAX+MAGIC.length+65));
  try{
+  must(!firstSetupPending(db),409,'Нельзя восстанавливать незакрытый мастер из загруженной копии');
   must(pkg.marker===meta(db,'database_id')+'\n',400,'Маркер загруженной базы не совпадает');
   must(!siteTimeZone||siteClock(db).configured&&normalizeZone(siteClock(db).zone)===normalizeZone(siteTimeZone),409,'Часовой пояс уже хранится в базе; настройте его явно через администратора');
   const refs=refsForDb(db),names=Object.keys(pkg.documents);
@@ -533,7 +537,8 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
 async function storageStep(step,fn){
  try{return await fn()}catch(e){if(e&&typeof e==='object')e.lc81StorageStep=step;throw e}
 }
-export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp}){
+export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp,firstSetup=false,ownerMaintenance=false}){
+ must(typeof firstSetup==='boolean'&&typeof ownerMaintenance==='boolean'&&!(firstSetup&&seed),400,'Мастер только для новой базы без импорта');
  const selectedZone=siteTimeZone===null?null:normalizeZone(siteTimeZone);
  must(siteTimeZone===null||selectedZone,422,'Укажите корректный IANA часовой пояс предприятия');
  must(path.isAbsolute(dataDir)&&dataDir!==path.parse(dataDir).root,503,'Требуется отдельная абсолютная папка QA');
@@ -544,6 +549,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
  // Never initialize an existing empty/corrupt directory or legacy volume.
  if(seed&&!fresh)throw new PilotError(409,'Миграция только в новую папку');
  if(fresh&&!initialize){await fs.rmdir(dataDir);throw new PilotError(503,'Первичный запуск требует явной инициализации')}
+ if(fresh&&firstSetup&&!selectedZone){await fs.rmdir(dataDir);throw new PilotError(422,'Для первичной настройки укажите часовой пояс предприятия')}
  if(fresh&&(!normalizeLogin(login)||!validPassword(password))){await fs.rmdir(dataDir);throw new PilotError(503,'Требуется начальный секрет администратора')}
  const lock=path.join(dataDir,'writer.lock'),file=path.join(dataDir,'secure.lc81'),marker=path.join(dataDir,'initialized');
  const h=await storageStep('LOCK',()=>fs.open(lock,'wx',0o600));await h.close();
@@ -574,6 +580,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const id=uuid();current.run('INSERT INTO lc81_account(id,person_id,login,password_hash,state,bootstrap,created_at) VALUES(?,NULL,?,?,\'active\',1,?)',[id,normalizeLogin(login),hashPassword(password),at()]);
     audit(current,id,seed?'bootstrap.migrated':'bootstrap',id);
     if(!seed)installMissingRolePresets(current,[admin,manager],payload=>domainCreate(current,'business_role',payload),roleId=>audit(current,id,'role.preset.install',roleId));
+    if(firstSetup){initializeFirstSetup(current,site,id,at());audit(current,id,'lc9.first_setup.authorize',site)}
    });
    checkPrivate(current);
    if(seed)await copySources(current,dataDir,seed.readSource,write);
@@ -583,6 +590,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    current.close();current=null;
   }
   current=await storageStep('CHECKPOINT',()=>unpack(SQL,file));
+  must(!firstSetup||!!firstSetupState(current),409,'Мастер не запускается на действующей или мигрированной базе');
   must(importDigest===null||uploadSha(importDigest)&&one(current,'SELECT value FROM lc81_meta WHERE key=?',[UPLOAD_KEY])?.value===importDigest,409,'Загрузка QA не совпадает с существующим хранилищем');
   must(!selectedZone||siteClock(current).configured&&normalizeZone(siteClock(current).zone)===selectedZone,409,'Часовой пояс уже хранится в базе; настройте его явно через администратора');
   must((await storageStep('MARKER',()=>fs.readFile(marker,'utf8')))===meta(current,'database_id')+'\n',503,'Отсутствует или повреждён маркер инициализации');
@@ -628,7 +636,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   const task=tail.then(async()=>{
    ready();const candidate=openDb(SQL,bytesOf(current),{upgrade:false});
    try{
-    const result=tx(candidate,()=>{const mark=domainEventWatermark(candidate),value=fn(candidate);captureDomainNotices(candidate,mark,siteClock(candidate));return value});checkPrivate(candidate);
+    const result=tx(candidate,()=>{const mark=domainEventWatermark(candidate),value=fn(candidate);captureDomainNotices(candidate,mark,siteClock(candidate));protectLastAccessAdmin(current,candidate,config(candidate).site,day(candidate));return value});checkPrivate(candidate);
     if(beforeWrite)await beforeWrite(candidate);
     try{
      const packed=pack(candidate);await write(file,packed);
@@ -662,6 +670,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   await checkContent(ref,await readFile(ref));
  }
  function checkedAccount(db,actor,revision){const a=account(db,actor);must(a&&a.credential_revision===revision,401,'Сеанс завершён');return a}
+ function setupContext(db,actor){const cfg=config(db),clock=siteClock(db);return {site:cfg.site,protectedRoles:[cfg.admin,cfg.manager],day:clock.day,at:clock.at,contextFor:id=>{const a=account(db,id);return a?lc9AdminContext(db,a):null},create:(type,payload)=>{const id=domainCreate(db,type,payload);audit(db,actor,'directory.create.'+type,id);return id},createAccount:input=>createAccountRecord(db,actor,input,undefined,true),assignAccess:input=>assignAccessRecord(db,actor,input,undefined,true),audit:(action,target)=>audit(db,actor,action,target)}}
  const resolveCtx=(db,actor,revision,input)=>resolveLibraryContext(db,input,libraryAccess(db,checkedAccount(db,actor,revision),day(db)));
  // Volatile process heartbeat: no write just to prove that an empty scan ran.
  let notificationScan=null,pushRunning=false,emailRunning=false;
@@ -670,9 +679,19 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   authenticate(login,password){return read(db=>{
    const name=normalizeLogin(login);const a=name&&one(db,'SELECT * FROM lc81_account WHERE login=?',[name]);
    const ok=verifyPassword(password,a?.password_hash);
-   return ok&&account(db,a.id)?sessionView(db,a):null;
+   return ok?(setupActor(db,a.id)?setupSession(db,a):account(db,a.id)?sessionView(db,a):null):null;
   })},
-  session(id,revision,withWorkspace=true){return read(db=>{const a=account(db,id);return a&&a.credential_revision===revision?sessionView(db,a,withWorkspace):null})},
+  session(id,revision,withWorkspace=true){return read(db=>{const op=setupActor(db,id,revision);if(op)return setupSession(db,op);const a=account(db,id);return a&&a.credential_revision===revision?sessionView(db,a,withWorkspace):null})},
+  lc9FirstSetup(actor,revision){return read(db=>viewFirstSetup(db,actor,revision,setupContext(db,actor)))},
+  lc9FirstSetupPreview(actor,revision,f){return read(db=>previewFirstSetup(db,actor,revision,f,setupContext(db,actor)))},
+  lc9FirstSetupConfigure(actor,revision,f){return mutate(db=>configureFirstSetup(db,actor,revision,f,setupContext(db,actor)))},
+  lc9FirstSetupFinish(actor,revision,f){return mutate(db=>finishFirstSetup(db,actor,revision,f,setupContext(db,actor)))},
+  lc9FirstSetupReset(actor,revision,f){return mutate(db=>resetFirstSetupLogin(db,actor,revision,f,setupContext(db,actor)))},
+  // Only called by the login handler after verification of the actual secret.
+  lc9ConfirmLogin(actor,revision){if(!read(db=>needsSetupLoginReceipt(db,actor,revision,setupContext(db,actor))))return Promise.resolve();return mutate(db=>confirmSetupLogin(db,actor,revision,setupContext(db,actor)))},
+  // Not routed over HTTP; the offline owner opens the exclusive writer.
+  lc9OwnerAccessAppointment(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerAccessAppointment(db,f,setupContext(db,s.actor))})},
+  lc9OwnerAccessRevoke(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerAccessRevoke(db,f,setupContext(db,s.actor))})},
   adminData(actor,revision){return read(db=>{
    requireAdmin(db,actor,revision);
    return {clock:siteClock(db),setup:{operations:one(db,'SELECT count(*) n FROM operation WHERE archived=0').n,sop:one(db,"SELECT count(*) n FROM document WHERE archived=0 AND kind='sop'").n,frv:one(db,"SELECT count(*) n FROM frv_study WHERE state<>'archived'").n},accounts:rows(db,'SELECT * FROM lc81_account ORDER BY login').map(a=>({...sanitized(db,a),employment_active:a.bootstrap===1||employment(db,a.person_id,day(db)).length===1})),
@@ -1635,7 +1654,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   },
   // Offline administrative maintenance only. No HTTP route exports this file.
   async copyCheckpoint(target,{externalizePhotos=false}={}){
-   ready();must(path.isAbsolute(target),400,'Абсолютный путь новой папки');
+   ready();must(!firstSetupPending(current),409,'Завершите первичную настройку перед созданием переносимой копии');must(path.isAbsolute(target),400,'Абсолютный путь новой папки');
    must(queued===0&&!copying,409,'Остановите сервер перед копированием');
    copying=true;let created=false,converted=null,migration=null;
    try{
@@ -1672,6 +1691,7 @@ export async function recoverLockedSnapshot(source,target,{confirmedOffline=fals
  const original=await fs.readFile(file),identity=await fs.readFile(marker,'utf8'),{SQL}=await pilotSql(),db=unpackBytes(SQL,original);
  let created=false;
  try{
+  must(!firstSetupPending(db),409,'Нельзя повторно открыть мастер из аварийной копии');
   const id=meta(db,'database_id');must(identity===id+'\n',503,'Маркер не совпадает с базой');
   await checkSources(db,from);checkRemarkPhotoFiles(db,from);
   await fs.mkdir(to,{mode:0o700});created=true;
