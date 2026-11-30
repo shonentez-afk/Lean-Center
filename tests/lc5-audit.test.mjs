@@ -259,3 +259,33 @@ test('LC7.3B schedule creation and replan use stored civil day; old plans retain
   try{for(const [id,day,state] of [[plan,'2026-01-21','cancelled'],[replan,'2026-01-22','planned'],[west,'2026-01-21','done'],[legacy,'2026-01-22','planned']]){const row=one(restored.working,'SELECT * FROM schedule_event WHERE id=?',[id]);assert.equal(row.state,state);assert.equal(scheduleCreationDate(restored.working,row),day)}assert.deepEqual(rows(restored.working,'PRAGMA foreign_key_check'),[])}finally{restored.close()}
  }finally{f.w.close()}
 });
+
+import {instructorStatuses,instructorWorkPeriods,registerInstructorStatus,closeInstructorStatus,statusActive,statusWorkIntersection} from '../src/modules/training/instructor-status.js';
+test('LC9.5D1: explicit external instructor status is separate from credentials and operation authority',async()=>{
+ const f=await fixture();try{
+  const db=f.w.working,day='2026-01-20',until='2026-12-31',at=day+'T10:00:00Z';
+  const people=instructorWorkPeriods(db,day,until);
+  assert(people.some(p=>p.personId===f.mentor));
+  assert(!people.some(p=>[f.trainee,f.other,f.actor].includes(p.personId)));
+  assert.equal(instructorStatuses(db,f.mentor).length,0,'Existing certificate and authorization are not external status');
+  const counts=()=>['mentor_credential','mentor_appointment','mentor_authorization','assessment_item'].map(t=>one(db,'SELECT count(*) n FROM '+t).n),before=counts();
+  const id=uuid(),fields={id,person_id:f.mentor,unit_id:f.unit,valid_from:day,valid_to:until,basis:'QA подтверждено вне портала',confirmed_by:f.actor,confirmed_at:at};
+  assert.throws(()=>registerInstructorStatus(db,{...fields,confirmed_by:f.mentor}),/Некорректное/);
+  assert.throws(()=>registerInstructorStatus(db,{...fields,person_id:f.other}),/Нет рабочего периода/);
+  assert.throws(()=>registerInstructorStatus(db,{...fields,basis:''}),/Некорректное/);
+  assert.deepEqual(registerInstructorStatus(db,fields),{id,rev:1});
+  assert.deepEqual(counts(),before,'Status must not issue documents, authority or qualification');
+  assert.throws(()=>registerInstructorStatus(db,{...fields,id:uuid()}),/пересекающийся/);
+  let s=instructorStatuses(db,f.mentor)[0];
+  assert(statusActive(s,day));assert(!statusActive(s,'2026-01-19'));assert(statusWorkIntersection(s,people.find(p=>p.personId===f.mentor).periods[0]));
+  const close={expected_revision:1,closed_on:'2026-02-01',closed_by:f.actor,closure_reason:'QA завершение периода',closed_at:'2026-02-01T10:00:00Z'};
+  assert.throws(()=>closeInstructorStatus(db,id,{...close,expected_revision:2}),/Неверное/);
+  assert.deepEqual(closeInstructorStatus(db,id,close),{id,rev:2});
+  s=instructorStatuses(db,f.mentor)[0];assert.equal(s.basis,fields.basis);assert.equal(s.confirmed_by,f.actor);assert.equal(s.closure_reason,close.closure_reason);assert(statusActive(s,'2026-02-01'));assert(!statusActive(s,'2026-02-02'));
+  assert.throws(()=>closeInstructorStatus(db,id,close),/Неверное/);
+  const next=uuid();assert.deepEqual(registerInstructorStatus(db,{...fields,id:next,valid_from:'2026-02-02',confirmed_at:'2026-02-02T10:00:00Z'}),{id:next,rev:1});
+  assert.equal(instructorStatuses(db,f.mentor).length,2);assert.deepEqual(counts(),before);
+  assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
+  console.log('LC95D1_EXTERNAL_STATUS_EXPLICIT_DATED_NO_DOCUMENTS_OR_GRANTS_OK');
+ }finally{f.w.close()}
+});
