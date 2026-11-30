@@ -225,13 +225,22 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   await auditor.content.getByRole('heading',{name:'Назначения рабочего места',exact:true}).waitFor();await auditor.ready();
   const actual=s.qualityDetail(u.twi.id,1,'audit',fact.audit_id);assert.equal(actual.questions.length,20);assert.equal(actual.stats.no,1);assert.equal(actual.summary,'QA мобильный аудит L1');
   assert.equal(s.calendarDetail(u.twi.id,1,w.audit).state,'done');
-  // Removed HTTP paths must not be a second registration entry. Use
-  // the live browser CSRF headers from the successful protected request.
-  const headers=auditResponse.request().headers(),oldBody=JSON.parse(auditResponse.request().postData()).audit;
-  for(const route of ['audit','workplace-audit']){
-   const denied=await auditor.ctx.request.post(origin+'/api/lc81/quality/'+route,{headers,data:oldBody});
-   assert([404,405].includes(denied.status()),'removed audit route '+route+' status '+denied.status());
+  // Use explicit same-origin headers, not Playwright's filtered
+  // request.headers() snapshot. First prove these cookies and headers
+  // reach the actual current command, then prove old paths do not exist.
+  const headers={origin,'x-lc81-request':'1','content-type':'application/json'},request=JSON.parse(auditResponse.request().postData()),oldBody=request.audit;
+  const acceptedCount=s.listResources(u.twi.id,'audit.read').length;
+  const replay=await auditor.ctx.request.post(origin+'/api/lc81/quality/planned-audit/submit',{headers,data:request});
+  assert.equal(replay.status(),200,await replay.text());const repeated=await replay.json();
+  assert.equal(repeated.duplicate,true);assert.equal(repeated.audit_id,fact.audit_id);
+  for(const route of ['quality/audit','quality/workplace-audit','mobile-audit/export','mobile-audit/preview','mobile-audit/commit','mobile-audit/receipt']){
+   const denied=await auditor.ctx.request.post(origin+'/api/lc81/'+route,{headers,data:oldBody});
+   assert.equal(denied.status(),404,'removed route '+route+' status '+denied.status()+': '+await denied.text());
   }
+  assert.equal((await auditor.ctx.request.get(origin+'/api/lc81/mobile-audit/options')).status(),404);
+  assert.equal((await auditor.ctx.request.get(origin+'/mobile-audit-ui.js')).status(),404);
+  assert.equal(s.listResources(u.twi.id,'audit.read').length,acceptedCount);
+  assert.equal(s.calendarDetail(u.twi.id,1,w.audit).fact.id,fact.audit_id);
   assert.equal(await auditor.content.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).count(),1);
   assert.equal(await auditor.content.locator('.lc836-work-row').filter({hasText:'Срок 2026-01-21'}).count(),0);
   await auditor.ctx.close();assert.deepEqual(errors,[]);

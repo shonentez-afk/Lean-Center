@@ -78,7 +78,6 @@ import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRo
 import {sopEvaluationWorkspace,sopEvaluationOptions,sopEvaluationDetail,createSopEvaluation,installSopMethod,sopEvaluationsForRevision} from './sop-evaluation-commands.mjs';
 import {importTypes,importAllowed,inspectDirectoryFile,parseDirectoryFile,planDirectoryImport,makeImportToken,checkImportToken} from './import-commands.mjs';
 import {makeWholeWorkbook,parseWholeWorkbook,planWholeWorkbook,checkWholeScope} from './lc9-workbook-import.mjs';
-import {mobileOptions,exportMobile,previewMobile,commitMobile,receiptMobile} from './mobile-audit-commands.mjs';
 import {assertImport,historyOptions,historyList,historyDetail,historyArchive,loadHistoryPlan,historyPreview,buildHistoryEvents,commitHistory} from './rc1-history.mjs';
 import {subjectOptions,subjectReport,subjectWorkbook,frvReportDetail} from './subject-reports.mjs';
 import {assistantOptions,assistantContext,assistantRequest,assistantRecords} from './assistant-commands.mjs';
@@ -1046,11 +1045,6 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   bankOptions(actor,revision){return read(db=>bankOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   bankDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...bankDetail(db,a,id),forms:documentLinks(db,a,id,["bank"])}})},
   saveBank(actor,revision,input){return mutate(db=>saveBank(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  mobileOptions(actor,revision){return read(db=>mobileOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  exportMobile(actor,revision,f){return mutate(db=>exportMobile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
-  previewMobile(actor,revision,f){return read(db=>previewMobile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
-  commitMobile(actor,revision,f){return mutate(db=>commitMobile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
-  receiptMobile(actor,revision,f){return read(db=>receiptMobile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   assistantRecords(actor,revision,kind){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantRecords(db,assistantAccess(db,user,d),kind,id=>cardAllowed(db,user,id,d))})},
   assistantOptions(actor,revision){return read(db=>assistantOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   assistantContext(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantContext(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},

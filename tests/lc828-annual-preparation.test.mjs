@@ -9,7 +9,7 @@ import {copySecureCheckpoint} from '../server/lc81/maintenance.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 const denied=/недоступ|полномоч|область|доступ/i;
 const prev=day=>new Date(Date.parse(day)-86400000).toISOString().slice(0,10);
-test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concurrent writes',async t=>{
+test('LC828 D4.2 twelve-month preparations, planned audits, personnel and concurrent writes',async t=>{
  const x=await setupApproval({annualPreparation:true});t.after(x.cleanup);
  const {store,users,admin,preparations:p,day}=x,manager=users.manager.id,leader=users.leader.id,outside=users.outsideLeader.id;
  assert.equal(p.items.length,12);assert.equal(p.items.filter(q=>q.former).length,6);
@@ -52,36 +52,31 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
  assert.throws(()=>store.preparationDetail(outside,1,p.items[0].id),denied);
  assert.throws(()=>store.enrollmentDetail(outside,1,p.items[0].adaptation),denied);
  console.log('LC828_D42_PREPARATION_YEAR_OK',JSON.stringify({months:p.months,employees:12,programs:36,completed:8,review:2,incomplete:2,completed_training:20,assigned_total:21,additional_base_assignment:x.assignment,prior_transfers:6,metrics}));
- // Build mobile records from the actual exported standalone form config, then
- // import the year on the protected server without a fabricated DB mapping.
- const options=store.mobileOptions(manager,1),records=[];
- assert(options.methods.some(q=>q.id===p.auditMethod));
+ // The synthetic year has actual native plans created in each month.
+ // Register the exact observation on each of them via the current
+ // protected route, without a second transport or hand-entered DB mapping.
+ const count=store.listResources(manager,'audit.read').length,accepted=[];
  for(const row of p.items.filter(q=>q.intern)){
-  const a=options.assignments.find(q=>q.id===row.intern);assert(a);
-  const html=await store.exportMobile(manager,1,{assignment_id:a.id,assignment_rev:a.rev,method_id:p.auditMethod,confirmed:true});
-  assert.match(html.html,/Content-Security-Policy/);
-  const marker=')({"database_id":',start=html.html.indexOf(marker)+2,end=html.html.indexOf(',(function assessmentAnalysis',start);assert(start>1&&end>start);
-  const {criteria,label,...cfg}=JSON.parse(html.html.slice(start,end));assert.equal(criteria.length,20);
-  records.push({...cfg,id:uuid(),observed_on:row.day,responses:criteria.map(q=>({criterion_id:q.id,value:1,note:''})),feedback:'Учебный мобильный аудит '+row.month});
+  assert(row.auditSchedule);
+  const opt=store.plannedAuditOptions(manager,1,row.auditSchedule),a=opt.assignment,m=opt.method;
+  assert.equal(a.id,row.intern);assert.equal(m.id,p.auditMethod);assert.equal(m.criteria.length,20);
+  assert.throws(()=>store.plannedAuditOptions(outside,1,row.auditSchedule),denied);
+  const session=a.sessions.find(s=>s.held_at.slice(0,10)<=row.day);assert(session);
+  const request={schedule_id:row.auditSchedule,expected_revision:opt.plan.rev,workplace_id:null,expected_draft_revision:0,request_id:uuid(),audit:{assignment_id:a.id,assignment_rev:a.rev,method_id:m.id,session_id:session.id,observed_on:row.day,responses:m.criteria.map(q=>({criterion_id:q.id,value:1,note:''})),feedback:'Учебный назначенный аудит '+row.month}};
+  await assert.rejects(store.submitPlannedAudit(outside,1,request),denied);
+  await assert.rejects(store.submitPlannedAudit(manager,1,{...request,audit:{...request.audit,assignment_rev:a.rev+1}}),/изменились/);
+  assert.equal(store.calendarDetail(manager,1,row.auditSchedule).state,'planned');
+  assert.equal(store.listResources(manager,'audit.read').length,count+accepted.length);
+  const result=await store.submitPlannedAudit(manager,1,request);
+  assert.equal(result.state,'done');assert.equal(store.calendarDetail(manager,1,row.auditSchedule).fact.id,result.audit_id);
+  const fact=store.qualityDetail(manager,1,'audit',result.audit_id);assert.equal(fact.stats.yes,20);assert.equal(fact.date.slice(0,10),row.day);
+  assert.equal((await store.submitPlannedAudit(manager,1,request)).duplicate,true);
+  await assert.rejects(store.submitPlannedAudit(manager,1,{...request,audit:{...request.audit,feedback:'Учебная подмена'}}),/другим содержимым/);
+  accepted.push({request,result});
  }
- const packet={type:'lean-l1-mobile-v1',schemaVersion:1,audits:records},preview=store.previewMobile(manager,1,packet).items;
- assert.equal(preview.length,10);assert(preview.every(q=>q.status==='ready'&&q.facts.length));
- const count=store.listResources(manager,'audit.read').length;
- assert.throws(()=>store.receiptMobile(manager,1,packet),/Нет принятых/);
- assert.throws(()=>store.previewMobile(outside,1,packet),denied);
- assert.equal(store.previewMobile(manager,1,{...packet,audits:[{...records[0],database_id:uuid()}]}).items[0].status,'invalid');
- const picks=preview.map(q=>({id:q.id,hash:q.hash,assignment_rev:q.assignment_rev,session_id:q.facts[0].id}));
- const another={...records[0],id:uuid()},bad={...packet,audits:[...records,another]},dup=store.previewMobile(manager,1,bad).items.at(-1);
- await assert.rejects(store.commitMobile(manager,1,{packet:bad,selected:[...picks,{...picks[0],id:another.id,hash:dup.hash}]}),/Конфликт/);
- assert.equal(store.listResources(manager,'audit.read').length,count,'No partial mobile commit');
- assert.deepEqual(await store.commitMobile(manager,1,{packet,selected:picks}),{imported:10});
- const receipt=store.receiptMobile(manager,1,packet);assert.equal(receipt.accepted.length,10);
- assert(store.previewMobile(manager,1,packet).items.every(q=>q.status==='duplicate'));
- assert.equal(store.previewMobile(manager,1,{...packet,audits:[{...records[0],feedback:'Учебная подмена'}]}).items[0].status,'conflict');
- await assert.rejects(store.commitMobile(manager,1,{packet,selected:picks}),/Изменилось/);
- for(const a of receipt.accepted)assert.equal(store.qualityDetail(manager,1,'audit',a.audit_id).stats.yes,20);
+ assert.equal(accepted.length,10);assert.equal(store.listResources(manager,'audit.read').length,count+10);
  assert.equal(store.metricEvidence(manager,1,'metrics.read',scope,'audit_count',0).value,10);
- console.log('LC828_D42_MOBILE_YEAR_OK',JSON.stringify({imported:10,duplicates:10,rejectedAtomicBatch:true}));
+ console.log('LC828_D42_PLANNED_AUDIT_YEAR_OK',JSON.stringify({registered:10,duplicates:10,rejectedStale:10}));
  // Four independent employee accounts, twelve writes in parallel, and CAS
  // conflicts from two browser sessions for the same owner.
  const permissions=['task.read','task.detail','task.implement_own','task.start','plan.read','training.read','training.detail','operation.read'];
@@ -180,7 +175,11 @@ test('LC828 D4.2 twelve-month preparations, offline audits, personnel and concur
   assert.deepEqual(restored.centerWorkspace(actor.id,1,'analytics.read',scope).metrics.map(q=>[q.id,q.value,q.denominator,q.availability]),restoredMetrics);
   // All historical bundles retain their status even after the four transfers.
   for(const [i,row] of p.items.entries())assert.deepEqual(checkPreparation(restored,actor.id,row),prepSnapshot[i]);
-  assert.deepEqual(restored.receiptMobile(actor.id,1,packet),receipt);
+  for(const {request,result} of accepted){
+   const fact=restored.qualityDetail(actor.id,1,'audit',result.audit_id);assert.equal(fact.stats.yes,20);
+   assert.equal(restored.calendarDetail(actor.id,1,request.schedule_id).fact.id,result.audit_id);
+   assert.deepEqual(await restored.submitPlannedAudit(actor.id,1,request),{...result,duplicate:true});
+  }
   for(const [i,row] of moving.entries()){
    assert.equal(restored.readResource(actor.id,'employment.read',moved[i].id).unit_id,x.unitB);
    assert.equal(restored.readResource(old.id,'person.read_basic',row.trainee),null);

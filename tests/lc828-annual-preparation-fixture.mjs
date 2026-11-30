@@ -14,7 +14,7 @@ export async function seedAnnualPreparations(f,months,{unitB,trainer}){
  const db=f.w.working,save=f.save,items=[];
  f.advanceTo(months[0]);
  const practicalMethod=(await save('checklist_version',PRACTICAL_V03)).entity_id;
- const auditMethod=(await save('checklist_version',{format:'lean-audit-checklist-v1',title:'D4.2 RC1 · 20 критериев',source_sha256:'d'.repeat(64),criteria:RC1_CRITERIA.map(({rc1_id,...q})=>q)})).entity_id;
+ const auditMethod=(await save('checklist_version',{format:'lean-audit-checklist-v1',title:'Аудит 1-го уровня',source_sha256:'d'.repeat(64),criteria:RC1_CRITERIA.map(({rc1_id,...q})=>q)})).entity_id;
  const bank=(await save('twi_knowledge_bank',{profession_id:f.profession,author_id:f.actor,reviewed_on:months[0],previous_id:null,note:'Учебный банк D4.2',blocks:QUESTION_BANK_V03.blocks})).entity_id;
  const scale=f.w.edit('rating_scale',null,{name:CORPORATE_SCALE_NAME,version_no:'1',levels:CORPORATE_SCALE_LEVELS.map(([n,s])=>n+': '+s).join('\n')});
  const category=one(db,'SELECT category_id FROM skill WHERE id=?',[f.skill]).category_id;
@@ -78,9 +78,12 @@ export async function seedAnnualPreparations(f,months,{unitB,trainer}){
    assert.equal(f.getAssignment(aid).state,'completed');
    return aid;
   };
-  let intern=null,mainAssignment=null,status='В процессе подготовки';
+  let intern=null,mainAssignment=null,auditSchedule=null,status='В процессе подготовки';
   if(i<10){
    intern=await train(j,enrollmentTasks(db,get(j))[0],day);
+   // A historical plan is created on its actual synthetic date. Its fact
+   // is later registered through the sole protected LC9 audit command.
+   auditSchedule=(await save('schedule_event',{assignment_id:intern,owner_id:f.actor,due_on:day})).entity_id;
    assert.equal(p().shifts.filter(q=>q.data.result==='completed').length,1);
    await assert.rejects(fact('internship',f.actor,day,outcome),/двух фактически/);
    f.advanceTo(next);await shift(next);await fact('internship',f.actor,next,outcome);await finish(j);
@@ -93,7 +96,7 @@ export async function seedAnnualPreparations(f,months,{unitB,trainer}){
   }
   assert.equal(p().status,status);
   assert.equal(one(db,'SELECT count(*) n FROM admission_decision WHERE person_id=?',[trainee]).n,0,'Комиссия не выдаёт допуск автоматически');
-  items.push({month,day,next,trainee,roleAssignment,employmentId,former,category,id,adaptation:a,safety:s,internship:j,intern,mainAssignment,status});
+  items.push({month,day,next,trainee,roleAssignment,employmentId,former,category,id,adaptation:a,safety:s,internship:j,intern,mainAssignment,auditSchedule,status});
  }
  assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
  assert.equal(items.filter(x=>x.status==='Комплект завершён').length,8);

@@ -28,7 +28,6 @@ const publicFiles=new Map(await Promise.all([
  ['/lc9-admin-ui.js','./lc9-admin-ui.js','text/javascript; charset=utf-8'],
  ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
  ['/assistant-ui.js','./assistant-ui.js','text/javascript; charset=utf-8'],
- ['/mobile-audit-ui.js','./mobile-audit-ui.js','text/javascript; charset=utf-8'],
  ['/final-ui.js','./final-ui.js','text/javascript; charset=utf-8'],
  ['/assets/echarts.min.js','../../node_modules/echarts/dist/echarts.min.js','text/javascript; charset=utf-8'],
  ['/shared/center-report.js','../../src/ui/center-report.js','text/javascript; charset=utf-8'],
@@ -250,12 +249,6 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/bank/options'){reply(res,200,store.bankOptions(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/bank/detail'){reply(res,200,store.bankDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/bank/save'){reply(res,200,await store.saveBank(a.id,a.credential_revision,await body(req,2*1024*1024)));return}
-   if(req.method==='GET'&&p==='/api/lc81/mobile-audit/options'){reply(res,200,store.mobileOptions(a.id,a.credential_revision));return}
-   if(req.method==='POST'&&p==='/api/lc81/mobile-audit/export'){reply(res,200,await store.exportMobile(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&['/api/lc81/mobile-audit/preview','/api/lc81/mobile-audit/commit','/api/lc81/mobile-audit/receipt'].includes(p)){
-    const f=await body(req,6*1024*1024),method=p.endsWith('/preview')?'previewMobile':p.endsWith('/commit')?'commitMobile':'receiptMobile';
-    reply(res,200,await store[method](a.id,a.credential_revision,f));return;
-   }
    if(req.method==='GET'&&p==='/api/lc81/assistant/records'){reply(res,200,store.assistantRecords(a.id,a.credential_revision,url.searchParams.get('kind')));return}
    if(req.method==='GET'&&p==='/api/lc81/assistant/options'){reply(res,200,store.assistantOptions(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/assistant/context'){

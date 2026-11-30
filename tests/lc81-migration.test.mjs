@@ -848,37 +848,32 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
    const movedFile=await store.previewDirectoryFile(manager.id,1,{...allowed,file:await toFile([headers,['QA-IMPORT-001','Учебный импорт изменён','QA-B','QA-NEW-PROF']])});
    assert(movedFile.counts.error>0);assert.equal(movedFile.token,null);
   }
-  // Native offline RC1: current actor, immutable method, actual session,
-  // atomic selection, duplicate detection and durable receipt.
+  // All observations now enter through a real planned audit. Check
+  // duplicate fact protection independently from request-id replay.
   {
-   const opt=store.mobileOptions(manager.id,1),assignment=opt.assignments.find(q=>q.id===newTraining.id);
-   assert(assignment);assert(opt.methods.some(q=>q.id===rc.id));
-   const html=await store.exportMobile(manager.id,1,{assignment_id:assignment.id,assignment_rev:assignment.rev,method_id:rc.id,confirmed:true});
-   assert.match(html.html,/Мобильный аудит первого уровня/);assert.match(html.html,/Content-Security-Policy/);
-   const marker=')({"database_id":',start=html.html.indexOf(marker)+2,stop=html.html.indexOf(',(function assessmentAnalysis',start);
-   assert(start>1&&stop>start,'Standalone config must remain parseable');
-   const {criteria,label,...cfg}=JSON.parse(html.html.slice(start,stop));
-   assert.equal(cfg.auditor_id,x.f.actor);assert.equal(criteria.length,20);
-   const record={...cfg,id:uuid(),observed_on:today,responses:criteria.map(q=>({criterion_id:q.id,value:1,note:''})),feedback:'Учебный мобильный аудит'};
-   const packet={type:'lean-l1-mobile-v1',schemaVersion:1,audits:[record]};
+   const rev=store.trainingDetail(manager.id,1,newTraining.id).rev;
+   const dueOn=new Date(Date.parse(today+'T00:00:00Z')+37*86400000).toISOString().slice(0,10);
+   const p=await store.createSchedule(manager.id,1,{type:'audit',source_id:newTraining.id,source_rev:rev,owner_id:x.f.actor,due_on:dueOn});
+   const opt=store.plannedAuditOptions(manager.id,1,p.id),method=opt.method,assignment=opt.assignment;
+   assert.equal(method.id,rc.id);assert.equal(method.criteria.length,20);
+   const unused=assignment.sessions.find(s=>s.id!==auditInput.session_id&&s.id!==secondSession.id);assert(unused);
+   const record={assignment_id:assignment.id,assignment_rev:assignment.rev,method_id:method.id,session_id:unused.id,observed_on:today,responses:method.criteria.map(q=>({criterion_id:q.id,value:1,note:''})),feedback:'Учебный назначенный аудит'};
+   const request={schedule_id:p.id,expected_revision:p.rev,workplace_id:null,expected_draft_revision:0,audit:record,request_id:uuid()};
    const count=store.listResources(manager.id,'audit.read').length;
-   const preview=store.previewMobile(manager.id,1,packet).items[0];
-   assert.equal(preview.status,'ready');assert(!preview.facts.some(f=>f.id===auditInput.session_id));
+   await assert.rejects(store.submitPlannedAudit(otherEditor.id,1,request),/недоступен|полномоч|область/);
+   await assert.rejects(store.submitPlannedAudit(manager.id,1,{...request,audit:{...record,assignment_rev:record.assignment_rev+1}}),/изменились/);
+   await assert.rejects(store.submitPlannedAudit(manager.id,1,{...request,audit:{...record,session_id:uuid()}}),/фактическое наблюдение/);
+   await assert.rejects(store.submitPlannedAudit(manager.id,1,{...request,audit:{...record,session_id:secondSession.id}}),/уже зарегистрировано/);
+   assert.equal(store.calendarDetail(manager.id,1,p.id).state,'planned');
    assert.equal(store.listResources(manager.id,'audit.read').length,count);
-   assert.throws(()=>store.receiptMobile(manager.id,1,packet),/Нет принятых/);
-   assert.throws(()=>store.previewMobile(otherEditor.id,1,packet),/недоступен/);
-   assert.equal(store.previewMobile(manager.id,1,{...packet,audits:[{...record,auditor_id:x.f.trainee}]}).items[0].status,'invalid');
-   const pick={id:record.id,hash:preview.hash,assignment_rev:preview.assignment_rev,session_id:preview.facts[0].id};
-   const another={...record,id:uuid()},double={...packet,audits:[record,another]},p2=store.previewMobile(manager.id,1,double).items[1];
-   await assert.rejects(store.commitMobile(manager.id,1,{packet:double,selected:[pick,{...pick,id:another.id,hash:p2.hash}]}),/Конфликт/);
-   assert.equal(store.listResources(manager.id,'audit.read').length,count);
-   await assert.rejects(store.commitMobile(manager.id,1,{packet,selected:[{...pick,assignment_rev:pick.assignment_rev+1}]}),/Изменилось/);
-   const result=await store.commitMobile(manager.id,1,{packet,selected:[pick]});assert.equal(result.imported,1);
-   const receipt=store.receiptMobile(manager.id,1,packet);assert.equal(receipt.accepted.length,1);assert.equal(receipt.accepted[0].hash,preview.hash);
-   assert.equal(store.qualityDetail(manager.id,1,'audit',receipt.accepted[0].audit_id).stats.yes,20);
-   assert.equal(store.previewMobile(manager.id,1,packet).items[0].status,'duplicate');
-   assert.equal(store.previewMobile(manager.id,1,{...packet,audits:[{...record,feedback:'Подмена'}]}).items[0].status,'conflict');
-   await assert.rejects(store.commitMobile(manager.id,1,{packet,selected:[pick]}),/Изменилось/);
+   const saved=await store.submitPlannedAudit(manager.id,1,request);
+   assert.equal(store.qualityDetail(manager.id,1,'audit',saved.audit_id).stats.yes,20);
+   assert.equal(store.calendarDetail(manager.id,1,p.id).fact.id,saved.audit_id);
+   assert.equal(store.listResources(manager.id,'audit.read').length,count+1);
+   assert.equal((await store.submitPlannedAudit(manager.id,1,request)).duplicate,true);
+   await assert.rejects(store.submitPlannedAudit(manager.id,1,{...request,audit:{...record,feedback:'Подмена'}}),/другим содержимым/);
+   assert.equal(store.listResources(manager.id,'audit.read').length,count+1);
+   assert.equal(typeof store.mobileOptions,'undefined');assert.equal(typeof store.commitMobile,'undefined');
   }
   // Assistant is a read-only projection, bound to the current scope.
   {

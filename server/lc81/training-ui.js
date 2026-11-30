@@ -1,6 +1,6 @@
 // Protected forms and corporate fact tables. All authority, status, scores and
 // actor identities are determined by the server.
-export function createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant,mobilePanel,personCalendar,twiReport,openFamiliarization,recovery}){
+export function createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant,personCalendar,twiReport,openFamiliarization,recovery}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=()=>el('p','Нет доступных записей','muted');
  const exportLabels={entry:'Приложение 1 · план ввода XLSX',adaptation:'Приложение 2 · адаптация XLSX',safety_program:'Приложение 3 · ОТ XLSX',internship_program:'Приложение 4 · стажировка XLSX',preparation_pack:'Комплект приложений 2–4, 17 ZIP',training_plan:'План / факт XLSX',journal:'Журнал инструктажа XLSX',matrix:'Матрица XLSX',practical:'Чек-лист практики XLSX',bank:'Банк вопросов XLSX',audit:'Выписка аудита XLSX',self:'Самооценка XLSX',order:'Копия приказа DOCX',supplement:'Ходатайство XLSX',preparation:'Структура подготовки XLSX'};
@@ -1238,7 +1238,6 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const [permission,label,fn]=specs[page];if(user.person_id&&(user.permissions.includes(permission)||page==='self.read'&&user.permissions.includes('mentor.method.install')))n.append(button(label,fn,'primary'));
   if(page==='audit.read'){
    n.append(el('p','Единая рабочая форма: 20 вопросов, четыре этапа TWI. Аудит проводится из назначенного события.'));
-   if(user.person_id&&user.permissions.includes('audit.create')&&['audit.mobile.export','audit.mobile.import'].some(k=>user.permissions.includes(k)))n.append(button('Мобильный аудит · выгрузка и приём',async()=>{if(discard())setContent(host,await mobilePanel())}));
   }
   if(!items.length)n.append(empty());
   else if(page==='development.read')n.append(table(['Сотрудник','План','Начало','Срок','Состояние','Действия'],items.map(r=>[r.person_name,r.title,r.start_on,r.due_on,state[r.state]||r.state,r.can_detail?button('Открыть план',()=>developmentCard(host,r.id)):'—'])));
