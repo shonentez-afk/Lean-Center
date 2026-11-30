@@ -1737,7 +1737,14 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   const ruleSaved=await store.changeMatrixPeriodRule(manager.id,1,rule);assert.equal(ruleSaved.rev,1);
   await store.changeMatrixPeriodRule(manager.id,1,byPlace);
   await store.changeMatrixPeriodRule(manager.id,1,opRule);
+  const registered=ruleOptions().rules;assert.equal(registered.length,3,'all three rule versions must persist');
+  assert(registered.every(r=>r.rev===1));
+  assert.equal(registered.find(r=>r.key===keys[0]).mode,'exclude');
   await assert.rejects(store.changeMatrixPeriodRule(manager.id,1,{...rule,mode:'include'}),/изменено/);
+  const revised=get();
+  assert.notEqual(revised.draft.token,stale.token,'rule revisions must invalidate an old review token independently of the visible values');
+  assert(revised.draft.applicability.some(r=>r.person_id===x.f.trainee&&r.skill_id===x.generalSkill&&r.decision==='exclude'),'profession rule must resolve against actual employment');
+  assert(revised.draft.applicability.some(r=>r.person_id===x.f.trainee&&r.skill_id===x.f.skill&&r.decision==='conflict'),'workplace and profession conflict must resolve against confirmed links');
   await assert.rejects(store.confirmMatrixPeriod(manager.id,1,stale),/изменились/);
   d=get();const ti=d.draft.roster.findIndex(r=>r.person_id===x.f.trainee);
   assert(ti>=0);assert.equal(d.draft.cells[ti][0].applicability,'exclude');assert.equal(d.draft.cells[ti][0].actual,null);

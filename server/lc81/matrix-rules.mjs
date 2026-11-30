@@ -15,6 +15,11 @@ const identity=r=>[r.unit_id,r.skill_id,r.document_id,r.selector_kind,r.selector
 function latest(db,unit){
  return exists(db,table)?rows(db,'SELECT a.* FROM '+table+' a WHERE unit_id=? AND rev=(SELECT max(b.rev) FROM '+table+' b WHERE b.rule_id=a.rule_id) ORDER BY rule_id',[unit]):[];
 }
+// Bind the review token to the complete current set of rule revisions,
+ // including changes that do not alter a displayed numeric value.
+export function matrixRuleRevisionBasis(db,unit){
+ return latest(db,unit).map(r=>[r.rule_id,r.id,r.rev,r.mode]);
+}
 function ensure(db){
  db.run("CREATE TABLE IF NOT EXISTS "+table+"(id TEXT PRIMARY KEY,rule_id TEXT NOT NULL,unit_id TEXT NOT NULL REFERENCES org_unit(id),skill_id TEXT NOT NULL REFERENCES skill(id),document_id TEXT REFERENCES document(id),selector_kind TEXT NOT NULL CHECK(selector_kind IN('profession','workplace')),selector_id TEXT NOT NULL,rev INTEGER NOT NULL CHECK(rev>0),mode TEXT NOT NULL CHECK(mode IN('include','exclude','default')),reason TEXT NOT NULL,actor_id TEXT NOT NULL REFERENCES person(id),occurred_at TEXT NOT NULL,UNIQUE(rule_id,rev));"+
  "CREATE INDEX IF NOT EXISTS lc9_matrix_rule_unit ON "+table+"(unit_id,rule_id,rev);"+
@@ -52,7 +57,8 @@ export function changeMatrixRule(db,a,unit,on,choices,f){
  a.audit('matrix.applicability.change',id);return {rev};
 }
 export function matrixRulePlan(db,unit,roster,columns,on){
- const rules=latest(db,unit).filter(x=>x.mode!=='default');
+ const selected=new Set(columns.map(columnKey));
+ const rules=latest(db,unit).filter(x=>x.mode!=='default'&&selected.has(columnKey(x)));
  if(!rules.length)return [];
  const byColumn=new Map();for(const r of rules){const k=columnKey(r);if(!byColumn.has(k))byColumn.set(k,[]);byColumn.get(k).push(r)}
  const hasPlaces=exists(db,'lc9_place_assignment'),people=new Map(),places=new Map(),out=[];

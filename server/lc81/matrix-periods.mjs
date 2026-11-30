@@ -6,7 +6,7 @@ import {one,rows,isId,uuid,canonical} from '../../src/core/primitives.js';
 import {matrixRoster,columnChoices,matrixProjection,matrixFromRecord,closedMatrixSnapshot,archiveCorrectionProposal} from '../../src/modules/training/matrix-view.js';
 import {applyEvent} from '../../src/core/db.js';
 import {matrixApplicability} from '../../src/modules/training/matrix-applicability.js';
-import {matrixRulePlan,matrixRuleOptions,changeMatrixRule} from './matrix-rules.mjs';
+import {matrixRulePlan,matrixRuleOptions,changeMatrixRule,matrixRuleRevisionBasis} from './matrix-rules.mjs';
 import {autoMatrix} from '../../src/modules/training/matrix-assistant.js';
 import {matrixResource,trainingAssignmentResource,developmentResource,assessmentResource} from './read-policy.mjs';
 import {saveMatrix,matrixScaleOptions} from './matrix-commands.mjs';
@@ -163,7 +163,7 @@ function preview(db,a,r){
  const result={day:a.day,roster_on:on,end,scale_id:r.scale_id,columns,choices,selected:columns.map(c=>c.key),unresolved:selected.length-columns.length,roster,cells:data,applicability,training,review_goals:reviewGoals,differences,previous:before,previous_preliminary:!!before&&before.state!=='closed',incomplete:visible.length!==future.length||!canProject&&!!(currentRows.length&&columns.length),size_ok:sizeOk,can_confirm:!!canConfirm};
  // Review token protects the exact displayed data including current dates,
  // facts, roster/shift identity and SOP revision, not just the draft revision.
- const token=createHash('sha256').update(canonical({id:r.id,rev:r.rev,day:a.day,roster,columns,cells:data,applicability,training,reviewGoals,previous:before?.state??null})).digest('hex');
+ const token=createHash('sha256').update(canonical({id:r.id,rev:r.rev,day:a.day,roster,columns,cells:data,applicability,rule_revisions:matrixRuleRevisionBasis(db,r.unit_id),training,reviewGoals,previous:before?.state??null})).digest('hex');
  return {...result,token};
 }
 export function matrixPeriods(db,a,unit=null,month=null){
