@@ -5,7 +5,7 @@ import {retrainingQueue} from '../../src/modules/training/center-overview.js';
 import {revisionImpact,sameWorkContent} from '../../src/modules/training/revision-impact.js';
 import {checkContent} from '../../src/modules/library/source-validation.js';
 import {currentStandard,progressFor} from '../../src/modules/training/training-facts.js';
-import {instructionMeta,instructionOutcomeLabel,participationFor} from '../../src/modules/training/instruction-records.js';
+import {instructionMeta,instructionOutcomeLabel,participationFor,trainingFactOrderSql} from '../../src/modules/training/instruction-records.js';
 import {validDate} from '../../src/modules/library/sop-review.js';
 import {trainingAssignmentResource,programResource,personWorkResource} from './read-policy.mjs';
 import {recordAccess} from './center-commands.mjs';
@@ -28,7 +28,7 @@ export function journalWorkspace(db,a,f){
  must(a.permissions.includes('training.read')&&a.permissions.includes('training.detail'),403,'Журнал недоступен');
  must(f.person_id==null||isId(f.person_id)&&who(a,f.person_id),400,'Сотрудник недоступен');
  const match=filter(a,f,true),cache=new Map(),items=[];
- for(const x of rows(db,"SELECT s.id,s.assignment_id,s.mentor_id,s.witness_id,s.held_at,s.duration_minutes,s.stage_code,s.result,s.notes,s.steps_json,s.trainee_ack FROM training_session s JOIN training_assignment t ON t.id=s.assignment_id WHERE s.stage_code IS NOT NULL AND t.source_sha256 IS NOT NULL AND substr(s.held_at,1,10) BETWEEN ? AND ? ORDER BY s.held_at DESC,s.recorded_at DESC,s.id",[f.from,f.to])){
+ for(const x of rows(db,"SELECT s.id,s.assignment_id,s.mentor_id,s.witness_id,s.held_at,s.duration_minutes,s.stage_code,s.result,s.notes,s.steps_json,s.trainee_ack FROM training_session s JOIN training_assignment t ON t.id=s.assignment_id WHERE s.stage_code IS NOT NULL AND t.source_sha256 IS NOT NULL AND substr(s.held_at,1,10) BETWEEN ? AND ? ORDER BY "+trainingFactOrderSql(true),[f.from,f.to])){
   if(f.person_id&&x.mentor_id!==f.person_id&&one(db,'SELECT trainee_id FROM training_assignment WHERE id=?',[x.assignment_id])?.trainee_id!==f.person_id)continue;
   if(!cache.has(x.assignment_id)){
    const t=one(db,'SELECT * FROM training_assignment WHERE id=?',[x.assignment_id]),read=recordAccess(db,a,'training',t.id),rev=revision(a,t.sop_revision_id),op=a.read('operation.read',t.operation_id)?.data;

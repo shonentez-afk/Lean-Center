@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pilotSql} from '../server/lc74-store.mjs';
-import {createDb,uuid} from '../src/core/db.js';
+import {createDb,uuid,rows} from '../src/core/db.js';
+import {trainingFactOrderSql,participationFor,instructionMeta} from '../src/modules/training/instruction-records.js';
+import {progressFor} from '../src/modules/training/training-facts.js';
 import {readAuthorized,READ_ACTIONS,canReadPersonCard,canUseTrainingResource} from '../server/lc81/read-policy.mjs';
 const {SQL,schema,migration}=await pilotSql();
 const day='2026-11-27';
@@ -88,6 +90,28 @@ test('LC9.3D completed native instruction remains visible only to its assigned i
  security.grants[1].scope={kind:'assigned'};
  db.run("UPDATE training_assignment SET state='cancelled' WHERE id=?",[i.trainA]);
  assert.equal(read('training.read',i.trainA),null,'Cancelled training remains excluded');
+});
+test('LC9.3E fact chronology follows event registration, not UUIDs, even at identical timestamps',t=>{
+ const {db,i}=fixture(t),held=day+'T08:00',at=day+'T08:01:00Z';
+ const ids=[uuid(),uuid(),uuid()].sort().reverse();
+ const a={id:i.trainA,method_variant:'classic',method_version:'JI-1'};
+ const insert=(id,code,outcome,when=held,summary=null)=>db.run("INSERT INTO training_session(id,assignment_id,mentor_id,held_at,result,steps_json,stage_code,duration_minutes,mentor_ack,trainee_ack,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",[id,i.trainA,i.personA,when,outcome==='conforms'?'completed':'incomplete',JSON.stringify({protocol:{observation:outcome,summary}}),code,5,1,0,at]);
+ const event=(id,rev)=>db.run("INSERT INTO change_event(id,entity_type,entity_id,operation,expected_revision,payload_json,occurred_at) VALUES(?,'training_session',?,'create',0,?,?)",[uuid(),id,JSON.stringify({assignment_id:i.trainA,assignment_rev:rev}),at]);
+ const summary={worked:'QA',repeat:'QA',next:'QA next'};
+ const stages=['not_observed','needs_help','conforms'];
+ for(let j=0;j<ids.length;j++){insert(ids[j],'follow1',stages[j],held,j===2?summary:null);event(ids[j],j+1)}
+ const list=(desc=false)=>rows(db,'SELECT s.* FROM training_session s WHERE s.assignment_id=? ORDER BY '+trainingFactOrderSql(desc),[i.trainA]);
+ assert.deepEqual(list().map(f=>f.id),ids);
+ assert.deepEqual(list(true).map(f=>f.id),[...ids].reverse());
+ assert.deepEqual(progressFor(db,a).facts.map(f=>f.id),ids);
+ assert.deepEqual(participationFor(db,i.trainA).pending,ids);
+ assert.deepEqual(instructionMeta(progressFor(db,a).facts.at(-1)).summary,summary);
+ const current=uuid();insert(current,'follow1','conforms');
+ assert.equal(list().at(-1).id,current,'A fact being applied precedes its journal event, but must follow committed ties');
+ event(current,4);
+ assert.equal(list().at(-1).id,current);
+ const earlier=uuid();insert(earlier,'prepare','needs_work',day+'T07:59');event(earlier,5);
+ assert.equal(list()[0].id,earlier,'Factual time remains the primary order');
 });
 test('unknown actions, invalid IDs, duplicate policies, ambiguous accounts and corrupt hierarchy deny',t=>{
  const {db,i,security,read}=fixture(t);

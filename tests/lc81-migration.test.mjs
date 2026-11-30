@@ -1118,7 +1118,8 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const pending=store.trainingDetail(worker.id,1,first.id);
   assert.equal(pending.participation.pending.length,d.stages.length);assert(pending.cap.confirm_participation);assert.equal(pending.qualification,null);
   assert.equal(store.trainingDetail(instructor.id,1,first.id).draft,null);
-  assert(pending.facts.at(-1).protocol.summary.next);
+  assert.deepEqual(pending.facts.map(f=>f.stage_code),draft.facts.map(f=>f.stage_code),'A same-time protocol must retain the exact sequence of its registered stages');
+  assert.deepEqual(pending.facts.at(-1).protocol.summary,draft.summary);
   const confirm={id:first.id,expected_revision:pending.rev,command:'confirm_participation',fields:{fact_ids:pending.participation.pending,note:'Участвовал лично'}};
   await assert.rejects(store.changeTraining(instructor.id,1,confirm),/только сам обучаемый/);
   await assert.rejects(store.changeTraining(worker.id,1,{...confirm,fields:{...confirm.fields,fact_ids:[uuid()]}}),/недоступен/);
@@ -1438,6 +1439,8 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   await cmd(instructor,'schedule_observation',schedule('follow1',day,'QA наблюдение сегодня'));
   await cmd(instructor,'stage',fact('follow1','conforms'));
   assert(detail().observations[0].done);assert.equal(detail().observations[0].attempts,3);
+  assert.equal(detail().observations[0].last_outcome,'conforms');
+  assert.deepEqual(detail().facts.filter(f=>f.stage_code==='follow1').map(f=>f.protocol.observation),['not_observed','needs_help','conforms']);
   assert(!notices().some(v=>v.pending&&v.due_on===day));
   await assert.rejects(cmd(instructor,'schedule_observation',schedule('follow1',plus(8))),/открытым/);
   await cmd(instructor,'schedule_observation',schedule('follow2',day,'QA второй контроль'));
@@ -1448,6 +1451,8 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert(!calendar(worker,day,plus(8)).some(v=>v.key==='participation:'+id));
   await store.close();store=await openSecureQA({dataDir:x.target});
   assert.equal(detail().state,'completed');assert.equal(detail().observations[0].attempts,3);assert.equal(detail().observations[0].not_observed,1);
+  assert.equal(detail().observations[0].last_outcome,'conforms');
+  assert.deepEqual(detail().facts.filter(f=>f.stage_code==='follow1').map(f=>f.protocol.observation),['not_observed','needs_help','conforms']);
   assert.equal(detail().observations[0].scheduled_on,day);assert(detail().observation_history.some(v=>v.date===plus(5)));
   assert.equal(detail().participation.pending.length,0);
   assert.equal(store.trainingDetail(instructor.id,1,id).participation.pending.length,0);

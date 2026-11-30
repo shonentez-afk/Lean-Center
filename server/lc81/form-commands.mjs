@@ -7,7 +7,7 @@ import {STANDARD_FORMS,standardWorkbook} from '../../src/modules/training/standa
 import {finalBlankWorkbook} from '../../src/modules/training/standard-final-prints.js';
 import {assessmentMatrixWorkbook,originalChecklistMatch,supplementMatrixWorkbook,preparationStructureWorkbook} from '../../src/modules/training/standard-prints.js';
 import {productionRows,productionWorkbook,productionPlanWorkbook,practicalWorkbook} from '../../src/modules/training/corporate-forms.js';
-import {participationFacts} from '../../src/modules/training/instruction-records.js';
+import {participationFacts,trainingFactOrderSql} from '../../src/modules/training/instruction-records.js';
 import {builtinOrderDocx,zipStored} from '../../src/modules/training/local-docx.js';
 import {entryForm,preparationForms,programFormsAvailable} from './program-form-commands.mjs';
 import {matrixFromRecord,matrixProjection,matrixWorkbook} from '../../src/modules/training/matrix-view.js';
@@ -141,7 +141,7 @@ function populated(db,a,kind,id){
  }else if(kind==='training_plan'||kind==='journal'){
   trainingDetail(db,a,id);const rev=a.read('sop.read_history',r.sop_revision_id),op=a.read('operation.read',r.operation_id);
   must(rev&&op,403,'Для выписки требуется доступ к редакции СОП и операции');
-  const facts=rows(db,'SELECT * FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL ORDER BY held_at,id',[id]);
+  const facts=rows(db,'SELECT s.* FROM training_session s WHERE s.assignment_id=? AND s.stage_code IS NOT NULL ORDER BY '+trainingFactOrderSql(),[id]);
   must(facts.length<=2000,413,'Слишком много фактов для одной выгрузки');
   for(const x of facts){const v=trainingAssignmentResource(db,id,a.day,[x.mentor_id,x.witness_id].filter(Boolean),x.held_at.slice(0,10));must(v&&a.scope('training.detail',id,{...v,self:null,assigned:[]})&&a.scope('forms.export',id,{...v,self:null,assigned:[]}),403,'Исторический факт недоступен');}
   const data=productionRows([r],participationFacts(db,id,facts),{unit:()=>a.read('org.read',op.data.unit_id)?.data.name||'',person:p=>name(a,p),revision:()=>rev.data.code+' · '+rev.data.title+' · v'+rev.data.version_no});
@@ -169,7 +169,7 @@ function productionJournal(db,a,plan,{book=null,title=STANDARD_FORMS.find(x=>x.i
   const changes=rows(db,"SELECT expected_revision,payload_json FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' ORDER BY expected_revision",[r.id]).map(e=>({...e,command:JSON.parse(e.payload_json).command}));
   must(changes.some(e=>e.expected_revision===row.assignment_rev&&e.command==='approve'),409,'Нет подтверждения версии плана');
   const end=changes.find(e=>e.expected_revision>row.assignment_rev&&['reschedule','cancel','approve'].includes(e.command));
-  const all=rows(db,"SELECT s.*,e.payload_json AS event_payload FROM training_session s LEFT JOIN change_event e ON e.entity_type='training_session' AND e.entity_id=s.id AND e.operation='create' WHERE s.assignment_id=? AND s.stage_code IS NOT NULL ORDER BY s.held_at,s.id",[r.id]);
+  const all=rows(db,"SELECT s.*,e.payload_json AS event_payload FROM training_session s LEFT JOIN change_event e ON e.entity_type='training_session' AND e.entity_id=s.id AND e.operation='create' WHERE s.assignment_id=? AND s.stage_code IS NOT NULL ORDER BY "+trainingFactOrderSql(),[r.id]);
   must(all.length<=2000,413,'Слишком много фактов для одной выгрузки');
   const facts=[];
   for(const x of all){

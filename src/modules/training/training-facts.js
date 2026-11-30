@@ -2,7 +2,7 @@
 import {invariant,one,rows} from '../../core/primitives.js';
 import {REVISION_TITLE_SQL} from '../library/revision-title.js';
 import {ji2Stages,jiConfig} from './ji-v03.js';
-import {instructionMeta,instructionOutcomeLabel} from './instruction-records.js';
+import {instructionMeta,instructionOutcomeLabel,trainingFactOrderSql} from './instruction-records.js';
 export const within=(x,a,b)=>a<=x&&(!b||b>=x);
 export const beforeRevocation=(x,d)=>!x||x.slice(0,10)>d;
 export const variants={classic:'Классический',special:'Специальные навыки',smed:'Сложность повтора / SMED',hazardous:'По опасным операциям',fractional:'Дробный инструктаж'};
@@ -22,7 +22,7 @@ export function jiStages(variant,config=null){
  return [...prepare,...middle,...support].map(([code,label])=>({code,label,phase:code.startsWith('follow')?'followup':code==='support'?'support':code.startsWith('try')?'practice':code.startsWith('show')?'presentation':'prepare'}))
 }
 export function progressFor(db,a){
- const stages=jiStages(a.method_variant,jiConfig(a)),facts=rows(db,'SELECT * FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL ORDER BY held_at,recorded_at,id',[a.id]);
+ const stages=jiStages(a.method_variant,jiConfig(a)),facts=rows(db,'SELECT s.* FROM training_session s WHERE s.assignment_id=? AND s.stage_code IS NOT NULL ORDER BY '+trainingFactOrderSql(),[a.id]);
  const done=new Set(facts.filter(x=>x.result==='completed').map(x=>x.stage_code)),next=stages.find(x=>!done.has(x.code))||null;
  const intro=stages.filter(x=>!['support','followup'].includes(x.phase)).every(x=>done.has(x.code));
  const followup=stages.filter(x=>x.phase==='followup'&&done.has(x.code)).length;

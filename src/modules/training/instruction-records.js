@@ -20,8 +20,18 @@ export const instructionMeta=f=>f?JSON.parse(f.steps_json||'{}').protocol??null:
 export function instructionOutcomeLabel(f){
  const p=instructionMeta(f);return p?INSTRUCTION_OUTCOMES[p.observation]??f.result:f.result==='completed'?'Выполнено':'Не завершено';
 }
+// A batch can share both timestamps. UUIDs are identities, not sequence.
+// Factual time comes first, then the native journal's registration order.
+// During applyEvent the current fact is inserted before its event; place it
+// after already registered facts of the same time without changing any row.
+// Every caller aliases training_session as s.
+export const trainingFactOrderSql=(descending=false)=>{
+ const dir=descending?' DESC':' ASC';
+ const ordinal="COALESCE((SELECT e.rowid FROM change_event e WHERE e.entity_type='training_session' AND e.entity_id=s.id AND e.operation='create' ORDER BY e.rowid LIMIT 1),9223372036854775807)";
+ return ['s.held_at',ordinal,'s.recorded_at','s.rowid'].map(k=>k+dir).join(',');
+};
 export function participationFor(db,id){
- const fs=rows(db,'SELECT id,trainee_ack FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL AND mentor_ack=1 ORDER BY held_at,recorded_at,id',[id]);
+ const fs=rows(db,'SELECT s.id,s.trainee_ack FROM training_session s WHERE s.assignment_id=? AND s.stage_code IS NOT NULL AND s.mentor_ack=1 ORDER BY '+trainingFactOrderSql(),[id]);
  const confirmed=new Map();
  for(const e of rows(db,"SELECT occurred_at,payload_json FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND json_extract(payload_json,'$.command')='confirm_participation' ORDER BY rowid",[id])){
   const p=JSON.parse(e.payload_json);for(const fact of p.fact_ids)confirmed.set(fact,e.occurred_at);

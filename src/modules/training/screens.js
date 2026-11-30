@@ -32,7 +32,7 @@ import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRec
 import {BUILTIN_PRACTICAL,BUILTIN_SOP,BUILTIN_SELF,SELF_LEVELS,RC1_CRITERIA,FORM_CATALOG,INITIAL_PROGRAM_TASKS,previewCriteria} from './builtin-forms.js';
 import {SCALE_NAME,CORPORATE_LEVELS,practicalCriteriaFromSheet,calendarData,calendarFacts,matrixPoints,personalTargets,productionHeaders,productionRows,productionWorkbook,entryWorkbook,practicalWorkbook,criteriaFromTabularSheet} from './corporate-forms.js';
 import {fillOrderTemplate,draftDocx,orderPayment,builtinOrderDocx} from './local-docx.js';
-import {participationFor} from './instruction-records.js';
+import {participationFor,trainingFactOrderSql} from './instruction-records.js';
 // LC4 uses the same workspace, event log, directory and corporate UI as LC3.
 import {rows,one,list,uuid,invariant,sha256,canonical,meta} from '../../core/db.js';
 import {directoryPeople} from '../master-data/people-directory.js';
@@ -153,7 +153,7 @@ export function trainingScreen(main,page,c){
  }
  function productionData(items){
   const confirmed=new Map(items.map(a=>[a.id,participationFor(db,a.id).confirmedIds]));
-  const facts=rows(db,'SELECT * FROM training_session WHERE stage_code IS NOT NULL ORDER BY held_at,recorded_at,id').filter(x=>confirmed.has(x.assignment_id)).map(x=>({...x,trainee_confirmed:confirmed.get(x.assignment_id).has(x.id)}));
+  const facts=rows(db,'SELECT s.* FROM training_session s WHERE s.stage_code IS NOT NULL ORDER BY '+trainingFactOrderSql()).filter(x=>confirmed.has(x.assignment_id)).map(x=>({...x,trainee_confirmed:confirmed.get(x.assignment_id).has(x.id)}));
   return productionRows(items,facts,{unit:a=>one(db,"SELECT u.name FROM person_assignment p JOIN org_unit u ON u.id=p.unit_id WHERE p.person_id=? AND p.valid_from<=? AND coalesce(p.valid_to,'9999-12-31')>=? ORDER BY p.valid_from DESC LIMIT 1",[a.trainee_id,a.assigned_on,a.assigned_on])?.name||'',person:id=>n('person',id),revision:revLabel})
  }
  function productionExport(items,title){
@@ -713,7 +713,7 @@ export function trainingScreen(main,page,c){
   return stack(pane('Матрица компетенций',msg('Текущий подтверждённый уровень и целевой уровень показаны отдельно. Не оценено, неприменимо, другая шкала, срок и допуск не смешиваются.'),row(btn('Навыки',()=>go('skill')),btn('Шкалы',()=>go('rating_scale')),scaleSetup),grid(f('Подразделение',unit),f('Профессия',profession),f('Смена',shift),f('Рабочее место',workplace),f('Категория навыков',category),f('Поиск сотрудника',q)),row(transpose.element,gaps.element),out),pane('Суммарные компетенции',grid(f('Версия корпоративной шкалы',pointScale),f('Целевое состояние на дату',horizon)),totals),pane('Требования и покрытие',requirementsPanel(),coveragePanel(m)))
  }
  function journalPage(){
-  const a=asgns(),facts=rows(db,'SELECT * FROM training_session WHERE stage_code IS NOT NULL ORDER BY held_at DESC,recorded_at DESC'),q=searchInput('journal_search'),out=el('div'),heads=['Дата / время','Инструктор','Обучаемый','СОП','Этап','Минут','Результат'];
+  const a=asgns(),facts=rows(db,'SELECT s.* FROM training_session s WHERE s.stage_code IS NOT NULL ORDER BY '+trainingFactOrderSql(true)),q=searchInput('journal_search'),out=el('div'),heads=['Дата / время','Инструктор','Обучаемый','СОП','Этап','Минут','Результат'];
   const line=(x)=>{const t=a.find(y=>y.id===x.assignment_id),names=JSON.parse(t?.recorded_names_json||'{}');return [x.held_at,names.instructor||n('person',x.mentor_id),names.trainee||n('person',t?.trainee_id),revLabel(t?.sop_revision_id),JSON.parse(x.steps_json).label,x.duration_minutes,resultLabels[x.result]]};
   filterList(out,q,facts,x=>line(x).join(' '),items=>table([...heads,''],items.map(x=>[...line(x),btn('Открыть',()=>go('instruction',{id:x.assignment_id,tab:'instruction'}),'primary')])));
   return pane('Журнал заданий и проведённых инструктажей',msg('Это факты из назначений, отдельный ввод не требуется. Повторения являются самостоятельными записями.'),q,out,productionExport(()=>a.filter(x=>{const text=q.value.trim().toLocaleLowerCase('ru-RU');return !text||assignmentName(x).toLocaleLowerCase('ru-RU').includes(text)||facts.some(y=>y.assignment_id===x.id&&line(y).join(' ').toLocaleLowerCase('ru-RU').includes(text))}),'Журнал-задание работы инструкторов TWI'),exportButton('Журнал-инструктажей',heads,facts.map(line)))
