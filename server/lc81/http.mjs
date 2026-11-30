@@ -25,6 +25,7 @@ const publicFiles=new Map(await Promise.all([
  ['/lc9-org-ui.js','./lc9-org-ui.js','text/javascript; charset=utf-8'],
  ['/lc9-access-ui.js','./lc9-access-ui.js','text/javascript; charset=utf-8'],
  ['/lc9-template-ui.js','./lc9-template-ui.js','text/javascript; charset=utf-8'],
+ ['/lc9-admin-ui.js','./lc9-admin-ui.js','text/javascript; charset=utf-8'],
  ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
  ['/assistant-ui.js','./assistant-ui.js','text/javascript; charset=utf-8'],
  ['/mobile-audit-ui.js','./mobile-audit-ui.js','text/javascript; charset=utf-8'],
@@ -63,6 +64,9 @@ function rawCookie(req){
 const cookie=(s,maxAge)=>COOKIE+'='+s+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+maxAge;
 export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAiEnabled=false,cloudFetcher=globalThis.fetch}){
  const u=new URL(origin);must(u.protocol==='https:'&&u.origin===origin,503,'Требуется точный HTTPS origin');
+ const infrastructure=Object.freeze({center:cloudAiEnabled===true,editor:editorAiEnabled===true});
+ const enabled=channel=>infrastructure[channel]&&store.lc9AiSettings()[channel].enabled;
+ const aiView=()=>Object.fromEntries(Object.entries(store.lc9AiSettings()).map(([k,v])=>[k,{...v,configured:infrastructure[k],effective:infrastructure[k]&&v.enabled}]));
  const sessions=new Map(),attempts=new Map(),pendingChecks=new Map(),editorBudget=new Map();let active=0,loginBusy=0,libraryBusy=0,cloudBusy=0;
  const prune=now=>{for(const [k,v] of sessions)if(v.expires<=now)sessions.delete(k);for(const [k,v] of attempts)if(v.until<=now)attempts.delete(k);for(const [k,v] of editorBudget)if(v.until<=now)editorBudget.delete(k)};
  const getSession=(req,withWorkspace=false)=>{
@@ -135,6 +139,14 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/lc9/own-organisation'){reply(res,200,store.lc9OwnOrgLinks(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,store.lc9OrgLinks(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,await store.lc9ChangeOrgLinks(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/admin-console'){reply(res,200,store.lc9Console(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/admin-journal'){reply(res,200,store.lc9ConsoleJournal(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/admin-integrations'){const v=store.lc9IntegrationStatus(a.id,a.credential_revision);reply(res,200,{...v,ai:aiView()});return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/admin-account'){reply(res,200,await store.lc9ConsoleAccount(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/admin-revoke'){reply(res,200,await store.lc9ConsoleRevoke(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/admin-email-switch'){reply(res,200,await store.lc9EmailSwitch(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/admin-email-retry'){reply(res,200,await store.lc9EmailRetry(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/admin-ai'){reply(res,200,await store.lc9ChangeAi(a.id,a.credential_revision,await body(req),infrastructure));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-templates'){reply(res,200,store.lc9Templates(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-effective-access'){reply(res,200,store.lc9EffectiveAccess(a.id,a.credential_revision,url.searchParams.get('person_id')));return}
    if(req.method==='POST'&&p.startsWith('/api/lc81/admin/lc9-template/')){
@@ -144,7 +156,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/lc9/access-requests'){reply(res,200,store.lc9AccessRequests(a.id,a.credential_revision,url.searchParams.get('mode')==='manage'));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/access-request'){reply(res,200,await store.lc9RequestAccess(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/access-request/change'){reply(res,200,await store.lc9ChangeAccessRequest(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='GET'&&p==='/api/lc81/admin'){reply(res,200,{...store.adminData(a.id,a.credential_revision),integrations:{editor_ai:editorAiEnabled===true,center_ai:cloudAiEnabled===true}});return}
+   if(req.method==='GET'&&p==='/api/lc81/admin'){reply(res,200,{...store.adminData(a.id,a.credential_revision),integrations:{editor_ai:enabled('editor'),center_ai:enabled('center')}});return}
    if(req.method==='POST'&&p==='/api/lc81/admin/reference'){const b=await body(req);must(keys(b,['type','payload']),400,'Неверные поля');reply(res,200,await store.createReference(a.id,b.type,b.payload,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/role-presets'){reply(res,200,await store.installRolePresets(a.id,await body(req),a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/provision'){reply(res,200,await store.provisionAccount(a.id,await body(req),a.credential_revision));return}
@@ -213,15 +225,16 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/assistant/options'){reply(res,200,store.assistantOptions(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/assistant/context'){
     const d=store.assistantContext(a.id,a.credential_revision,await body(req));
-    reply(res,200,{...d,cloud_enabled:cloudAiEnabled===true,models:Object.entries(CENTER_MODELS).map(([id,m])=>({id,label:m.label}))});return;
+    reply(res,200,{...d,cloud_enabled:enabled('center'),models:Object.entries(CENTER_MODELS).map(([id,m])=>({id,label:m.label}))});return;
    }
    if(req.method==='POST'&&p==='/api/lc81/assistant/preview'){
-    must(cloudAiEnabled===true,403,'Внешний ИИ отключён');
+    must(enabled('center'),403,'Внешний ИИ отключён');
     reply(res,200,{payload:store.assistantRequest(a.id,a.credential_revision,await body(req))});return;
    }
    if(req.method==='POST'&&p==='/api/lc81/editor/ai'){
-    must(editorAiEnabled===true,403,'Внешний ИИ конструктора отключён администратором');
+    must(enabled('editor'),403,'Внешний ИИ конструктора отключён администратором');
     const f=await body(req,512*1024);must(keys(f,['context','payload','confirmed'])&&f.confirmed===true,400,'Подтвердите отправку запроса ИИ');
+    must(enabled('editor'),403,'Внешний ИИ конструктора отключён администратором');
     validateEditorCloud(f.payload);store.editorAiAccess(a.id,a.credential_revision,f.context);
     must(cloudBusy===0,429,'Облачный помощник занят; повторите запрос');
     const now=Date.now();prune(now);const budget=editorBudget.get(a.id)||{count:0,until:now+60000};
@@ -232,20 +245,20 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
      const result=await askEditorCloud(f.payload,{fetcher:cloudFetcher,signal:controller.signal});
      if(res.destroyed)return;
      const fresh=getSession(req);must(fresh.a.id===a.id&&fresh.a.credential_revision===a.credential_revision,401,'Сеанс изменился');
-     store.editorAiAccess(a.id,a.credential_revision,f.context);reply(res,200,result);return;
+     must(enabled('editor'),403,'Внешний ИИ конструктора отключён администратором');store.editorAiAccess(a.id,a.credential_revision,f.context);reply(res,200,result);return;
     }finally{res.removeListener('close',cancel);cloudBusy--}
    }
    if(req.method==='POST'&&p==='/api/lc81/assistant/cloud'){
-    must(cloudAiEnabled===true,403,'Внешний ИИ отключён');
+    must(enabled('center'),403,'Внешний ИИ отключён');
     const f=await body(req);must(keys(f,['context','ids','model','confirmed'])&&f.confirmed===true,400,'Подтвердите точное содержимое запроса');
-    const request={context:f.context,ids:f.ids,model:f.model};store.assistantRequest(a.id,a.credential_revision,request);
+    must(enabled('center'),403,'Внешний ИИ отключён');const request={context:f.context,ids:f.ids,model:f.model};store.assistantRequest(a.id,a.credential_revision,request);
     must(cloudBusy===0,429,'Облачный помощник занят');cloudBusy++;
     const controller=new AbortController(),cancel=()=>controller.abort();res.once('close',cancel);
     try{
      let result;try{result=await askCenterCloud(f.ids,{model:f.model,context:null,fetcher:cloudFetcher,signal:controller.signal})}catch{throw new PilotError(502,'Облачный совет не получен или отменён; локальные рекомендации доступны')}
      if(res.destroyed)return;
      const fresh=getSession(req);must(fresh.a.id===a.id&&fresh.a.credential_revision===a.credential_revision,401,'Сеанс изменился');
-     store.assistantRequest(a.id,a.credential_revision,request);reply(res,200,result);return;
+     must(enabled('center'),403,'Внешний ИИ отключён');store.assistantRequest(a.id,a.credential_revision,request);reply(res,200,result);return;
     }finally{res.removeListener('close',cancel);cloudBusy--}
    }
    if(req.method==='GET'&&p==='/api/lc81/quality/options'){reply(res,200,store.qualityOptions(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('workplace_id'),url.searchParams.get('schedule_id')));return}
@@ -421,7 +434,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{
      const result=p.endsWith('/open')?await store.openLibrary(a.id,a.credential_revision,await body(req)):await store.saveLibrary(a.id,a.credential_revision,await body(req,2*30*1024*1024+65536));
-     reply(res,200,p.endsWith('/open')?{...result,editor_ai_enabled:editorAiEnabled===true}:result);return;
+     reply(res,200,p.endsWith('/open')?{...result,editor_ai_enabled:enabled('editor')}:result);return;
     }finally{libraryBusy--}
    }
    if(req.method==='POST'&&p==='/api/lc81/library/passport'){reply(res,200,await store.passportLibrary(a.id,a.credential_revision,await body(req)));return}

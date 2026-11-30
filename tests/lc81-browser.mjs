@@ -510,9 +510,13 @@ try{
  // PARITY-R1: check every editable work-role profile in the actual HTTPS
  // portal. Unit-tree roles get one local unit; p2 in the other unit is a
  // negative control. Existing scenarios cover the two system roles.
- const rolePresets=store.adminData(admin.id).rolePresets;
- assert.equal(rolePresets.length,16);
- assert(rolePresets.every(x=>x.status==='ready'));
+ const allPresets=store.adminData(admin.id).rolePresets;
+ assert.equal(allPresets.length,18);assert(allPresets.every(x=>x.status==='ready'));
+ assert.deepEqual(allPresets.filter(x=>['reference_admin','access_admin'].includes(x.key)).map(x=>x.key).sort(),['access_admin','reference_admin']);
+ // The two enterprise administrative profiles have separate actual browser
+ // and HTTP acceptance in lc9-access-browser and lc9-admin-console.
+ const rolePresets=allPresets.filter(x=>!['reference_admin','access_admin'].includes(x.key));
+ assert.equal(rolePresets.length,16);assert(rolePresets.every(x=>x.status==='ready'));
  const roleResults=[];
  for(const preset of rolePresets){
   const result={role:preset.key,scope:preset.scope,opened:[],failures:[],checks:[]};

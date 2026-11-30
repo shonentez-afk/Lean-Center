@@ -175,6 +175,19 @@ function context(db,clock,config,accessFor,j){
  return {profile:p.profile,recipient:c.address,job:j,max_attempts:p.max_attempts,info};
 }
 const ready=(db,clock)=>exists(db,J)?rows(db,"SELECT * FROM "+J+" WHERE state IN('pending','retry') AND next_attempt_at<=? ORDER BY next_attempt_at,created_at,id LIMIT ?",[clock.at,BATCH]):[];
+// Explicit retry may only expedite a pending retry of the SAME job. It
+// cannot reset an attempt budget, revive terminal mail, or bypass a window.
+export function expediteEmailRetry(db,clock,config,accessFor,f){
+ must(exact(f,['id','expected_attempts','expected_next_attempt_at'])&&isId(f.id)&&integer(f.expected_attempts)&&instant(f.expected_next_attempt_at),400,'Неверные поля повторной доставки');
+ const j=exists(db,J)&&one(db,'SELECT * FROM '+J+' WHERE id=?',[f.id]);
+ must(j,404,'Запись доставки недоступна');
+ must(j.state==='retry'&&['smtp_temporary','smtp_connection'].includes(j.last_code)&&j.attempts===f.expected_attempts&&j.next_attempt_at===f.expected_next_attempt_at&&j.next_attempt_at>clock.at,409,'Повтор уже запланирован или запись изменилась');
+ must(config&&backgroundEnabled()&&process.env.LC81_SCHEDULER_DISABLED!=='1',422,'Обработчик почты отключён');
+ const c=context(db,clock,config,accessFor,j);
+ must(c.profile&&!c.wait&&!c.terminal&&j.attempts<c.max_attempts,422,'Повтор недоступен: срок, адрес, права, событие или окно доставки изменились');
+ db.run('UPDATE '+J+' SET next_attempt_at=? WHERE id=?',[clock.at,j.id]);
+ return {id:j.id,person_id:j.person_id,before:{state:j.state,attempts:j.attempts,next_attempt_at:j.next_attempt_at,last_code:j.last_code},after:{state:j.state,attempts:j.attempts,next_attempt_at:clock.at,last_code:j.last_code}};
+}
 export const emailReady=(db,clock)=>ready(db,clock).length>0;
 export const emailNeedsRecovery=db=>exists(db,J)&&!!one(db,"SELECT id FROM "+J+" WHERE state='sending' LIMIT 1");
 export function recoverEmail(db,clock){

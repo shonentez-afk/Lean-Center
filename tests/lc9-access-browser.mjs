@@ -20,7 +20,7 @@ try{
  });
  await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
  const origin='https://127.0.0.1:'+proxy.address().port;
- server=createSecureQAServer({store:s,origin});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ server=createSecureQAServer({store:s,origin,cloudAiEnabled:true,editorAiEnabled:true,cloudFetcher:async()=>{throw Error('Network forbidden in QA')}});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  browser=await chromium.launch({headless:true});const errors=[];
  async function profile(name,mobile=false){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),content=page.locator('#content');
@@ -80,7 +80,37 @@ try{
  const result=await access.submit(grantForm,'Подтвердить доступ','lc9/access-request/change');assert.equal(result.id,r.id);assert.equal(result.state,'approved');
  assert(s.session(created.id,1).permissions.includes('person.read_card'));
  assert(!s.session(created.id,1).permissions.includes('org.read'));
- assert.deepEqual(errors,[]);
  console.log('LC9_ACCESS_REQUEST_MOBILE_TO_SEPARATE_ACCOUNT_AND_APPROVAL_OK');
+ const expected=['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal'];
+ assert.deepEqual(await access.page.locator('#nav details[data-group="Администрирование"] [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),expected);
+ await access.go('lc9.admin.overview');await access.content.getByRole('heading',{name:'Готовность и текущие задачи',exact:true}).waitFor();
+ await access.go('lc9.admin.accounts');
+ await access.content.locator('[name=account_search]').fill('LC9 d');
+ const target=access.content.locator('tr').filter({hasText:'Учебный LC9 d'});
+ await target.getByRole('button',{name:'Карточка',exact:true}).click();
+ await access.content.getByRole('button',{name:'Завершить сеансы',exact:true}).click();
+ let operation=access.content.locator('form').filter({has:access.page.getByRole('button',{name:'Завершить сеансы',exact:true})});
+ await operation.locator('[name=note]').fill('Проверка активных сеансов');await operation.locator('[name=confirmed]').check();
+ const ended=await access.submit(operation,'Завершить сеансы','lc9/admin-account');assert.equal(ended.credential_revision,2);
+ await access.go('lc9.admin.integrations');
+ // Use the nearest section to avoid matching the containing AI panel.
+ await access.content.getByRole('heading',{name:'Помощник портала',exact:true}).locator('xpath=ancestor::section[1]').getByRole('button',{name:'Отключить',exact:true}).click();
+ operation=access.content.locator('form').filter({has:access.page.getByRole('button',{name:'Отключить ИИ',exact:true})});
+ await operation.locator('[name=note]').fill('Независимый переключатель');await operation.locator('[name=confirmed]').check();
+ await access.submit(operation,'Отключить ИИ','lc9/admin-ai');
+ assert.equal(s.lc9AiSettings().center.enabled,false);assert.equal(s.lc9AiSettings().editor.enabled,true);
+ await access.go('lc9.admin.journal');
+ await access.content.locator('[name=journal_action]').fill('account.sessions.end');
+ await access.content.getByText('Проверка активных сеансов',{exact:true}).waitFor();
+ assert.equal(await access.content.getByText('Независимый переключатель',{exact:true}).count(),0);
+ await access.go('lc9.access.manage');
+ await access.content.getByRole('button',{name:'Активный доступ',exact:true}).click();
+ const grantRow=access.content.locator('tr').filter({hasText:'Учебный LC9 d'});await grantRow.getByRole('button',{name:'Отозвать',exact:true}).click();
+ operation=access.content.locator('form').filter({has:access.page.getByRole('button',{name:'Отозвать доступ',exact:true})});
+ await operation.locator('[name=note]').fill('Снятие одного назначения');await operation.locator('[name=confirmed]').check();
+ await access.submit(operation,'Отозвать доступ','lc9/admin-revoke');
+ assert(!s.session(created.id,2).permissions.includes('person.read_card'));
+ assert.deepEqual(errors,[]);
+ console.log('LC9_ADMIN_FIVE_SECTIONS_ACCOUNT_SESSIONS_AI_JOURNAL_REVOKE_BROWSER_OK');
  await access.ctx.close();
 }finally{await browser?.close();await close(proxy);await close(server);await x.cleanup()}

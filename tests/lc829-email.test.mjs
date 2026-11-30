@@ -268,3 +268,33 @@ test('LC829 durable email consent, authorized inbox, SOP deadline, retries and r
  }finally{await restored.close()}
  console.log('LC829_EMAIL_OUTBOX_SOP_SECURITY_RESTORE_OK',JSON.stringify({accepted:5,uncertain:1,external:false}));
 });
+
+test('LC9 manual email retry preserves job identity and attempt limit; no terminal replay',async t=>{
+ const sent=[];let outcome={status:'retry',code:'smtp_temporary'};
+ const x=await setupApproval({emailConfig:cfg,emailSender:async(p,m,guards)=>{
+  assert(guards.beforeEnvelope());assert(guards.beforeData());sent.push(m.id);return outcome;
+ }});t.after(x.cleanup);
+ const s=x.store,admin=x.admin.id,person=x.users.author.person_id,uid=x.users.author.id;
+ const status=()=>s.emailAdminStatus(admin,1);
+ await s.setEmailPolicy(admin,1,{expected_revision:0,enabled:false,profile_id:'qa',categories:status().policy.categories,max_attempts:3});
+ await s.saveEmailContact(admin,1,{person_id:person,expected_revision:0,address:'lc9@example.invalid',confirmed:true,test_allowed:true});
+ await s.queueEmailTest(admin,1,{person_id:person,confirmed:true});
+ await s.runEmailDelivery();const j=status().journal.find(j=>j.state==='retry');
+ assert(j);assert.equal(j.attempts,1);assert.equal(sent.length,1);
+ const f={id:j.id,expected_attempts:j.attempts,expected_next_attempt_at:j.next_attempt_at,note:'Учебный повтор временной ошибки',confirmed:true};
+ await assert.rejects(s.lc9EmailRetry(uid,1,f),denied);
+ assert.equal((await s.lc9EmailRetry(admin,1,f)).id,j.id);
+ await assert.rejects(s.lc9EmailRetry(admin,1,f),/изменил|запланирован/);
+ assert.equal(status().journal.length,1);assert.equal(status().journal[0].attempts,1);
+ outcome={status:'accepted',code:'smtp_accepted'};
+ await s.runEmailDelivery();assert.deepEqual(sent,[j.id,j.id]);assert.equal(status().journal[0].state,'accepted');
+ assert.equal(status().journal[0].attempts,2);assert.equal(status().journal.length,1);
+ await assert.rejects(s.lc9EmailRetry(admin,1,f),/изменил|запланирован/);
+ const enabled=await s.lc9EmailSwitch(admin,1,{expected_revision:1,enabled:true,note:'Учебное включение',confirmed:true});
+ assert.equal(enabled.enabled,true);assert.equal(enabled.profile_id,'qa');
+ assert.equal(enabled.max_attempts,3);
+ await s.lc9EmailSwitch(admin,1,{expected_revision:2,enabled:false,note:'Учебное отключение',confirmed:true});
+ assert.equal(status().policy.enabled,false);assert.equal(status().journal.length,1);
+ assert(s.lc9ConsoleJournal(admin,1).some(r=>r.action==='integration.email.retry'));
+ console.log('LC9_EMAIL_MANUAL_RETRY_SAME_JOB_AND_POLICY_OK');
+});

@@ -3,6 +3,7 @@ import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKno
 import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingIntegrity} from './lc9-grant-binding.mjs';
 import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor} from './lc9-access-requests.mjs';
 import {managedTemplate,templateAllowsGrant,templateCatalog,createTemplate,saveTemplateDraft,templatePreview,publishTemplate,effectiveTemplateMenu,checkTemplateIntegrity} from './lc9-role-templates.mjs';
+import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,consoleJournal,aiSettings,changeAiSetting,checkConsoleIntegrity,canCreateConsoleLogin,recordIntegrationChange} from './lc9-admin-console.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
@@ -52,7 +53,7 @@ import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopRevi
 import {pushDevices,registerPushDevice,revokePushDevice,queuePushTest,setPushPolicy,pushAdminStatus,pushNeedsRecovery,recoverPush,stalePushDevices,retireStalePushDevices,discoverPush,enqueuePush,pushReady,claimPush,recheckPush,releaseChangedPush,finishPush,checkPushIntegrity} from './web-push.mjs';
 import {sendWebPush} from './web-push-transport.mjs';
 import {sendSmtp} from './email-transport.mjs';
-import {emailAdminStatus,setEmailPolicy,saveEmailContact,emailPreferences,saveEmailPreferences,queueEmailTest,discoverEmail,enqueueEmail,emailReady,emailNeedsRecovery,recoverEmail,claimEmail,recheckEmail,releaseEmail,finishEmail,checkEmailIntegrity} from './email-delivery.mjs';
+import {emailAdminStatus,setEmailPolicy,saveEmailContact,emailPreferences,saveEmailPreferences,queueEmailTest,discoverEmail,enqueueEmail,emailReady,emailNeedsRecovery,recoverEmail,claimEmail,recheckEmail,releaseEmail,finishEmail,checkEmailIntegrity,expediteEmailRetry} from './email-delivery.mjs';
 import {backgroundEnabled,notificationPreferences,saveNotificationPreferences,saveReminderPolicy,discoverBackground,enqueueBackground,readyBackground,drainBackground,backgroundStatus,checkBackgroundIntegrity} from './notification-background.mjs';
 import {approvalPlanItems,approvalList,approvalDetail,approvalBadge,prepareApprovalSubmit,submitApproval,prepareApprovalChange,changeApproval,approvalPreviewContext,inspectApprovalSource,approvalPreview,approvalPhoto,compareApprovalSnapshots,approvalImpactContext,saveApprovalImpact,preparePublicationSchedule,schedulePublication,cancelPublication,duePublications,prepareScheduledPublication,executeScheduledPublication,blockDuePublication,checkApprovalIntegrity} from './sop-approval.mjs';
 import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
@@ -121,7 +122,7 @@ function sessionView(db,a,withWorkspace=true){
  const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
  if(lc9_admin.request)work.push('lc9.access.request');
- if(lc9_admin.access)work.push('lc9.access.manage');
+ if(lc9_admin.access)work.push('lc9.access.manage','lc9.admin.overview','lc9.admin.accounts','lc9.admin.integrations','lc9.admin.journal');
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
  const workspace_actions=[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort();
  const effectiveIds=new Set(effective.map(g=>g[0]));
@@ -397,6 +398,7 @@ function checkPrivate(db){
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
  checkTemplateIntegrity(db);
+ checkConsoleIntegrity(db);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -683,6 +685,43 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    must(c.bootstrap||['classify_branch','bind_shift'].includes(f?.command)||f?.command==='close'&&f.kind==='shift',403,'Требуется отдельное полномочие на кадровые связи');
    return changeOrgLinks(db,c,f);
   })},
+  lc9Console(actor,revision){return read(db=>{
+   const c=lc9AdminContext(db,checkedAccount(db,actor,revision)),view=consoleView(db,c);
+   const copies=templateCatalog(db,c).templates.map(t=>({id:t.role_id,name:t.role.name,kind:'copy',rights:t.rights?.version??null,menu:t.menu?.version??null,scopes:t.rights?.data.scopes??[],permissions:t.rights?.data.permissions??[]}));
+   const presets=rolePresetStatus(db,c.protectedRoles).map(p=>({id:p.role_id,name:p.name,kind:'preset',status:p.status,scopes:[p.scope],permissions:p.permissions}));
+   return {...view,clock:siteClock(db),can_edit_templates:c.bootstrap,templates:[...presets,...copies]};
+  })},
+  lc9ConsoleAccount(actor,revision,f){return mutate(db=>changeConsoleAccount(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f,input=>createAccountRecord(db,actor,input,revision,true)))},
+  lc9ConsoleRevoke(actor,revision,f){return mutate(db=>revokeConsoleGrant(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
+  lc9ConsoleJournal(actor,revision){return read(db=>consoleJournal(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
+  // Internal read: returns only two switches, not environment values.
+  lc9AiSettings(){return read(db=>aiSettings(db))},
+  lc9ChangeAi(actor,revision,f,infrastructure){return mutate(db=>changeAiSetting(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f,infrastructure))},
+  lc9EmailSwitch(actor,revision,f){return mutate(db=>{
+   const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));
+   must(keys(f,['expected_revision','enabled','note','confirmed'])&&typeof f.enabled==='boolean'&&typeof f.note==='string'&&f.note.trim().length>0&&f.note.length<=500&&f.confirmed===true,400,'Подтвердите настройку почты и основание');
+   const old=emailAdminStatus(db,emailConfig,siteClock(db)).policy;
+   must(old.rev===f.expected_revision,409,'Настройка изменилась');
+   must(old.configured&&old.enabled!==f.enabled,422,'Нет настроенного SMTP-профиля или изменение не требуется');
+   // Delegated administrators cannot change address routing, server, body
+   // visibility or categories. Existing operator-approved settings remain.
+   const next=setEmailPolicy(db,actor,siteClock(db),emailConfig,{expected_revision:old.rev,enabled:f.enabled,profile_id:old.profile_id,categories:old.categories,max_attempts:old.max_attempts,include_title:old.include_title},(action,target)=>audit(db,actor,action,target));
+   recordIntegrationChange(db,c,'integration.email.policy',{enabled:old.enabled,rev:old.rev},{enabled:next.enabled,rev:next.rev},f.note);return next;
+  })},
+  lc9EmailRetry(actor,revision,f){return mutate(db=>{
+   const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));
+   must(keys(f,['id','expected_attempts','expected_next_attempt_at','note','confirmed'])&&typeof f.note==='string'&&f.note.trim().length>0&&f.note.length<=500&&f.confirmed===true,400,'Подтвердите повтор и основание');
+   const clock=siteClock(db),accessFor=id=>{const a=account(db,id);return a&&approvalAccess(db,a,clock.day)};
+   const r=expediteEmailRetry(db,clock,emailConfig,accessFor,{id:f.id,expected_attempts:f.expected_attempts,expected_next_attempt_at:f.expected_next_attempt_at});
+   recordIntegrationChange(db,c,'integration.email.retry',r.before,r.after,f.note,r.person_id);return {id:r.id,state:'retry'};
+  })},
+  lc9IntegrationStatus(actor,revision){return read(db=>{
+   requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));const clock=siteClock(db);
+   const email=emailAdminStatus(db,emailConfig,clock),push=pushAdminStatus(db,pushConfig);
+   const accessFor=id=>{const a=account(db,id);return a&&approvalAccess(db,a,clock.day)};
+   const background=backgroundStatus(db,clock,accessFor);
+   return {ai:aiSettings(db),email:{policy:email.policy,counts:email.counts,worker_disabled:email.worker_disabled,journal:email.journal.map(j=>({id:j.id,person:j.person,category:j.category,created_at:j.created_at,state:j.state,attempts:j.attempts,last_code:j.last_code,next_attempt_at:j.next_attempt_at,can_retry:!email.worker_disabled&&j.state==='retry'&&['smtp_temporary','smtp_connection'].includes(j.last_code)&&j.next_attempt_at>clock.at&&j.attempts<email.policy.max_attempts}))},notifications:{enabled:background.enabled,worker_disabled:background.worker_disabled,counts:background.counts,last_finished:background.last_finished,push:{enabled:push.enabled,configured:push.configured,counts:push.counts,active_devices:push.active_devices}},clock:siteClock(db)};
+  })},
   lc9Templates(actor,revision){return read(db=>templateCatalog(db,lc9AdminContext(db,requireAdmin(db,actor,revision))))},
   lc9CreateTemplate(actor,revision,f){return mutate(db=>createTemplate(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f,p=>domainCreate(db,'business_role',p)))},
   lc9SaveTemplateDraft(actor,revision,f){return mutate(db=>saveTemplateDraft(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f))},
@@ -708,7 +747,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     contextFor:id=>{const a=account(db,id);return a?lc9AdminContext(db,a):null},
     // These callbacks are only reachable after the server-owned request and
     // separate administrative capability have been rechecked, in this write.
-    createAccount:input=>createAccountRecord(db,actor,input,revision,true),
+    createAccount:input=>{must(canCreateConsoleLogin(db,c,input.person_id),403,'Учётная запись защищена или вне области администрирования');return createAccountRecord(db,actor,input,revision,true)},
     assignAccess:input=>assignAccessRecord(db,actor,input,revision,true)
    });
   })},
