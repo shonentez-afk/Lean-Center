@@ -12,7 +12,8 @@ const table='lc9_shift_grant_basis',exists=(db,t)=>!!one(db,"SELECT name FROM sq
 const schema="CREATE TABLE IF NOT EXISTS "+table+"(grant_id TEXT PRIMARY KEY REFERENCES lc81_grant(id),shift_binding_id TEXT NOT NULL REFERENCES lc9_shift_unit(id),kind TEXT NOT NULL CHECK(kind IN('own','substitute')),reporting_id TEXT REFERENCES lc9_reporting_line(id),principal_grant_id TEXT REFERENCES lc81_grant(id),CHECK((kind='own' AND reporting_id IS NULL AND principal_grant_id IS NULL) OR (kind='substitute' AND reporting_id IS NOT NULL AND principal_grant_id IS NOT NULL)))";
 export const SHIFT_HEAD_CODE='LC81_TWI_SHIFT_HEAD';
 export const SHIFT_SCOPE_ACTIONS=Object.freeze(['person.read_basic','person.read_directory','employment.read','employment.detail','role_assignment.read','org.read','shift.read','workplace.read','lc9.workplace.assign']);
-export function shiftRoleCode(db,id){return one(db,'SELECT code FROM business_role WHERE id=? AND archived=0',[id])?.code===SHIFT_HEAD_CODE}
+const normalize=s=>String(s??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');
+export function shiftRoleCode(db,id){const r=one(db,'SELECT code,name FROM business_role WHERE id=? AND archived=0',[id]);return !!r&&[r.code,r.name].some(v=>[SHIFT_HEAD_CODE,'shift_head','Начальник смены','нс'].some(k=>normalize(v)===normalize(k)))}
 export function safeShiftPolicy(db,id,permissions){
  return shiftRoleCode(db,id)&&Array.isArray(permissions)&&permissions.length===SHIFT_SCOPE_ACTIONS.length&&SHIFT_SCOPE_ACTIONS.every(k=>permissions.includes(k));
 }
