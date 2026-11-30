@@ -25,6 +25,13 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   assert.equal(d.training.total,2);
   assert.deepEqual(d.training.items.map(t=>t.id).sort(),[work.assignment,work.planned].sort());
   assert(d.training.items.every(t=>t.instructor===null),'the same-unit out-of-shift instructor is never identified');
+  const activity=d.training_activity;
+  assert.equal(activity.totals.due_assigned,2);
+  assert.deepEqual(activity.items.filter(v=>v.values.due_assigned).map(v=>v.id).sort(),[work.assignment,work.planned].sort());
+  assert(activity.items.every(v=>v.route===null&&v.instructor===null),'Shift summary must not grant generic detail or reveal a cross-shift instructor');
+  assert(!activity.items.some(v=>v.id===x.assignment));
+  assert.equal(activity.totals.await_approval,1);
+  for(const group of activity.groups)for(const [key] of group.metrics)assert.equal(activity.totals[key],activity.items.reduce((n,v)=>n+v.values[key],0),key);
   assert.equal(d.tasks.total,1);
   assert.deepEqual(d.tasks.items.map(t=>t.id),[own.id]);
   assert(d.calendar.items.some(t=>t.id===work.schedule&&t.kind==='audit'));
@@ -49,12 +56,15 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   assert.throws(()=>get(c.access.id),reject(403));assert.throws(()=>get(c.reference.id),reject(403));
   const later=get(a.id,{from:plus(day,1),to:plus(day,1)});
   assert.equal(later.training.total,0,'today is not overdue; due date range excludes it');
+  assert.equal(later.training_activity.totals.due_assigned,0);
+  assert.equal(later.training_activity.totals.await_approval,activity.totals.await_approval,'Current work is independent of historical deadline filters');
   assert.equal(later.tasks.total,0);assert.equal(later.matrix.people.total,4,'matrix is as-of today, not due-date filter');
   // Replacement sees the same exact shift only after separate approval.
   await replacement();
   const rr=await request(m.d.person,m.d.employment,plus(day,5)),b=await createLogin(rr,'shift-work-replacement'),sub=await approve(rr,b.rev);
   const temporary=get(b.id,{grant_id:sub.grant_id});
   assert.equal(temporary.scope.basis,'substitute');assert.deepEqual(temporary.totals,d.totals);
+  assert.deepEqual(temporary.training_activity,d.training_activity);
   // A core-only earlier profile must remain useful without obtaining the new
   // workbench authority implicitly. It cannot confer that extra authority.
   const legacy=await s.createReference(admin,'business_role',{code:'LC9-OLD-SHIFT-CORE',name:'НС'},1);

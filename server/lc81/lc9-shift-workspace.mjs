@@ -9,6 +9,7 @@ import {trainingAssignmentResource,assessmentResource,taskResource,scheduleResou
 import {matrixData} from '../../src/modules/training/domain.js';
 import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {participationFor} from '../../src/modules/training/instruction-records.js';
+import {trainingActivity,activityAssignments} from './training-activity.mjs';
 import {taskOwnershipEvents} from '../../src/modules/training/task-ownership.js';
 import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState} from '../../src/modules/training/center-planning.js';
@@ -125,10 +126,17 @@ export function shiftWorkspace(db,c,f){
   const admission=adm&&adm.person_id===p.id&&adm.operation_id===k.operation_id&&currentMember(p.id,adm.decided_on)&&trainingById(adm.assignment_id)?.person_id===p.id?c.admission.status:null;
   cells.set(p.id+':'+k.id,{actual,target,gap:actual!==null&&target!==null?actual<target:null,state:actual!==null?'rated':visible?'not_comparable':'unconfirmed',admission});
  }
+ // Exact shift authorization remains separate from generic training grants.
+ // A historical fact needs current and dated membership of the learner;
+ // names and evidence outside the shift remain masked.
+ const training_activity=trainingActivity(db,{day,from,to,assignments:activityAssignments(db,'o.unit_id=?',[s.unit_id]),
+  describe:(t,standard)=>{const v=training(t);return v?{person:v.person,instructor:v.instructor,operation:v.operation,workplace:null,sop:'Редакция '+v.revision,route:null}:null},
+  allowFact:(t,f)=>currentMember(t.trainee_id,dayOf(f.held_at))&&allLocal(trainingAssignmentResource(db,t.id,day,[f.witness_id].filter(Boolean),dayOf(f.held_at)),s),
+  showDifficulties:false});
  const skills=native.skills.filter(k=>usedSkills.has(k.id));
  const totals={people:people.length,training:trainingRows.length,training_completed:trainingRows.filter(x=>x.state==='completed').length,training_open:trainingRows.filter(x=>trainingOpen(x.state)).length,training_overdue:trainingRows.filter(x=>x.overdue).length,participation_pending:trainingRows.filter(x=>x.participation_pending>0).length,observations_open:observations.filter(x=>x.state==='planned').length,observations_overdue:observations.filter(x=>x.overdue).length,observations_need_help:observations.filter(x=>x.needs_help).length,tasks_open:taskRows.filter(x=>taskOpen(x.state)).length,tasks_overdue:taskRows.filter(x=>x.overdue).length,calendar_today:calendar.filter(x=>x.date===day).length,competency_gaps:[...cells.values()].filter(x=>x.gap===true).length,competency_unconfirmed:[...cells.values()].filter(x=>x.target!==null&&x.actual===null).length};
  function page(list,n,size){const index=Math.min(n,Math.max(0,Math.ceil(list.length/size)-1));return {page:index,total:list.length,items:list.slice(index*size,index*size+size),size}}
  const pp=page(people,f.person_page,PEOPLE),sp=page(skills,f.skill_page,SKILLS);
- return {day,from,to,scope:g,grants,totals,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),
+ return {day,from,to,scope:g,grants,totals,training_activity,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),
   matrix:{people:{...pp,items:pp.items.map(({id,employee_code,display_name,position})=>({id,employee_code,display_name,position}))},skills:{...sp,items:sp.items.map(({id,name,category})=>({id,name,category}))},cells:pp.items.map(p=>sp.items.map(k=>cells.get(p.id+':'+k.id)||{actual:null,target:null,gap:null,state:'unconfirmed',admission:null}))}};
 }

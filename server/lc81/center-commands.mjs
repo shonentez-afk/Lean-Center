@@ -5,6 +5,8 @@ import {scheduleKind,scheduleLabels,scheduleDisplayState,schedulePending,schedul
 import {standardCalendar} from '../../src/modules/training/standard-overview.js';
 import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {pendingParticipationPredicate} from '../../src/modules/training/instruction-records.js';
+import {trainingActivity,activityAssignments,activityLabels} from './training-activity.mjs';
+import {productionScope,productionScopeView} from './lc9-production-plan-scope.mjs';
 import {actionRows,actionStatus} from '../../src/modules/training/audit-domain.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {matchesRoleKind} from '../../src/modules/master-data/role-matching.js';
@@ -62,6 +64,21 @@ export function recordAccess(db,a,type,id){
  return detail(a,read,permission,id,r)?{type,id,resource:r}:null;
 }
 const routeOf=x=>x?{type:x.type,id:x.id}:null;
+// Reuse the exact protected card and historic participant/date checks.
+// No role can gain additional visibility merely by selecting a summary.
+function nativeActivity(db,a,from,to,assignments,strict=false){
+ return trainingActivity(db,{day:a.day,from,to,assignments,strict,
+  describe:(t,s)=>{
+   if(!recordAccess(db,a,'training',t.id))return null;
+   const labels=activityLabels(db,t,s);
+   if(!strict)return labels;
+   // This is the current organizational slice, not a reconstruction of past shifts.
+   const b=productionScope(db,t,a.day),v=productionScopeView(db,a,b);
+   const op=one(db,'SELECT unit_id FROM operation WHERE id=?',[t.operation_id]),unit=op&&a.read('org.read',op.unit_id)?.data?.name;
+   return {...labels,group:unit?{id:op.unit_id+':'+(b.kind==='managed'?(b.shift_id||'5_2'):'unconfigured'),label:unit+' · '+v.regime}:null};
+  },
+  allowFact:(t,f)=>allowed(a,'training.detail',t.id,trainingAssignmentResource(db,t.id,a.day,[f.witness_id].filter(Boolean),f.held_at.slice(0,10)))});
+}
 const sourceOf=s=>scheduleKind(s)==='self_eval'?['person',s.source_id]:['audit','practical'].includes(scheduleKind(s))?['training',s.source_id]:[];
 const factOf=s=>s.completed_audit_id?['audit',s.completed_audit_id]:s.completed_assessment_id?['assessment',s.completed_assessment_id]:s.completed_self_id?['self',s.completed_self_id]:[];
 function sourceLink(db,a,s){const q=sourceOf(s);return q.length?recordAccess(db,a,...q):null}
@@ -219,7 +236,11 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   add({anchor:r.id,key:'roi:'+r.id,date:r.review_due,type:'Контроль экономического эффекта',title:r.title,owner:name(a,r.owner_id),state,pending:effectPending(db,r),route:{type:'roi',id:r.id}},unitResource(r.unit_id),[r.owner_id]);
  }
  items.sort((x,y)=>Number(y.overdue)-Number(x.overdue)||x.date.localeCompare(y.date)||x.key.localeCompare(y.key));
- return {day:a.day,from,to,mode,items,can_plan:!person_id&&!!a.personId&&has(a,'calendar.plan')&&has(a,'calendar.read')};
+ const training_roles=personal&&has(a,'training.read')&&has(a,'training.detail')?{
+  learning:nativeActivity(db,a,from,to,activityAssignments(db,'a.trainee_id=?',[self])),
+  teaching:has(a,'training.stage')?nativeActivity(db,a,from,to,activityAssignments(db,'a.mentor_id=?',[self])):null
+ }:null;
+ return {day:a.day,from,to,mode,items,training_roles,can_plan:!person_id&&!!a.personId&&has(a,'calendar.plan')&&has(a,'calendar.read')};
 }
 
 // Authorization is a separate layer over the existing calculation registry.
@@ -329,6 +350,10 @@ function buildProjection(db,a,k,scope){
 export function centerWorkspace(db,a,k,scope){
  const b=buildProjection(db,a,k,scope),{p,metrics,can,full}=b,available=id=>metrics.some(m=>m.id===id&&m.availability!=='restricted');
  const out={day:a.day,scope,metrics:metrics.map(({evidence,...m})=>m),relations:METRIC_RELATIONS.map(([from,to,kind])=>({from,to,kind,label:RELATION_LABELS[kind]})),cohortMonths:available('training_assigned')&&available('training_completed')?p.cohortMonths:null,auditMonths:available('audit_count')?p.auditMonths:null,auditGroups:available('audit_count')?p.auditGroups:null,currencies:null,annual:null,attention:[]};
+ if(k!=='metrics.read'&&can(PER_SOURCE.training)){
+  const candidates=activityAssignments(db,scope.unit_id?'o.unit_id=?':'',scope.unit_id?[scope.unit_id]:[]);
+  out.training_activity=nativeActivity(db,a,scope.from,scope.to,candidates,true);
+ }
  // Monetary totals are shown only when every effect card in the slice is
  // readable under a dedicated site-wide financial and source grant.
  if(full(PER_SOURCE.roi)&&['effect_facts','effect_pending','effect_drafts'].every(available)){

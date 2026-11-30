@@ -65,17 +65,75 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  function agenda(items,sub){
   return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:'')+(x.no_deadline?' · дата факта, без срока':''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(x.state==='awaiting_participation'?'Ожидает личного подтверждения':state[x.state]||x.state),route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
  }
+ // A shared read-only drilldown: each visible number and filtered list
+ // is derived from the same authorized contribution rows, not a second API.
+ function trainingActivityPanel(d,title,sub){
+  if(!d)return panel(title,empty('Недоступно по правам или неполный доступ к исходным фактам.'));
+  const list=el('div'),cards=el('div'),n=panel(title,el('p','Только доступные источники. Ближайшие действия на '+d.day+'; период аналитики '+d.from+' — '+d.to,'muted'));
+  let selected=null,index=0,groupKey='';
+  const groups=[...new Map(d.items.filter(x=>x.group).map(x=>[x.group.id,x.group.label])).entries()];
+  const rows=()=>d.items.filter(x=>!groupKey||x.group?.id===groupKey);
+  const sum=key=>rows().reduce((n,x)=>n+x.values[key],0);
+  if(groups.length){
+   const f=select('activity_group','Подразделение / смена (текущий состав)',[['','Все доступные'],...groups]);n.append(f);
+   f.querySelector('select').addEventListener('change',()=>{groupKey=f.querySelector('select').value;index=0;show();drawCards()});
+  }
+  n.append(list,cards);
+  const show=()=>{
+   const all=rows().filter(x=>selected?x.values[selected]>0:x.actions.length),label=selected?d.groups.flatMap(g=>g.metrics).find(([k])=>k===selected)?.[1]:'Ближайшие действия';
+   const pageSize=20;index=Math.max(0,Math.min(index,Math.max(0,Math.ceil(all.length/pageSize)-1)));
+   const current=all.slice(index*pageSize,(index+1)*pageSize);
+   const p=panel(label||'Источники',el('p',selected?'Всего: '+sum(selected)+' · назначений-источников: '+all.length:'Назначений с открытыми действиями: '+all.length,'muted'));
+   for(const x of current){
+    const row=el('div',undefined,'lc832-sop-row');
+    const info=el('div');info.append(el('strong',[x.person,x.operation].filter(Boolean).join(' · ')),el('p',[x.sop,x.instructor?'Инструктор: '+x.instructor:'',x.workplace].filter(Boolean).join(' · '),'muted'),el('p','Срок: '+x.due_on+' · '+(x.lesson_date?'Занятие '+x.lesson_date+(x.lesson_time?' '+x.lesson_time:''):'Дата занятия не назначена')+' · '+(state[x.state]||x.state)+(x.repeat?' · повторное обучение':'')));
+    if(selected)info.append(el('p','В выбранном показателе: '+x.values[selected]));
+    const actions=selected&&d.groups[0].metrics.some(([k])=>k===selected)?x.actions.filter(a=>a.key===selected):x.actions;
+    // Each stage may contribute to several indicators. In the unfiltered
+    // action list show it once, using the most informative status.
+    const actionRows=selected?actions:actions.filter(a=>!(a.key==='observation_open'&&actions.some(b=>b.stage===a.stage&&['observation_late','observation_help'].includes(b.key)))&&!(a.key==='repeat_practice'&&actions.some(b=>b.stage===a.stage&&b.key==='observation_help')));
+    for(const a of actionRows)info.append(el('p',a.label+(a.date?' · '+a.date+(a.time?' '+a.time:''):'') ));
+    if(selected&&d.groups[2].metrics.some(([k])=>k===selected)){info.append(el('p','Факт занятия: '+(x.held_on||'—')+' · завершение: '+(x.completion_on||'—')));if(x.difficulties)info.append(el('p','Затруднения: '+x.difficulties))}
+    row.append(info,x.route?route(sub,x.route):el('span','Сводка смены','muted'));p.append(row);
+   }
+   if(!current.length)p.append(empty('Нет доступных источников по выбранному показателю.'));
+   if(all.length>pageSize){const prev=button('Назад',()=>{index--;show()}),next=button('Далее',()=>{index++;show()});prev.disabled=index===0;next.disabled=(index+1)*pageSize>=all.length;p.append(prev,el('span',(index*pageSize+1)+'–'+Math.min(all.length,(index+1)*pageSize)+' из '+all.length),next)}
+   if(selected)p.append(button('Все ближайшие действия',()=>{selected=null;index=0;show()}));list.replaceChildren(p);
+  };
+  function drawCards(){
+   cards.replaceChildren();
+   for(const [i,group] of d.groups.entries()){
+    const content=table(['Показатель','Значение'],group.metrics.map(([key,label])=>{
+     const b=button(String(sum(key)),()=>{if(!discard())return;selected=key;index=0;show();list.scrollIntoView({block:'nearest'})},'lc81-number-link');
+     b.setAttribute('aria-label','Показать: '+label);return [label,b];
+    }));
+    const section=el('details');section.open=i===0;section.append(el('summary',group.label),content);cards.append(section);
+   }
+   cards.append(el('p','Обязательные и дополнительные наблюдения показаны отдельно. Завершение в срок: '+sum('due_on_time')+' / '+sum('due_completed')+' завершённых назначений. По СОП: '+sum('conforming_attempts')+' / '+sum('observed_attempts')+' наблюдавшихся попыток. Нет знаменателя — доля не определяется. Не является рейтингом инструктора.','muted'));
+  }
+  show();drawCards();return n;
+ }
  async function calendar(mode,personId=null){
   const month=fill(input('month','Месяц','month'),today().slice(0,7)),from=date('from','С даты',today()),to=date('to','По дату',plus(today(),30)),out=el('div'),root=el('div'),personal=mode==='plan';
+  let centerDay=today();
   async function draw(){
    const period=personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:bounds(month.querySelector('input').value);
    const d=await api(query('calendar/view',{mode,...period,...(personId?{person_id:personId}:{})})),sub=el('div'),list=el('div');
+   centerDay=d.day;
    const open=d.items.filter(x=>x.pending),late=d.items.filter(x=>x.overdue),n=panel(personal?(personId?'План работы сотрудника':'Мой план работы'):(personId?'Календарь сотрудника · ':'Календарь · ')+period.from.slice(0,7),el('p','Дата центра '+d.day+' · '+d.items.length+' событий · открыто '+open.length+' · просрочено '+late.length));
    if(d.can_plan){const commands=el('div',undefined,'row');commands.append(button('Запланировать аудит',()=>scheduleEditor(sub,'audit'),'primary'),button('Запланировать оценку',()=>scheduleEditor(sub,'practical')),button('Запланировать самооценку',()=>scheduleEditor(sub,'self_eval')));n.append(commands)}
    if(personal){
+    if(d.training_roles?.learning)n.append(trainingActivityPanel(d.training_roles.learning,'Я обучаюсь',sub));
+    if(d.training_roles?.teaching)n.append(trainingActivityPanel(d.training_roles.teaching,'Я обучаю · инструктажи',sub));
     n.append(el('p','Открытые просроченные события до начала периода включаются в план. Календарь сохраняет выбранные границы.','muted'));
     const filter=pick('filter','Показать',[['open','Открытые и просроченные'],['all','Все события'],['late','Только просроченные']],'open');
-    const show=()=>{const f=filter.querySelector('select').value;list.replaceChildren(agenda(f==='open'?open:f==='late'?late:d.items,sub))};
+    const show=()=>{
+     const f=filter.querySelector('select').value,items=f==='open'?open:f==='late'?late:d.items;
+     if(d.training_roles?.teaching){
+      const tasks=items.filter(x=>x.route?.type==='task');
+      list.replaceChildren(panel('Задачи и поручения',agenda(tasks,sub)),panel('Остальные события плана',agenda(items.filter(x=>x.route?.type!=='task'),sub)));
+     }else list.replaceChildren(agenda(items,sub));
+    };
     filter.querySelector('select').addEventListener('change',()=>{if(discard())show()});n.append(filter);show();
    }else{
     const grid=el('div',undefined,'lc81-calendar');
@@ -93,7 +151,8 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    n.append(list,sub);out.replaceChildren(n);
   }
   const move=n=>async()=>{if(!discard())return;const field=month.querySelector('input'),m=field.value,d=new Date(Date.UTC(Number(m.slice(0,4)),Number(m.slice(5,7))-1+n,1));field.value=iso(d).slice(0,7);await draw()};
-  root.append(panel(personal?'Период личного плана':'Выбор месяца',...(personal?[from,to]:[button('Предыдущий месяц',move(-1)),month,button('Следующий месяц',move(1))]),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
+  const setPeriod=key=>async()=>{if(!discard())return;const b=presetBounds(centerDay,key);from.querySelector('input').value=b.from;to.querySelector('input').value=b.to;await draw()};
+  root.append(panel(personal?'Период личного плана':'Выбор месяца',...(personal?[from,to,button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year'))]:[button('Предыдущий месяц',move(-1)),month,button('Следующий месяц',move(1))]),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
   await draw();return root;
  }
 
@@ -181,6 +240,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
      header.append(panel('Связи показателей · не единый рейтинг',table(['От','К','Тип связи'],data.relations.map(r=>{const a=by.get(r.from),b=by.get(r.to);return [a.availability==='restricted'?a.label:button(a.label,()=>show(a.id)),b.availability==='restricted'?b.label:button(b.label,()=>show(b.id)),r.label]}))));
     }
    }
+   if(Object.hasOwn(data,'training_activity'))header.append(trainingActivityPanel(data.training_activity,'Обучение по СОП',sub));
    header.append(assistant({type:'report',kind,scope:s,group:'all'},'ИИ-помощник отчёта'),evidence,sub);out.replaceChildren(header);
    if(kind==='metrics.read'&&pendingMetric){
     const focus=pendingMetric;pendingMetric=null;
@@ -280,5 +340,5 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }
- return {resetReports,focusMetric,calendar,report,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
+ return {resetReports,focusMetric,calendar,report,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
 }

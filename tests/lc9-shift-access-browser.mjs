@@ -46,6 +46,12 @@ try{
  const r=await request('Учебный LC9 a','своя смена',until),a=await createLogin(r,'shift-browser-primary'),g=await approve(r,a.rev);
  const primary=await profile('shift-browser-primary',a.issued_password);await primary.content.getByRole('heading',{name:/Моя смена ·/}).waitFor();
  await primary.content.getByRole('heading',{name:'Матрица компетенций смены',exact:true}).waitFor();
+ await primary.content.getByRole('heading',{name:'Обучение по СОП · моя смена',exact:true}).waitFor();
+ const approvalKpi=primary.content.getByRole('button',{name:'Показать: Ожидают согласования',exact:true});
+ await approvalKpi.click();
+ await primary.content.getByRole('heading',{name:'Ожидают согласования',exact:true}).waitFor();
+ assert.equal(await primary.content.getByText('Инструктор Тестовый',{exact:true}).count(),0);
+ await primary.content.getByRole('button',{name:'Все ближайшие действия',exact:true}).click();
  assert(await primary.content.getByText('Работник матрицы LC9',{exact:true}).count()>0);assert.equal(await primary.content.getByText('Ученик Тестовый',{exact:true}).count(),0);
  await s.lc9ChangePersonnelLinks(c.requester.id,1,{command:'assign_reporting',subject_employment_id:m.ws2.employment,manager_employment_id:m.a.employment,kind:'direct',valid_from:day,valid_to:null,note:'Явное назначение руководителя для плана'});
  await primary.content.getByRole('button',{name:'Подготовить / согласовать план смены',exact:true}).click();

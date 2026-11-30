@@ -1459,6 +1459,22 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.equal(added.state,'completed');assert(added.complete);assert.deepEqual(added.support,completedBefore.support);
   assert.deepEqual(added.facts,completedBefore.facts);assert.equal(added.observations.length,3);
   assert(added.observations[2].additional&&added.observations[2].pending);
+  const ownActivity=(actor,role,from=day,to=day)=>store.calendarWorkspace(actor.id,1,{mode:'plan',from,to}).training_roles[role];
+  const evidence=(view,key)=>view.items.filter(v=>v.values[key]>0);
+  const verifyTotals=view=>{for(const group of view.groups)for(const [key] of group.metrics)assert.equal(view.totals[key],view.items.reduce((n,v)=>n+v.values[key],0),key)};
+  const learnerNow=ownActivity(worker,'learning'),teacherNow=ownActivity(instructor,'teaching');
+  for(const view of [learnerNow,teacherNow]){
+   verifyTotals(view);
+   const item=view.items.find(v=>v.id===id);
+   assert(item&&item.route?.id===id);
+   assert.equal(item.values.observation_open,1,'Extra observation remains an action after mandatory completion');
+   assert.equal(item.values.due_assigned,0,'Current action outside selected deadline cohort');
+   assert.equal(item.values.participation_wait,1);
+   assert(evidence(view,'observation_open').some(v=>v.id===id));
+   assert(item.actions.some(v=>v.stage==='extra1'&&v.date===plus(4)));
+  }
+  assert.equal(ownActivity(worker,'teaching'),null,'A learner does not obtain an instructor workspace');
+  assert(!ownActivity(instructor,'learning').items.some(v=>v.id===id),'Own study and assigned teaching are separate');
   for(const actor of [worker,instructor])assert(calendar(actor,day,plus(8)).some(v=>v.key===ek&&v.date===plus(4)));
   assert(notices().some(v=>v.pending&&v.due_on===plus(4)));
   await cmd(instructor,'schedule_observation',schedule('extra1',plus(6),'QA перенос дополнительного'));
@@ -1479,6 +1495,17 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.equal(ar.support_on_time,1);assert.equal(ar.observations_closed,3);assert.equal(ar.observed_attempts,4);
   assert.equal(ar.conforming_attempts,3);assert.equal(ar.help_attempts,1);assert.equal(ar.missed_attempts,2);
   assert(ar.difficulties.includes('шаг 1'));
+  const dashboard=store.centerWorkspace(manager.id,1,'center.read',{unit_id:x.f.unit,from:day,to:day}).training_activity;
+  assert(dashboard,'Full unit access can open the training activity dashboard');
+  verifyTotals(dashboard);
+  const dashRow=dashboard.items.find(v=>v.id===id);
+  assert(dashRow&&dashRow.group?.id.startsWith(x.f.unit+':'));
+  for(const view of [dashboard,ownActivity(worker,'learning'),ownActivity(instructor,'teaching')]){
+   verifyTotals(view);const item=view.items.find(v=>v.id===id);assert(item);
+   for(const key of ['actual_instructions','actual_attempts','actual_minutes','support_on_time','observations_closed','observed_attempts','conforming_attempts','help_attempts','missed_attempts'])assert.equal(item.values[key],ar[key],key+' agrees with production overview');
+   assert.equal(item.values.observation_open,0);assert.equal(item.values.repeat_practice,0);
+   assert.equal(item.values.due_assigned,0);
+  }
   assert(!store.productionOverview(manager.id,1,{...factPeriod,basis:'due'}).items.some(v=>v.id===id));
   assert.throws(()=>store.productionOverview(worker.id,1,{...factPeriod,basis:'actual'}),/недоступен/);
   assert.throws(()=>store.productionOverview(instructor.id,1,{...factPeriod,basis:'actual'}),/недоступен/);
@@ -1501,9 +1528,15 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.equal(dueCohort.items.find(v=>v.id===id).observations,'2 / 2');
   assert.equal(dueCohort.items.find(v=>v.id===id).additional_observations,'1 / 1');
   assert.equal(dueCohort.items.find(v=>v.id===again.id).repeat,'Да');
+  const ownDue=ownActivity(worker,'learning',day,due);
+  assert.equal(ownDue.items.find(v=>v.id===again.id).values.due_repeat,1);
+  assert.equal(ownDue.items.find(v=>v.id===id).values.required_done,2);
+  assert.equal(ownDue.items.find(v=>v.id===id).values.extra_done,1);
   const pending=store.trainingDetail(worker.id,1,id).participation.pending;
   await cmd(worker,'confirm_participation',{fact_ids:pending,note:'QA личное участие'});
   assert(!calendar(worker,day,plus(8)).some(v=>v.key==='participation:'+id));
+  assert.equal(ownActivity(worker,'learning').items.find(v=>v.id===id).values.participation_wait,0);
+  assert.equal(ownActivity(instructor,'teaching').items.find(v=>v.id===id).values.participation_wait,0);
   await store.close();store=await openSecureQA({dataDir:x.target});
   assert.equal(detail().state,'completed');assert.equal(detail().observations[0].attempts,3);assert.equal(detail().observations[0].not_observed,1);
   assert.equal(detail().observations[0].last_outcome,'conforms');
@@ -1519,7 +1552,9 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.throws(()=>store.trainingDetail(instructor.id,1,id),/Назначение недоступно/);
   assert(!store.notificationFeed(instructor.id,1,{limit:50}).items.some(v=>v.kind==='training_confirmed'&&v.route.id===id));
   console.log('LC93_FOLLOWUP_NATIVE_SCHEDULE_TRANSFER_MISSED_ATTEMPT_PARTICIPATION_OK');
+  assert(!ownActivity(instructor,'teaching').items.some(v=>v.id===id),'Revocation removes the summary source as well as its card');
   console.log('LC93E2_ADDITIONAL_OBSERVATION_REPEAT_SOURCE_ACTUAL_PERIOD_XLSX_RESTART_OK');
+  console.log('LC93E2B_PERSONAL_AND_DASHBOARD_NATIVE_DRILL_TOTALS_PERIOD_REVOKE_OK');
  }finally{await store.close()}
 });
 

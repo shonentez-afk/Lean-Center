@@ -6,6 +6,7 @@ import {progressFor,currentStandard,latestVerification,latestAssessment,variants
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {instructionOutcomes,instructionOutcomeResult,instructionMeta,instructionOutcomeLabel,participationFor} from '../../src/modules/training/instruction-records.js';
 import {trainingResource,trainingAssignmentResource,enrollmentResource,preparationResource} from './read-policy.mjs';
+import {actualMeasures,completedOn,actualMetrics} from './training-activity.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {assertFamiliarizationTraining} from './sop-familiarization.mjs';
 import {validateMatrixTrainingBasis} from './lc9-training-planning.mjs';
@@ -303,30 +304,9 @@ function addOverviewCount(v,t){
  if(t.participation_pending)v.participation_pending++;
  for(const k of ['observations_required','observations_done','observations_overdue','observations_need_help','observations_not_observed'])v[k]+=t[k];
 }
-const actualMeasures=Object.freeze([
- ['actual_instructions','Инструктажей проведено'],['actual_minutes','Минут факта'],['actual_attempts','Фактических этапов / попыток'],['support_on_time','Сопровождение завершено в месяц'],['support_late','Сопровождение завершено позднее'],['observations_closed','Наблюдений впервые закрыто'],['observed_attempts','Наблюдалось (попыток)'],['conforming_attempts','Из них по СОП'],['help_attempts','Из них нужна помощь'],['missed_attempts','Не удалось наблюдать'],['practice_help','Пробы с помощью'],['repeats_held','Повторных инструктажей проведено']
-]);
 const actualColumns=Object.freeze([['unit','Подразделение'],['regime','Смена / график'],['trainee','Обучаемый'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['method','Метод'],['execution','Состояние назначения'],['held_on','Дата проведения'],['completion_on','Обязательное завершение'],...actualMeasures,['difficulties','Затруднения по этапам / шагам']]);
 const actualSummary=Object.freeze([['unit','Подразделение'],['regime','Смена / график'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['method','Метод'],...actualMeasures]);
 const actualCounts=()=>Object.fromEntries(actualMeasures.map(([key])=>[key,0]));
-const inPeriod=(value,f)=>!!value&&value>=f.from&&value<=f.to;
-function completedOn(pr,stages){
- if(!stages.length)return null;
- const first=stages.map(s=>pr.facts.find(v=>v.stage_code===s.code&&v.result==='completed')?.held_at.slice(0,10));
- return first.every(Boolean)?first.sort().at(-1):null;
-}
-function actualMetrics(t,pr,obs,held,completion,repeat,f){
- const facts=pr.facts.filter(v=>inPeriod(v.held_at.slice(0,10),f)),stages=new Map(pr.stages.map(s=>[s.code,s]));
- const observation=facts.filter(v=>stages.get(v.stage_code)?.phase==='followup'),outcome=v=>instructionMeta(v)?.observation;
- const conforms=observation.filter(v=>outcome(v)==='conforms').length,help=observation.filter(v=>outcome(v)==='needs_help').length;
- const problems=new Map();
- for(const v of facts.filter(v=>['with_help','needs_help','needs_work'].includes(outcome(v)))){
-  const s=stages.get(v.stage_code),step=instructionMeta(v)?.step_position,key=(s?.label||v.stage_code)+(step?' · шаг '+step:'');
-  problems.set(key,(problems.get(key)||0)+1);
- }
- const close=inPeriod(completion,f)&&pr.followupDue;
- return {actual_instructions:Number(inPeriod(held,f)),actual_minutes:facts.reduce((n,v)=>n+(v.duration_minutes||0),0),actual_attempts:facts.length,support_on_time:Number(!!close&&completion<=pr.followupDue),support_late:Number(!!close&&completion>pr.followupDue),observations_closed:obs.filter(v=>inPeriod(v.completed_on,f)).length,observed_attempts:conforms+help,conforming_attempts:conforms,help_attempts:help,missed_attempts:observation.filter(v=>outcome(v)==='not_observed').length,practice_help:facts.filter(v=>outcome(v)==='with_help').length,repeats_held:Number(!!repeat&&inPeriod(held,f)),difficulties:[...problems].map(([label,n])=>label+' ('+n+')').join('; ')};
-}
 function productionOverviewData(db,a,f){
  must(a.personId&&['training.read','training.detail','org.read','operation.read'].every(k=>a.permissions.includes(k))&&(a.permissions.includes('training.create')||a.permissions.includes('training.approve_head')),403,'Свод производственного обучения недоступен');
  must(exact(f,['unit_id','group','from','to','page',...['basis','revision_id','instructor_id','method'].filter(k=>Object.hasOwn(f||{},k))])&&(!Object.hasOwn(f,'basis')||['due','actual'].includes(f.basis))&&['revision_id','instructor_id'].every(k=>!Object.hasOwn(f,k)||f[k]===null||isId(f[k]))&&(!Object.hasOwn(f,'method')||f.method===null||Object.hasOwn(variants,f.method))&&(f.unit_id===null||isId(f.unit_id))&&typeof f.group==='string'&&(['all','day_5_2','unconfigured'].includes(f.group)||f.group.startsWith('shift:')&&isId(f.group.slice(6)))&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Number.isSafeInteger(f.page)&&f.page>=0&&f.page<=10000,400,'Укажите подразделение, график и период не более года');
