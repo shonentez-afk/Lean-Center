@@ -1,7 +1,8 @@
 // E3.3: a QR is navigation, never a new grant, assignment or fact.
 // Use only the already authorized placement and native domain record access.
 import {one,rows,isId} from '../../src/core/primitives.js';
-import {currentStandard} from '../../src/modules/training/training-facts.js';
+import {currentStandard,observationProgress} from '../../src/modules/training/training-facts.js';
+import {pendingParticipation} from '../../src/modules/training/instruction-records.js';
 import {AUDIT_CODE} from '../../src/modules/training/domain.js';
 import {PilotError} from '../lc74-store.mjs';
 import {recordAccess} from './center-commands.mjs';
@@ -24,7 +25,8 @@ function authorizedSource(db,wa,a,view,t){
  return {assignment_id:t.id,assignment_rev:t.rev,revision_id:r.id,version_no:r.version_no,current_revision_id:doc.revision_id,current:r.id===doc.revision_id&&r.state==='effective',operation:g.name,code:doc.code,trainee:name(a,t.trainee_id),mentor:name(a,t.mentor_id)};
 }
 function trainingItem(db,wa,a,v,t){
- if(!a.personId||![t?.trainee_id,t?.mentor_id].includes(a.personId)||!['planned','in_progress'].includes(t.state))return null;
+ if(!a.personId||![t?.trainee_id,t?.mentor_id].includes(a.personId)||t.state==='cancelled')return null;
+ if(t.state==='completed'&&!observationProgress(db,t,a.day).some(o=>o.pending)&&!(a.personId===t.trainee_id&&pendingParticipation(db,t.id)))return null;
  const source=authorizedSource(db,wa,a,v,t);
  return source?{type:'training',id:t.id,date:t.due_on,state:t.state,...source,can_sop:source.current&&a.allows('training.read_sop',t.id,recordAccess(db,a,'training',t.id).resource)}:null;
 }
@@ -39,7 +41,7 @@ export function workplaceWork(db,wa,a,place,view=null){
  if(!a.personId||!v.groups.length)return out;
  // Narrow by personal responsibility before expensive scoped record checks.
  if(a.permissions.includes('training.read')&&a.permissions.includes('training.detail')){
-  for(const t of rows(db,"SELECT * FROM training_assignment WHERE state IN('planned','in_progress') AND approval_json IS NOT NULL AND source_sha256 IS NOT NULL AND (trainee_id=? OR mentor_id=?) ORDER BY due_on,id",[a.personId,a.personId])){
+  for(const t of rows(db,"SELECT * FROM training_assignment WHERE state IN('planned','in_progress','completed') AND approval_json IS NOT NULL AND source_sha256 IS NOT NULL AND (trainee_id=? OR mentor_id=?) ORDER BY due_on,id",[a.personId,a.personId])){
    if(!v.groups.some(g=>g.id===t.operation_id))continue;
    const item=trainingItem(db,wa,a,v,t);if(item)out.training.push(item);
   }

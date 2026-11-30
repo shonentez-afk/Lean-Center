@@ -26,7 +26,7 @@ const evidence=(db,e,recipient=null)=>{
   const r=find(db,t,e.entity_id);if(!r?.source_sha256)return null;
   if(update&&p.command==='approve')return {kind:'training_assigned',family:'training',target:r,person:r.trainee_id};
   if(update&&p.command==='confirm_participation')return {kind:'training_confirmed',family:'training',target:r,person:r.mentor_id};
-  if(update&&p.command==='schedule_observation')return {kind:'training_observation',family:'training',target:r,person:recipient===r.mentor_id?r.mentor_id:r.trainee_id,extra_person:r.mentor_id};
+  if(update&&['schedule_observation','add_observation'].includes(p.command))return {kind:'training_observation',family:'training',target:r,person:recipient===r.mentor_id?r.mentor_id:r.trainee_id,extra_person:r.mentor_id};
   if(update&&['schedule_lesson','reschedule','cancel'].includes(p.command)){
    const lessonChange=p.command==='schedule_lesson'||!!one(db,"SELECT id FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND json_extract(payload_json,'$.command')='schedule_lesson' AND rowid<(SELECT rowid FROM change_event WHERE id=?) LIMIT 1",[r.id,e.id]);
    const person=recipient===r.mentor_id&&lessonChange?r.mentor_id:r.trainee_id;

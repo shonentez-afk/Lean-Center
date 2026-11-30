@@ -1,5 +1,5 @@
 import {economicEventDay,businessDay} from '../../core/business-clock.js';
-import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule,observationProgress} from './training-facts.js';
+import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule,observationProgress,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingChildren} from './training-facts.js';
 export {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks} from './training-facts.js';
 import {REVISION_TITLE_SQL,documentTitle} from '../library/revision-title.js';
 // LC4: explicit facts, reviewed qualifications and separately recorded admission.
@@ -363,7 +363,7 @@ export function applyTrainingEvent(db,e,old){
  }
  if(t==='training_assignment'){
   if(!old){
-   createOnly(e,old);const revised=Object.hasOwn(p,'method_version');exact(p,['trainee_id','mentor_id','supervisor_id','authorization_id','revision_id','source','skill_id','scale_id','target_level','assigned_by','assigned_on','due_on','reason','variant','shift_id','enrollment_id','program_task_id','plan_reviewed',...(revised?['method_version','method_config']:[])]);
+   createOnly(e,old);const revised=Object.hasOwn(p,'method_version');exact(p,['trainee_id','mentor_id','supervisor_id','authorization_id','revision_id','source','skill_id','scale_id','target_level','assigned_by','assigned_on','due_on','reason','variant','shift_id','enrollment_id','program_task_id','plan_reviewed',...(revised?['method_version','method_config']:[]),...(Object.hasOwn(p,'retraining_source_id')?['retraining_source_id']:[])]);
    if(revised){invariant(p.method_version==='JI-2','Выберите действующую методику JI-2');validateJi2(p.variant,p.method_config)}else invariant(p.variant!=='fractional','Дробный инструктаж требует JI-2');
    const r=effective(db,p.revision_id);invariant(canonical(r.source)===canonical(p.source)&&p.plan_reviewed===true,'Исходник назначения должен соответствовать действующей редакции и проверенному TWI');
    invariant(period(p.assigned_on,p.due_on)&&p.due_on&&required(p.reason)&&Object.hasOwn(variants,p.variant),'Укажите даты, вид и основание обучения');
@@ -376,6 +376,14 @@ export function applyTrainingEvent(db,e,old){
     const n=one(db,'SELECT * FROM training_enrollment WHERE id=?',[p.enrollment_id]),task=one(db,'SELECT * FROM training_program_task WHERE id=?',[p.program_task_id]);
     invariant(!sharedTrainingTask(db,p.enrollment_id,p.program_task_id),'Общая операция уже относится к программе стажировки; назначьте её там');
     invariant(n?.state==='active'&&n.trainee_id===p.trainee_id&&task?.program_id===n.program_id&&task.sop_revision_id===r.id&&task.skill_id===p.skill_id&&task.scale_id===p.scale_id&&task.target_level===p.target_level&&p.assigned_on>=n.start_on&&p.due_on<=n.due_on&&!latestTaskAssignment(db,n.id,task.id),'Назначение не соответствует заданию персональной программы')
+   }
+   if(Object.hasOwn(p,'retraining_source_id')){
+    const prior=isId(p.retraining_source_id)&&one(db,'SELECT * FROM training_assignment WHERE id=?',[p.retraining_source_id]),standard=prior&&currentStandard(db,prior.sop_revision_id);
+    invariant(prior?.source_sha256&&prior.state!=='cancelled'&&standard?.document_id===r.document_id&&prior.trainee_id===p.trainee_id&&prior.operation_id===r.operation_id&&prior.skill_id===p.skill_id&&prior.scale_id===p.scale_id&&prior.target_level===p.target_level&&p.enrollment_id===null&&p.program_task_id===null,'Исходное назначение не соответствует повторному обучению');
+    if(prior.sop_revision_id===r.id){
+     invariant(prior.state==='completed'&&p.assigned_on>=prior.assigned_on,'Повторное обучение по той же редакции требует завершённого исходного инструктажа');
+     invariant(!retrainingChildren(db,prior.id).some(x=>x.state!=='cancelled'),'По исходному назначению уже оформлено повторное обучение; откройте его');
+    }else invariant(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND skill_id=? AND sop_revision_id=? AND state<>'cancelled'",[p.trainee_id,p.skill_id,r.id]),'Переобучение по новой редакции уже назначено');
    }
    invariant(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND sop_revision_id=? AND skill_id=? AND state IN('planned','in_progress')",[p.trainee_id,r.id,p.skill_id]),'У сотрудника уже есть открытое назначение по этому навыку и редакции');
    store(db,t,{id,trainee_id:p.trainee_id,mentor_id:p.mentor_id,supervisor_id:p.supervisor_id,operation_id:r.operation_id,sop_revision_id:r.id,twi_revision_id:r.id,due_on:p.due_on,state:'planned',rev:1,source_sha256:r.source.sha256,skill_id:p.skill_id,scale_id:p.scale_id,target_level:p.target_level,assigned_by:p.assigned_by,assigned_on:p.assigned_on,reason:p.reason,method_variant:p.variant,method_version:revised?'JI-2':'JI-1',method_config_json:revised?canonical(p.method_config):null,authorization_id:p.authorization_id,shift_id:p.shift_id,enrollment_id:p.enrollment_id,program_task_id:p.program_task_id,recorded_names_json:canonical(names(db,{trainee:p.trainee_id,instructor:p.mentor_id,supervisor:p.supervisor_id,assignedBy:p.assigned_by}))});
@@ -392,7 +400,7 @@ export function applyTrainingEvent(db,e,old){
    // Never update a training_session, even its acknowledgment flag.
    update(db,t,id,{state:old.state});return
   }
-  invariant(old.source_sha256&&['planned','in_progress'].includes(old.state),'Назначение закрыто или не содержит исходной редакции');
+  invariant(old.source_sha256&&(['planned','in_progress'].includes(old.state)||old.state==='completed'&&['add_observation','schedule_observation'].includes(p.command)),'Назначение закрыто или не содержит исходной редакции');
   if(p.command==='approve'){
    exact(p,['command','responsible_id','head_id','approved_on','note']);person(db,p.responsible_id);person(db,p.head_id);noFuture(p.approved_on,e);
    const r=effective(db,old.sop_revision_id);invariant(r.effective_at&&p.approved_on>=r.effective_at.slice(0,10)&&text(p.note)&&!old.approval_json,'План должен быть актуальным и ещё не согласован. Согласование допускается до планового начала обучения.');
@@ -411,14 +419,14 @@ export function applyTrainingEvent(db,e,old){
    // for concurrency without changing approval, deadline, facts or grade.
    update(db,t,id,{state:old.state});return
   }
-  if(p.command==='schedule_observation'){
+  if(['add_observation','schedule_observation'].includes(p.command)){
    exact(p,['command','stage_code','scheduled_on','scheduled_time','reason','actor_id','business_offset_minutes']);
-   const pr=progressFor(db,old),today=businessDay(new Date(e.occurred_at),p.business_offset_minutes),v=observationProgress(db,old,today,pr).find(x=>x.code===p.stage_code);
-   invariant(p.actor_id===old.mentor_id&&v?.pending&&pr.supportOn,'Планирует назначенный инструктор после выдачи задания на самостоятельную отработку; наблюдение должно оставаться открытым');
+   const pr=progressFor(db,old),today=businessDay(new Date(e.occurred_at),p.business_offset_minutes),v=observationProgress(db,old,today,pr).find(x=>x.code===p.stage_code),add=p.command==='add_observation',extra=add?additionalObservationStages(db,id):[];
+   invariant(p.actor_id===old.mentor_id&&pr.supportOn&&old.approval_json&&isCurrentStandard(db,old.sop_revision_id)&&(add?extra.length<MAX_ADDITIONAL_OBSERVATIONS&&p.stage_code==='extra'+(extra.length+1)&&p.scheduled_on!==null:v?.pending),'Планирует назначенный инструктор после выдачи задания на самостоятельную отработку; наблюдение должно оставаться открытым (не более 10 дополнительных)');
    invariant(required(p.reason,500),'Укажите причину назначения или переноса наблюдения');
-   invariant(p.scheduled_on===null?p.scheduled_time===null&&!!v.scheduled_on:date(p.scheduled_on)&&p.scheduled_on>=today&&p.scheduled_on>=pr.supportOn&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time)),'Укажите действительную дату наблюдения не ранее сегодняшнего дня и начала сопровождения');
+   invariant(p.scheduled_on===null?p.scheduled_time===null&&!!v?.scheduled_on:date(p.scheduled_on)&&p.scheduled_on>=today&&p.scheduled_on>=pr.supportOn&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time)),'Укажите действительную дату наблюдения не ранее сегодняшнего дня и начала сопровождения');
    invariant(p.scheduled_on===null||activeEmployment(db,old.trainee_id,p.scheduled_on)&&activeEmployment(db,old.mentor_id,p.scheduled_on)&&authorizationValid(db,old.authorization_id,p.scheduled_on),'На дату наблюдения нужны действующие назначения сотрудников и право инструктора');
-   invariant(p.scheduled_on!==v.scheduled_on||p.scheduled_time!==v.scheduled_time,'Дата и время наблюдения не изменились');
+   invariant(add||p.scheduled_on!==v.scheduled_on||p.scheduled_time!==v.scheduled_time,'Дата и время наблюдения не изменились');
    // Do not change the required month, approval, competence or admission.
    update(db,t,id,{state:old.state});return
   }
@@ -435,7 +443,7 @@ export function applyTrainingEvent(db,e,old){
   invariant(a.state!=='cancelled'&&a.approval_json&&isCurrentStandard(db,a.sop_revision_id),'Сначала согласуйте актуальное назначение. Для изменённого СОП требуется пересмотр.');
   invariant(stage&&validClock(p.held_at)&&day>=a.assigned_on&&day>=JSON.parse(a.approval_json).approved_on&&day<=eventDay(e)&&integer(p.duration_minutes,1,1440)&&['completed','incomplete'].includes(p.result)&&required(p.notes),'Укажите этап, фактическую дату/время, длительность и результат');
   invariant(!pr.facts.some(f=>f.held_at>p.held_at),'Факты должны регистрироваться в хронологическом порядке');
-  invariant(pr.done.has(stage.code)||stage.code===pr.next?.code,'Сначала завершите предыдущий этап; повторения разрешены');
+  invariant(stage.additional?!!pr.supportOn&&!pr.done.has(stage.code):pr.done.has(stage.code)||stage.code===pr.next?.code,'Сначала завершите предыдущий этап; повторения разрешены, закрытое дополнительное наблюдение не переписывается');
   invariant(authorizationValid(db,a.authorization_id,day),'Право инструктора обучать операции недействительно на дату факта');
   invariant(p.mentor_ack===true&&typeof p.trainee_ack==='boolean','Факт подтверждает инструктор; участие обучаемого учитывается отдельно');
   if(structured){

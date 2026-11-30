@@ -21,14 +21,26 @@ export function jiStages(variant,config=null){
  if(variant==='hazardous')middle=[['show_explanation','Показ / видеоматериал с объяснением'],['try_preparatory','Подготовительные работы / тренажёр'],['try_individual','Практика: самостоятельное выполнение по разрешённым условиям'],['try_team','Практика в команде']];
  return [...prepare,...middle,...support].map(([code,label])=>({code,label,phase:code.startsWith('follow')?'followup':code==='support'?'support':code.startsWith('try')?'practice':code.startsWith('show')?'presentation':'prepare'}))
 }
+// LC9.3E2: optional checks are native stages of the same assignment.
+// Their creation and date are immutable events, not a second plan or fact.
+export const MAX_ADDITIONAL_OBSERVATIONS=10;
+export function additionalObservationStages(db,id){
+ return rows(db,"SELECT payload_json FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND json_extract(payload_json,'$.command')='add_observation' ORDER BY rowid",[id]).map((e,i)=>({code:JSON.parse(e.payload_json).stage_code,label:'Дополнительное наблюдение '+(i+1),phase:'followup',additional:true}));
+}
+export function retrainingSource(db,id){
+ return one(db,"SELECT json_extract(payload_json,'$.retraining_source_id') source_id FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='create' LIMIT 1",[id])?.source_id??null;
+}
+export function retrainingChildren(db,id){
+ return rows(db,"SELECT t.id,t.state FROM change_event e JOIN training_assignment t ON t.id=e.entity_id WHERE e.entity_type='training_assignment' AND e.operation='create' AND json_extract(e.payload_json,'$.retraining_source_id')=? ORDER BY e.rowid",[id]);
+}
 export function progressFor(db,a){
- const stages=jiStages(a.method_variant,jiConfig(a)),facts=rows(db,'SELECT s.* FROM training_session s WHERE s.assignment_id=? AND s.stage_code IS NOT NULL ORDER BY '+trainingFactOrderSql(),[a.id]);
- const done=new Set(facts.filter(x=>x.result==='completed').map(x=>x.stage_code)),next=stages.find(x=>!done.has(x.code))||null;
+ const requiredStages=jiStages(a.method_variant,jiConfig(a)),stages=[...requiredStages,...additionalObservationStages(db,a.id)],facts=rows(db,'SELECT s.* FROM training_session s WHERE s.assignment_id=? AND s.stage_code IS NOT NULL ORDER BY '+trainingFactOrderSql(),[a.id]);
+ const done=new Set(facts.filter(x=>x.result==='completed').map(x=>x.stage_code)),requiredNext=requiredStages.find(x=>!done.has(x.code))||null,next=requiredNext||stages.find(x=>!done.has(x.code))||null;
  const intro=stages.filter(x=>!['support','followup'].includes(x.phase)).every(x=>done.has(x.code));
- const followup=stages.filter(x=>x.phase==='followup'&&done.has(x.code)).length;
+ const followup=requiredStages.filter(x=>x.phase==='followup'&&done.has(x.code)).length;
  const supportOn=facts.find(x=>x.stage_code==='support'&&x.result==='completed')?.held_at.slice(0,10)||null;
  let followupDue=null;if(supportOn){const [y,m,d]=supportOn.split('-').map(Number);const end=new Date(Date.UTC(y,m,Math.min(d,new Date(Date.UTC(y,m+1,0)).getUTCDate())));followupDue=end.toISOString().slice(0,10)}
- return {stages,facts,done,next,intro,followup,supportOn,followupRequired:stages.filter(x=>x.phase==='followup').length,followupDue,complete:!next,completed:stages.filter(x=>done.has(x.code)).length}
+ return {stages,facts,done,next,intro,followup,supportOn,followupRequired:requiredStages.filter(x=>x.phase==='followup').length,followupDue,complete:!requiredNext,completed:stages.filter(x=>done.has(x.code)).length}
 }
 // LC9.3C: planned lesson and final due date are separate attributes of the
 // existing assignment. Replay the native journal; never create a second
@@ -55,10 +67,10 @@ export function lessonScheduleHistory(db,id){
 // Its schedule is replayed from the change journal; actual attempts remain
 // training_session rows. The last planned date at completion is preserved.
 function observationPlan(db,id,stage,before=null){
- const e=one(db,"SELECT id,payload_json,occurred_at FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND (json_extract(payload_json,'$.command') IN('reschedule','cancel') OR (json_extract(payload_json,'$.command')='schedule_observation' AND json_extract(payload_json,'$.stage_code')=?))"+(before===null?"":" AND rowid<?")+" ORDER BY rowid DESC LIMIT 1",[id,stage,...(before===null?[]:[before])]);
+ const e=one(db,"SELECT id,payload_json,occurred_at FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND (json_extract(payload_json,'$.command') IN('reschedule','cancel') OR (json_extract(payload_json,'$.command') IN('schedule_observation','add_observation') AND json_extract(payload_json,'$.stage_code')=?))"+(before===null?"":" AND rowid<?")+" ORDER BY rowid DESC LIMIT 1",[id,stage,...(before===null?[]:[before])]);
  if(!e)return null;
  const p=JSON.parse(e.payload_json);
- return p.command==='schedule_observation'?{event_id:e.id,date:p.scheduled_on,time:p.scheduled_time,reason:p.reason,changed_at:e.occurred_at}:null;
+ return ['schedule_observation','add_observation'].includes(p.command)?{event_id:e.id,date:p.scheduled_on,time:p.scheduled_time,reason:p.reason,changed_at:e.occurred_at}:null;
 }
 export function observationProgress(db,a,day,pr=progressFor(db,a)){
  if(!pr.supportOn)return [];
@@ -69,11 +81,11 @@ export function observationProgress(db,a,day,pr=progressFor(db,a)){
   const plan=done?(factEvent?observationPlan(db,a.id,s.code,factEvent.ordinal):null):observationPlan(db,a.id,s.code);
   const completed_on=first?.held_at.slice(0,10)??null,pending=current&&!done;
   const deadline=pr.followupDue,scheduled_on=plan?.date??null,last_outcome=last?instructionMeta(last)?.observation??null:null;
-  return {code:s.code,label:s.label,deadline,scheduled_on,scheduled_time:plan?.time??null,event_id:plan?.event_id??null,reason:plan?.reason??null,changed_at:plan?.changed_at??null,pending,done,completed_on,last_at:last?.held_at??null,last_outcome,last_label:last?instructionOutcomeLabel(last):null,attempts:attempts.length,not_observed:attempts.filter(f=>instructionMeta(f)?.observation==='not_observed').length,needs_help:!done&&last_outcome==='needs_help',overdue:pending&&!!(scheduled_on&&scheduled_on<day||deadline&&deadline<day),planned_late:!!(scheduled_on&&deadline&&scheduled_on>deadline),completed_late:!!(completed_on&&(scheduled_on&&completed_on>scheduled_on||deadline&&completed_on>deadline))};
+  return {code:s.code,label:s.label,additional:!!s.additional,deadline,scheduled_on,scheduled_time:plan?.time??null,event_id:plan?.event_id??null,reason:plan?.reason??null,changed_at:plan?.changed_at??null,pending,done,completed_on,last_at:last?.held_at??null,last_outcome,last_label:last?instructionOutcomeLabel(last):null,attempts:attempts.length,not_observed:attempts.filter(f=>instructionMeta(f)?.observation==='not_observed').length,needs_help:!done&&last_outcome==='needs_help',overdue:pending&&!!(scheduled_on&&scheduled_on<day||deadline&&deadline<day),planned_late:!!(scheduled_on&&deadline&&scheduled_on>deadline),completed_late:!!(completed_on&&(scheduled_on&&completed_on>scheduled_on||deadline&&completed_on>deadline))};
  });
 }
 export function observationHistory(db,id){
- return rows(db,"SELECT id,payload_json,occurred_at FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND json_extract(payload_json,'$.command')='schedule_observation' ORDER BY rowid DESC LIMIT 100",[id]).map(e=>{const p=JSON.parse(e.payload_json);return {id:e.id,code:p.stage_code,date:p.scheduled_on,time:p.scheduled_time,reason:p.reason,at:e.occurred_at}});
+ return rows(db,"SELECT id,payload_json,occurred_at FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND json_extract(payload_json,'$.command') IN('schedule_observation','add_observation') ORDER BY rowid DESC LIMIT 100",[id]).map(e=>{const p=JSON.parse(e.payload_json);return {id:e.id,command:p.command,code:p.stage_code,date:p.scheduled_on,time:p.scheduled_time,reason:p.reason,at:e.occurred_at}});
 }
 export const supportCandidatesSql="SELECT DISTINCT assignment_id FROM training_session WHERE stage_code='support' AND result='completed' AND substr(held_at,1,10)<=?";
 export function currentStandard(db,revisionId){

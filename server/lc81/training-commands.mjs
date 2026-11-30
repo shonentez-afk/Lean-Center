@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
 import {activeEmployment,activeAuthorizations,practicalMethods,practicalCriteria,admissionStatus,conclusions,preparationVerificationBasis,verificationSourceId,verificationPass} from '../../src/modules/training/domain.js';
-import {progressFor,currentStandard,latestVerification,latestAssessment,variants,sharedTrainingTask,latestTaskAssignment,lessonSchedule,lessonScheduleHistory,observationProgress,observationHistory} from '../../src/modules/training/training-facts.js';
+import {progressFor,currentStandard,latestVerification,latestAssessment,variants,sharedTrainingTask,latestTaskAssignment,lessonSchedule,lessonScheduleHistory,observationProgress,observationHistory,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingSource,retrainingChildren} from '../../src/modules/training/training-facts.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {instructionOutcomes,instructionOutcomeResult,instructionMeta,instructionOutcomeLabel,participationFor} from '../../src/modules/training/instruction-records.js';
 import {trainingResource,trainingAssignmentResource,enrollmentResource,preparationResource} from './read-policy.mjs';
@@ -21,7 +21,7 @@ const approvalSchema=`CREATE TABLE IF NOT EXISTS lc81_training_approval(
  account_id TEXT NOT NULL REFERENCES lc81_account(id),person_id TEXT NOT NULL REFERENCES person(id),
  credential_revision INTEGER NOT NULL, note TEXT NOT NULL, decided_at TEXT NOT NULL,
  PRIMARY KEY(assignment_id,assignment_rev,kind));`;
-const kinds={stage:'training.stage',schedule_observation:'training.stage',confirm_participation:'training.confirm_participation',verify:'training.verify',verify_source:'training.verify',practical:'training.practical',qualify:'training.qualify',admit:'training.admit',reschedule:'training.reschedule',schedule_lesson:'training.reschedule',cancel:'training.cancel',approve_responsible:'training.approve_responsible',approve_head:'training.approve_head'};
+const kinds={stage:'training.stage',schedule_observation:'training.stage',add_observation:'training.stage',confirm_participation:'training.confirm_participation',verify:'training.verify',verify_source:'training.verify',practical:'training.practical',qualify:'training.qualify',admit:'training.admit',reschedule:'training.reschedule',schedule_lesson:'training.reschedule',cancel:'training.cancel',approve_responsible:'training.approve_responsible',approve_head:'training.approve_head'};
 const approved=a=>!!a.approval_json;
 export const TWI_SCENARIOS=Object.freeze({
  onboarding:'Новичок / перевод на другую профессию',
@@ -124,15 +124,21 @@ export function resolveTrainingCreate(db,input,access){
  const r=sourceRevision(db,input.revision_id);
  must(r.operation_id===input.operation_id,422,'СОП относится к другой операции');
  if(familiar){must(!linked&&!Object.hasOwn(input,'rapid_confirm'),422,'Некорректное основание адресного обучения');assertFamiliarizationTraining(db,access,input)}
+ let repeatSame=false;
  if(repeat){
   const old=isId(input.retraining_source_id)&&one(db,'SELECT * FROM training_assignment WHERE id=?',[input.retraining_source_id]);
   must(old&&old.state!=='cancelled'&&access.read('training.read',old.id)&&allowed(db,access,old,'training.detail')&&access.read('sop.read_history',old.sop_revision_id),404,'Прежнее обучение недоступно');
   const prior=currentStandard(db,old.sop_revision_id);
-  must(prior&&prior.document_id===r.document_id&&prior.id!==r.id&&old.trainee_id===input.trainee_id&&old.operation_id===input.operation_id&&old.skill_id===input.skill_id&&old.scale_id===input.scale_id&&old.target_level===input.target_level,409,'Основание переобучения изменилось');
-  must(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND skill_id=? AND sop_revision_id=? AND state<>'cancelled'",[old.trainee_id,old.skill_id,r.id]),409,'Переобучение по новой редакции уже назначено');
+  must(prior&&prior.document_id===r.document_id&&old.trainee_id===input.trainee_id&&old.operation_id===input.operation_id&&old.skill_id===input.skill_id&&old.scale_id===input.scale_id&&old.target_level===input.target_level,409,'Основание переобучения изменилось');
+  repeatSame=prior.id===r.id;
+  if(repeatSame){
+   must(!familiar&&old.state==='completed'&&input.assigned_on>=old.assigned_on,409,'Повторное обучение по той же редакции требует завершённого исходного инструктажа');
+   must(!retrainingChildren(db,old.id).some(x=>x.state!=='cancelled'),409,'По исходному назначению уже оформлено повторное обучение; откройте его');
+   must(!input.scenario||['development','rapid'].includes(input.scenario),422,'Выберите обычное повторное или быстрое обучение при отклонении');
+  }else must(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND skill_id=? AND sop_revision_id=? AND state<>'cancelled'",[old.trainee_id,old.skill_id,r.id]),409,'Переобучение по новой редакции уже назначено');
  }
  const program=n&&one(db,'SELECT standard_kind FROM training_program WHERE id=?',[n.program_id]);
- const inferred=repeat||familiar?'changed_operation':program&&['adaptation','internship','safety'].includes(program.standard_kind)?'onboarding':program?'development':null;
+ const inferred=repeatSame?(input.scenario||'development'):repeat||familiar?'changed_operation':program&&['adaptation','internship','safety'].includes(program.standard_kind)?'onboarding':program?'development':null;
  const scenario=input.scenario??inferred;
  const fromMatrix=Object.hasOwn(input,'matrix_basis');
  must(!fromMatrix||!linked&&!repeat&&!familiar&&!Object.hasOwn(input,'rapid_confirm')&&scenario==='development',422,'Некорректное основание обучения из матрицы');
@@ -142,10 +148,10 @@ export function resolveTrainingCreate(db,input,access){
  must(!direct||input.direct_onboarding===true&&scenario==='onboarding'&&!linked&&!repeat&&!familiar&&!fromMatrix&&!Object.hasOwn(input,'rapid_confirm'),422,'Обычное TWI нового работника не должно дублировать программу подготовки');
  must(scenario!=='onboarding'||linked&&inferred==='onboarding'||direct,422,'Для прежнего маршрута оформите персональную программу подготовки; для обычного TWI выберите отдельное назначение нового работника');
  if(Object.hasOwn(input,'rapid_confirm')){
-  must(input.rapid_confirm===true&&scenario==='rapid'&&!linked&&!repeat&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
+  must(input.rapid_confirm===true&&scenario==='rapid'&&!linked&&(!repeat||repeatSame)&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
   must(access.personId!==input.trainee_id&&access.allows('training.approve_responsible',input.operation_id,resource),403,'Нет полномочий непосредственного руководителя / ответственного согласовать это обучение');
  }
- return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:n?.id??null,program_task_id:task?.id??null,plan_reviewed:true}};
+ return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:n?.id??null,program_task_id:task?.id??null,plan_reviewed:true,...(repeat?{retraining_source_id:input.retraining_source_id}:{})}};
 }
 export function createTraining(db,resolved,access){
  const id=uuid();emit(db,access,'training_assignment',id,'create',0,resolved.payload,'training.create');
@@ -278,39 +284,64 @@ export function productionPlans(db,a){
 // One row per native assignment; a plan revision is not another assignment.
 // The snapshot token covers ALL filtered rows, not just the visible page.
 const overviewColumns=Object.freeze([
- ['unit','Подразделение'],['regime','Смена / график'],['trainee','Обучаемый'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['target_level','Цель'],['assigned_on','Начало'],['due_on','Срок обучения'],['lesson','Дата занятия'],['held_on','Инструктаж проведён'],['approval','Согласование'],['execution','Выполнение'],['participation','Подтверждение участия'],['observations','Наблюдения закрыто / требуется'],['next_observation','Ближайшее наблюдение'],['attention','Требует внимания']
+ ['unit','Подразделение'],['regime','Смена / график'],['trainee','Обучаемый'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['target_level','Цель'],['assigned_on','Начало'],['due_on','Срок обучения'],['lesson','Дата занятия'],['held_on','Инструктаж проведён'],['approval','Согласование'],['execution','Выполнение'],['participation','Подтверждение участия'],['observations','Обязательные закрыто / требуется'],['additional_observations','Дополнительные закрыто / назначено'],['repeat','Повторное обучение'],['completion_on','Обязательное завершение'],['next_observation','Ближайшее наблюдение'],['attention','Требует внимания']
 ]);
 const overviewSummary=Object.freeze([
- ['unit','Подразделение'],['regime','Смена / график'],['total','Назначений'],['approved','Согласовано'],['await_responsible','Первое согласование'],['await_head','Второе согласование'],['unplanned','Без состава / первого голоса'],['held','Инструктаж проведён'],['completed','Завершено'],['overdue','Просрочено'],['blocked','Оргсвязи требуют настройки'],['participation_pending','Ожидают подтверждения'],['observations_required','Наблюдений требуется'],['observations_done','Наблюдений закрыто'],['observations_overdue','Наблюдений просрочено'],['observations_need_help','Нужна помощь'],['observations_not_observed','Попыток без наблюдения'],['cancelled','Отменено']
+ ['unit','Подразделение'],['regime','Смена / график'],['total','Назначений'],['approved','Согласовано'],['await_responsible','Первое согласование'],['await_head','Второе согласование'],['unplanned','Без состава / первого голоса'],['held','Инструктаж проведён'],['completed','Завершено'],['completed_on_time','Завершено в срок'],['completed_late','Завершено поздно'],['repeat_count','Повторные назначения'],['additional_required','Дополнительных назначено'],['additional_done','Дополнительных закрыто'],['overdue','Просрочено'],['blocked','Оргсвязи требуют настройки'],['participation_pending','Ожидают подтверждения'],['observations_required','Наблюдений требуется'],['observations_done','Наблюдений закрыто'],['observations_overdue','Наблюдений просрочено'],['observations_need_help','Нужна помощь'],['observations_not_observed','Попыток без наблюдения'],['cancelled','Отменено']
 ]);
-const overviewCounts=()=>({total:0,approved:0,await_responsible:0,await_head:0,unplanned:0,held:0,completed:0,overdue:0,blocked:0,participation_pending:0,observations_required:0,observations_done:0,observations_overdue:0,observations_need_help:0,observations_not_observed:0,cancelled:0});
+const overviewCounts=()=>({total:0,approved:0,await_responsible:0,await_head:0,unplanned:0,held:0,completed:0,overdue:0,blocked:0,participation_pending:0,observations_required:0,observations_done:0,observations_overdue:0,observations_need_help:0,observations_not_observed:0,cancelled:0,completed_on_time:0,completed_late:0,repeat_count:0,additional_required:0,additional_done:0});
 function addOverviewCount(v,t){
  v.total++;
  if(t.state==='cancelled'){v.cancelled++;return}
  v[t.approval_code]++;
  if(t.held_on)v.held++;
- if(t.state==='completed')v.completed++;
+ if(t.state==='completed'){v.completed++;if(t.completion_on)v[t.completion_on<=t.due_on?'completed_on_time':'completed_late']++;}
+ if(t.repeat==='Да')v.repeat_count++;
+ v.additional_required+=t.additional_required;v.additional_done+=t.additional_done;
  if(t.overdue)v.overdue++;
  if(t.blocked)v.blocked++;
  if(t.participation_pending)v.participation_pending++;
  for(const k of ['observations_required','observations_done','observations_overdue','observations_need_help','observations_not_observed'])v[k]+=t[k];
 }
+const actualMeasures=Object.freeze([
+ ['actual_instructions','Инструктажей проведено'],['actual_minutes','Минут факта'],['actual_attempts','Фактических этапов / попыток'],['support_on_time','Сопровождение завершено в месяц'],['support_late','Сопровождение завершено позднее'],['observations_closed','Наблюдений впервые закрыто'],['observed_attempts','Наблюдалось (попыток)'],['conforming_attempts','Из них по СОП'],['help_attempts','Из них нужна помощь'],['missed_attempts','Не удалось наблюдать'],['practice_help','Пробы с помощью'],['repeats_held','Повторных инструктажей проведено']
+]);
+const actualColumns=Object.freeze([['unit','Подразделение'],['regime','Смена / график'],['trainee','Обучаемый'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['method','Метод'],['execution','Состояние назначения'],['held_on','Дата проведения'],['completion_on','Обязательное завершение'],...actualMeasures,['difficulties','Затруднения по этапам / шагам']]);
+const actualSummary=Object.freeze([['unit','Подразделение'],['regime','Смена / график'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['method','Метод'],...actualMeasures]);
+const actualCounts=()=>Object.fromEntries(actualMeasures.map(([key])=>[key,0]));
+const inPeriod=(value,f)=>!!value&&value>=f.from&&value<=f.to;
+function completedOn(pr,stages){
+ if(!stages.length)return null;
+ const first=stages.map(s=>pr.facts.find(v=>v.stage_code===s.code&&v.result==='completed')?.held_at.slice(0,10));
+ return first.every(Boolean)?first.sort().at(-1):null;
+}
+function actualMetrics(t,pr,obs,held,completion,repeat,f){
+ const facts=pr.facts.filter(v=>inPeriod(v.held_at.slice(0,10),f)),stages=new Map(pr.stages.map(s=>[s.code,s]));
+ const observation=facts.filter(v=>stages.get(v.stage_code)?.phase==='followup'),outcome=v=>instructionMeta(v)?.observation;
+ const conforms=observation.filter(v=>outcome(v)==='conforms').length,help=observation.filter(v=>outcome(v)==='needs_help').length;
+ const problems=new Map();
+ for(const v of facts.filter(v=>['with_help','needs_help','needs_work'].includes(outcome(v)))){
+  const s=stages.get(v.stage_code),step=instructionMeta(v)?.step_position,key=(s?.label||v.stage_code)+(step?' · шаг '+step:'');
+  problems.set(key,(problems.get(key)||0)+1);
+ }
+ const close=inPeriod(completion,f)&&pr.followupDue;
+ return {actual_instructions:Number(inPeriod(held,f)),actual_minutes:facts.reduce((n,v)=>n+(v.duration_minutes||0),0),actual_attempts:facts.length,support_on_time:Number(!!close&&completion<=pr.followupDue),support_late:Number(!!close&&completion>pr.followupDue),observations_closed:obs.filter(v=>inPeriod(v.completed_on,f)).length,observed_attempts:conforms+help,conforming_attempts:conforms,help_attempts:help,missed_attempts:observation.filter(v=>outcome(v)==='not_observed').length,practice_help:facts.filter(v=>outcome(v)==='with_help').length,repeats_held:Number(!!repeat&&inPeriod(held,f)),difficulties:[...problems].map(([label,n])=>label+' ('+n+')').join('; ')};
+}
 function productionOverviewData(db,a,f){
  must(a.personId&&['training.read','training.detail','org.read','operation.read'].every(k=>a.permissions.includes(k))&&(a.permissions.includes('training.create')||a.permissions.includes('training.approve_head')),403,'Свод производственного обучения недоступен');
- must(exact(f,['unit_id','group','from','to','page'])&&(f.unit_id===null||isId(f.unit_id))&&typeof f.group==='string'&&(['all','day_5_2','unconfigured'].includes(f.group)||f.group.startsWith('shift:')&&isId(f.group.slice(6)))&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Number.isSafeInteger(f.page)&&f.page>=0&&f.page<=10000,400,'Укажите подразделение, график и период не более года');
+ must(exact(f,['unit_id','group','from','to','page',...['basis','revision_id','instructor_id','method'].filter(k=>Object.hasOwn(f||{},k))])&&(!Object.hasOwn(f,'basis')||['due','actual'].includes(f.basis))&&['revision_id','instructor_id'].every(k=>!Object.hasOwn(f,k)||f[k]===null||isId(f[k]))&&(!Object.hasOwn(f,'method')||f.method===null||Object.hasOwn(variants,f.method))&&(f.unit_id===null||isId(f.unit_id))&&typeof f.group==='string'&&(['all','day_5_2','unconfigured'].includes(f.group)||f.group.startsWith('shift:')&&isId(f.group.slice(6)))&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Number.isSafeInteger(f.page)&&f.page>=0&&f.page<=10000,400,'Укажите подразделение, график и период не более года');
  const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id)&&a.scope('training.read',u.id,{data:{},self:null,assigned:[],units:[u.id]}));
  must(f.unit_id===null||units.some(u=>u.id===f.unit_id),403,'Подразделение недоступно');
  const names=new Map(units.map(u=>[u.id,u.name])),name=id=>(a.read('person.read_basic',id)||a.read('person.read_directory',id))?.data.display_name??'Не раскрывается';
- const groups=new Map(),matched=[],counts=new Map(),totals=overviewCounts();
+ const actual=f.basis==='actual',groups=new Map(),revisions=new Map(),instructors=new Map(),methods=new Map(),matched=[],counts=new Map(),totals=actual?actualCounts():overviewCounts();
  let canExport=!!a.permissions.includes('forms.export');
- for(const r of rows(db,"SELECT a.id,o.unit_id FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE a.source_sha256 IS NOT NULL AND a.due_on>=? AND a.due_on<=? AND o.archived=0 ORDER BY a.due_on,a.id",[f.from,f.to])){
+ const periodSql=actual?"EXISTS(SELECT 1 FROM training_session s WHERE s.assignment_id=a.id AND s.stage_code IS NOT NULL AND substr(s.held_at,1,10) BETWEEN ? AND ?)":"a.due_on BETWEEN ? AND ?";
+ for(const r of rows(db,"SELECT a.id,o.unit_id FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE a.source_sha256 IS NOT NULL AND "+periodSql+" AND o.archived=0 ORDER BY a.due_on,a.id",[f.from,f.to])){
   if(!names.has(r.unit_id)||f.unit_id!==null&&r.unit_id!==f.unit_id)continue;
   const t=planAccess(db,a,r.id),op=t&&a.read('operation.read',t.operation_id)?.data;
   if(!t||!op)continue;
   const b=productionScope(db,t,a.day),scope=productionScopeView(db,a,b);
   const group=b.kind!=='managed'?'unconfigured':b.mode==='day_5_2'?'day_5_2':'shift:'+b.shift_id,regime=b.kind==='managed'?scope.regime:'Не настроено';
-  groups.set(group,{id:group,name:group.startsWith('shift:')?names.get(r.unit_id)+' · '+regime:regime});
-  if(f.group!=='all'&&f.group!==group)continue;
   const p=t.approval_json||t.state==='cancelled'?null:livePlan(db,t,a);
   const votes=t.approval_json||p?[]:pendingApprovals(db,t).filter(v=>approvalValid(db,t,v,a));
   const approval_code=t.approval_json?'approved':p?.responsible_vote||votes.some(v=>v.kind==='responsible')?'await_head':p?'await_responsible':'unplanned';
@@ -318,18 +349,37 @@ function productionOverviewData(db,a,f){
   const pr=progressFor(db,t),intro=pr.stages.filter(s=>!['support','followup'].includes(s.phase));
   const held_on=pr.intro?intro.map(s=>pr.facts.find(v=>v.stage_code===s.code&&v.result==='completed')?.held_at.slice(0,10)).filter(Boolean).sort().at(-1)??null:null;
   const lesson=lessonSchedule(db,t),sop=a.read('sop.read_history',t.sop_revision_id)?.data||a.read('sop.read_effective',t.sop_revision_id)?.data;
+  const instructorName=name(t.mentor_id),sopName=sop?sop.code+' · '+sop.title+' · v'+sop.version_no:'Не раскрывается',methodName=variants[t.method_variant]||t.method_variant;
+  // Check the original fact's date, witness and full organizational scope
+  // before releasing actual counts or even the filter choice for this record.
+  if(actual&&!pr.facts.every(v=>allowed(db,a,t,'training.detail',[v.witness_id].filter(Boolean),v.held_at.slice(0,10))))continue;
+  groups.set(group,{id:group,name:group.startsWith('shift:')?names.get(r.unit_id)+' · '+regime:regime});
+  if(f.group!=='all'&&f.group!==group)continue;
+  if(sop)revisions.set(t.sop_revision_id,{id:t.sop_revision_id,name:sopName});
+  if(instructorName!=='Не раскрывается')instructors.set(t.mentor_id,{id:t.mentor_id,name:instructorName});
+  if(Object.hasOwn(variants,t.method_variant))methods.set(t.method_variant,{id:t.method_variant,name:methodName});
+  if(f.revision_id&&(!sop||t.sop_revision_id!==f.revision_id)||f.instructor_id&&(instructorName==='Не раскрывается'||t.mentor_id!==f.instructor_id)||f.method&&t.method_variant!==f.method)continue;
+  const completion_on=completedOn(pr,pr.stages.filter(s=>!s.additional)),repeat=!!retrainingSource(db,t.id);
   const blocked=b.kind!=='managed',overdue=['planned','in_progress'].includes(t.state)&&t.due_on<a.day;
   const participation=participationFor(db,t.id),obs=observationProgress(db,t,a.day,pr),next=obs.filter(v=>v.pending&&v.scheduled_on).map(v=>v.scheduled_on+(v.scheduled_time?' '+v.scheduled_time:'')).sort()[0]??null;
-  const observationCounts={observations_required:obs.length,observations_done:obs.filter(v=>v.done).length,observations_overdue:obs.filter(v=>v.overdue).length,observations_need_help:obs.filter(v=>v.needs_help).length,observations_not_observed:obs.reduce((n,v)=>n+v.not_observed,0)};
-  const row={id:t.id,rev:t.rev,unit:names.get(r.unit_id),unit_id:r.unit_id,group,regime,trainee:name(t.trainee_id),operation:op.name,sop:sop?sop.code+' · '+sop.title+' · v'+sop.version_no:'Не раскрывается',instructor:name(t.mentor_id),target_level:t.target_level,assigned_on:t.assigned_on,due_on:t.due_on,lesson:lesson?lesson.date+(lesson.time?' '+lesson.time:''):'Не назначена',held_on,approval,approval_code,state:t.state,execution:({planned:'Назначено',in_progress:pr.intro?'На сопровождении':'В работе',completed:'Завершено',cancelled:'Отменено'})[t.state]||t.state,blocked,overdue,participation:participation.total?participation.confirmed+' / '+participation.total:'Нет фактов',participation_pending:participation.pending.length>0,observations:obs.length?observationCounts.observations_done+' / '+obs.length:'Не начато',next_observation:next??(obs.some(v=>v.pending)?'Дата не назначена':'—'),...observationCounts,attention:[...(blocked?[b.reason]:[]),...(overdue?['Просрочено']:[]),...(participation.pending.length?['Ожидает подтверждения участия']:[]),...(observationCounts.observations_overdue?['Просрочены наблюдения: '+observationCounts.observations_overdue]:[]),...(observationCounts.observations_need_help?['Нужна помощь']:[]),...(!t.approval_json&&t.state!=='cancelled'&&!p&&!votes.length?['Нет согласуемого состава']:[])].join(' · ')};
+  const mandatory=obs.filter(v=>!v.additional),additional=obs.filter(v=>v.additional);
+  const observationCounts={observations_required:mandatory.length,observations_done:mandatory.filter(v=>v.done).length,additional_required:additional.length,additional_done:additional.filter(v=>v.done).length,observations_overdue:obs.filter(v=>v.overdue).length,observations_need_help:obs.filter(v=>v.needs_help).length,observations_not_observed:obs.reduce((n,v)=>n+v.not_observed,0)};
+  const row={id:t.id,rev:t.rev,unit:names.get(r.unit_id),unit_id:r.unit_id,group,regime,trainee:name(t.trainee_id),operation:op.name,sop:sopName,instructor:instructorName,method:methodName,completion_on,repeat:repeat?'Да':'Нет',target_level:t.target_level,assigned_on:t.assigned_on,due_on:t.due_on,lesson:lesson?lesson.date+(lesson.time?' '+lesson.time:''):'Не назначена',held_on,approval,approval_code,state:t.state,execution:({planned:'Назначено',in_progress:pr.intro?'На сопровождении':'В работе',completed:'Завершено',cancelled:'Отменено'})[t.state]||t.state,blocked,overdue,participation:participation.total?participation.confirmed+' / '+participation.total:'Нет фактов',participation_pending:participation.pending.length>0,observations:mandatory.length?observationCounts.observations_done+' / '+mandatory.length:'Не начато',additional_observations:observationCounts.additional_done+' / '+additional.length,next_observation:next??(obs.some(v=>v.pending)?'Дата не назначена':'—'),...observationCounts,attention:[...(blocked?[b.reason]:[]),...(overdue?['Просрочено']:[]),...(participation.pending.length?['Ожидает подтверждения участия']:[]),...(observationCounts.observations_overdue?['Просрочены наблюдения: '+observationCounts.observations_overdue]:[]),...(observationCounts.observations_need_help?['Нужна помощь']:[]),...(!t.approval_json&&t.state!=='cancelled'&&!p&&!votes.length?['Нет согласуемого состава']:[])].join(' · ')};
+  if(actual){
+   Object.assign(row,actualMetrics(t,pr,obs,held_on,completion_on,repeat,f));
+   if(!row.actual_attempts)continue;
+   canExport=canExport&&pr.facts.every(v=>allowed(db,a,t,'forms.export',[v.witness_id].filter(Boolean),v.held_at.slice(0,10)));
+  }
   matched.push(row);canExport=canExport&&allowed(db,a,t,'forms.export');
-  const k=canonical([r.unit_id,group]);
-  if(!counts.has(k))counts.set(k,{unit:row.unit,regime,...overviewCounts()});
-  addOverviewCount(counts.get(k),row);addOverviewCount(totals,row);
+  const k=canonical(actual?[r.unit_id,group,op.id,sop?t.sop_revision_id:null,instructorName==='Не раскрывается'?null:t.mentor_id,t.method_variant]:[r.unit_id,group]);
+  if(!counts.has(k))counts.set(k,actual?{unit:row.unit,regime,operation:row.operation,sop:row.sop,instructor:row.instructor,method:row.method,...actualCounts()}:{unit:row.unit,regime,...overviewCounts()});
+  if(actual){for(const [key] of actualMeasures){counts.get(k)[key]+=row[key];totals[key]+=row[key]}}
+  else {addOverviewCount(counts.get(k),row);addOverviewCount(totals,row)}
  }
  const filter={...f,page:0},summary=[...counts.values()].sort((x,y)=>x.unit.localeCompare(y.unit,'ru')||x.regime.localeCompare(y.regime,'ru')),availableGroups=[...groups.values()].sort((x,y)=>x.name.localeCompare(y.name,'ru'));
- const token=createHash('sha256').update(canonical([a.day,filter,units,availableGroups,summary,matched])).digest('hex');
- return {day:a.day,filter,units,groups:availableGroups,columns:overviewColumns,summary_columns:overviewSummary,summary,totals,total:matched.length,token,can_export:canExport&&matched.length>0&&matched.length<=5000,rows:matched};
+ const choices={revisions:[...revisions.values()],instructors:[...instructors.values()],methods:[...methods.values()]};
+ const token=createHash('sha256').update(canonical([a.day,filter,units,availableGroups,choices,summary,matched])).digest('hex');
+ return {day:a.day,filter,units,groups:availableGroups,choices,columns:actual?actualColumns:overviewColumns,summary_columns:actual?actualSummary:overviewSummary,summary,totals,total:matched.length,token,can_export:canExport&&matched.length>0&&matched.length<=5000,rows:matched};
 }
 export function productionOverview(db,a,f){
  const {rows:items,...d}=productionOverviewData(db,a,f),size=100,page=Math.min(f.page,Math.max(0,Math.ceil(items.length/size)-1));
@@ -439,7 +489,7 @@ export function changeTraining(db,input,access){
   return {...one(db,'SELECT id,rev,state FROM training_assignment WHERE id=?',[a.id]),confirmed:p.fact_ids.length};
  }
  must(access.personId!==a.trainee_id,403,'Нельзя подтверждать собственное обучение');
- must(!['stage','schedule_observation'].includes(command)||access.personId===a.mentor_id,403,'Факт и наблюдение регистрирует назначенный инструктор');
+ must(!['stage','schedule_observation','add_observation'].includes(command)||access.personId===a.mentor_id,403,'Факт и наблюдение регистрирует назначенный инструктор');
  const factDay=command==='stage'?String(p?.held_at||'').slice(0,10):command==='verify_source'?access.day:command==='verify'?p?.evaluated_on:['practical','qualify'].includes(command)?p?.assessed_on:command==='admit'?p?.decided_on:null;
  const witness=command==='stage'?p?.witness_id:null;
  if(factDay!==null)must(date(factDay)&&factDay<=access.day,422,'Фактическая дата не может быть в будущем');
@@ -456,10 +506,11 @@ export function changeTraining(db,input,access){
   must(exact(p,['scheduled_on','scheduled_time','reason'])&&required(p.reason)&&p.reason.length<=500&&(p.scheduled_on===null&&p.scheduled_time===null||date(p.scheduled_on)&&p.scheduled_on>=access.day&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time))),400,'Укажите дату, время (необязательно) и причину');
   if(p.scheduled_on!==null)must(allowed(db,access,a,action,[],p.scheduled_on),403,'Нет полномочий на дату занятия');
   payload={command,...p,actor_id:access.personId,business_offset_minutes:access.offsetMinutes??0};
- }else if(command==='schedule_observation'){
-  must(exact(p,['stage_code','scheduled_on','scheduled_time','reason'])&&typeof p.stage_code==='string'&&required(p.reason)&&p.reason.length<=500&&(p.scheduled_on===null&&p.scheduled_time===null||date(p.scheduled_on)&&p.scheduled_on>=access.day&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time))),400,'Укажите дату наблюдения, время (необязательно) и причину');
+ }else if(['schedule_observation','add_observation'].includes(command)){
+  const add=command==='add_observation';
+  must(exact(p,add?['scheduled_on','scheduled_time','reason']:['stage_code','scheduled_on','scheduled_time','reason'])&&(add?p.scheduled_on!==null:typeof p.stage_code==='string')&&required(p.reason)&&p.reason.length<=500&&(p.scheduled_on===null&&p.scheduled_time===null||date(p.scheduled_on)&&p.scheduled_on>=access.day&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time))),400,'Укажите дату наблюдения, время (необязательно) и причину');
   if(p.scheduled_on!==null)must(allowed(db,access,a,action,[],p.scheduled_on),403,'Нет полномочий на дату наблюдения');
-  payload={command,...p,actor_id:access.personId,business_offset_minutes:access.offsetMinutes??0};
+  payload={command,...p,...(add?{stage_code:'extra'+(additionalObservationStages(db,a.id).length+1)}:{}),actor_id:access.personId,business_offset_minutes:access.offsetMinutes??0};
  }else if(command==='reschedule'){must(exact(p,['due_on','reason']),400,'Неверные поля');payload={command,...p}}
  else if(command==='cancel'){must(exact(p,['reason']),400,'Неверные поля');payload={command,...p}}
  else{
@@ -509,7 +560,11 @@ export function trainingDetail(db,access,id){
  const pr=progressFor(db,a),cap=Object.fromEntries(Object.entries(kinds).map(([cmd,action])=>[cmd,!!access.personId&&access.personId!==a.trainee_id&&(cmd!=='stage'||access.personId===a.mentor_id)&&allowed(db,access,a,action)]));
  const plan=livePlan(db,a,access),participation=participationFor(db,a.id),standard=currentStandard(db,a.sop_revision_id),canSop=allowed(db,access,a,'training.read_sop')&&a.state!=='cancelled'&&standard?.state==='effective';
  cap.confirm_participation=access.personId===a.trainee_id&&participation.pending.length>0&&allowed(db,access,a,'training.confirm_participation');
- cap.schedule_observation=cap.schedule_observation&&access.personId===a.mentor_id&&!!pr.supportOn&&!!a.approval_json&&['planned','in_progress'].includes(a.state)&&standard?.state==='effective';
+ const supportEditable=access.personId===a.mentor_id&&!!pr.supportOn&&!!a.approval_json&&a.state!=='cancelled'&&standard?.state==='effective';
+ cap.schedule_observation=cap.schedule_observation&&supportEditable;
+ cap.add_observation=cap.add_observation&&supportEditable&&additionalObservationStages(db,a.id).length<MAX_ADDITIONAL_OBSERVATIONS;
+ const origin=retrainingSource(db,a.id),children=retrainingChildren(db,a.id),link=id=>planAccess(db,access,id)?{id}:null;
+ const repeatContext=a.state==='completed'&&standard?.state==='effective'&&!children.some(v=>v.state!=='cancelled')&&access.read('sop.read_history',a.sop_revision_id)&&access.read('sop.read_effective',a.sop_revision_id)&&allowedPerson(db,access,a.trainee_id)&&access.allows('training.create',a.operation_id,trainingResource(db,a.operation_id,[a.trainee_id],access.day))?{retraining_source_id:a.id,operation_id:a.operation_id,trainee_id:a.trainee_id,revision_id:a.sop_revision_id,skill_id:a.skill_id,scale_id:a.scale_id,target_level:a.target_level,same_revision:true}:null;
  cap.schedule_lesson=cap.schedule_lesson&&!!a.approval_json&&['planned','in_progress'].includes(a.state)&&!pr.intro&&currentStandard(db,a.sop_revision_id)?.state==='effective';
  if(plan){cap.approve_responsible=false;cap.approve_head=false}
  const decisions=pendingApprovals(db,a).filter(v=>approvalValid(db,a,v,access)).map(v=>({kind:v.kind,decided_at:v.decided_at}));
@@ -524,7 +579,7 @@ export function trainingDetail(db,access,id){
  const admission=admissionStatus(db,a.trainee_id,a.operation_id,access.day);
  const methods=cap.practical&&method?[{id:method.id,criteria:practicalCriteria(db,method.id).map(x=>({id:x.id,question:x.question,section:x.section_code}))}]:[];
  const witnesses=cap.stage?directoryPeople(db,access.day).filter(p=>allowedPerson(db,access,p.id)&&allowed(db,access,a,'training.stage',[p.id])).map(p=>({id:p.id,name:p.display_name})):[];
- return {id:a.id,rev:a.rev,state:a.state,lesson:lessonSchedule(db,a),lesson_history:lessonScheduleHistory(db,a.id),instruction_held:pr.intro,support:{started_on:pr.supportOn,deadline:pr.followupDue,required:pr.followupRequired,done:pr.followup},observations:observationProgress(db,a,access.day,pr),observation_history:observationHistory(db,a.id),scenario:scenarioFor(db,a.id),scenario_label:TWI_SCENARIOS[scenarioFor(db,a.id)]??null,plan_pending:!!plan,safety_required:a.method_variant==='hazardous'||!!JSON.parse(a.method_config_json||'null')?.hazardous,trainee:label(db,a.trainee_id),mentor:label(db,a.mentor_id),assigned_on:a.assigned_on,due_on:a.due_on,operation:one(db,'SELECT name FROM operation WHERE id=?',[a.operation_id])?.name,method_variant:a.method_variant,method_version:a.method_version,approved:approved(a),pending_approvals:decisions,standard:standard?{code:standard.code,title:standard.title,version_no:standard.version_no,current:standard.state==='effective'}:null,workplace:one(db,'SELECT w.name FROM operation o JOIN workplace w ON w.id=o.workplace_id WHERE o.id=?',[a.operation_id])?.name??null,can_sop:canSop,steps:canSop&&cap.stage?rows(db,'SELECT position,action_text FROM document_step WHERE revision_id=? ORDER BY position',[a.sop_revision_id]):[],draft:draftView(db,access,a),participation:{pending:participation.pending,total:participation.total,confirmed:participation.confirmed},stages:pr.stages.map(s=>({code:s.code,label:s.label,phase:s.phase,outcomes:instructionOutcomes(s),done:pr.done.has(s.code)})),next:pr.next?.code??null,completed:pr.completed,complete:pr.complete,
+ return {id:a.id,rev:a.rev,state:a.state,retraining_source:origin?link(origin):null,retraining_children:children.flatMap(v=>{const x=link(v.id);return x?[{...x,state:v.state}]:[]}),repeat_context:repeatContext,lesson:lessonSchedule(db,a),lesson_history:lessonScheduleHistory(db,a.id),instruction_held:pr.intro,support:{started_on:pr.supportOn,deadline:pr.followupDue,required:pr.followupRequired,done:pr.followup},observations:observationProgress(db,a,access.day,pr),observation_history:observationHistory(db,a.id),scenario:scenarioFor(db,a.id),scenario_label:TWI_SCENARIOS[scenarioFor(db,a.id)]??null,plan_pending:!!plan,safety_required:a.method_variant==='hazardous'||!!JSON.parse(a.method_config_json||'null')?.hazardous,trainee:label(db,a.trainee_id),mentor:label(db,a.mentor_id),assigned_on:a.assigned_on,due_on:a.due_on,operation:one(db,'SELECT name FROM operation WHERE id=?',[a.operation_id])?.name,method_variant:a.method_variant,method_version:a.method_version,approved:approved(a),pending_approvals:decisions,standard:standard?{code:standard.code,title:standard.title,version_no:standard.version_no,current:standard.state==='effective'}:null,workplace:one(db,'SELECT w.name FROM operation o JOIN workplace w ON w.id=o.workplace_id WHERE o.id=?',[a.operation_id])?.name??null,can_sop:canSop,steps:canSop&&cap.stage?rows(db,'SELECT position,action_text FROM document_step WHERE revision_id=? ORDER BY position',[a.sop_revision_id]):[],draft:draftView(db,access,a),participation:{pending:participation.pending,total:participation.total,confirmed:participation.confirmed},stages:pr.stages.map(s=>({code:s.code,label:s.label,phase:s.phase,additional:!!s.additional,outcomes:instructionOutcomes(s),done:pr.done.has(s.code)})),next:pr.next?.code??null,completed:pr.completed,complete:pr.complete,
  facts:pr.facts.map(f=>({id:f.id,stage_code:f.stage_code,held_at:f.held_at,duration_minutes:f.duration_minutes,result:f.result,outcome:instructionOutcomeLabel(f),notes:f.notes,protocol:instructionMeta(f),trainee_confirmed:participation.confirmedIds.has(f.id),confirmed_at:participation.confirmedAt.get(f.id)??null})),
  verification,rapid_control:rapid?{samples:JSON.parse(rapid.samples_json),note:rapid.note}:null,standard_seconds:one(db,'SELECT sum(duration_seconds) n FROM document_step WHERE revision_id=?',[a.sop_revision_id])?.n??null,practical:practical?{id:practical.id,conclusion:practical.conclusion,can_task:!!access.personId&&allowed(db,access,a,'task.create'),negative:JSON.parse(practical.responses_json||'[]').filter(x=>x.value===0).map(x=>({id:x.criterion_id,question:one(db,'SELECT question FROM checklist_criterion WHERE id=?',[x.criterion_id])?.question??''}))}:null,qualification:item||null,admission:!admission.record||admission.record.assignment_id===a.id?admission.status:'По этому назначению нет текущего решения',cap,methods,witnesses,conclusions,levels:rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[a.scale_id]),day:access.day};
 }

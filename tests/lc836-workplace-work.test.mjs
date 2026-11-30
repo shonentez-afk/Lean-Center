@@ -22,7 +22,7 @@ async function grants(x){
   return s.grant(a.id,{account_id:u[who].id,assignment_id:ass.id,scope,valid_to:null});
  }
  const core=['person.read_basic','training.read','training.detail','training.read_sop','calendar.read','calendar.detail','plan.read'];
- const author=await enable('author',core,{kind:'self'});
+ const author=await enable('author',[...core,'training.confirm_participation'],{kind:'self'});
  const mentor=await enable('mentor',[...core,'training.stage'],{kind:'assigned'});
  const twi=await enable('twi',[...core,'operation.read','org.read','workplace.read','sop.read_effective','audit.read','audit.detail','audit.create','calendar.complete','calendar.cancel','sop.approval.twi'],{kind:'unit_tree',unit_id:x.unit});
  return {author,mentor,twi};
@@ -126,7 +126,43 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   await instructor.content.getByRole('heading',{name:'Назначения рабочего места',exact:true}).waitFor();await instructor.ready();
   const taught=s.trainingDetail(u.author.id,1,w.singleAssignment);
   assert.equal(taught.facts.length,before.facts.length+1);assert(taught.facts.some(f=>f.notes==='QA мобильный факт TWI'));
+  // Complete the remaining required stages through the same protected API.
+  // The additional observation and learner confirmation below use the phone UI.
+  const lessonId=w.singleAssignment,read=()=>s.trainingDetail(u.mentor.id,1,lessonId),d=read();
+  const facts=d.stages.filter(v=>!v.done).map(v=>({stage_code:v.code,held_at:'2026-01-20T08:01',duration_minutes:5,result:'completed',notes:'QA обязательный этап',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:v.outcomes[0][0],step_position:null,next_action:'',summary:null}}));
+  await s.recordInstructionProtocol(u.mentor.id,1,{id:lessonId,expected_revision:d.rev,facts});
+  assert.equal(read().state,'completed');
+  // No QR listing of completed work for the instructor until there is work;
+  // create a follow-up through the native command and return to it on mobile.
+  await s.changeTraining(u.mentor.id,1,{id:lessonId,expected_revision:read().rev,command:'add_observation',fields:{scheduled_on:x.day,scheduled_time:null,reason:'QA дополнительная проверка'}});
+  await instructor.page.reload();await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).waitFor();await instructor.ready();
+  await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
+  await instructor.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await instructor.ready();
+  const extraProtocol=instructor.content.locator('form').filter({has:instructor.page.getByRole('button',{name:'Проверить и записать',exact:true})});
+  await extraProtocol.locator('input[name=include_0]').check();
+  await extraProtocol.locator('input[name=time_0]').fill(x.day+'T09:00');
+  await extraProtocol.locator('input[name=minutes_0]').fill('5');
+  await extraProtocol.locator('select[name=result_0]').selectOption('conforms');
+  await extraProtocol.locator('input[name=note_0]').fill('QA мобильное дополнительное наблюдение');
+  await extraProtocol.locator('input[name=worked]').fill('Выполнено по СОП');await extraProtocol.locator('input[name=repeat]').fill('Не требуется');await extraProtocol.locator('input[name=next]').fill('Самостоятельная работа в рамках допуска');
+  await extraProtocol.locator('input[name=mentor_ack]').check();
+  const extraRecorded=instructor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/protocol?workplace_id='+p.single));
+  await extraProtocol.getByRole('button',{name:'Проверить и записать',exact:true}).click();
+  const extraSaved=await extraRecorded;assert.equal(extraSaved.status(),200,await extraSaved.text());
+  await instructor.ready();assert.equal(read().state,'completed');assert(read().observations.find(v=>v.additional)?.done);
   await instructor.ctx.close();
+  const learner=await profile('author',p.single);
+  await learner.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
+  await learner.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await learner.ready();
+  await learner.content.getByText('Подтвердить своё участие',{exact:true}).click();
+  const ack=learner.content.locator('form').filter({has:learner.page.getByRole('button',{name:'Подтвердить моё участие',exact:true})});
+  await ack.locator('input[type=checkbox]').first().check();
+  const confirmed=learner.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/change?workplace_id='+p.single));
+  await ack.getByRole('button',{name:'Подтвердить моё участие',exact:true}).click();
+  const response=await confirmed;assert.equal(response.status(),200,await response.text());await learner.ready();
+  assert.equal(read().participation.confirmed,1);
+  await learner.ctx.close();
+  console.log('LC93E2_MOBILE_QR_COMPLETED_EXTRA_AND_PERSONAL_ACK_OK');
   const auditor=await profile('twi',p.multi);
   assert.equal(await auditor.content.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).count(),2);
   const row=auditor.content.locator('.lc836-work-row').filter({hasText:'Срок 2026-01-21'});
