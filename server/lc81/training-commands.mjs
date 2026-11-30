@@ -6,6 +6,7 @@ import {directoryPeople} from '../../src/modules/master-data/people-directory.js
 import {trainingResource,trainingAssignmentResource,enrollmentResource,preparationResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {assertFamiliarizationTraining} from './sop-familiarization.mjs';
+import {validateMatrixTrainingBasis} from './lc9-training-planning.mjs';
 const must=(ok,status,message)=>{if(!ok)throw new PilotError(status,message)};
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const text=(s,n=2000)=>typeof s==='string'&&s.length<=n;
@@ -95,7 +96,7 @@ export function trainingOptions(db,access,operationId=null){
 export const CREATE_FIELDS=Object.freeze(['operation_id','trainee_id','authorization_id','revision_id','skill_id','scale_id','target_level','assigned_on','due_on','reason','variant','method_config','plan_reviewed']);
 export function resolveTrainingCreate(db,input,access){
  const familiar=Object.hasOwn(input||{},'familiarization_id');
- const fields=[...CREATE_FIELDS,...(Object.hasOwn(input||{},'scenario')?['scenario']:[]),...(Object.hasOwn(input||{},'rapid_confirm')?['rapid_confirm']:[]),...(familiar?['familiarization_id']:[])];
+ const fields=[...CREATE_FIELDS,...(Object.hasOwn(input||{},'scenario')?['scenario']:[]),...(Object.hasOwn(input||{},'rapid_confirm')?['rapid_confirm']:[]),...(familiar?['familiarization_id']:[]),...(Object.hasOwn(input||{},'matrix_basis')?['matrix_basis']:[])];
  const linked=exact(input,[...fields,'enrollment_id','program_task_id','enrollment_rev']),repeat=exact(input,[...fields,'retraining_source_id']);
  must((exact(input,fields)||linked||repeat)&&access.personId&&isId(input.operation_id)&&isId(input.trainee_id)&&isId(input.authorization_id)&&isId(input.revision_id)&&date(input.assigned_on)&&date(input.due_on)&&input.assigned_on>=access.day&&input.plan_reviewed===true,400,'Заполните назначение и подтверждение плана');
  must(access.read('operation.read',input.operation_id)&&access.read('sop.read_effective',input.revision_id)&&allowedPerson(db,access,input.trainee_id),403,'Данные назначения недоступны');
@@ -130,17 +131,25 @@ export function resolveTrainingCreate(db,input,access){
  const program=n&&one(db,'SELECT standard_kind FROM training_program WHERE id=?',[n.program_id]);
  const inferred=repeat||familiar?'changed_operation':program&&['adaptation','internship','safety'].includes(program.standard_kind)?'onboarding':program?'development':null;
  const scenario=input.scenario??inferred;
+ const fromMatrix=Object.hasOwn(input,'matrix_basis');
+ must(!fromMatrix||!linked&&!repeat&&!familiar&&!Object.hasOwn(input,'rapid_confirm')&&scenario==='development',422,'Некорректное основание обучения из матрицы');
+ const matrixBasis=fromMatrix?validateMatrixTrainingBasis(db,access,input):null;
  must(!inferred||!input.scenario||input.scenario===inferred,422,'Основание не соответствует связанной программе или переобучению');
  must(scenario!=='onboarding'||linked&&inferred==='onboarding',422,'Для новичка или перевода сначала оформите персональную программу подготовки и назначайте инструктаж из её задания');
  if(Object.hasOwn(input,'rapid_confirm')){
   must(input.rapid_confirm===true&&scenario==='rapid'&&!linked&&!repeat&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
   must(access.personId!==input.trainee_id&&access.allows('training.approve_responsible',input.operation_id,resource),403,'Нет полномочий непосредственного руководителя / ответственного согласовать это обучение');
  }
- return {source:r.source,scenario,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:n?.id??null,program_task_id:task?.id??null,plan_reviewed:true}};
+ return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:n?.id??null,program_task_id:task?.id??null,plan_reviewed:true}};
 }
 export function createTraining(db,resolved,access){
  const id=uuid();emit(db,access,'training_assignment',id,'create',0,resolved.payload,'training.create');
  if(resolved.scenario){db.run(contextSchema);db.run('INSERT INTO lc81_training_context VALUES(?,?)',[id,resolved.scenario])}
+ if(resolved.matrixBasis){
+  db.run(`CREATE TABLE IF NOT EXISTS lc81_training_matrix_basis(assignment_id TEXT PRIMARY KEY REFERENCES training_assignment(id),basis_json TEXT NOT NULL CHECK(json_valid(basis_json)));`);
+  db.run('INSERT INTO lc81_training_matrix_basis VALUES(?,?)',[id,canonical(resolved.matrixBasis)]);
+  access.audit('training.create_from_matrix',id);
+ }
  if(resolved.rapidConfirm){
   const t=visible(db,access,id);
   must(allowed(db,access,t,'training.approve_responsible'),403,'Назначение выходит за область согласования');
@@ -179,6 +188,8 @@ function vote(db,a,kind,note,access){
 const planItems=(db,id)=>rows(db,'SELECT * FROM lc81_production_plan_row WHERE plan_id=? ORDER BY assignment_id',[id]);
 function planState(db,p,items,access){
  if(p.approved_at)return 'approved';
+ // An unfinished legacy head-first plan must be prepared anew, never silently accepted.
+ if(p.head_vote&&!p.responsible_vote)return 'stale';
  const current=items.map(x=>one(db,'SELECT * FROM training_assignment WHERE id=?',[x.assignment_id]));
  if(!items.length||current.some((a,i)=>!a||a.rev!==items[i].expected_rev||approved(a)||!['planned','in_progress'].includes(a.state)||!currentStandard(db,a.sop_revision_id)||currentStandard(db,a.sop_revision_id).state!=='effective'))return 'stale';
  for(const key of ['responsible_vote','head_vote'])if(p[key]){
@@ -231,7 +242,7 @@ function projectPlan(db,a,p){
  const status=planState(db,p,items,a);
  const votes=Object.fromEntries(['responsible','head'].map(kind=>{
   const v=p[kind+'_vote']?JSON.parse(p[kind+'_vote']):null;
-  return [kind,{done:!!v,day:v?.decided_at.slice(0,10)??null,can:status==='draft'&&!v&&!!a.personId&&current.every(t=>a.personId!==t.trainee_id&&allowed(db,a,t,'training.approve_'+kind))}];
+  return [kind,{done:!!v,day:v?.decided_at.slice(0,10)??null,can:status==='draft'&&!v&&!!a.personId&&(kind!=='head'||!!p.responsible_vote&&JSON.parse(p.responsible_vote).person_id!==a.personId)&&current.every(t=>a.personId!==t.trainee_id&&allowed(db,a,t,'training.approve_'+kind))}];
  }));
  return {id:p.id,title:p.title,from:p.from_on,to:p.to_on,status,can_export:!!planExportRows(db,a,p,items,current),rows:current.map((t,i)=>({...planRow(db,t),rev:items[i].expected_rev,assigned_on:items[i].assigned_on,due_on:items[i].due_on})),votes};
 }
@@ -240,7 +251,7 @@ export function productionPlans(db,a){
  const plans=hasTable(db,'lc81_production_plan')?rows(db,'SELECT * FROM lc81_production_plan ORDER BY created_at DESC,id').map(p=>projectPlan(db,a,p)).filter(Boolean).slice(0,100):[];
  const can_create=a.permissions.includes('training.create');
  const candidates=can_create?rows(db,"SELECT id FROM training_assignment WHERE state IN('planned','in_progress') AND approval_json IS NULL ORDER BY assigned_on,id").map(x=>planAccess(db,a,x.id)).filter(t=>t&&planEligible(db,a,t)).slice(0,200).map(t=>planRow(db,t)):[];
- return {day:a.day,plans,candidates,can_create,scenarios:TWI_SCENARIOS};
+ return {day:a.day,plans,candidates,can_create,can_matrix:!!a.personId&&['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>a.permissions.includes(k)),scenarios:TWI_SCENARIOS};
 }
 export function createProductionPlan(db,a,f){
  must(a.personId&&a.permissions.includes('training.create')&&exact(f,['title','from','to','rows'])&&required(f.title)&&f.title.length<=200&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Array.isArray(f.rows)&&f.rows.length>=1&&f.rows.length<=200&&new Set(f.rows.map(x=>x?.id)).size===f.rows.length&&f.rows.every(x=>exact(x,['id','rev'])&&isId(x.id)&&Number.isSafeInteger(x.rev)),400,'Укажите период, название и состав плана (до 200 строк)');
@@ -257,6 +268,7 @@ export function approveProductionPlan(db,a,f){
  must(view,404,'План недоступен');must(view.status==='draft',409,'Состав или полномочия плана изменились; сформируйте новый план');
  const key=f.kind+'_vote',otherKey=(f.kind==='head'?'responsible':'head')+'_vote',other=p[otherKey]&&JSON.parse(p[otherKey]);
  must(!other||other.person_id!==a.personId,403,'Два согласующих должны быть разными сотрудниками');
+ must(f.kind!=='head'||!!p.responsible_vote,409,'Сначала требуется согласование непосредственного руководителя');
  must(view.votes[f.kind].can,403,'Согласование недоступно или уже зарегистрировано');
  const v={kind:f.kind,account_id:a.accountId,person_id:a.personId,person_name:label(db,a.personId),credential_revision:a.credentialRevision,note:f.note,decided_at:a.at};
  db.run('UPDATE lc81_production_plan SET '+key+'=? WHERE id=?',[canonical(v),p.id]);a.audit('training.plan_approve_'+f.kind,p.id);

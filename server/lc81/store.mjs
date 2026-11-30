@@ -8,6 +8,7 @@ import {personOrganisation} from './lc9-person-org.mjs';
 import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShiftGrantIntegrity} from './lc9-shift-grants.mjs';
 import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
 import {shiftWorkspaceGrants,shiftWorkspace} from './lc9-shift-workspace.mjs';
+import {matrixTrainingCandidates} from './lc9-training-planning.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
 import fs from 'node:fs/promises';
@@ -956,13 +957,14 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    catch(e){throw new PilotError(422,'Проверьте исходный СОП, актуальный план TWI и методику: '+String(e.message||'ошибка').split('\n')[0].slice(0,200))}
    return mutate(db=>{
     const access=trainingAccess(db,checkedAccount(db,actor,revision),day(db)),next=resolveTrainingCreate(db,input,access);
-    must(next.source.sha256===resolved.source.sha256&&JSON.stringify(next.payload)===JSON.stringify(resolved.payload)&&next.scenario===resolved.scenario&&next.rapidConfirm===resolved.rapidConfirm,409,'Назначение изменилось при проверке');
+    must(next.source.sha256===resolved.source.sha256&&JSON.stringify(next.payload)===JSON.stringify(resolved.payload)&&next.scenario===resolved.scenario&&next.rapidConfirm===resolved.rapidConfirm&&JSON.stringify(next.matrixBasis)===JSON.stringify(resolved.matrixBasis),409,'Назначение изменилось при проверке');
     const created=createTraining(db,next,access);
     if(Object.hasOwn(input,'familiarization_id'))linkFamiliarizationTraining(db,access,input,created.id);
     return created;
    });
   },
   changeTraining(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'training',input?.id,{current:!['cancel','reschedule'].includes(input?.command)});return changeTraining(db,input,a)})},
+  matrixTrainingCandidates(actor,revision,unit=null,page=0){return read(db=>matrixTrainingCandidates(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),unit,page))},
   productionPlans(actor,revision){return read(db=>productionPlans(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   createProductionPlan(actor,revision,input){return mutate(db=>createProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   approveProductionPlan(actor,revision,input){return mutate(db=>approveProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},

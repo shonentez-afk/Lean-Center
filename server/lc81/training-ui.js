@@ -14,8 +14,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const det=el('details');det.append(el('summary',title),form(fields,submit,fn));return det;
  }
  function setContent(host,n){host.replaceChildren(n);host.scrollIntoView({block:'nearest'})}
- async function assignmentEditor(host,link=null,retrain=null,personId=null,rollout=null,onSaved=null){
-  const context=link||retrain||rollout;
+ async function assignmentEditor(host,link=null,retrain=null,personId=null,rollout=null,onSaved=null,matrix=null){
+  const context=link||retrain||rollout||matrix;
   const root=await api('training/options'),out=el('div'),op=select('operation_id','Операция',[['','— Выберите операцию —'],...opts(root.operations)]);
   if(context){const field=op.querySelector('select');field.value=context.operation_id;field.disabled=true;if(!field.value)throw Error('Операция задания недоступна')}
   const load=button('Выбрать операцию',async()=>{
@@ -23,7 +23,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const d=await api('training/options?operation_id='+encodeURIComponent(id));
    if(personId)d.people=d.people.filter(p=>p.id===personId);
    if(context){
-    d.people=d.people.filter(p=>p.id===context.trainee_id);d.revisions=d.revisions.filter(r=>r.id===context.revision_id);d.skills=d.skills.filter(s=>s.id===context.skill_id);
+    d.people=d.people.filter(p=>p.id===context.trainee_id);if(matrix)d.mentors=d.mentors.filter(m=>m.person_id!==context.trainee_id);d.revisions=d.revisions.filter(r=>r.id===context.revision_id);d.skills=d.skills.filter(s=>s.id===context.skill_id);
     if(context.scale_id)d.scales=d.scales.filter(s=>s.id===context.scale_id);
     if(context.target_level!==null&&context.target_level!==undefined)d.scales=d.scales.map(s=>({...s,levels:s.levels.filter(l=>l.value===context.target_level)}));
    }
@@ -49,13 +49,13 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const segments=input('segments','Дробный инструктаж · группы шагов (например 1-3,4-6)','text',false),hazard=check('hazardous','Требуется предварительная проверка безопасности');
    function mode(){const v=variant.querySelector('select').value;realShow.hidden=realTry.hidden=v!=='smed';segments.hidden=v!=='fractional';segments.querySelector('input').required=v==='fractional'}
    variant.querySelector('select').addEventListener('change',mode);mode();
-   out.replaceChildren(form([select('trainee_id','Обучаемый',opts(d.people)),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',link&&link.start_on>d.day?link.start_on:d.day),dt('due_on','Срок',link?.due_on||''),...(!context?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],'Создать назначение',async f=>{
+   out.replaceChildren(form([select('trainee_id','Обучаемый',opts(d.people)),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',link&&link.start_on>d.day?link.start_on:d.day),dt('due_on','Срок',link?.due_on||''),...(!context?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason||matrix?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],'Создать назначение',async f=>{
     const v=value(f,'variant'),parts=v==='fractional'?value(f,'segments').split(',').map(s=>{const m=/^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(s);if(!m)throw Error('Укажите группы шагов, например 1-3,4-6');return {from:Number(m[1]),to:Number(m[2])}}):[];
-    const created=await api('training/create',{operation_id:id,trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context?{scenario:value(f,'scenario'),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})});
+    const created=await api('training/create',{operation_id:id,trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context?{scenario:value(f,'scenario'),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})});
     note(created.rapid_confirmed?'Назначение создано и первое согласование подтверждено. Требуется решение второго руководителя.':'Назначение сохранено. Добавьте его в план производственного обучения для согласования.');if(onSaved)await onSaved();else await render();
    }));
   },'primary');
-  setContent(host,panel(link?'Назначение по заданию программы':retrain?'Повторное обучение по новой редакции СОП':rollout?'Инструктаж исполнителя при внедрении СОП':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
+  setContent(host,panel(link?'Назначение по заданию программы':retrain?'Повторное обучение по новой редакции СОП':rollout?'Инструктаж исполнителя при внедрении СОП':matrix?'Назначение по требованию матрицы':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
  }
  async function assignment(host,id,focus='overview',place=null){
   if(!discard())return;
@@ -155,9 +155,23 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const d=await api('training/sop?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):''));
   setContent(host,panel(d.code+' · '+d.title+' · v'+d.version_no,...(place?[button('← Назначение TWI',()=>assignment(host,id,'instruction',place)),button('← Рабочее место',place.back)]:[]),table(['Шаг','Действие','Ключевые моменты','Причина','Сек.'],d.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds]))));
  }
+ async function matrixPlanPanel(host,unit=null,page=0){
+  if(!discard())return;
+  const d=await api('training/matrix-candidates?'+new URLSearchParams({unit_id:unit||'',page:String(page)})),n=panel('Подбор обучения из матрицы',el('p','Только действующие требования по операциям с доступной редакцией СОП. Неоценённое не равно нулю; назначение не создаётся автоматически. Уже открытое обучение используйте в общем плане.','muted'));
+  const unitFilter=select('matrix_plan_unit','Подразделение',[['','Все доступные'],...opts(d.units)]);
+  unitFilter.querySelector('select').value=d.unit_id||'';
+  n.append(button('← Общий план',()=>productionPlanPanel(host)),unitFilter,button('Показать',()=>matrixPlanPanel(host,unitFilter.querySelector('select').value||null)));
+  if(d.items.length)n.append(table(['Сотрудник','Операция / навык','СОП','Факт','Цель','Основание','Действие'],d.items.map(r=>[r.trainee,r.operation+' · '+r.skill,r.sop,r.actual??'Не подтверждено',r.target_level,r.reason,button('Подготовить назначение',()=>assignmentEditor(host,null,null,null,null,()=>matrixPlanPanel(host,d.unit_id,d.page),r))])));
+  else n.append(el('p','Нет доступных новых кандидатов по текущим требованиям. Проверьте уже открытые назначения и матрицу.'));
+  n.append(el('p','Кандидаты: '+d.total+' · страница '+(d.page+1),'muted'));
+  if(d.page>0)n.append(button('Предыдущая',()=>matrixPlanPanel(host,d.unit_id,d.page-1)));
+  if((d.page+1)*d.page_size<d.total)n.append(button('Следующая',()=>matrixPlanPanel(host,d.unit_id,d.page+1)));
+  setContent(host,n);
+ }
  async function productionPlanPanel(host){
   if(!discard())return;
   const d=await api('training/plans'),n=panel('Планы производственного обучения',el('p','Согласование всего выбранного состава. При изменении строки требуется новый план; прошлые согласования остаются в истории.','muted'));
+  if(d.can_create&&d.can_matrix)n.append(button('Подобрать из матрицы',()=>matrixPlanPanel(host),'primary'));
   if(d.can_create&&d.candidates.length){
    const fields=d.candidates.map((t,i)=>[check('row_'+i,'Включить'),t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,d.scenarios[t.scenario]||'Основание ранее не классифицировано',t.target_level]);
    const day=d.day,end=new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7)),0)).toISOString().slice(0,10);
@@ -170,7 +184,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),table(['Сотрудник','Операция','Инструктор','Начало','Срок','Целевой уровень'],p.rows.map(t=>[t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,t.target_level])));
    for(const kind of ['responsible','head']){
     const v=p.votes[kind],label=kind==='responsible'?'Непосредственный руководитель / ответственный':'Руководитель подразделения';
-    box.append(el('p',label+': '+(v.done?'Подтверждено '+v.day:'Ожидается')));
+    box.append(el('p',label+': '+(v.done?'Подтверждено '+v.day:kind==='head'&&!p.votes.responsible.done?'После первого согласования':'Ожидается')));
     if(v.can)box.append(groups('Согласовать план: '+label,[input('note','Примечание','text',false)],'Согласовать весь план',async f=>{await api('training/plan-approve',{id:p.id,kind,note:value(f,'note')});note('Согласование плана зарегистрировано');await render()}));
    }
    if(p.can_export){

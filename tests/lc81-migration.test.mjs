@@ -1001,6 +1001,8 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const first=await store.createTraining(manager.id,1,create),second=await store.createTraining(manager.id,1,{...create,trainee_id:x.personB,scenario:'rapid'});
   assert.equal(store.trainingDetail(manager.id,1,second.id).scenario,'rapid');
   const stalePlan=await store.createProductionPlan(manager.id,1,{title:'Версия до уточнения',from:day,to:due,rows:[{id:first.id,rev:first.rev}]});
+  assert.equal(store.productionPlans(manager.id,1).plans.find(z=>z.id===stalePlan.id).votes.head.can,false);
+  await assert.rejects(store.approveProductionPlan(manager.id,1,{id:stalePlan.id,kind:'head',note:'Нельзя раньше первого согласования'}),/Сначала требуется/);
   await store.approveProductionPlan(manager.id,1,{id:stalePlan.id,kind:'responsible',note:'Первоначально'});
   await store.changeTraining(manager.id,1,{id:first.id,expected_revision:first.rev,command:'reschedule',fields:{due_on:due,reason:'Уточнение плана'}});
   assert.equal(store.productionPlans(manager.id,1).plans.find(p=>p.id===stalePlan.id).status,'stale');
@@ -1198,5 +1200,35 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   assert.equal(store.candidateEvidence(manager.id,1,candidate,from,day).checks[1].actual,0);
   const reopenedRollout=store.rolloutDetail(manager.id,1,rolloutRev);
   assert.deepEqual(reopenedRollout.report,staleRollout);assert.equal(reopenedRollout.versions.length,2);
+ }finally{await store.close()}
+});
+
+test('LC9.3A: canonical matrix candidate, unknown not zero, stale basis and duplicate prevention',async t=>{
+ const x=await synthetic(t,{twiR2:true}),pass=password();
+ await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass});
+ const store=await openSecureQA({dataDir:x.target});
+ try{
+  const admin=store.authenticate('admin',pass),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc93-manager',password:password(),generate:false});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
+  const day=store.adminData(admin.id).clock.day,due=new Date(Date.parse(day+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
+  const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc93-worker',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','training.read','training.detail']});
+  await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
+  await store.competencyChange(manager.id,1,{command:'requirement.create',fields:{profession_id:x.f.profession,skill_id:x.f.skill,scale_id:x.matrixScale,required_level:3,criticality:'important',valid_from:day,valid_to:null}});
+  const list=()=>store.matrixTrainingCandidates(manager.id,1,x.f.unit,0);
+  const d=list(),row=d.items.find(r=>r.trainee_id===x.f.other&&r.skill_id===x.f.skill);
+  assert(row,'The active employee without a qualification is a candidate');
+  assert.equal(row.actual,null);assert.equal(row.target_level,3);assert.equal(row.revision_id,x.revision.revision);
+  assert(!d.items.some(r=>r.trainee_id===x.f.trainee&&r.skill_id===x.f.skill),'Existing active assignment is not duplicated');
+  assert.throws(()=>store.matrixTrainingCandidates(worker.id,1,null,0),/недоступен/);
+  const request={operation_id:row.operation_id,trainee_id:row.trainee_id,authorization_id:x.f.auth,revision_id:row.revision_id,skill_id:row.skill_id,scale_id:row.scale_id,target_level:row.target_level,assigned_on:day,due_on:due,reason:row.reason,variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development',matrix_basis:row.basis};
+  await assert.rejects(store.createTraining(manager.id,1,{...request,target_level:2}),/Основание матрицы/);
+  await assert.rejects(store.createTraining(manager.id,1,{...request,matrix_basis:{...row.basis,requirement_rev:row.basis.requirement_rev+1}}),/Основание матрицы/);
+  const created=await store.createTraining(manager.id,1,request);
+  assert(store.productionPlans(manager.id,1).candidates.some(z=>z.id===created.id));
+  assert(!list().items.some(r=>r.trainee_id===row.trainee_id&&r.skill_id===row.skill_id));
+  await assert.rejects(store.createTraining(manager.id,1,request),/Основание матрицы/);
+  assert.equal(store.trainingDetail(manager.id,1,created.id).approved,false);
+  console.log('LC93_MATRIX_CANDIDATE_CURRENT_BASIS_NO_DUPLICATE_NATIVE_PLAN_OK');
  }finally{await store.close()}
 });
