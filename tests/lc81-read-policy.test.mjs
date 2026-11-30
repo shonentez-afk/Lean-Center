@@ -67,6 +67,27 @@ test('limited projections, own vs assigned work, no unpublished SOP or raw data'
  security.grants[1].scope={kind:'unit_tree',unit_id:i.unitA};assert.equal(read('training.read',i.trainA),null,'trainee outside scope');assert.equal(read('task.read',i.taskA).data.id,i.taskA,'standalone task follows owner scope');
  security.grants[1].scope={kind:'assigned'};db.run("UPDATE training_assignment SET state='cancelled' WHERE id=?",[i.trainA]);assert.equal(read('training.read',i.trainA),null);
 });
+test('LC9.3D completed native instruction remains visible only to its assigned instructor with a live grant',t=>{
+ const {db,i,security,read}=fixture(t);
+ db.run("UPDATE training_assignment SET state='completed' WHERE id=?",[i.trainA]);
+ assert.equal(read('training.read',i.trainA),null,'No history access for a non-native assignment');
+ db.run('UPDATE training_assignment SET source_sha256=? WHERE id=?',['a'.repeat(64),i.trainA]);
+ assert.equal(read('training.read',i.trainA)?.data.id,i.trainA);
+ const another=uuid();
+ db.run('INSERT INTO person(id,employee_code,display_name) VALUES(?,?,?)',[another,'C','Учебный C']);
+ db.run('INSERT INTO person_assignment(id,person_id,unit_id,valid_from) VALUES(?,?,?,?)',[uuid(),another,i.unitA,'2020-01-01']);
+ db.run('UPDATE training_assignment SET mentor_id=? WHERE id=?',[another,i.trainA]);
+ assert.equal(read('training.read',i.trainA),null,'A different instructor cannot see the record');
+ db.run('UPDATE training_assignment SET mentor_id=? WHERE id=?',[i.personA,i.trainA]);
+ security.grants[1].revoked_at=day;
+ assert.equal(read('training.read',i.trainA),null,'Revocation still closes access');
+ security.grants[1].revoked_at=null;
+ security.grants[1].scope={kind:'self'};
+ assert.equal(read('training.read',i.trainA),null,'Self scope does not become instructor scope');
+ security.grants[1].scope={kind:'assigned'};
+ db.run("UPDATE training_assignment SET state='cancelled' WHERE id=?",[i.trainA]);
+ assert.equal(read('training.read',i.trainA),null,'Cancelled training remains excluded');
+});
 test('unknown actions, invalid IDs, duplicate policies, ambiguous accounts and corrupt hierarchy deny',t=>{
  const {db,i,security,read}=fixture(t);
  for(const action of ['sop.approve_final','sop.review_ot','sop.publish','account.manage','snapshot','__proto__','person.write'])assert.equal(read(action,i.personA),null);

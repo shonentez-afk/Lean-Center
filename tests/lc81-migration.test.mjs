@@ -1124,6 +1124,9 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await assert.rejects(store.changeTraining(worker.id,1,{...confirm,fields:{...confirm.fields,fact_ids:[uuid()]}}),/недоступен/);
   await store.changeTraining(worker.id,1,confirm);
   const acknowledged=store.trainingDetail(worker.id,1,first.id);
+  const instructorHistory=store.trainingDetail(instructor.id,1,first.id);
+  assert.equal(instructorHistory.state,'completed');assert.equal(instructorHistory.participation.pending.length,0);
+  assert.equal(instructorHistory.cap.confirm_participation,false);
   assert.equal(acknowledged.participation.pending.length,0);assert(acknowledged.facts.every(f=>f.trainee_confirmed&&f.confirmed_at));assert.equal(acknowledged.qualification,null);assert.equal(acknowledged.state,'completed');
   await assert.rejects(store.changeTraining(worker.id,1,{...confirm,expected_revision:acknowledged.rev}),/уже подтверждено/);
   console.log('LC93_PROTOCOL_DRAFT_ACTUAL_FACTS_INDEPENDENT_PARTICIPATION_OK');
@@ -1333,7 +1336,7 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   const data=store.adminData(admin.id),instructorRole=data.roles.find(r=>r.code==='INSTRUCTOR').id,instructorAssignment=data.assignments.find(r=>r.person_id===x.f.mentor&&r.role_id===instructorRole).id;
   const instructor=await store.createAccount(admin.id,{person_id:x.f.mentor,login:'lc93c-instructor',password:password(),generate:false});
   await store.setPolicy(admin.id,{role_id:instructorRole,revision:0,permissions:['training.read','training.detail','training.stage','person.read_basic','calendar.read','plan.read']});
-  await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'assigned'},valid_to:null});
+  const instructorGrant=await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'assigned'},valid_to:null});
   await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'self'},valid_to:null});
   const headRole=(await store.createReference(admin.id,'business_role',{code:'LC93C-HEAD',name:'QA руководитель'})).id,headAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.other,role_id:headRole,valid_from:'2020-01-01',valid_to:null})).id;
   const head=await store.createAccount(admin.id,{person_id:x.f.other,login:'lc93c-head',password:password(),generate:false});
@@ -1426,6 +1429,11 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.equal(detail().state,'completed');assert.equal(detail().observations[0].attempts,3);assert.equal(detail().observations[0].not_observed,1);
   assert.equal(detail().observations[0].scheduled_on,day);assert(detail().observation_history.some(v=>v.date===plus(5)));
   assert.equal(detail().participation.pending.length,0);
+  assert.equal(store.trainingDetail(instructor.id,1,id).participation.pending.length,0);
+  assert(store.notificationFeed(instructor.id,1,{limit:50}).items.some(v=>v.kind==='training_confirmed'&&v.route.id===id));
+  await store.revoke(admin.id,instructorGrant.id);
+  assert.throws(()=>store.trainingDetail(instructor.id,1,id),/Назначение недоступно/);
+  assert(!store.notificationFeed(instructor.id,1,{limit:50}).items.some(v=>v.kind==='training_confirmed'&&v.route.id===id));
   console.log('LC93_FOLLOWUP_NATIVE_SCHEDULE_TRANSFER_MISSED_ATTEMPT_PARTICIPATION_OK');
  }finally{await store.close()}
 });

@@ -321,11 +321,16 @@ function resolve(db,action,id,day){
   const r=one(db,'SELECT a.id,a.trainee_id,a.mentor_id,a.operation_id,a.sop_revision_id,a.due_on,a.state,a.enrollment_id,o.unit_id FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE a.id=? AND o.archived=0',[id]);
   if(!r||!lineage(db,r.unit_id)||!activePerson(db,r.trainee_id))return null;
   const {unit_id,mentor_id,enrollment_id,...data}=r;
+  const open=r.state==='planned'||r.state==='in_progress';
+  // A completed native instruction remains readable by its exact instructor:
+  // participation may be acknowledged after completion. No cancelled or
+  // unrelated assignments, no new grant, no broader supervisor history.
+  const completedInstructor=r.state==='completed'&&mentor_id&&trainingAssignmentResource(db,id,day)?[mentor_id]:[];
   if(enrollment_id){
    const composite=trainingAssignmentResource(db,id,day);if(!composite)return null;
-   return {...composite,data,assigned:r.state==='planned'||r.state==='in_progress'?composite.assigned:[]};
+   return {...composite,data,assigned:open?composite.assigned:completedInstructor};
   }
-  return {data,self:r.trainee_id,units:[unit_id],participantUnits:unitsFor(db,r.trainee_id,day),assigned:r.state==='planned'||r.state==='in_progress'?[r.trainee_id,mentor_id].filter(Boolean):[]};
+  return {data,self:r.trainee_id,units:[unit_id],participantUnits:unitsFor(db,r.trainee_id,day),assigned:open?[r.trainee_id,mentor_id].filter(Boolean):completedInstructor};
  }
  if(action==='task.read'){
   const r=one(db,'SELECT * FROM action_item WHERE id=?',[id]);if(!r||!activePerson(db,r.owner_id))return null;
