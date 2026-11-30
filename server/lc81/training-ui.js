@@ -292,10 +292,46 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const ordered=[...(oldKeys||[]).filter(k=>lookup.has(k)),...items.map(r=>r.key).filter(k=>!oldKeys?.includes(k))];
   box.append(el('legend',title),button('Выбрать все',()=>{for(const c of list.querySelectorAll('input[type=checkbox]')){c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}))}}),button('Снять все',()=>{for(const c of list.querySelectorAll('input[type=checkbox]')){c.checked=false;c.dispatchEvent(new Event('change',{bubbles:true}))}}),list);
   for(const k of ordered){const row=el('div'),c=check(prefix+k,lookup.get(k).label,selected.has(k));row.dataset.key=k;row.append(c,button('↑',()=>{if(row.previousElementSibling)list.insertBefore(row,row.previousElementSibling)}),button('↓',()=>{if(row.nextElementSibling)list.insertBefore(row.nextElementSibling,row)}));list.append(row)}
-  return {box,keys:()=>[...list.children].filter(row=>row.querySelector('input').checked).map(row=>row.dataset.key),selectKeys:keys=>{const selected=new Set(keys);for(const row of list.children){const c=row.querySelector('input');c.checked=selected.has(row.dataset.key);c.dispatchEvent(new Event('change',{bubbles:true}))}}};
+  return {box,keys:()=>[...list.children].filter(row=>row.querySelector('input').checked).map(row=>row.dataset.key),selectKeys:keys=>{const selected=new Set(keys),byKey=new Map([...list.children].map(row=>[row.dataset.key,row]));for(const k of keys)if(byKey.has(k))list.append(byKey.get(k));for(const [k,row] of byKey)if(!selected.has(k))list.append(row);for(const row of list.children){const c=row.querySelector('input');c.checked=selected.has(row.dataset.key);c.dispatchEvent(new Event('change',{bubbles:true}))}}};
  };
 
 
+ // A single constructor for draft and revision. Loading a preset only
+ // changes the local picker. An explicit save is still required.
+ function matrixLayoutTools(unitId,month,period,picker,host,{draft=false}={}){
+  const box=el('details'),out=el('div'),selectionNote=el('p','','muted');let source=null;
+  const scope={unit_id:unitId,month};
+  const choose=(keys,origin=null)=>{picker.selectKeys(keys);source=origin;selectionNote.textContent=origin?'Загружен перечень: '+origin.name+' · v'+origin.rev+'. Сохраните перечень отдельно.':'Подбор загружен. Проверьте перечень и сохраните его отдельно.'};
+  const matchingSource=keys=>source&&JSON.stringify(keys)===JSON.stringify(source.keys)?source:null;
+  async function load(){
+   const d=await api('matrix/period/layout?'+new URLSearchParams(scope));
+   if(d.period_revision!==period.rev)throw Error('Период изменён. Откройте его заново');
+   const p=d.profile,w=d.workplaces,active=d.templates.filter(t=>t.state==='active'),sources=[...active.map(t=>({...t,kind:'template'})),...d.legacy.map(t=>({...t,kind:'legacy'}))],usable=sources.filter(t=>t.usable);
+   const fields=[el('p','Подбор на '+d.on+' · доступный состав: '+d.roster_count+' · подтверждённые доступные рабочие места: '+d.confirmed_workplace_people+'. Отсутствие связи не означает, что операция неприменима.','muted')];
+   if(d.incomplete)fields.push(el('p','Состав виден не полностью. Подбор предварительный.','lc81-notice'));
+   fields.push(panel('Подбор перечня',el('p','Профили: '+p.keys.length+' · отсутствуют колонки '+p.missing+' · неоднозначные '+p.ambiguous+' · без профиля '+p.unprofiled),button('Подобрать по требованиям профессий',()=>choose(p.keys)),el('p','По подтверждённым рабочим местам: '+w.keys.length+' · неоднозначные '+w.ambiguous),button('Подобрать по рабочим местам',()=>choose(w.keys)),button('Объединить оба подбора',()=>choose([...new Set([...p.keys,...w.keys])]))));
+   if(d.choices.length){const basis=el('details');basis.append(el('summary','Основания подбора по компетенциям'),table(['Компетенция','По профилям, чел.','Рабочее место','Работают, чел.'],d.choices.map(c=>[c.title,c.profile_count,c.workplace??'—',c.workplace_count??'—'])));fields.push(basis)}
+   if(usable.length){const selected=select('layout_source','Источник перечня',usable.map(t=>[t.kind+':'+t.id,(t.kind==='template'?'Шаблон: ':'Разовая матрица: ')+t.name+' · v'+t.rev+' · '+t.count+' комп.']));fields.push(panel('Использовать существующий перечень',selected,button('Загрузить перечень',()=>{const t=usable.find(t=>t.kind+':'+t.id===selected.querySelector('select').value);if(!t)throw Error('Выберите источник');choose(t.keys,t)})))}
+   const blocked=sources.filter(t=>!t.usable);
+   if(blocked.length)fields.push(panel('Источники, требующие проверки',table(['Источник','Версия','Недоступных связей','Причина'],blocked.map(t=>[t.name,t.rev,t.unresolved,t.unresolved?'Связи недоступны':'Другая шкала или неполный перечень']))));
+   fields.push(groups('Сохранить текущий перечень как новый шаблон',[input('name','Название шаблона'),input('reason','Основание')],'Создать шаблон',async f=>{
+    await api('matrix/layout/save',{...scope,id:null,expected_revision:0,name:value(f,'name'),keys:picker.keys(),reason:value(f,'reason')});f.lcResetForm?.();note('Шаблон сохранён');await load();
+   }));
+   if(active.length){const item=select('layout_id','Шаблон для изменения',active.map(t=>[t.id,t.name+' · v'+t.rev])),name=input('layout_name','Новое название'),why=input('layout_reason','Основание'),operation=select('layout_operation','Действие',[['save','Сохранить выбранный перечень новой версией'],['archive','Архивировать шаблон']]);
+    const resetName=()=>{name.querySelector('input').value=active.find(t=>t.id===item.querySelector('select').value)?.name??''};item.querySelector('select').addEventListener('change',resetName);resetName();
+    fields.push(groups('Управление версиями шаблонов',[item,operation,name,why],'Подтвердить действие',async f=>{
+     const t=active.find(t=>t.id===value(f,'layout_id'));if(!t)throw Error('Шаблон недоступен');
+     const request={...scope,id:t.id,expected_revision:t.rev,reason:value(f,'layout_reason')};
+     if(value(f,'layout_operation')==='archive')await api('matrix/layout/archive',request);else await api('matrix/layout/save',{...request,name:value(f,'layout_name'),keys:picker.keys()});
+     f.lcResetForm?.();note('Версия шаблона сохранена');await load();
+    }));
+   }
+   if(d.templates.length){const history=el('details');history.append(el('summary','История шаблонов'));for(const t of d.templates)history.append(panel(t.name+' · '+(t.state==='archived'?'Архив':'Действует'),table(['Версия','Название','Состояние','Дата','Основание'],t.history.map(h=>[h.rev,h.name,h.state==='archived'?'Архив':'Действует',h.occurred_at.slice(0,10),h.reason])),...(t.history_count>t.history.length?[el('p','Показаны последние '+t.history.length+' версий из '+t.history_count,'muted')]:[])));fields.push(history)}
+   out.replaceChildren(...fields);
+  }
+  box.append(el('summary','Подбор компетенций и шаблоны'),el('p','Шаблон хранит только перечень компетенций и порядок. Сотрудники, уровни, цели и назначения не переносятся.','muted'),button('Открыть инструменты конструктора',load),selectionNote,out);
+  return {box,matchingSource};
+ }
  // A single department/month index opens the existing native worksheet.
  const periodStatus=p=>!p?'Не подготовлен':({draft:'Черновик',active:'Подтверждён',closed:'Закрыт'})[p.state]||p.state;
  async function matrixCalendarPanel(host,day){
@@ -371,8 +407,11 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(panel('Цели предыдущих периодов без открытого обучения',q.review_goals.length?table(['Сотрудник','Компетенция','Исходный срок','Цель',''],q.review_goals.map(g=>[people.get(g.person_id),skills.get(g.skill_id),g.due_on,g.target,button('Открыть план развития',()=>openLinked(detail,{type:'development',id:g.plan_id}))])):el('p','Нет доступных целей, требующих такой проверки.','muted')));
    if([d.current_month,d.next_month].includes(d.month)){
     const picker=matrixPicker('Перечень компетенций и порядок',q.choices.map(c=>({key:c.key,label:c.title+' · '+c.skill})), 'period_',q.selected);
-    n.append(groups('Настроить перечень',[picker.box,input('reason','Основание изменения')],'Сохранить перечень',async f=>{
-     await api('matrix/period/selection',{unit_id:unitId,month:d.month,expected_revision:p.rev,keys:picker.keys(),reason:value(f,'reason')});f.lcResetForm?.();note('Перечень сохранён');await matrixPeriodsPanel(host,unitId,d.month);
+    const tools=matrixLayoutTools(unitId,d.month,p,picker,host,{draft:true});
+    n.append(tools.box,groups('Настроить перечень',[picker.box,input('reason','Основание изменения')],'Сохранить перечень',async f=>{
+     const keys=picker.keys(),origin=tools.matchingSource(keys),request={unit_id:unitId,month:d.month,expected_revision:p.rev,reason:value(f,'reason')};
+     if(origin)await api('matrix/layout/apply',{...request,source:origin.kind,source_id:origin.id,source_revision:origin.rev});else await api('matrix/period/selection',{...request,keys});
+     f.lcResetForm?.();note('Перечень сохранён');await matrixPeriodsPanel(host,unitId,d.month);
     }));
    }
    if(q.can_confirm)n.append(button('Подтвердить месяц и открыть лист',async()=>{
@@ -416,7 +455,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    else fields.push(el('p',q.changed?'Неполный состав, шкала или перечень. Подтверждение недоступно.':'Нет изменений состава или перечня. Новая версия не нужна.','lc81-notice'));
    out.replaceChildren(...fields);
   };
-  n.append(picker.box,button('Проверить новый состав',load,'primary'),out);setContent(host,n);
+  const tools=matrixLayoutTools(unitId,month,period,picker,host);
+  n.append(tools.box,picker.box,button('Проверить новый состав',load,'primary'),out);setContent(host,n);
   if(!initial.unresolved)await load();
  }
  async function matrixEditor(host,previous=null){
@@ -569,8 +609,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  function matrices(items,user){
   const host=el('div'),n=panel('Матрицы компетенций');
-  if(user.permissions.includes('org.read'))n.append(button('Месячные периоды матриц',()=>matrixPeriodsPanel(host),'primary'));
-  if(user.person_id&&user.permissions.includes('matrix.create'))n.append(button('Создать матрицу',()=>matrixEditor(host)));
+  if(user.permissions.includes('org.read'))n.append(el('p','Основной конструктор: месячные листы подразделений, шаблоны, подбор компетенций, проверка и версии.','muted'),button('Месячные периоды матриц',()=>matrixPeriodsPanel(host),'primary'));
+  if(user.person_id&&user.permissions.includes('matrix.create'))n.append(panel('Разовые матрицы вне месячного цикла',el('p','Сохранены для отдельных задач. Их перечень можно перенести в месячный лист через инструменты конструктора.','muted'),button('Создать матрицу',()=>matrixEditor(host))));
   if(['skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>user.permissions.includes(k)))n.append(button('Общая матрица всех навыков',()=>generalMatrix(host)));
   if(user.permissions.includes('requirement.read'))n.append(button('Профили профессий',()=>professionProfiles(host)));
   const legacy=items.filter(r=>!r.code.startsWith('LC9M:'));

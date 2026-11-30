@@ -15,7 +15,7 @@ import {builtinRC1Method} from '../src/modules/training/rc1-import.js';
 import {QUESTION_BANK_V03} from '../src/modules/training/question-bank-v03.js';
 import {READ_ACTIONS,PERMISSIONS,LC9_ADMIN_ACTIONS} from '../server/lc81/access-contract.mjs';
 import {readManagerProjection} from '../server/lc81/read-policy.mjs';
-import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixPeriodCorrectionPreview,correctMatrixPeriod} from '../server/lc81/matrix-periods.mjs';
+import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixPeriodCorrectionPreview,correctMatrixPeriod,checkMatrixLayoutIntegrity} from '../server/lc81/matrix-periods.mjs';
 import {closedMatrixSnapshot,matrixFromRecord,matrixProjection,matrixWorkbook} from '../src/modules/training/matrix-view.js';
 import {latestQualification} from '../src/modules/training/domain.js';
 import {matrixWorkingDay,matrixReviewDue,changeMatrixCalendar,checkMatrixCycleIntegrity} from '../server/lc81/matrix-cycle.mjs';
@@ -1639,7 +1639,7 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   await assert.rejects(store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null}),/Управляющий назначается на площадку/);
   const localRole=(await store.createReference(admin.id,'business_role',{code:'LC94B-MATRIX-COORDINATOR',name:'QA ответственный за матрицу участка'})).id;
   const localAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.actor,role_id:localRole,valid_from:'2020-01-01',valid_to:null})).id;
-  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail','person.create']});
+  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','workplace.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail','person.create']});
   await store.grant(admin.id,{account_id:manager.id,assignment_id:localAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
   const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc94b-worker',password:password(),generate:false});
   await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','matrix.read']});
@@ -1686,7 +1686,39 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   assert.equal(new Set(d.draft.roster.map(r=>r.person_id)).size,d.draft.roster.length);
   assert.equal(store.listResources(manager.id,'matrix.read').length,beforeMatrices);
   const keys=[x.generalSkill+':null',x.f.skill+':'+x.f.doc.entity_id],oldRev=d.period.rev;
-  await store.editMatrixPeriod(manager.id,1,{...scope,expected_revision:oldRev,keys,reason:'Проверенный порядок компетенций'});
+  // The reusable constructor uses actual employment/workplace links and
+  // stores the ordered column identities, never matrix facts or people.
+  const employee=store.lc9OrgLinks(admin.id,1).employment.find(e=>e.person_id===x.f.trainee&&e.valid_from<=day&&(!e.valid_to||e.valid_to>=day));
+  assert(employee);
+  const options=()=>store.matrixLayoutOptions(manager.id,1,unit_id,month);
+  assert.equal(options().confirmed_workplace_people,0);
+  await store.lc9ChangeOrgLinks(admin.id,1,{command:'assign_place',employment_id:employee.id,workplace_id:x.f.workplace,valid_from:day,valid_to:null,note:'QA закреплено рабочее место'});
+  const constructor=options();assert.equal(constructor.confirmed_workplace_people,1);
+  assert(constructor.workplaces.keys.includes(keys[1]));
+  assert.equal(constructor.choices.find(c=>c.key===keys[1]).workplace_count,1);
+  assert.equal(constructor.choices.find(c=>c.key===keys[0]).workplace_count,null);
+  assert.equal(constructor.period_revision,oldRev);
+  assert.throws(()=>store.matrixLayoutOptions(worker.id,1,unit_id,month),/недоступен/);
+  assert.throws(()=>store.matrixLayoutOptions(manager.id,1,x.unitB,month),/недоступен/);
+  const templateInput={...scope,id:null,expected_revision:0,name:'QA основной перечень',keys:[...keys].reverse(),reason:'QA шаблон'};
+  await assert.rejects(store.saveMatrixLayout(worker.id,1,templateInput),/недоступен/);
+  await assert.rejects(store.saveMatrixLayout(manager.id,1,{...templateInput,keys:[uuid()+':null']}),/недоступные/);
+  const template=await store.saveMatrixLayout(manager.id,1,templateInput);
+  assert.equal(template.rev,1);assert.deepEqual(template.keys,[...keys].reverse());assert(template.usable);
+  await assert.rejects(store.saveMatrixLayout(manager.id,1,{...templateInput,name:'qa   основной перечень'}),/названием/);
+  const templateV2=await store.saveMatrixLayout(manager.id,1,{...templateInput,id:template.id,expected_revision:1,keys,reason:'QA изменение порядка'});
+  assert.equal(templateV2.id,template.id);assert.equal(templateV2.rev,2);assert.deepEqual(templateV2.keys,keys);
+  assert.equal(options().templates.find(t=>t.id===template.id).history.length,2);
+  assert.equal(get().period.rev,oldRev);
+  assert.equal(store.listResources(manager.id,'matrix.read').length,beforeMatrices);
+  const apply={...scope,expected_revision:oldRev,source:'template',source_id:template.id,source_revision:templateV2.rev,reason:'QA явное применение шаблона'};
+  await assert.rejects(store.applyMatrixLayout(manager.id,1,{...apply,source_revision:1}),/Источник перечня изменён/);
+  await store.applyMatrixLayout(manager.id,1,apply);
+  const archive=await store.archiveMatrixLayout(manager.id,1,{...scope,id:template.id,expected_revision:templateV2.rev,reason:'QA архив шаблона'});
+  assert.equal(archive.rev,3);assert.equal(archive.state,'archived');assert(!archive.usable);assert.deepEqual(archive.keys,[]);
+  assert.deepEqual(get().draft.selected,keys);
+  await assert.rejects(store.applyMatrixLayout(manager.id,1,{...apply,expected_revision:get().period.rev,source_revision:archive.rev}),/Источник перечня изменён/);
+  assert.equal(options().templates.find(t=>t.id===template.id).history_count,3);
   await assert.rejects(store.editMatrixPeriod(manager.id,1,{...scope,expected_revision:oldRev,keys:[...keys].reverse(),reason:'Устаревший черновик'}),/изменён/);
   d=get();assert.deepEqual(d.draft.selected,keys);assert(d.period.manual);assert(d.draft.can_confirm);
   await assert.rejects(store.confirmMatrixPeriod(manager.id,1,{...scope,expected_revision:d.period.rev,token:'0'.repeat(64)}),/изменились/);
@@ -1759,7 +1791,10 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
    assert.equal(matrixPreparationStart(m,3,db),original);
    changeMatrixCalendar(db,fixed,admin.id,{day:'2030-10-26',expected_revision:0,kind:'work',reason:'QA рабочая суббота'},audit);
    assert(matrixWorkingDay(db,'2030-10-26'));
-   checkMatrixPeriodIntegrity(db);checkMatrixCycleIntegrity(db);
+   checkMatrixPeriodIntegrity(db);checkMatrixCycleIntegrity(db);checkMatrixLayoutIntegrity(db);
+   assert.throws(()=>db.run('UPDATE lc9_matrix_layout_version SET reason=reason'),/immutable matrix template/);
+   assert.equal(one(db,'SELECT count(*) n FROM lc9_matrix_layout_version WHERE layout_id=?',[template.id]).n,3);
+   assert.deepEqual(JSON.parse(one(db,'SELECT selection_json FROM lc9_matrix_layout_version WHERE layout_id=? AND rev=1',[template.id]).selection_json),[...keys].reverse());
    // An isolated persisted copy allows testing the actual month-end and late
    // recording, independent of the runner's current calendar date.
    const before=one(db,'SELECT * FROM competency_matrix WHERE id=?',[review.period.matrix_id]),end=monthBounds(month).end;
@@ -1840,6 +1875,9 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   assert.deepEqual(store.matrixPeriods(again.id,1,unit_id,next).draft.selected,finalKeys);
   assert.equal(store.matrixPeriods(again.id,1,unit_id,next).responsible.state,'assigned');
   assert.equal(matrixNotices(again,future.id).length,1);
+  const persisted=store.matrixLayoutOptions(again.id,1,unit_id,month).templates.find(t=>t.id===template.id);
+  assert.equal(persisted.state,'archived');assert.equal(persisted.history_count,3);
+  console.log('LC94C_VERSIONED_TEMPLATE_EXPLICIT_SELECTION_WORKPLACE_BASIS_RESTART_OK');
   console.log('LC94B2B_ARCHIVE_CORRECTION_PINNED_LATE_FACT_AND_SCOPED_VIEWS_OK');
   console.log('LC94B3_PRODUCTION_CALENDAR_OWNER_SINGLE_NOTICE_SUCCESSOR_LOCK_RESTART_OK');
   console.log('LC94B2A_MONTH_REVISION_NATIVE_VERSION_FROZEN_SNAPSHOT_CONCURRENT_ROSTER_OK');

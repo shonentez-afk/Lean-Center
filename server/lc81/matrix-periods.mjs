@@ -273,6 +273,129 @@ export function reviseMatrixPeriod(db,a,f){
  const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,matrix.id,m.id,a,p.roster,reason);syncNextDraft(db,next,a);a.audit('matrix.period.revise',r.id);
  return descriptor(db,a,next);
 }
+// LC9.4C: versioned reusable column layouts. Templates never contain
+// employees, assessment values, admissions, goals or training assignments.
+const layoutTable='lc9_matrix_layout_version';
+const hasLayouts=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[layoutTable]);
+const layoutNameKey=s=>s.normalize('NFKC').trim().toLocaleLowerCase('ru-RU').replace(/\s+/g,' ');
+const layoutText=(s,max)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!/[\u0000-\u001f\u007f]/.test(s);
+const layoutKeys=keys=>validSelection(keys)&&keys.length>0&&keys.every(k=>{const parts=k.split(':');return parts.length===2&&isId(parts[0])&&(parts[1]==='null'||isId(parts[1]))})&&new Set(keys.map(k=>k.split(':')[0])).size===keys.length;
+function ensureLayouts(db){
+ db.run(`CREATE TABLE IF NOT EXISTS lc9_matrix_layout_version(
+  id TEXT PRIMARY KEY,layout_id TEXT NOT NULL,unit_id TEXT NOT NULL REFERENCES org_unit(id),
+  scale_id TEXT NOT NULL REFERENCES rating_scale(id),rev INTEGER NOT NULL CHECK(rev>0),
+  name TEXT NOT NULL,name_key TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN('active','archived')),
+  selection_json TEXT NOT NULL CHECK(json_valid(selection_json)),actor_id TEXT NOT NULL REFERENCES person(id),
+  occurred_at TEXT NOT NULL,reason TEXT NOT NULL,UNIQUE(layout_id,rev));
+ CREATE INDEX IF NOT EXISTS lc9_matrix_layout_unit ON lc9_matrix_layout_version(unit_id,layout_id,rev);
+ CREATE TRIGGER IF NOT EXISTS lc9_matrix_layout_no_update BEFORE UPDATE ON lc9_matrix_layout_version BEGIN SELECT RAISE(ABORT,'immutable matrix template'); END;
+ CREATE TRIGGER IF NOT EXISTS lc9_matrix_layout_no_delete BEFORE DELETE ON lc9_matrix_layout_version BEGIN SELECT RAISE(ABORT,'immutable matrix template'); END;`);
+}
+function latestLayouts(db,unit){
+ return hasLayouts(db)?rows(db,'SELECT a.* FROM '+layoutTable+' a WHERE unit_id=? AND rev=(SELECT max(b.rev) FROM '+layoutTable+' b WHERE b.layout_id=a.layout_id) ORDER BY name_key,layout_id',[unit]):[];
+}
+function layoutContext(db,a,unit,month){
+ must(isId(unit)&&monthValid(month),400,'Укажите подразделение и месяц');
+ must(canPrepare(a,unit),403,'Конструктор матрицы недоступен');
+ const r=lookup(db,unit,month),current=a.day.slice(0,7);
+ must(r&&[current,monthBounds(current).next].includes(month)&&(!r.matrix_id||canRevise(a,r,native(db,r.matrix_id))),409,'Нужен черновик текущего или следующего месяца либо действующий лист для пересмотра');
+ const choices=catalog(db,a,unit);
+ must(scaleOptions(db,a,unit).some(s=>s.id===r.scale_id),403,'Корпоративная шкала недоступна');
+ return {r,choices};
+}
+function allowedLayout(choices,keys){
+ const selected=keys.map(k=>choices.find(c=>c.key===k));
+ return layoutKeys(keys)&&selected.every(Boolean);
+}
+function layoutView(db,r,choices,scale){
+ const keys=readKeys(r),visible=keys.filter(k=>choices.some(c=>c.key===k)),usable=r.state==='active'&&r.scale_id===scale&&allowedLayout(choices,keys);
+ const history=rows(db,'SELECT rev,name,state,occurred_at,reason FROM '+layoutTable+' WHERE layout_id=? ORDER BY rev DESC LIMIT 20',[r.layout_id]);
+ return {id:r.layout_id,rev:r.rev,name:r.name,state:r.state,scale_id:r.scale_id,count:keys.length,unresolved:keys.length-visible.length,usable,keys:usable?keys:[],history,history_count:r.rev};
+}
+function legacyLayouts(db,a,r,choices){
+ return rows(db,"SELECT * FROM competency_matrix WHERE unit_id=? AND code NOT LIKE 'LC9M:%' ORDER BY code,version_no DESC",[r.unit_id]).flatMap(m=>{
+  if(!a.read('matrix.read',m.id))return [];
+  const cfg=matrixFromRecord(m);
+  if(!a.allows('matrix.detail',m.id,matrixResource(db,m.unit_id,cfg.roster,cfg.columns,a.day,m.base_on)))return [];
+  const keys=cfg.columns.map(key),usable=m.scale_id===r.scale_id&&allowedLayout(choices,keys);
+  return [{id:m.id,rev:m.version_no,name:m.title,code:m.code,state:m.state,count:keys.length,unresolved:keys.filter(k=>!choices.some(c=>c.key===k)).length,usable,keys:usable?keys:[]}];
+ });
+}
+function layoutSuggestions(db,a,r,choices){
+ const on=monthBounds(r.month).start>a.day?monthBounds(r.month).start:a.day,full=rosterAt(db,r.unit_id,on),roster=full.filter(p=>readablePerson(a,p.person_id)),suggested=autoMatrix(db,roster,choices,on,r.scale_id,{allSops:false});
+ const memberships=roster.map(p=>membership(db,p.person_id,on)).filter(Boolean);
+ const profs=new Set(memberships.map(p=>p.profession_id).filter(Boolean));
+ const requirements=rows(db,"SELECT profession_id,skill_id FROM role_requirement WHERE scale_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[r.scale_id,on,on]).filter(x=>profs.has(x.profession_id));
+ const bySkill=new Map();for(const q of requirements){if(!bySkill.has(q.skill_id))bySkill.set(q.skill_id,new Set());bySkill.get(q.skill_id).add(q.profession_id)}
+ const placeTable=!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc9_place_assignment'"),byPlace=new Map(),employments=new Set(memberships.map(p=>p.id)),seenPeople=new Set();
+ if(placeTable)for(const p of rows(db,"SELECT p.employment_id,p.workplace_id FROM lc9_place_assignment p JOIN workplace w ON w.id=p.workplace_id AND w.archived=0 WHERE w.unit_id=? AND p.valid_from<=? AND coalesce(p.valid_to,'9999-12-31')>=?",[r.unit_id,on,on])){
+  if(!employments.has(p.employment_id)||!a.read('workplace.read',p.workplace_id))continue;
+  if(!byPlace.has(p.workplace_id))byPlace.set(p.workplace_id,new Set());byPlace.get(p.workplace_id).add(p.employment_id);seenPeople.add(p.employment_id);
+ }
+ const annotated=choices.map(c=>{
+  const op=c.operation_id?one(db,'SELECT workplace_id FROM operation WHERE id=?',[c.operation_id]):null,workplace=op?.workplace_id&&a.read('workplace.read',op.workplace_id);
+  return {...c,profile_count:memberships.filter(p=>bySkill.get(c.skill_id)?.has(p.profession_id)).length,workplace:workplace?.data.name??null,workplace_count:workplace?byPlace.get(op.workplace_id)?.size??0:null};
+ });
+ const workplaceKeys=[],ambiguous=new Set();
+ for(const c of annotated.filter(c=>c.workplace_count>0)){
+  // Multiple current SOP documents for a skill require an explicit choice.
+  if(choices.filter(x=>x.skill_id===c.skill_id).length!==1){ambiguous.add(c.skill_id);continue}
+  workplaceKeys.push(c.key);
+ }
+ return {on,roster_count:roster.length,incomplete:roster.length!==full.length,confirmed_workplace_people:seenPeople.size,choices:annotated,profile:{keys:suggested.keys,missing:suggested.missing.length,ambiguous:suggested.ambiguous.length,unprofiled:suggested.unprofiled.length},workplaces:{keys:workplaceKeys,ambiguous:ambiguous.size}};
+}
+export function matrixLayoutOptions(db,a,unit,month){
+ const {r,choices}=layoutContext(db,a,unit,month),suggestions=layoutSuggestions(db,a,r,choices);
+ return {unit_id:unit,month,period_revision:r.rev,scale_id:r.scale_id,...suggestions,templates:latestLayouts(db,unit).map(x=>layoutView(db,x,choices,r.scale_id)),legacy:legacyLayouts(db,a,r,choices)};
+}
+export function saveMatrixLayout(db,a,f){
+ const {r,choices}=layoutContext(db,a,f?.unit_id,f?.month);
+ must(exact(f,['unit_id','month','id','expected_revision','name','keys','reason'])&&(f.id===null||isId(f.id))&&Number.isSafeInteger(f.expected_revision)&&f.expected_revision>=0&&layoutText(f.name,100)&&layoutText(f.reason,500)&&layoutKeys(f.keys),400,'Укажите название, проверенный перечень и основание шаблона');
+ must(allowedLayout(choices,f.keys),403,'Шаблон содержит недоступные или повторяющиеся компетенции');
+ const all=latestLayouts(db,r.unit_id),old=f.id===null?null:all.find(x=>x.layout_id===f.id);
+ must(f.id===null?f.expected_revision===0:old?.state==='active'&&old.rev===f.expected_revision&&old.scale_id===r.scale_id,409,'Шаблон изменён, архивирован или недоступен');
+ const name=f.name.trim(),normalized=layoutNameKey(name);
+ must(!all.some(x=>x.state==='active'&&x.layout_id!==old?.layout_id&&x.name_key===normalized),409,'Шаблон с таким названием уже существует');
+ if(!old)must(all.filter(x=>x.state==='active').length<50,409,'Допустимо не более 50 действующих шаблонов подразделения');
+ if(old&&old.name===name&&old.selection_json===canonical(f.keys))return layoutView(db,old,choices,r.scale_id);
+ ensureLayouts(db);const id=uuid(),logical=old?.layout_id??id;
+ db.run('INSERT INTO '+layoutTable+' VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',[id,logical,r.unit_id,r.scale_id,(old?.rev??0)+1,name,normalized,'active',canonical(f.keys),a.personId,a.at,f.reason.trim()]);
+ a.audit('matrix.template.save',id);
+ return layoutView(db,one(db,'SELECT * FROM '+layoutTable+' WHERE id=?',[id]),choices,r.scale_id);
+}
+export function archiveMatrixLayout(db,a,f){
+ const {r,choices}=layoutContext(db,a,f?.unit_id,f?.month);
+ must(exact(f,['unit_id','month','id','expected_revision','reason'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&f.expected_revision>0&&layoutText(f.reason,500),400,'Укажите шаблон, версию и основание');
+ const old=latestLayouts(db,r.unit_id).find(x=>x.layout_id===f.id);
+ must(old?.state==='active'&&old.rev===f.expected_revision,409,'Шаблон изменён, архивирован или недоступен');
+ const id=uuid();db.run('INSERT INTO '+layoutTable+' VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',[id,old.layout_id,old.unit_id,old.scale_id,old.rev+1,old.name,old.name_key,'archived',old.selection_json,a.personId,a.at,f.reason.trim()]);
+ a.audit('matrix.template.archive',id);
+ return layoutView(db,one(db,'SELECT * FROM '+layoutTable+' WHERE id=?',[id]),choices,r.scale_id);
+}
+export function applyMatrixLayout(db,a,f){
+ must(exact(f,['unit_id','month','expected_revision','source','source_id','source_revision','reason'])&&['template','legacy'].includes(f.source)&&isId(f.source_id)&&Number.isSafeInteger(f.source_revision)&&f.source_revision>0&&layoutText(f.reason,350),400,'Укажите источник перечня, его версию и основание');
+ const draft=requireDraft(db,a,f),{r,choices}=layoutContext(db,a,f.unit_id,f.month);
+ let source;
+ if(f.source==='template'){
+  const t=latestLayouts(db,r.unit_id).find(x=>x.layout_id===f.source_id);
+  if(t)source=layoutView(db,t,choices,r.scale_id);
+ }else source=legacyLayouts(db,a,r,choices).find(x=>x.id===f.source_id);
+ must(source?.usable&&source.rev===f.source_revision,409,'Источник перечня изменён, архивирован или содержит недоступные связи');
+ const provenance=(f.source==='template'?'Шаблон ':'Разовая матрица ')+source.id+' v'+source.rev+' · '+f.reason.trim();
+ return editMatrixPeriod(db,a,{unit_id:r.unit_id,month:r.month,expected_revision:draft.rev,keys:source.keys,reason:provenance});
+}
+export function checkMatrixLayoutIntegrity(db){
+ if(!hasLayouts(db))return;
+ const prev=new Map(),names=new Set();
+ for(const r of rows(db,'SELECT * FROM '+layoutTable+' ORDER BY layout_id,rev')){
+  const p=prev.get(r.layout_id),keys=readKeys(r);
+  must(isId(r.id)&&isId(r.layout_id)&&isId(r.unit_id)&&isId(r.scale_id)&&isId(r.actor_id)&&r.rev===(p?.rev??0)+1&&(!p?r.id===r.layout_id&&r.state==='active':p.state==='active'&&p.unit_id===r.unit_id&&p.scale_id===r.scale_id)&&['active','archived'].includes(r.state)&&layoutText(r.name,100)&&r.name_key===layoutNameKey(r.name)&&layoutText(r.reason,500)&&Number.isFinite(Date.parse(r.occurred_at))&&layoutKeys(keys),503,'Повреждён журнал шаблонов матриц');
+  if(r.state==='archived')must(p&&p.name===r.name&&p.selection_json===r.selection_json,503,'Архивирование изменило перечень шаблона');
+  for(const k of keys){const [skill,doc]=k.split(':');must(one(db,'SELECT id FROM skill WHERE id=?',[skill])&&(doc==='null'||one(db,'SELECT id FROM document WHERE id=?',[doc])),503,'Отсутствует исходная связь шаблона')}
+  prev.set(r.layout_id,r);
+ }
+ for(const r of prev.values())if(r.state==='active'){const k=r.unit_id+':'+r.name_key;must(!names.has(k),503,'Дублируется название шаблона');names.add(k)}
+}
 // Archive corrections create another retired native version. No closed
 // period is reopened, and a late closing date is never backdated.
 function archivedForCorrection(db,a,f){

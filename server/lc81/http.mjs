@@ -362,6 +362,10 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/matrix/period/revise'){reply(res,200,await store.reviseMatrixPeriod(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/period/correction-preview'){reply(res,200,store.matrixPeriodCorrectionPreview(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/period/correct'){reply(res,200,await store.correctMatrixPeriod(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='GET'&&p==='/api/lc81/matrix/period/layout'){reply(res,200,store.matrixLayoutOptions(a.id,a.credential_revision,url.searchParams.get('unit_id'),url.searchParams.get('month')));return}
+   if(req.method==='POST'&&p==='/api/lc81/matrix/layout/save'){reply(res,200,await store.saveMatrixLayout(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/matrix/layout/archive'){reply(res,200,await store.archiveMatrixLayout(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/matrix/layout/apply'){reply(res,200,await store.applyMatrixLayout(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/matrix/detail'){reply(res,200,store.matrixDetail(a.id,a.credential_revision,url.searchParams.get('id'),{person_id:url.searchParams.get('person_id'),shift_id:url.searchParams.get('shift_id')}));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/save'){reply(res,200,await store.saveMatrix(a.id,a.credential_revision,await body(req,2*1024*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/retire'){reply(res,200,await store.retireMatrix(a.id,a.credential_revision,await body(req)));return}
