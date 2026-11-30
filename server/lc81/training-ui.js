@@ -178,9 +178,30 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if((d.page+1)*d.page_size<d.total)n.append(button('Следующая',()=>matrixPlanPanel(host,d.unit_id,d.page+1)));
   setContent(host,n);
  }
+ async function productionOverviewPanel(host,filter){
+  if(!discard())return;
+  const d=await api('training/overview',filter),n=panel('Свод производственного обучения',button('← Планы обучения',()=>productionPlanPanel(host)),el('p','Одна строка на назначение, срок в выбранном периоде. Согласование и факт выполнения считаются отдельно; составы и история не увеличивают число назначений.','muted'));
+  const unit=select('unit_id','Подразделение',[['','Все доступные'],...opts(d.units)]),group=select('group','Смена / график',[['all','Все графики'],...opts(d.groups)]);
+  unit.querySelector('select').value=d.filter.unit_id||'';
+  if(d.filter.group!=='all'&&!d.groups.some(g=>g.id===d.filter.group)){const o=el('option','Выбранный график — нет записей');o.value=d.filter.group;group.querySelector('select').append(o)}
+  group.querySelector('select').value=d.filter.group;
+  n.append(form([unit,group,dt('from','Срок обучения с',d.filter.from),dt('to','По',d.filter.to)],'Показать',async f=>{f.lcResetForm?.();await productionOverviewPanel(host,{unit_id:value(f,'unit_id')||null,group:value(f,'group'),from:value(f,'from'),to:value(f,'to'),page:0})}));
+  const rowCells=(r,cols)=>cols.map(([k])=>r[k]??'—');
+  const summary=[...d.summary,{unit:'Итого',regime:'',...d.totals}];
+  n.append(panel('Свод по сменам / графикам',table(d.summary_columns.map(x=>x[1]),summary.map(r=>rowCells(r,d.summary_columns)),{wide:true})));
+  if(d.can_export)n.append(button('Скачать свод XLSX',()=>downloadForm('production_overview',{filter:d.filter,token:d.token}),'primary'));
+  else if(d.total)n.append(el('p','Выгрузка недоступна по полномочиям или объёму. Сузьте период / подразделение.','muted'));
+  if(d.items.length)n.append(table([...d.columns.map(x=>x[1]),'Действие'],d.items.map(r=>[...rowCells(r,d.columns),button('Открыть',()=>assignment(host,r.id))]),{wide:true}));
+  else n.append(empty());
+  const nav=el('div',undefined,'row');nav.append(el('span','Всего '+d.total+' · страница '+(d.page+1)));
+  if(d.page>0)nav.append(button('Назад',()=>productionOverviewPanel(host,{...d.filter,page:d.page-1})));
+  if((d.page+1)*d.page_size<d.total)nav.append(button('Далее',()=>productionOverviewPanel(host,{...d.filter,page:d.page+1})));
+  n.append(nav);setContent(host,n);
+ }
  async function productionPlanPanel(host){
   if(!discard())return;
   const d=await api('training/plans'),n=panel('Планы производственного обучения',el('p','Согласование всего выбранного состава. При изменении строки требуется новый план; прошлые согласования остаются в истории.','muted'));
+  if(d.can_overview){const day=d.day,end=new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7)),0)).toISOString().slice(0,10);n.append(button('Свод подразделений / смен',()=>productionOverviewPanel(host,{unit_id:null,group:'all',from:day.slice(0,8)+'01',to:end,page:0}),'primary'))}
   if(d.can_create&&d.can_matrix)n.append(button('Подобрать из матрицы',()=>matrixPlanPanel(host),'primary'));
   const groupName=s=>s.kind==='blocked'?s.reason:s.unit+' · '+s.regime+(s.responsible?' · '+s.responsible:'');
   if(d.rollup?.length)n.append(panel('Свод показанных составов по подразделениям',el('p','Только доступные планы в выдаче. Устаревшие версии исключены из числа уникальных назначений.','muted'),table(['Подразделение','Период','Группы','На согласовании','Согласовано','Устарело','Назначений'],d.rollup.map(s=>[s.unit,s.from+' — '+s.to,s.groups,s.draft,s.approved,s.stale,s.assignments]))));

@@ -17,7 +17,7 @@ import {qualityDetail} from './quality-commands.mjs';
 import {orderDetail,supplementDetail} from './mentor-workflows.mjs';
 import {preparationDetail} from './program-commands.mjs';
 import {bankDetail} from './development-commands.mjs';
-import {trainingDetail,productionPlanExport} from './training-commands.mjs';
+import {trainingDetail,productionPlanExport,productionOverviewExport} from './training-commands.mjs';
 import {matrixDetail} from './matrix-commands.mjs';
 import {assessmentDetail} from './competency-commands.mjs';
 import {PilotError} from '../lc74-store.mjs';
@@ -184,7 +184,31 @@ function productionJournal(db,a,plan,{book=null,title=STANDARD_FORMS.find(x=>x.i
  }
  return productionWorkbook(excelJS(),data,{book,title,scope:plan.title+' · '+plan.from+' — '+plan.to,date:a.day});
 }
+function productionOverviewWorkbook(d){
+ const book=new (excelJS().Workbook)();
+ book.creator='Lean Center';book.created=new Date();
+ const header=row=>{row.font={bold:true,color:{argb:'FFFFFFFF'}};row.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFB71928'}};row.alignment={vertical:'middle',wrapText:true};row.height=30};
+ const sheet=(title,cols,items)=>{
+  const w=book.addWorksheet(title,{views:[{state:'frozen',ySplit:1}]});
+  w.columns=cols.map(([key,label])=>({key,header:label,width:Math.min(48,Math.max(16,label.length+4))}));header(w.getRow(1));
+  for(const item of items){const row=w.addRow(Object.fromEntries(cols.map(([k])=>[k,item[k]??null])));row.alignment={vertical:'top',wrapText:true}}
+  w.autoFilter={from:{row:1,column:1},to:{row:1,column:cols.length}};
+  return w;
+ };
+ const unit=d.units.find(u=>u.id===d.filter.unit_id)?.name??'Все доступные',group=d.filter.group==='all'?'Все графики':d.groups.find(g=>g.id===d.filter.group)?.name??d.filter.group;
+ const f=book.addWorksheet('Фильтры');f.columns=[{width:32},{width:85}];
+ f.addRows([['Свод производственного обучения','Оперативная выгрузка; не заменяет подписанный состав приложения 6'],['Дата состояния',d.day],['Период по сроку обучения',d.filter.from+' — '+d.filter.to],['Подразделение',unit],['Смена / график',group],['Уникальных назначений',d.total],['Примечание','Согласование, выполнение и оргсвязи — отдельные признаки. Отменённые исключены из рабочих показателей.']]);header(f.getRow(1));f.getColumn(2).alignment={wrapText:true,vertical:'top'};
+ sheet('Свод',d.summary_columns,[...d.summary,{unit:'ИТОГО',regime:'',...d.totals}]);
+ sheet('Назначения',[...d.columns,['id','ID назначения'],['rev','Ревизия записи']],d.rows);
+ return book;
+}
 export function prepareForm(db,a,f){
+ if(f?.kind==='production_overview'){
+  must(exact(f,['kind','filter','token']),400,'Выберите фильтры свода и его актуальный снимок');
+  const d=productionOverviewExport(db,a,f.filter,f.token),book=productionOverviewWorkbook(d);
+  a.audit('forms.export.production_overview',d.filter.unit_id??a.personId);
+  return {book,extension:'xlsx',filename:'TWI-03-PRODUCTION-OVERVIEW-'+d.filter.from+'-'+d.filter.to+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+ }
  if(f?.kind==='rollout_report'){
   must(exact(f,['kind','id','version'])&&isId(f.id)&&Number.isSafeInteger(f.version)&&f.version>0,400,'Выберите версию отчёта о внедрении');
   const d=rolloutExport(db,a,f.id,f.version),book=rolloutWorkbook(excelJS(),d);

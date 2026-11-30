@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {setupShiftAccess,plus} from './lc9-shift-access-fixture.mjs';
 import {SHIFT_CORE_ACTIONS} from '../server/lc81/lc9-shift-grants.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {excelJS} from '../server/lc81/form-commands.mjs';
 const reject=status=>e=>e?.status===status;
 const close=s=>s?.listening?new Promise(r=>{s.close(r);s.closeAllConnections?.()}):Promise.resolve();
 test('LC9 shift workbench: native records, scoped counts, masked cross-shift mentor, fact versus target, old role and revocation',async()=>{
@@ -127,7 +128,7 @@ test('LC9.3C2B2: matrix batch in exact shift, source checks, atomic validation, 
  try{
   const actor=c.requester.id,admin=c.admin;
   const r=await request(m.a.person,m.a.employment),primary=await createLogin(r,'shift-matrix-primary'),issued=await approve(r,primary.rev),grant_id=issued.grant_id;
-  const profession=s.lc9OrgLinks(admin,1).employment.find(e=>e.id===m.ws2.employment).profession_id;
+  const profession=s.listResources(admin,'profession.read').find(e=>e.code==='QA-PR')?.id;
   assert(profession);
   const create=(code,shift_id)=>s.changeDirectory(actor,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:code,display_name:code,unit_id:x.unit,profession_id:profession,position_id:null,shift_id},initial:{valid_from:'2020-01-02',mode:'shift',workplace_ids:[],reason:'QA новый сотрудник'}});
   const one=await create('LC93-MATRIX-ONE',q.shift),two=await create('LC93-MATRIX-TWO',q.shift),foreign=await create('LC93-MATRIX-OTHER',q.localShift);
@@ -156,6 +157,22 @@ test('LC9.3C2B2: matrix batch in exact shift, source checks, atomic validation, 
   await s.lc9ApproveShiftPlan(primary.id,1,{grant_id,id:plan.id,note:'QA первый голос'});
   await s.approveProductionPlan(x.users.leader.id,1,{id:plan.id,kind:'head',note:'QA второй голос'});
   assert(saved.items.every(t=>s.trainingDetail(x.users.leader.id,1,t.id).approved));
-  console.log('LC93_SHIFT_MATRIX_ATOMIC_BATCH_NATIVE_PLAN_TWO_SIGNATURES_OK');
+  const filter={unit_id:x.unit,group:'shift:'+q.shift,from:day,to:plus(day,30),page:0},manager=x.users.manager.id,overview=()=>s.productionOverview(manager,1,filter);
+  const o=overview();assert(o.can_export);
+  assert(saved.items.every(t=>o.items.some(r=>r.id===t.id&&r.approval_code==='approved')));
+  assert.equal(o.total,o.items.length);assert.equal(new Set(o.items.map(r=>r.id)).size,o.total);
+  assert.equal(o.totals.approved,o.items.filter(r=>r.approval_code==='approved'&&r.state!=='cancelled').length);
+  assert(o.items.every(r=>r.group==='shift:'+q.shift));
+  assert.throws(()=>s.productionOverview(primary.id,1,filter),reject(403));
+  assert.throws(()=>s.productionOverview(x.users.outsideLeader.id,1,filter),reject(403));
+  const exportRequest={kind:'production_overview',filter:o.filter,token:o.token};
+  const result=await s.exportForm(manager,1,exportRequest),book=new (excelJS().Workbook)();await book.xlsx.load(result.bytes);
+  const w=book.getWorksheet('Назначения'),ids=w.getColumn(o.columns.length+1).values.slice(2);
+  assert.deepEqual(ids,o.items.map(r=>r.id));
+  const id=saved.items[0].id,detail=s.trainingDetail(manager,1,id);
+  await s.changeTraining(manager,1,{id,expected_revision:detail.rev,command:'schedule_lesson',fields:{scheduled_on:plus(day,1),scheduled_time:'10:00',reason:'QA актуализация свода'}});
+  await assert.rejects(s.exportForm(manager,1,exportRequest),reject(409));
+  assert.notEqual(overview().token,o.token);
+  console.log('LC93_SHIFT_MATRIX_ATOMIC_BATCH_NATIVE_PLAN_TWO_SIGNATURES_OVERVIEW_XLSX_OK');
  }finally{await x.cleanup()}
 });

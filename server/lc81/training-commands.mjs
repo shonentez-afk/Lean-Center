@@ -1,4 +1,5 @@
 // Typed protected training commands. The LC4/LC6 domain remains authoritative.
+import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
 import {activeEmployment,activeAuthorizations,practicalMethods,practicalCriteria,admissionStatus,conclusions,preparationVerificationBasis,verificationSourceId,verificationPass} from '../../src/modules/training/domain.js';
 import {progressFor,currentStandard,latestVerification,latestAssessment,variants,sharedTrainingTask,latestTaskAssignment,lessonSchedule,lessonScheduleHistory} from '../../src/modules/training/training-facts.js';
@@ -271,7 +272,69 @@ export function productionPlans(db,a){
   if(p.status!=='stale')for(const r of p.rows)v.assignments.add(r.id);
  }
  const rollup=[...summary.values()].map(({groups,assignments,...v})=>({...v,groups:groups.size,assignments:assignments.size}));
- return {day:a.day,plans,candidates,blocked,rollup,can_create,can_matrix:!!a.personId&&['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>a.permissions.includes(k)),scenarios:TWI_SCENARIOS};
+ return {day:a.day,plans,candidates,blocked,rollup,can_create,can_overview:!a.shiftAuthority&&['training.read','training.detail','org.read','operation.read'].every(k=>a.permissions.includes(k))&&(can_create||a.permissions.includes('training.approve_head')),can_matrix:!!a.personId&&['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>a.permissions.includes(k)),scenarios:TWI_SCENARIOS};
+}
+// One row per native assignment; a plan revision is not another assignment.
+// The snapshot token covers ALL filtered rows, not just the visible page.
+const overviewColumns=Object.freeze([
+ ['unit','Подразделение'],['regime','Смена / график'],['trainee','Обучаемый'],['operation','Операция'],['sop','СОП / редакция'],['instructor','Инструктор'],['target_level','Цель'],['assigned_on','Начало'],['due_on','Срок обучения'],['lesson','Дата занятия'],['held_on','Инструктаж проведён'],['approval','Согласование'],['execution','Выполнение'],['attention','Требует внимания']
+]);
+const overviewSummary=Object.freeze([
+ ['unit','Подразделение'],['regime','Смена / график'],['total','Назначений'],['approved','Согласовано'],['await_responsible','Первое согласование'],['await_head','Второе согласование'],['unplanned','Без состава / первого голоса'],['held','Инструктаж проведён'],['completed','Завершено'],['overdue','Просрочено'],['blocked','Оргсвязи требуют настройки'],['cancelled','Отменено']
+]);
+const overviewCounts=()=>({total:0,approved:0,await_responsible:0,await_head:0,unplanned:0,held:0,completed:0,overdue:0,blocked:0,cancelled:0});
+function addOverviewCount(v,t){
+ v.total++;
+ if(t.state==='cancelled'){v.cancelled++;return}
+ v[t.approval_code]++;
+ if(t.held_on)v.held++;
+ if(t.state==='completed')v.completed++;
+ if(t.overdue)v.overdue++;
+ if(t.blocked)v.blocked++;
+}
+function productionOverviewData(db,a,f){
+ must(a.personId&&['training.read','training.detail','org.read','operation.read'].every(k=>a.permissions.includes(k))&&(a.permissions.includes('training.create')||a.permissions.includes('training.approve_head')),403,'Свод производственного обучения недоступен');
+ must(exact(f,['unit_id','group','from','to','page'])&&(f.unit_id===null||isId(f.unit_id))&&typeof f.group==='string'&&(['all','day_5_2','unconfigured'].includes(f.group)||f.group.startsWith('shift:')&&isId(f.group.slice(6)))&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Number.isSafeInteger(f.page)&&f.page>=0&&f.page<=10000,400,'Укажите подразделение, график и период не более года');
+ const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id)&&a.scope('training.read',u.id,{data:{},self:null,assigned:[],units:[u.id]}));
+ must(f.unit_id===null||units.some(u=>u.id===f.unit_id),403,'Подразделение недоступно');
+ const names=new Map(units.map(u=>[u.id,u.name])),name=id=>(a.read('person.read_basic',id)||a.read('person.read_directory',id))?.data.display_name??'Не раскрывается';
+ const groups=new Map(),matched=[],counts=new Map(),totals=overviewCounts();
+ let canExport=!!a.permissions.includes('forms.export');
+ for(const r of rows(db,"SELECT a.id,o.unit_id FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE a.source_sha256 IS NOT NULL AND a.due_on>=? AND a.due_on<=? AND o.archived=0 ORDER BY a.due_on,a.id",[f.from,f.to])){
+  if(!names.has(r.unit_id)||f.unit_id!==null&&r.unit_id!==f.unit_id)continue;
+  const t=planAccess(db,a,r.id),op=t&&a.read('operation.read',t.operation_id)?.data;
+  if(!t||!op)continue;
+  const b=productionScope(db,t,a.day),scope=productionScopeView(db,a,b);
+  const group=b.kind!=='managed'?'unconfigured':b.mode==='day_5_2'?'day_5_2':'shift:'+b.shift_id,regime=b.kind==='managed'?scope.regime:'Не настроено';
+  groups.set(group,{id:group,name:group.startsWith('shift:')?names.get(r.unit_id)+' · '+regime:regime});
+  if(f.group!=='all'&&f.group!==group)continue;
+  const p=t.approval_json||t.state==='cancelled'?null:livePlan(db,t,a);
+  const votes=t.approval_json||p?[]:pendingApprovals(db,t).filter(v=>approvalValid(db,t,v,a));
+  const approval_code=t.approval_json?'approved':p?.responsible_vote||votes.some(v=>v.kind==='responsible')?'await_head':p?'await_responsible':'unplanned';
+  const approval={approved:'Согласовано',await_head:'Ожидает руководителя подразделения',await_responsible:'Ожидает непосредственного руководителя',unplanned:'Без согласованного состава'}[approval_code];
+  const pr=progressFor(db,t),intro=pr.stages.filter(s=>!['support','followup'].includes(s.phase));
+  const held_on=pr.intro?intro.map(s=>pr.facts.find(v=>v.stage_code===s.code&&v.result==='completed')?.held_at.slice(0,10)).filter(Boolean).sort().at(-1)??null:null;
+  const lesson=lessonSchedule(db,t),sop=a.read('sop.read_history',t.sop_revision_id)?.data||a.read('sop.read_effective',t.sop_revision_id)?.data;
+  const blocked=b.kind!=='managed',overdue=['planned','in_progress'].includes(t.state)&&t.due_on<a.day;
+  const row={id:t.id,rev:t.rev,unit:names.get(r.unit_id),unit_id:r.unit_id,group,regime,trainee:name(t.trainee_id),operation:op.name,sop:sop?sop.code+' · '+sop.title+' · v'+sop.version_no:'Не раскрывается',instructor:name(t.mentor_id),target_level:t.target_level,assigned_on:t.assigned_on,due_on:t.due_on,lesson:lesson?lesson.date+(lesson.time?' '+lesson.time:''):'Не назначена',held_on,approval,approval_code,state:t.state,execution:({planned:'Назначено',in_progress:pr.intro?'На сопровождении':'В работе',completed:'Завершено',cancelled:'Отменено'})[t.state]||t.state,blocked,overdue,attention:[...(blocked?[b.reason]:[]),...(overdue?['Просрочено']:[]),...(!t.approval_json&&t.state!=='cancelled'&&!p&&!votes.length?['Нет согласуемого состава']:[])].join(' · ')};
+  matched.push(row);canExport=canExport&&allowed(db,a,t,'forms.export');
+  const k=canonical([r.unit_id,group]);
+  if(!counts.has(k))counts.set(k,{unit:row.unit,regime,...overviewCounts()});
+  addOverviewCount(counts.get(k),row);addOverviewCount(totals,row);
+ }
+ const filter={...f,page:0},summary=[...counts.values()].sort((x,y)=>x.unit.localeCompare(y.unit,'ru')||x.regime.localeCompare(y.regime,'ru')),availableGroups=[...groups.values()].sort((x,y)=>x.name.localeCompare(y.name,'ru'));
+ const token=createHash('sha256').update(canonical([a.day,filter,units,availableGroups,summary,matched])).digest('hex');
+ return {day:a.day,filter,units,groups:availableGroups,columns:overviewColumns,summary_columns:overviewSummary,summary,totals,total:matched.length,token,can_export:canExport&&matched.length>0&&matched.length<=5000,rows:matched};
+}
+export function productionOverview(db,a,f){
+ const {rows:items,...d}=productionOverviewData(db,a,f),size=100,page=Math.min(f.page,Math.max(0,Math.ceil(items.length/size)-1));
+ return {...d,page,page_size:size,items:items.slice(page*size,(page+1)*size)};
+}
+export function productionOverviewExport(db,a,f,token){
+ const d=productionOverviewData(db,a,f);
+ must(d.can_export,403,'Выгрузка свода недоступна для данного состава или превышает 5000 строк');
+ must(typeof token==='string'&&token===d.token,409,'Свод изменился. Обновите экран перед выгрузкой');
+ return d;
 }
 export function createProductionPlan(db,a,f){
  must(a.personId&&a.permissions.includes('training.create')&&exact(f,['title','from','to','rows'])&&required(f.title)&&f.title.length<=200&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Array.isArray(f.rows)&&f.rows.length>=1&&f.rows.length<=200&&new Set(f.rows.map(x=>x?.id)).size===f.rows.length&&f.rows.every(x=>exact(x,['id','rev'])&&isId(x.id)&&Number.isSafeInteger(x.rev)),400,'Укажите период, название и состав плана (до 200 строк)');
