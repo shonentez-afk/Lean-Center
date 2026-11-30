@@ -498,6 +498,16 @@ export function canImplementOwnTask(db,security,accountId,id,day){
 
 // Directory changes are never self/assigned privileges. The caller chooses
 // the fixed action and resource anchor from the closed directory contract.
+// A shared personnel catalogue may be read as a choice at an authorized
+// unit, not as a site-wide resource. One grant must contain ALL capabilities.
+export function canReadPersonnelCatalogAtUnit(db,security,accountId,action,unit,day){
+ if(!['profession.read','position.read','shift.read'].includes(action))return false;
+ const grants=security.grants.filter(g=>{
+  const p=security.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
+  return g.scope?.kind==='unit_tree'&&p&&['person.create','person.read_directory','org.read',action].every(k=>p.permissions.includes(k));
+ });
+ return !!decide(db,{...security,grants},accountId,'person.create',unit,day,'org.read');
+}
 export function canChangeDirectory(db,security,accountId,action,anchorAction,id,day){
  return DIRECTORY_COMMANDS.includes(action)&&!!decide(db,security,accountId,action,id,day,anchorAction);
 }

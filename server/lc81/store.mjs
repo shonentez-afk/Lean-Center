@@ -26,7 +26,7 @@ import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
-import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
+import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,createProductionPlan,approveProductionPlan,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
@@ -57,6 +57,7 @@ import {emailAdminStatus,setEmailPolicy,saveEmailContact,emailPreferences,saveEm
 import {backgroundEnabled,notificationPreferences,saveNotificationPreferences,saveReminderPolicy,discoverBackground,enqueueBackground,readyBackground,drainBackground,backgroundStatus,checkBackgroundIntegrity} from './notification-background.mjs';
 import {approvalPlanItems,approvalList,approvalDetail,approvalBadge,prepareApprovalSubmit,submitApproval,prepareApprovalChange,changeApproval,approvalPreviewContext,inspectApprovalSource,approvalPreview,approvalPhoto,compareApprovalSnapshots,approvalImpactContext,saveApprovalImpact,preparePublicationSchedule,schedulePublication,cancelPublication,duePublications,prepareScheduledPublication,executeScheduledPublication,blockDuePublication,checkApprovalIntegrity} from './sop-approval.mjs';
 import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
+import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-person.mjs';
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
@@ -167,6 +168,11 @@ function readFor(db,a,action,id,d){
 }
 function directoryAllowed(db,a,action,anchorAction,id,d){
  return DIRECTORY_COMMANDS.includes(action)&&(a.bootstrap===1?!!readManagerProjection(db,config(db).site,anchorAction,id,d):canChangeDirectory(db,security(db,a.id),a.id,action,anchorAction,id,d));
+}
+function initialPersonnelAccess(db,a,d){
+ const cfg=config(db);
+ return {accountId:a.id,site:cfg.site,day:d,at:at(),read:(action,id)=>readFor(db,a,action,id,d),allows:(action,anchor,id)=>directoryAllowed(db,a,action,anchor,id,d),audit:(action,target)=>audit(db,a.id,action,target),
+  catalogAllowed:(action,unit)=>a.bootstrap===1?directoryAllowed(db,a,'person.create','org.read',unit,d):canReadPersonnelCatalogAtUnit(db,security(db,a.id),a.id,action,unit,d)};
 }
 function directoryView(db,a,action,data,d){
  const type=Object.keys(DIRECTORIES).find(t=>DIRECTORIES[t].read===action);
@@ -1495,7 +1501,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
       return r?[{id,label:r.data.name,unit_id:r.data.unit_id??null,can_create:t==='org_unit'&&(!SITE_REFERENCE_TYPES.includes(type)||id===config(db).site)&&directoryAllowed(db,a,d.create,'org.read',id,date)}]:[];
      });
     }
-    return {type,definition:directorySchema(type),refs,can_create:refs.org_unit.some(x=>x.can_create),day:date};
+    return {type,definition:directorySchema(type),refs,can_create:refs.org_unit.some(x=>x.can_create),day:date,...(type==='person'&&refs.org_unit.some(x=>x.can_create)?{initial_personnel:initialPersonnelOptions(db,initialPersonnelAccess(db,a,date))}:{})};
    });
   },
   journalWorkspace(actor,revision,f){return read(db=>journalWorkspace(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
@@ -1592,6 +1598,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const a=account(db,actor);must(a&&a.credential_revision===revision,401,'Сеанс завершён');
     const d=day(db);
     must(Object.hasOwn(DIRECTORIES,input?.type)&&permissionsFor(db,a).includes(DIRECTORIES[input.type].read),403,'Справочник недоступен');
+    if(Object.hasOwn(input,'initial'))return createInitialEmployee(db,initialPersonnelAccess(db,a,d),input);
     return applyDirectoryCommand(db,input,{day:d,at:at(),site:config(db).site,read:(action,id)=>readFor(db,a,action,id,d),allows:(action,anchorAction,id)=>directoryAllowed(db,a,action,anchorAction,id,d),audit:(action,target)=>audit(db,actor,action,target)});
    });
   },

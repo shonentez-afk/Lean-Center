@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setupApproval} from './lc83-approval-fixture.mjs';
+import {accessFixture} from './lc9-access-fixture.mjs';
+import {ROLE_PRESETS} from '../server/lc81/role-presets.mjs';
+import {openSecureQA} from '../server/lc81/store.mjs';
+import {createSecureQAServer} from '../server/lc81/http.mjs';
+const reject=status=>e=>e?.status===status;
+const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
+test('LC9 initial employee: real unit-head policy, scoped catalogue choices, historical dates and no credentials or grants',async()=>{
+ const x=await setupApproval({lc9Org:true,workplaceQr:true});let s=x.store,server,reopened;
+ try{
+  const c=await accessFixture(x),{admin,reference,access,requester,outside}=c,{shiftA,shiftB,members}=x.orgPilot,p=x.workplacePilot;
+  const preset=ROLE_PRESETS.find(r=>r.key==='unit_head');
+  for(const k of ['person.create','person.update','employment.transfer','workplace.create','workplace.update','lc9.access.request'])assert(preset.permissions.includes(k));
+  assert(!preset.permissions.some(k=>k.startsWith('sop.approval.')||k.startsWith('roi.')||['lc9.access.admin','lc9.reference.admin'].includes(k)));
+  const role=async(code,permissions)=>{
+   const r=await s.createReference(admin,'business_role',{code,name:code},1);
+   await s.setPolicy(admin,{role_id:r.id,revision:0,permissions},1);return r.id;
+  };
+  const id=await role('LC9-UNIT-HEAD-EXPLICIT',preset.permissions);
+  await s.assignAccess(admin,{account_id:requester.id,role_id:id,scope:{kind:'unit_tree',unit_id:x.unit},valid_to:null},1);
+  // A separate grant containing a catalogue flag must not combine with the
+  // create grant to form a new capability at the target unit.
+  const splitCreate=await role('LC9-SPLIT-PERSON',['org.read','person.read_directory','person.create']);
+  const splitRead=await role('LC9-SPLIT-REF',['org.read','profession.read','position.read','shift.read']);
+  for(const role_id of [splitCreate,splitRead])await s.assignAccess(admin,{account_id:outside.id,role_id,scope:{kind:'unit_tree',unit_id:x.unitB},valid_to:null},1);
+  const add=async(type,code,name)=>s.changeDirectory(admin,1,{type,operation:'create',id:null,expected_revision:0,fields:{code,name}});
+  const prof=await add('profession','00091','Учебная профессия 91'),pos=await add('position','00092','Учебная должность 92');
+  for(const [shift_id,unit_id] of [[shiftA,x.unit],[shiftB,x.unitB]])await s.lc9ChangeOrgLinks(reference.id,1,{command:'bind_shift',shift_id,unit_id,local_code:'01',valid_from:'2020-01-01',valid_to:null,note:'Учебные смены'});
+  const options=()=>s.directoryInfo(requester.id,'person');
+  const op=options().initial_personnel;
+  assert(op.allowed.profession.includes(x.unit));assert(!op.allowed.profession.includes(x.unitB));assert(op.lists.profession.some(r=>r.id===prof.id));
+  assert(op.lists.position.some(r=>r.id===pos.id));assert.deepEqual(op.shifts.map(r=>r.shift_id),[shiftA]);
+  assert(op.workplaces.some(r=>r.id===p.multi));assert(!op.workplaces.some(r=>r.id===p.other));
+  assert(!s.listResources(requester.id,'profession.read').some(r=>r.id===prof.id),'generic site-wide catalogue is not expanded');
+  const split=s.directoryInfo(outside.id,'person').initial_personnel;
+  assert.equal(split.lists.profession.length,0);assert.equal(split.lists.work_shift.length,0);
+  assert.throws(()=>s.directoryInfo(reference.id,'person'),reject(404));
+  assert.throws(()=>s.directoryInfo(access.id,'person'),reject(404));
+  const command=(code='00093')=>({type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:code,display_name:'Учебный сотрудник 93',unit_id:x.unit,profession_id:prof.id,position_id:pos.id,shift_id:shiftA},initial:{valid_from:'2020-02-01',mode:'shift',workplace_ids:[p.multi,p.single],reason:'Первичное кадровое назначение'}});
+  const create=(f,actor=requester.id)=>s.changeDirectory(actor,1,f);
+  const f=command(),before=s.adminData(admin,1),links=s.lc9OrgLinks(admin,1);
+  await assert.rejects(create({...f,fields:{...f.fields,unit_id:x.unitB}}),reject(403));
+  await assert.rejects(create({...f,fields:{...f.fields,shift_id:shiftB}}),reject(422));
+  await assert.rejects(create({...f,initial:{...f.initial,workplace_ids:[p.other]}}),reject(403));
+  await assert.rejects(create({...f,initial:{...f.initial,mode:'day_5_2'}}),reject(422));
+  await assert.rejects(create({...f,initial:{...f.initial,valid_from:'2019-12-31'}}),reject(422));
+  await assert.rejects(create({...f,initial:{...f.initial,valid_from:'2099-01-01'}}),reject(422));
+  await assert.rejects(create({...f,fields:{...f.fields,unit_id:x.unitB}},outside.id),reject(403));
+  await assert.rejects(create(f,reference.id),reject(403));
+  assert.deepEqual(s.adminData(admin,1).people,before.people);
+  assert.deepEqual(s.lc9OrgLinks(admin,1),links);
+  const created=await create(f);
+  assert(created.id&&created.employment_id);
+  const all=s.adminData(admin,1),o=s.lc9OrgLinks(admin,1),e=o.employment.find(r=>r.id===created.employment_id);
+  assert.equal(all.people.find(r=>r.id===created.id).employee_code,'00093');
+  assert.equal(e.person_id,created.id);assert.equal(e.valid_from,'2020-02-01');assert.equal(e.shift_id,shiftA);assert.equal(e.unit_id,x.unit);
+  assert.equal(o.regimes.find(r=>r.employment_id===e.id).mode,'shift');assert.equal(o.places.filter(r=>r.employment_id===e.id).length,2);
+  assert.deepEqual(all.accounts,before.accounts);assert.deepEqual(all.assignments,before.assignments);assert.deepEqual(all.grants,before.grants);
+  assert(s.listResources(requester.id,'person.read_directory').some(r=>r.id===created.id));
+  assert(!s.listResources(outside.id,'person.read_directory').some(r=>r.id===created.id));
+  assert(s.listResources(requester.id,'person.read_directory').find(r=>r.id===created.id).can_request_access);
+  await assert.rejects(create(f),reject(409));
+  const foreign=all.people.find(r=>r.id===members.c.person);
+  await assert.rejects(create({...f,fields:{...f.fields,employee_code:foreign.employee_code}}),e=>e?.status===409&&!e.message.includes(foreign.display_name));
+  const day=command('00094');
+  day.fields.shift_id=null;day.initial.mode='day_5_2';day.initial.workplace_ids=[];
+  const daily=await create(day);assert.equal(s.lc9OrgLinks(admin,1).regimes.find(r=>r.employment_id===daily.employment_id).mode,'day_5_2');
+  const origin='https://qa.invalid';server=createSecureQAServer({store:s,origin});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url='http://127.0.0.1:'+server.address().port+'/api/lc81/',headers={'content-type':'application/json',origin,'x-lc81-request':'1'};
+  async function login(name){const r=await fetch(url+'login',{method:'POST',headers,body:JSON.stringify({login:name,password:x.password})});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0]}
+  const lc=await login('leader'),rc=await login('lc9-reference');
+  const post=(cookie,body,more={})=>fetch(url+'directory/change',{method:'POST',headers:{...headers,cookie,...more},body:JSON.stringify(body)});
+  assert.equal((await post(rc,command('00095'))).status,403);
+  assert.equal((await post(lc,command('00095'),{origin:'https://other.invalid'})).status,403);
+  assert.equal((await post(lc,command('00095'))).status,200);
+  const saved=s.lc9OrgLinks(admin,1);await close(server);server=null;await s.close();reopened=await openSecureQA({dataDir:x.target});s=reopened;assert.deepEqual(s.lc9OrgLinks(admin,1),saved);
+  console.log('LC9_INITIAL_EMPLOYEE_SCOPED_CATALOGUE_DATES_PLACES_AND_NO_ACCESS_OK');
+ }finally{await close(server);if(reopened)await reopened.close();await x.cleanup()}
+});

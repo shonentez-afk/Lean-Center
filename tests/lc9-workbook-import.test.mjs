@@ -48,7 +48,7 @@ test('LC9 whole workbook: dependency order, dates, local shifts, atomic preview,
   assert.deepEqual(s.adminData(admin,1).people,before.people);
   assert.deepEqual(s.adminData(admin,1).units,before.units);
   await assert.rejects(commit({...f,reason:'Изменённое основание'},r),reject(409));
-  await s.createReference(admin,'profession',{code:'LC9-STALE',name:'Проверка изменения базы'},1);
+  await s.changeDirectory(admin,1,{type:'profession',operation:'create',id:null,expected_revision:0,fields:{code:'LC9-STALE',name:'Проверка изменения базы'}});
   await assert.rejects(commit(f,r),reject(409));
   const next=await preview(f);assert.equal(next.counts.error,0);await commit(f,next);
   const info=s.adminData(admin,1),org=s.lc9OrgLinks(admin,1),people=info.people.filter(p=>/^0004[123]$/.test(p.employee_code));

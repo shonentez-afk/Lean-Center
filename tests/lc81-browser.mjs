@@ -86,6 +86,8 @@ try{
  await m.p.locator('.lc81-editor input[name=employee_code]').fill('BROWSER-C');
  await m.p.locator('.lc81-editor input[name=display_name]').fill('Учебный созданный');
  await m.p.locator('.lc81-editor select[name=unit_id]').selectOption(a);
+ await m.p.locator('.lc81-editor select[name=initial_mode]').selectOption('day_5_2');
+ await m.p.locator('.lc81-editor input[name=initial_reason]').fill('Проверка первого назначения');
  await indicator(m.p,'dirty').waitFor();
  assert(await m.p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}));
  await m.p.route('**/api/lc81/directory/change',route=>route.fulfill({status:429,contentType:'application/json',headers:{'Retry-After':'1'},body:JSON.stringify({error:'Очередь сохранения занята'})}),{times:1});

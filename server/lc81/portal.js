@@ -558,7 +558,39 @@ function directoryPanel(info,items,pagination=null){
   if(creating&&type==='org_unit')for(const o of [...controls.kind.options])if(o.value==='Предприятие')o.remove();
   // Keep the existing ref if it is not among the user's readable choices.
   if(v)for(const [k,x] of Object.entries(defs.fields))if(x.ref&&v[k]&&!(info.refs[x.ref]||[]).some(r=>r.id===v[k]))controls[k].disabled=true;
-  const f=form([grid],'Сохранить',async()=>{await api('directory/change',{type,operation:creating?'create':'update',id:v?.id??null,expected_revision:v?.rev??0,fields:values()});note('Запись сохранена на сервере');await render()});
+  let initial=null,extraFields=[];
+  if(creating&&type==='person'&&info.initial_personnel){
+   const data=info.initial_personnel,mode=select('initial_mode','Режим работы',[['','— Выберите —'],['day_5_2','Дневной график 5/2'],['shift','Сменный график']]),start=input('initial_from','Дата начала назначения','date'),reason=input('initial_reason','Основание создания'),places=el('fieldset'),hint=el('p',undefined,'muted');
+   const m=mode.querySelector('select'),date=start.querySelector('input');date.value=info.day;date.max=info.day;reason.querySelector('input').maxLength=500;
+   const remember=new Set();
+   function fill(ctrl,opts){
+    const old=ctrl.value;ctrl.replaceChildren(new Option('—',''),...opts.map(([id,label])=>new Option(label,id)));
+    ctrl.value=opts.some(([id])=>id===old)?old:'';
+   }
+   function sync(){
+    const unit=controls.unit_id.value,on=date.value,shiftMode=m.value==='shift';
+    for(const [key,t] of [['profession_id','profession'],['position_id','position']]){
+     const allowed=data.allowed[t].includes(unit);fill(controls[key],allowed?data.lists[t].map(x=>[x.id,x.code+' · '+x.name]):[]);controls[key].disabled=!allowed;
+    }
+    const shifts=data.shifts.filter(s=>s.unit_id===unit&&s.valid_from<=on&&s.valid_to===null);
+    fill(controls.shift_id,shiftMode?shifts.map(s=>[s.shift_id,s.local_code+' · '+data.lists.work_shift.find(x=>x.id===s.shift_id)?.name]):[]);
+    controls.shift_id.required=shiftMode;controls.shift_id.disabled=!shiftMode;
+    if(!shiftMode)controls.shift_id.value='';
+    hint.textContent=shiftMode&&!shifts.length?'Нет подтверждённых бессрочных смен на выбранную дату. Администратор справочников должен оформить связь смены.':'Создаётся карточка и первое назначение; вход и роли оформляются отдельно.';
+    const available=data.workplaces.filter(w=>w.unit_id===unit);
+    for(const id of [...remember])if(!available.some(w=>w.id===id))remember.delete(id);
+    places.replaceChildren(el('legend','Закрепление за рабочими местами (необязательно)'));
+    for(const w of available){
+     const x=check('initial_workplace_'+w.id,w.code+' · '+w.name,remember.has(w.id));
+     x.querySelector('input').addEventListener('change',e=>e.target.checked?remember.add(w.id):remember.delete(w.id));places.append(x);
+    }
+    if(!available.length)places.append(el('p','Нет доступных рабочих мест в подразделении.','muted'));
+   }
+   for(const n of [controls.unit_id,m,date])n.addEventListener('change',sync);sync();
+   extraFields=[mode,start,reason,hint,places];
+   initial=()=>({mode:m.value,valid_from:date.value,reason:reason.querySelector('input').value,workplace_ids:[...remember]});
+  }
+  const f=form([grid,...extraFields],'Сохранить',async()=>{await api('directory/change',{type,operation:creating?'create':'update',id:v?.id??null,expected_revision:v?.rev??0,fields:values(),...(initial?{initial:initial()}: {})});note('Запись сохранена на сервере');await render()});
   f.append(button('Отмена',()=>{if(discard())close()}));
   editor.replaceChildren(panel(creating?'Новая запись':'Редактирование',f));
   refreshIndicator();
