@@ -6,13 +6,14 @@ import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/
 import {scheduleKind,scheduleLabels,scheduleDisplayState,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
 import {admissionStatus,isCurrentStandard} from '../../src/modules/training/domain.js';
 import {currentSopReviewRows,currentSopReviewRow,sopReviewOwner,localReviewEmployment} from './sop-review-owner.mjs';
+import {matrixReminderTargets,matrixReminderView,matrixReminderEvidence} from './matrix-cycle.mjs';
 
-export const EXTRA_CATEGORIES=['sop_review','audit','task','credential','admission'];
+export const EXTRA_CATEGORIES=['sop_review','audit','task','credential','admission','matrix'];
 export const EXTRA_SOURCES=Object.freeze({
  sop_review_due:'document_revision',schedule_due:'schedule_event',task_due:'action_item',
- credential_due:'mentor_credential',appointment_due:'mentor_appointment',authorization_due:'mentor_authorization',admission_due:'admission_decision'
+ credential_due:'mentor_credential',appointment_due:'mentor_appointment',authorization_due:'mentor_authorization',admission_due:'admission_decision',matrix_period_due:'lc9_matrix_period'
 });
-export const EXTRA_KIND_CATEGORY=Object.freeze({sop_review_due:'sop_review',schedule_due:'audit',task_due:'task',credential_due:'credential',appointment_due:'credential',authorization_due:'credential',admission_due:'admission'});
+export const EXTRA_KIND_CATEGORY=Object.freeze({sop_review_due:'sop_review',schedule_due:'audit',task_due:'task',credential_due:'credential',appointment_due:'credential',authorization_due:'credential',admission_due:'admission',matrix_period_due:'matrix'});
 const find=(db,t,id)=>one(db,'SELECT * FROM '+t+' WHERE id=?',[id]);
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
 const ownerOf=(kind,r)=>kind==='schedule_due'||kind==='task_due'?r.owner_id:r.person_id;
@@ -31,7 +32,7 @@ const currentAdmission=(db,r,day)=>{
  return a.record?.id===r.id&&(a.current||a.status==='Срок истёк');
 };
 export function extraReminderTargets(db,clock,horizons){
- const out=[],add=(kind,id,person,basis,stage=null)=>{
+ const out=matrixReminderTargets(db,clock,horizons.matrix),add=(kind,id,person,basis,stage=null)=>{
   if(!date(basis)||!horizons[EXTRA_KIND_CATEGORY[kind]]||basis>horizons[EXTRA_KIND_CATEGORY[kind]])return;
   const employment=stage??localReviewEmployment(db,person,clock.day);if(!employment)return;
   const a=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND state='active' AND bootstrap=0",[person]);if(a)out.push({kind,target_id:id,person_id:person,account_id:a.id,basis,stage:employment});
@@ -50,6 +51,7 @@ export function extraReminderTargets(db,clock,horizons){
 export function extraReminderView(db,a,j){
  if(!a?.personId||j.person_id!==a.personId||j.account_id!==a.accountId||a.employmentFor(a.personId)!==j.stage)return null;
  const kind=j.kind,category=EXTRA_KIND_CATEGORY[kind],overdue=j.basis<a.day;
+ if(kind==='matrix_period_due')return matrixReminderView(db,a.impactActor(a.accountId),j);
  const make=(what,title,reason,route,state=null)=>({label:(overdue?'Просрочено: ':'Приближается срок: ')+what,title,reason,due_on:j.basis,pending:true,overdue,state:state??(overdue?'Срок истёк':'Ожидает'),category,deliverable:true,route});
  if(kind==='sop_review_due'){
   const r=currentSopReviewRow(db,j.target_id),owner=sopReviewOwner(db,r,a.day);
@@ -94,6 +96,7 @@ export function extraReminderView(db,a,j){
 // deadline, replacement or employment status. Old records stay auditable.
 export function extraReminderEvidence(db,j,r){
  if(!isId(j.stage)||!date(j.basis)||!r||!one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[j.stage,j.person_id]))return false;
+ if(j.kind==='matrix_period_due')return matrixReminderEvidence(db,j,r);
  if(j.kind==='sop_review_due'){
   // Revision responsibility can be changed explicitly without altering old
   // queue evidence; a historic assignment or recorded organizer is enough.

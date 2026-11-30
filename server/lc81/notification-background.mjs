@@ -21,19 +21,21 @@ const legacyKinds=['approval_due','familiarization_due','training_due','familiar
 const kinds=[...legacyKinds,...Object.keys(EXTRA_SOURCES)];
 const legacyCategories=['approval','familiarization','training'],legacyPushCategories=[...legacyCategories,'audit','task','information'];
 const categories=[...legacyCategories,...EXTRA_CATEGORIES];
-const previousPushCategories=[...categories,'information'];
+const previousCategories=categories.filter(k=>k!=='matrix');
+// The monthly reminder is internal-only until outbound policy is accepted.
+const previousPushCategories=[...previousCategories,'information'];
 const pushCategories=[...previousPushCategories,'remarks'];
 const category=j=>EXTRA_KIND_CATEGORY[j.kind]??(j.kind==='approval_due'?'approval':j.kind==='training_due'?'training':'familiarization');
 const schema=[
  "CREATE TABLE IF NOT EXISTS lc822_notification_policy(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL CHECK(rev>0),settings_json TEXT NOT NULL CHECK(json_valid(settings_json)),updated_by TEXT NOT NULL REFERENCES lc81_account(id),updated_at TEXT NOT NULL);",
  "CREATE TABLE IF NOT EXISTS lc822_notification_preference(account_id TEXT PRIMARY KEY REFERENCES lc81_account(id),rev INTEGER NOT NULL CHECK(rev>0),settings_json TEXT NOT NULL CHECK(json_valid(settings_json)),updated_at TEXT NOT NULL);",
- "CREATE TABLE IF NOT EXISTS lc822_notification_job(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('approval_due','familiarization_due','training_due','familiarization_catchup','sop_review_due','schedule_due','task_due','credential_due','appointment_due','authorization_due','admission_due')),target_id TEXT NOT NULL,stage TEXT NOT NULL,basis TEXT NOT NULL,person_id TEXT NOT NULL REFERENCES person(id),account_id TEXT NOT NULL REFERENCES lc81_account(id),state TEXT NOT NULL CHECK(state IN('pending','retry','completed','cancelled','failed')),attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 4),created_at TEXT NOT NULL,next_attempt_at TEXT NOT NULL,finished_at TEXT,last_code TEXT,read_at TEXT,notice_ordinal INTEGER UNIQUE,CHECK((state='completed' AND kind<>'familiarization_catchup')=(notice_ordinal IS NOT NULL)),UNIQUE(kind,target_id,stage,basis,account_id),CHECK((state IN('completed','cancelled','failed'))=(finished_at IS NOT NULL)),CHECK(read_at IS NULL OR (state='completed' AND kind<>'familiarization_catchup')));",
+ "CREATE TABLE IF NOT EXISTS lc822_notification_job(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('approval_due','familiarization_due','training_due','familiarization_catchup','sop_review_due','schedule_due','task_due','credential_due','appointment_due','authorization_due','admission_due','matrix_period_due')),target_id TEXT NOT NULL,stage TEXT NOT NULL,basis TEXT NOT NULL,person_id TEXT NOT NULL REFERENCES person(id),account_id TEXT NOT NULL REFERENCES lc81_account(id),state TEXT NOT NULL CHECK(state IN('pending','retry','completed','cancelled','failed')),attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 4),created_at TEXT NOT NULL,next_attempt_at TEXT NOT NULL,finished_at TEXT,last_code TEXT,read_at TEXT,notice_ordinal INTEGER UNIQUE,CHECK((state='completed' AND kind<>'familiarization_catchup')=(notice_ordinal IS NOT NULL)),UNIQUE(kind,target_id,stage,basis,account_id),CHECK((state IN('completed','cancelled','failed'))=(finished_at IS NOT NULL)),CHECK(read_at IS NULL OR (state='completed' AND kind<>'familiarization_catchup')));",
  "CREATE INDEX IF NOT EXISTS lc822_job_ready ON lc822_notification_job(state,next_attempt_at,id);",
  "CREATE INDEX IF NOT EXISTS lc822_job_account ON lc822_notification_job(account_id,state,finished_at);"
 ].join('\n');
 function ensureSchema(db){
  const old=exists(db,table)&&one(db,"SELECT sql FROM sqlite_master WHERE type='table' AND name=?",[table]);
- if(old&&!old.sql.includes("'sop_review_due'")){
+ if(old&&!old.sql.includes("'matrix_period_due'")){
   db.run('ALTER TABLE lc822_notification_job RENAME TO lc822_notification_job_legacy');
   db.run(schema);
   db.run('INSERT INTO lc822_notification_job SELECT * FROM lc822_notification_job_legacy');
@@ -43,12 +45,12 @@ function ensureSchema(db){
 }
 
 export const backgroundEnabled=()=>process.env.LC82_INBOX_ENABLED!=='0'&&process.env.LC82_BACKGROUND_ENABLED!=='0';
-const defaultPolicy=db=>Object.fromEntries(categories.map(k=>[k,k==='sop_review'&&exists(db,'lc81_meta')&&one(db,"SELECT value FROM lc81_meta WHERE key='site_time_zone'")?.value?30:null]));
+const defaultPolicy=db=>Object.fromEntries(categories.map(k=>[k,['sop_review','matrix'].includes(k)&&exists(db,'lc81_meta')&&one(db,"SELECT value FROM lc81_meta WHERE key='site_time_zone'")?.value?(k==='matrix'?7:30):null]));
 const defaultPreferences=()=>({reminders:Object.fromEntries(categories.map(k=>[k,true])),push_types:Object.fromEntries(pushCategories.map(k=>[k,false])),delivery_window:null});
-const validPolicy=p=>(exact(p,categories)||exact(p,legacyCategories))&&Object.keys(p).every(k=>p[k]===null||Number.isSafeInteger(p[k])&&p[k]>=0&&p[k]<=(legacyCategories.includes(k)?30:90));
+const validPolicy=p=>(exact(p,categories)||exact(p,previousCategories)||exact(p,legacyCategories))&&Object.keys(p).every(k=>p[k]===null||Number.isSafeInteger(p[k])&&p[k]>=0&&p[k]<=(legacyCategories.includes(k)?30:90));
 const bools=(v,ks)=>exact(v,ks)&&ks.every(k=>typeof v[k]==='boolean');
 const validWindow=w=>w===null||exact(w,['days','start','end'])&&Array.isArray(w.days)&&w.days.length>=1&&w.days.length<=7&&new Set(w.days).size===w.days.length&&w.days.every(d=>Number.isSafeInteger(d)&&d>=1&&d<=7)&&time(w.start)&&time(w.end)&&w.start!==w.end;
-const validPrefs=p=>exact(p,['reminders','push_types','delivery_window'])&&(bools(p.reminders,categories)||bools(p.reminders,legacyCategories))&&(bools(p.push_types,pushCategories)||bools(p.push_types,previousPushCategories)||bools(p.push_types,legacyPushCategories))&&validWindow(p.delivery_window);
+const validPrefs=p=>exact(p,['reminders','push_types','delivery_window'])&&(bools(p.reminders,categories)||bools(p.reminders,previousCategories)||bools(p.reminders,legacyCategories))&&(bools(p.push_types,pushCategories)||bools(p.push_types,previousPushCategories)||bools(p.push_types,legacyPushCategories))&&validWindow(p.delivery_window);
 const requireUser=a=>must(a.personId&&process.env.LC82_INBOX_ENABLED!=='0',404,'Настройки уведомлений недоступны');
 function policy(db){return memoRead(db,'notification.policy',[],()=>loadPolicy(db))}
 export function notificationReminderPolicy(db){return {...policy(db)}}

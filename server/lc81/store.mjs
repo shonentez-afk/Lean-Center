@@ -36,7 +36,8 @@ import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,ca
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
-import {matrixPeriods,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
+import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
+import {matrixCalendarView,changeMatrixCalendar,changeMatrixResponsible,ownMatrixPlanAvailable,matrixPlanItems,checkMatrixCycleIntegrity} from './matrix-cycle.mjs';
 import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
 import {calendarWorkspace,calendarOptions,calendarDetail,createSchedule,changeSchedule,scheduleView,centerOptions,centerWorkspace,metricEvidence} from './center-commands.mjs';
@@ -251,7 +252,7 @@ function approvalAccess(db,a,d){
 function sopPersonalPlanAvailable(db,approval,access){
  if(!approval.personId)return false;
  if(access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','sop.approval.director','sop.approval.publish'].includes(k))||hasOwnFamiliarization(db,approval))return true;
- if(ownSopReviewAvailable(db,approval))return true;
+ if(ownSopReviewAvailable(db,approval)||ownMatrixPlanAvailable(db,access))return true;
  return !!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc83_sop_round'")&&rows(db,'SELECT DISTINCT revision_id FROM lc83_sop_round WHERE submitted_account_id=?',[approval.accountId]).some(x=>approval.siteRead(x.revision_id));
 }
 const planDate=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
@@ -283,7 +284,7 @@ function libraryPeople(db,a,d){
 }
 function trainingAccess(db,a,d){
  const clock=siteClock(db);d=clock.day;
- return {accountId:a.id,personId:a.person_id,credentialRevision:a.credential_revision,day:d,at:clock.at,offsetMinutes:clock.offset_minutes,permissions:permissionsFor(db,a),
+ return {accountId:a.id,personId:a.person_id,credentialRevision:a.credential_revision,day:d,at:clock.at,clockConfigured:clock.configured,offsetMinutes:clock.offset_minutes,permissions:permissionsFor(db,a),
  read:(action,id)=>readFor(db,a,action,id,d),
  scope:(action,id,resource)=>a.bootstrap===1?(READ_ACTIONS.includes(action)||DETAIL_ACTIONS.includes(action))&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
  allows:(action,id,resource)=>a.bootstrap===1?DETAIL_ACTIONS.includes(action)&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
@@ -434,6 +435,7 @@ function checkPrivate(db){
  checkRemarkRoutingIntegrity(db);
  checkOrgLinksIntegrity(db);
  checkMatrixPeriodIntegrity(db);
+ checkMatrixCycleIntegrity(db);
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
  checkTransferRequestsIntegrity(db);
@@ -1073,8 +1075,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     result={day:access.day,from:query.from,to:query.to,mode:'plan',items:[],can_plan:false};
    }else result=calendarWorkspace(db,access,{...query,person_id:id});
    const extra=familiarizationCalendar(db,approval,access,{...query,person_id:id},personal),decisions=personal?approvalPlanItems(db,approval,{...query,person_id:id}):[];
-   const reviews=sopReviewCalendar(db,access,approval,{...query,person_id:id},personal);
-   return {...result,items:[...result.items,...extra,...decisions,...reviews].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
+   const reviews=sopReviewCalendar(db,access,approval,{...query,person_id:id},personal),matrices=matrixPlanItems(db,access,{...query,person_id:id},personal);
+   return {...result,items:[...result.items,...extra,...decisions,...reviews,...matrices].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
@@ -1153,6 +1155,16 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   saveProfessionProfile(actor,revision,f){return mutate(db=>saveProfessionProfile(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   matrixInfo(actor,revision,unit=null,baseOn=null,filters={}){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return matrixInfo(db,a,unit,baseOn??a.day,filters)})},
   matrixPeriods(actor,revision,unit=null,month=null){return read(db=>matrixPeriods(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),unit,month))},
+   matrixPeriodById(actor,revision,id){return read(db=>matrixPeriodById(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+   matrixCalendar(actor,revision,from,to){return read(db=>{
+    const a=checkedAccount(db,actor,revision),c=trainingAccess(db,a,day(db));
+    must(a.bootstrap===1||c.permissions.includes('matrix.read')&&c.permissions.includes('org.read'),403,'Календарь матриц недоступен');
+    return matrixCalendarView(db,siteClock(db),from,to,a.bootstrap===1);
+   })},
+   changeMatrixCalendar(actor,revision,f){return mutate(db=>{
+    requireAdmin(db,actor,revision);return changeMatrixCalendar(db,siteClock(db),actor,f,(action,target)=>audit(db,actor,action,target));
+   })},
+   changeMatrixResponsible(actor,revision,f){return mutate(db=>changeMatrixResponsible(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   prepareMatrixPeriod(actor,revision,f){return mutate(db=>prepareMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   editMatrixPeriod(actor,revision,f){return mutate(db=>editMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   confirmMatrixPeriod(actor,revision,f){return mutate(db=>confirmMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},

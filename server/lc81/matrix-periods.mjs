@@ -8,6 +8,8 @@ import {autoMatrix} from '../../src/modules/training/matrix-assistant.js';
 import {matrixResource,trainingAssignmentResource,developmentResource} from './read-policy.mjs';
 import {saveMatrix,matrixScaleOptions} from './matrix-commands.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {matrixPreparationStart,matrixReviewDue,matrixResponsibleView} from './matrix-cycle.mjs';
+export {matrixPreparationStart} from './matrix-cycle.mjs';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -19,17 +21,12 @@ export function monthBounds(month){
  const next=d.toISOString().slice(0,7);d.setUTCDate(0);return {start,end:d.toISOString().slice(0,10),next};
 }
 const previousMonth=m=>{const d=new Date(m+'-01T00:00:00Z');d.setUTCDate(0);return d.toISOString().slice(0,7)};
-export function matrixPreparationStart(month,weekdays=3){
- const {start}=monthBounds(month),d=new Date(start+'T00:00:00Z');
- must(Number.isSafeInteger(weekdays)&&weekdays>=0&&weekdays<=15,400,'Неверный срок подготовки матрицы');
- while(weekdays){d.setUTCDate(d.getUTCDate()-1);if(d.getUTCDay()!==0&&d.getUTCDay()!==6)weekdays--}
- return d.toISOString().slice(0,10);
-}
 const table='lc9_matrix_period',events='lc9_matrix_period_event',versions='lc9_matrix_period_version';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[table]);
 const lookup=(db,unit,month)=>exists(db)?one(db,'SELECT * FROM '+table+' WHERE unit_id=? AND month=?',[unit,month]):null;
 const native=(db,id)=>id?one(db,'SELECT * FROM competency_matrix WHERE id=?',[id]):null;
 const readKeys=r=>JSON.parse(r.selection_json);
+const leadDays=()=>Number(process.env.LC9_MATRIX_PREPARE_WEEKDAYS??3);
 export const monthlyMatrixCode=(unit,month)=>'LC9M:'+unit+':'+month;
 const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
 const canRead=(a,id)=>!!a.read('org.read',id)&&a.scope('matrix.read',id,unitResource(id));
@@ -68,6 +65,15 @@ function log(db,r,action,actor,at,reason){
 }
 function recordVersion(db,r,matrixId,previousId,a,roster,reason){
  ensure(db);db.run('INSERT INTO '+versions+' VALUES(?,?,?,?,?,?,?,?)',[matrixId,r.id,r.rev,previousId,a.personId,a.at,reason,canonical(membershipSlice(roster))]);
+}
+// Refresh only an unreviewed successor. An explicit manual save, including
+// a save of the unchanged list, locks the human choice until further review.
+function syncNextDraft(db,r,a){
+ const next=lookup(db,r.unit_id,monthBounds(r.month).next);
+ if(!next||next.matrix_id||next.manual||next.scale_id!==r.scale_id||next.origin_id&&next.origin_id!==r.id)return;
+ if(next.selection_json===r.selection_json&&next.origin_id===r.id)return;
+ db.run('UPDATE '+table+' SET selection_json=?,origin_id=?,rev=rev+1,updated_at=? WHERE id=?',[r.selection_json,r.id,a.at,next.id]);
+ const v=lookup(db,next.unit_id,next.month);log(db,v,'selection',a.personId,a.at,'Обновление непроверенного черновика после подтверждения предыдущего листа');a.audit('matrix.period.refresh',v.id);
 }
 function createDraft(db,{unit,month,scale,keys,origin=null,actor=null,at,reason}){
  ensure(db);const old=lookup(db,unit,month);if(old)return old;
@@ -167,7 +173,14 @@ export function matrixPeriods(db,a,unit=null,month=null){
  return {day:a.day,current_month:current,next_month:next,units,unit_id:unit,month:m,period:descriptor(db,a,p),history,
   can_prepare:may&&!p&&[current,next].includes(m),scales:may?scaleOptions(db,a,unit):[],prior_scale:may?prior?.scale_id??null:null,
   draft:p&&!p.matrix_id&&may?preview(db,a,p):null,
-  versions:periodVersions(db,a,p),revision:p&&canRevise(a,p,native(db,p.matrix_id))?revisionView(db,a,p,native(db,p.matrix_id),readKeys(p)):null};
+  versions:periodVersions(db,a,p),revision:p&&canRevise(a,p,native(db,p.matrix_id))?revisionView(db,a,p,native(db,p.matrix_id),readKeys(p)):null,
+  responsible:matrixResponsibleView(db,a,unit),schedule:a.clockConfigured?{prepare_on:matrixPreparationStart(m,leadDays(),db),review_due:matrixReviewDue(db,m)}:null};
+}
+export function matrixPeriodById(db,a,id){
+ must(isId(id)&&exists(db),404,'Период недоступен');
+ const r=one(db,'SELECT unit_id,month FROM '+table+' WHERE id=?',[id]);
+ must(r&&canRead(a,r.unit_id),404,'Период недоступен');
+ return matrixPeriods(db,a,r.unit_id,r.month);
 }
 export function prepareMatrixPeriod(db,a,f){
  must(exact(f,['unit_id','month','scale_id'])&&isId(f.unit_id)&&(f.scale_id===null||isId(f.scale_id)),400,'Неверные реквизиты периода');
@@ -197,7 +210,7 @@ export function editMatrixPeriod(db,a,f){
  must([current,monthBounds(current).next].includes(r.month),409,'Истёкший черновик нельзя изменять задним числом');
  const choices=catalog(db,a,r.unit_id),keys=f.keys.map(k=>choices.find(c=>c.key===k));
  must(keys.every(Boolean)&&new Set(keys.map(c=>c.skill_id)).size===keys.length,403,'Есть недоступные или повторяющиеся навыки');
- if(canonical(f.keys)===r.selection_json)return descriptor(db,a,r);
+ if(canonical(f.keys)===r.selection_json&&r.manual)return descriptor(db,a,r);
  db.run('UPDATE '+table+' SET selection_json=?,rev=rev+1,updated_at=?,manual=1 WHERE id=?',[canonical(f.keys),a.at,r.id]);
  const v=lookup(db,r.unit_id,r.month);log(db,v,'selection',a.personId,a.at,f.reason.trim());a.audit('matrix.period.selection',r.id);return descriptor(db,a,v);
 }
@@ -209,7 +222,7 @@ export function confirmMatrixPeriod(db,a,f){
  const title='Матрица компетенций · '+r.month+' · '+a.read('org.read',r.unit_id).data.name;
  const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:null,previous_rev:0},a,{monthly:true});
  db.run('UPDATE '+table+' SET matrix_id=?,rev=rev+1,updated_at=? WHERE id=?',[matrix.id,a.at,r.id]);
- const v=lookup(db,r.unit_id,r.month);log(db,v,'confirm',a.personId,a.at,'Подтверждение рабочего листа');recordVersion(db,v,matrix.id,null,a,p.roster,'Подтверждение рабочего листа');a.audit('matrix.period.confirm',r.id);
+ const v=lookup(db,r.unit_id,r.month);log(db,v,'confirm',a.personId,a.at,'Подтверждение рабочего листа');recordVersion(db,v,matrix.id,null,a,p.roster,'Подтверждение рабочего листа');syncNextDraft(db,v,a);a.audit('matrix.period.confirm',r.id);
  return descriptor(db,a,v);
 }
 // Revising an active period creates the next native competency_matrix version.
@@ -255,19 +268,19 @@ export function reviseMatrixPeriod(db,a,f){
  const title='Матрица компетенций · '+r.month+' · '+a.read('org.read',r.unit_id).data.name;
  const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:m.id,previous_rev:m.rev},a,{monthly:true,monthlyRevision:{previous_id:m.id,reason}});
  db.run('UPDATE '+table+' SET matrix_id=?,selection_json=?,rev=rev+1,updated_at=?,manual=1 WHERE id=?',[matrix.id,canonical(f.keys),a.at,r.id]);
- const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,matrix.id,m.id,a,p.roster,reason);a.audit('matrix.period.revise',r.id);
+ const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,matrix.id,m.id,a,p.roster,reason);syncNextDraft(db,next,a);a.audit('matrix.period.revise',r.id);
  return descriptor(db,a,next);
 }
 // Process-only preparation. No synthetic user, no approval, no copied values.
 // A missed start is caught up in the current month from its immediate prior
-// confirmed period. Calendar currently defines working days as Mon–Fri.
+// confirmed period. The default Mon–Fri calendar can be explicitly overridden.
 export function dueMatrixPeriods(db,clock,lead=3){
  if(!clock.configured||!exists(db))return [];
  const current=clock.day.slice(0,7),next=monthBounds(current).next,out=[];
  const candidates=rows(db,'SELECT * FROM '+table+' WHERE month IN (?,?) AND matrix_id IS NOT NULL ORDER BY unit_id,month',[previousMonth(current),current]);
  for(const r of candidates){
   const month=monthBounds(r.month).next;
-  if(month===next&&clock.day<matrixPreparationStart(next,lead)||month!==current&&month!==next)continue;
+  if(month===next&&clock.day<matrixPreparationStart(next,lead,db)||month!==current&&month!==next)continue;
   if(!lookup(db,r.unit_id,month)&&one(db,'SELECT id FROM org_unit WHERE id=? AND archived=0',[r.unit_id]))out.push({unit_id:r.unit_id,month,origin_id:r.id});
  }
  return out.slice(0,20);

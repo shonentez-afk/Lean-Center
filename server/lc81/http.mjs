@@ -351,6 +351,10 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/matrix/profile'){reply(res,200,await store.saveProfessionProfile(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/matrix/info'){reply(res,200,store.matrixInfo(a.id,a.credential_revision,url.searchParams.get('unit_id'),url.searchParams.get('base_on'),Object.fromEntries(['shift_id','profession_id','workplace_id','category_id'].map(k=>[k,url.searchParams.get(k)]))));return}
    if(req.method==='GET'&&p==='/api/lc81/matrix/periods'){reply(res,200,store.matrixPeriods(a.id,a.credential_revision,url.searchParams.get('unit_id'),url.searchParams.get('month')));return}
+   if(req.method==='GET'&&p==='/api/lc81/matrix/period'){reply(res,200,store.matrixPeriodById(a.id,a.credential_revision,url.searchParams.get('id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/matrix/calendar'){reply(res,200,store.matrixCalendar(a.id,a.credential_revision,url.searchParams.get('from'),url.searchParams.get('to')));return}
+   if(req.method==='POST'&&p==='/api/lc81/matrix/calendar'){reply(res,200,await store.changeMatrixCalendar(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/matrix/responsible'){reply(res,200,await store.changeMatrixResponsible(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/period/prepare'){reply(res,200,await store.prepareMatrixPeriod(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/period/selection'){reply(res,200,await store.editMatrixPeriod(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/matrix/period/confirm'){reply(res,200,await store.confirmMatrixPeriod(a.id,a.credential_revision,await body(req)));return}

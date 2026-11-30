@@ -298,6 +298,21 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
 
  // A single department/month index opens the existing native worksheet.
  const periodStatus=p=>!p?'Не подготовлен':({draft:'Черновик',active:'Подтверждён',closed:'Закрыт'})[p.state]||p.state;
+ async function matrixCalendarPanel(host,day){
+  if(!discard())return;
+  const from=dt('cal_from','С даты',day),to=dt('cal_to','По дату',new Date(Date.parse(day+'T00:00:00Z')+365*86400000).toISOString().slice(0,10)),out=el('div'),editor=el('div');
+  const root=panel('Производственный календарь матриц',el('p','Базовый календарь Пн–Пт. Праздники, переносы и рабочие выходные вводятся по утверждённому календарю предприятия; автоматически не предполагаются. Календарь определяет сроки подготовки и первого рабочего дня месяца, не график конкретной смены.'),button('← К месячным периодам',()=>matrixPeriodsPanel(host)),from,to);
+  const load=async()=>{if(!discard())return;const start=from.querySelector('input').value,end=to.querySelector('input').value,d=await api('matrix/calendar?'+new URLSearchParams({from:start,to:end})),names={work:'Рабочий день',rest:'Нерабочий день',default:'По графику Пн–Пт'};
+   editor.replaceChildren();
+   const edit=async selected=>{if(!discard())return;const v=await api('matrix/calendar?'+new URLSearchParams({from:selected,to:selected})),old=v.days[0];if(!v.can_manage)throw Error('Изменение календаря недоступно');const kind=select('kind','Режим дня',Object.entries(names));kind.querySelector('select').value=old?.kind??'default';const why=input('reason','Основание по календарю предприятия');why.querySelector('input').maxLength=500;
+    editor.replaceChildren(panel('Дата '+selected,form([kind,why],'Сохранить дату',async f=>{await api('matrix/calendar',{day:selected,expected_revision:old?.rev??0,kind:value(f,'kind'),reason:value(f,'reason')});f.lcResetForm?.();note('Календарь обновлён');await load()})));
+   };
+   out.replaceChildren(d.days.length?table(['Дата','Режим','Версия','Основание',''],d.days.map(x=>[x.day,names[x.kind],x.rev,x.reason,d.can_manage&&x.day>=d.day?button('Изменить',()=>edit(x.day)):'—'])):el('p','Нет исключений в выбранном периоде. Действует базовый график Пн–Пт.','muted'));
+   if(d.can_manage&&d.configured){const target=dt('cal_day','Добавить или изменить дату',d.day);target.querySelector('input').min=d.day;out.append(target,button('Открыть дату',()=>edit(target.querySelector('input').value),'primary'))}
+   if(!d.configured)out.append(el('p','Для настройки календаря сначала закрепите часовой пояс предприятия.','lc81-notice'));
+  };
+  root.append(button('Показать исключения',load),out,editor);setContent(host,root);await load();
+ }
  async function matrixPeriodsPanel(host,unitId=null,month=null,openSheet=false){
   if(!discard())return;
   const params=new URLSearchParams();if(unitId)params.set('unit_id',unitId);if(month)params.set('month',month);
@@ -306,12 +321,20 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const out=el('div'),detail=el('div');
   if(!unitId){
    const n=panel('Месячные периоды матриц',el('p','Одна матрица на подразделение и месяц. Текущий: '+d.current_month+' · следующий: '+d.next_month,'muted'),button('← К матрицам',()=>render()));
+   n.append(button('Производственный календарь матриц',()=>matrixCalendarPanel(host,d.day)));
    const link=(u,m,p)=>button(periodStatus(p),()=>matrixPeriodsPanel(host,u.id,m,true));
    n.append(d.units.length?table(['Подразделение',d.current_month,d.next_month,'История'],d.units.map(u=>[u.name,link(u,d.current_month,u.current),link(u,d.next_month,u.next),button('История',()=>matrixPeriodsPanel(host,u.id,d.current_month))])):empty(),out);setContent(host,n);return;
   }
   const u=d.units.find(v=>v.id===unitId),p=d.period,q=d.draft,n=panel('Месячная матрица · '+u.name+' · '+d.month,el('p',periodStatus(p)+' · дата предприятия '+d.day,'muted'));
   n.append(button('← Подразделения',()=>matrixPeriodsPanel(host)),button('Текущий месяц',()=>matrixPeriodsPanel(host,unitId,d.current_month,true)),button('Следующий месяц',()=>matrixPeriodsPanel(host,unitId,d.next_month,true)));
   const history=el('details');history.append(el('summary','История периодов'),d.history.length?table(['Период','Состояние','Версия','Действие'],d.history.map(r=>[r.month,periodStatus(r),r.version??'—',button(r.can_open?'Открыть лист':'Открыть период',()=>matrixPeriodsPanel(host,unitId,r.month,true))])):empty());n.append(history);
+  if(d.schedule)n.append(el('p','Начало подготовки: '+d.schedule.prepare_on+' · первый рабочий день и срок проверки: '+d.schedule.review_due,'muted'));
+  if(d.responsible){const o=d.responsible,names={assigned:'Назначен',unassigned:'Не назначен',invalid:'Кадровое основание или доступ изменились'},owner=panel('Ответственный за месячную матрицу',el('p',names[o.state]+(o.name?' · '+o.name:'')+(o.reason?' · '+o.reason:'')));
+   if(o.can_assign){const account=select('responsible_account','Сотрудник с действующим доступом',[['none','Не назначен'],...o.choices.map(x=>[x.account_id,x.name])]);account.querySelector('select').value=o.account_id??'none';
+    owner.append(groups('Изменить ответственного',[account,input('responsible_reason','Основание назначения')],'Сохранить ответственного',async f=>{await api('matrix/responsible',{unit_id:unitId,expected_revision:o.rev,account_id:value(f,'responsible_account')==='none'?null:value(f,'responsible_account'),reason:value(f,'responsible_reason')});f.lcResetForm?.();note('Ответственный зарегистрирован');await matrixPeriodsPanel(host,unitId,d.month)}));
+   }
+   n.append(owner);
+  }
   if(p?.can_open)n.append(button('Открыть рабочий лист',()=>matrix(host,p.matrix_id),'primary'));
   else if(p&&p.state!=='draft')n.append(el('p','Рабочий лист сохранён, но полный состав недоступен по текущим полномочиям.','lc81-notice'));
   if(d.versions?.length){
@@ -1118,6 +1141,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   n.append(host);return n;
  }
  async function openRecord(host,type,id){
+  if(type==='matrix_period'){const d=await api('matrix/period?id='+encodeURIComponent(id));return matrixPeriodsPanel(host,d.unit_id,d.month)}
   const fn={training:assignment,enrollment:enrollmentCard,program:programCard,preparation:preparationCard,assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:taskCard,development:developmentCard,bank:bankCard,supplement:supplementCard,person:card,matrix}[type];
   if(['credential','appointment','authorization'].includes(type)){
    if(!discard())return;const r=await api('resources?action='+type+'.read&id='+encodeURIComponent(id));
