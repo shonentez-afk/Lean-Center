@@ -1,5 +1,6 @@
 import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
 import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity} from './lc9-org-links.mjs';
+import {personOrganisation} from './lc9-person-org.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
 import fs from 'node:fs/promises';
@@ -976,6 +977,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const canTwiReport=access.permissions.includes('analytics.read')&&subjectOptions(db,access).reports.some(r=>r.id==='twi_effect');
    const canPlan=a.person_id===id&&workspaceActions(db,access,a.bootstrap===1).includes('plan.read')||access.permissions.includes('calendar.read');
    const card=personCard(db,access,id,i=>cardAllowed(db,a,i,d),{libraryRead:v.read,canTwiReport,canPlan}),approval=approvalAccess(db,a,d);
+   card.organisation=personOrganisation(db,access,id,config(db).site,(action,rid)=>readManagerProjection(db,config(db).site,action,rid,d));
     if(approval.personId){
      const f=familiarizationList(db,approval,{kind:'visible',person_id:id},false);
      card.familiarization_total=f.total;

@@ -2,6 +2,7 @@ import {renderPushDevices,leavePushDevice,reconcilePushDevice} from './push-ui.j
 // Protected workspace: reuse accepted navigation, registry controls, corporate
 // CSS and unsaved-form guard. Never load SQL.js or a snapshot in the browser.
 import {createTrainingUI} from '/training-ui.js';
+import {createOrganisationUI} from '/lc9-org-ui.js';
 import {createCenterUI} from '/center-ui.js';
 import {createAssistantUI} from '/assistant-ui.js';
 import {createMobileAuditUI} from '/mobile-audit-ui.js';
@@ -499,6 +500,7 @@ function adminPanel(d){
 
 }
 
+const organisationUI=createOrganisationUI({api,button,panel,table,el,input,select,form,value,note,discard,refresh:refreshIndicator});
 function directoryPanel(info,items,pagination=null){
  const type=info.type,d=info.definition,section=panel(actions[page]),editor=el('div',undefined,'lc81-editor'),wrap=el('div'),search=el('input');
  search.type='search';search.placeholder='Поиск по справочнику';search.maxLength=120;search.setAttribute('aria-label','Поиск по справочнику');const row=el('div',undefined,'row');row.append(search);
@@ -545,6 +547,7 @@ function directoryPanel(info,items,pagination=null){
   else section.append(el('p','Создание ролей и выдача прав выполняются администратором; управляющий использует подтверждённые роли.','muted'));
  }
  if(info.can_create)row.append(button('Добавить',()=>open(null),'primary'));
+ if(user.admin&&['org_unit','work_shift','workplace','person'].includes(type))row.append(button('Организационные связи',()=>organisationUI.open(editor,{tab:({org_unit:'branches',work_shift:'shifts',workplace:'places',person:'regimes'})[type]})));
  const display=(k,field,r)=>{
   if(field.ref)return (info.refs[field.ref]||[]).find(x=>x.id===r[k])?.label??(r[k]?'Связанная запись':'—');
   if(k==='criticality')return {normal:'Обычная',important:'Важная',critical:'Критическая'}[r[k]]||r[k];
@@ -561,6 +564,8 @@ function directoryPanel(info,items,pagination=null){
    const cells=fields.map(([k,f])=>display(k,f,r));if(type==='person')cells.push(r.unit,r.position);
    const buttons=el('div',undefined,'row');
    if(type==='person'&&r.can_card)buttons.append(button('Карточка',()=>trainingUI.card(editor,r.id)));
+   if(user.admin&&type==='person')buttons.append(button('Рабочие назначения',()=>organisationUI.open(editor,{tab:'places',person_id:r.id})));
+   if(user.admin&&type==='org_unit')buttons.append(button('Связи подразделения',()=>organisationUI.open(editor,{tab:'shifts',unit_id:r.id})));
    if(r.can_update)buttons.append(button('Изменить',()=>open(r)));
    if(r.can_archive)buttons.append(button('Архив',async()=>{if(!discard()||!confirm('Архивировать запись? История сохранится.'))return;await api('directory/change',{type,operation:'archive',id:r.id,expected_revision:r.rev,fields:null});note('Запись архивирована на сервере');await render()},'danger'));
    cells.push('v'+r.rev,buttons.childElementCount?buttons:'Только чтение');return cells;

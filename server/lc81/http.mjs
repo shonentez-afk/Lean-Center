@@ -22,6 +22,7 @@ const publicFiles=new Map(await Promise.all([
  ['/private-recovery.js','./private-recovery.js','text/javascript; charset=utf-8'],
  ['/sop-approval-ui.js','./sop-approval-ui.js','text/javascript; charset=utf-8'],
  ['/training-ui.js','./training-ui.js','text/javascript; charset=utf-8'],
+ ['/lc9-org-ui.js','./lc9-org-ui.js','text/javascript; charset=utf-8'],
  ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
  ['/assistant-ui.js','./assistant-ui.js','text/javascript; charset=utf-8'],
  ['/mobile-audit-ui.js','./mobile-audit-ui.js','text/javascript; charset=utf-8'],

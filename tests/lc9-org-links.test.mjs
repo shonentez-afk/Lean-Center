@@ -16,6 +16,18 @@ test('LC9 explicit shift ownership, 5/2, dated workplaces and reporting; durable
   const from='2020-01-01',today=x.day,next=tomorrow(today);
   const dates={valid_from:from,valid_to:null};
   assert.equal(snapshot().shift_units.length,0);
+  assert.equal(snapshot().branches.length,0);
+  const classify=(unit_id,kind,effective_from,expected_revision)=>change({command:'classify_branch',unit_id,kind,effective_from,expected_revision});
+  const site=s.adminData(admin,1).site;
+  await assert.rejects(classify(site,'production',from,0),reject(422));
+  const child=await s.createReference(admin,'org_unit',{parent_id:x.unit,code:'LC9-CHILD',name:'Учебный дочерний участок',kind:'Участок'},1);
+  await classify(x.unit,'production',from,0);
+  await classify(x.unitB,'commercial',from,0);
+  assert.equal(snapshot().units.find(u=>u.id===child.id).branch.kind,'production');
+  assert.equal(snapshot().units.find(u=>u.id===child.id).branch.source_unit_id,x.unit);
+  await classify(x.unit,'shared',next,1);
+  assert.equal(snapshot().units.find(u=>u.id===x.unit).branch.kind,'production','future classification cannot change current branch');
+  await assert.rejects(classify(x.unit,'commercial',next,1),reject(409));
   assert.throws(()=>s.lc9OrgLinks(author,1),reject(403));
   await assert.rejects(s.lc9ChangeOrgLinks(author,1,{command:'bind_shift'}),reject(403));
   const bind=(shift_id,unit_id,local_code)=>change({command:'bind_shift',shift_id,unit_id,local_code,...dates});
@@ -63,6 +75,8 @@ test('LC9 explicit shift ownership, 5/2, dated workplaces and reporting; durable
   assert.deepEqual(snapshot().shift_units,expected.shift_units);
   assert.deepEqual(snapshot().places,expected.places);assert.deepEqual(snapshot().reporting,expected.reporting);
   assert.deepEqual(snapshot().closures,expected.closures);
+  assert.deepEqual(snapshot().branches,expected.branches);
+  assert.equal(snapshot().units.find(u=>u.id===child.id).branch.kind,'production');
   assert.deepEqual(s.lc9OwnOrgLinks(ua.id,1),ownA);
   // Exercise actual HTTP security, not only store calls.
   server=createSecureQAServer({store:s,origin});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -82,4 +96,31 @@ test('LC9 explicit shift ownership, 5/2, dated workplaces and reporting; durable
   if(reopened)await reopened.close();
   await x.cleanup();
  }
+});
+
+test('LC9 employee card distinguishes work and learning on the same place and protects other cards',async()=>{
+ const x=await setupApproval({workplaceWork:true});
+ const s=x.store,admin=x.admin.id,u=x.users.author,p=x.workplacePilot,w=x.workplaceWorkPilot;
+ try{
+  const e=s.lc9OrgLinks(admin,1).employment.find(r=>r.person_id===u.person_id);
+  const change=f=>s.lc9ChangeOrgLinks(admin,1,{note:'Учебная связь',...f});
+  await change({command:'bind_shift',shift_id:e.shift_id,unit_id:e.unit_id,local_code:'A',valid_from:e.valid_from,valid_to:null});
+  await change({command:'confirm_regime',employment_id:e.id,mode:'shift'});
+  await change({command:'assign_place',employment_id:e.id,workplace_id:p.multi,valid_from:e.valid_from,valid_to:null});
+  const role=await s.createReference(admin,'business_role',{code:'LC9-STUDY-TEST',name:'Учебный личный контекст'},1);
+  await s.setPolicy(admin,{role_id:role.id,revision:0,permissions:['person.read_basic','person.read_card','training.read','training.detail','training.read_sop']},1);
+  const grant=await s.assignAccess(admin,{account_id:u.id,role_id:role.id,scope:{kind:'self'},valid_to:null},1);
+  const o=s.personCard(u.id,1,u.person_id).organisation;
+  assert.equal(o.regime,'shift');
+  assert.equal(o.workplaces.length,2);
+  assert.equal(o.workplaces.find(r=>r.workplace_id===p.multi).working,true);
+  assert.deepEqual(o.workplaces.find(r=>r.workplace_id===p.multi).studying.map(t=>t.assignment_id),[w.assignment]);
+  assert.equal(o.workplaces.find(r=>r.workplace_id===p.single).working,false);
+  assert.deepEqual(o.workplaces.find(r=>r.workplace_id===p.single).studying.map(t=>t.assignment_id),[w.singleAssignment]);
+  assert.equal(s.lc9OrgLinks(admin,1).places.length,1,'training did not create work placement');
+  assert.throws(()=>s.personCard(u.id,1,x.users.observer.person_id),reject(404));
+  await s.revoke(admin,grant.id);
+  assert.throws(()=>s.personCard(u.id,1,u.person_id),reject(404));
+  console.log('LC9_WORKING_AND_STUDYING_PROJECTIONS_OK');
+ }finally{await x.cleanup()}
 });

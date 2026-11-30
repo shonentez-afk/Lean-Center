@@ -86,12 +86,44 @@ function noCycle(db,p,s,m,kind){
   }
  }
 }
+// Classification is an explicitly versioned directory fact, not a permission.
+const branchTypes=['production','commercial','shared'];
+const branchTable='lc9_branch_version';
+const branchSchema="CREATE TABLE IF NOT EXISTS lc9_branch_version(id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES org_unit(id),rev INTEGER NOT NULL CHECK(rev>0),effective_from TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN('production','commercial','shared')),actor_account_id TEXT NOT NULL REFERENCES lc81_account(id),changed_at TEXT NOT NULL,note TEXT NOT NULL,UNIQUE(unit_id,rev),UNIQUE(unit_id,effective_from))";
+const branchHistory=db=>exists(db,branchTable)?rows(db,'SELECT * FROM lc9_branch_version ORDER BY unit_id,rev'):[];
+export function branchAt(db,id,day){
+ if(!date(day)||!exists(db,branchTable))return null;
+ const l=lineage(db,id);if(!l)return null;
+ for(const unit of l.units){
+  const v=one(db,'SELECT * FROM lc9_branch_version WHERE unit_id=? AND effective_from<=? ORDER BY effective_from DESC LIMIT 1',[unit,day]);
+  if(v)return {kind:v.kind,source_unit_id:unit,rev:v.rev};
+ }
+ return null;
+}
+function classifyBranch(db,a,f,why){
+ must(exact(f,['command','unit_id','kind','effective_from','expected_revision','note'])&&isId(f.unit_id)&&f.unit_id!==a.site&&local(db,f.unit_id,a.site)&&branchTypes.includes(f.kind)&&date(f.effective_from)&&Number.isSafeInteger(f.expected_revision)&&f.expected_revision>=0,422,'Выберите подразделение, ветку и дату');
+ const old=exists(db,branchTable)?one(db,'SELECT * FROM lc9_branch_version WHERE unit_id=? ORDER BY rev DESC LIMIT 1',[f.unit_id]):null;
+ must((old?.rev??0)===f.expected_revision,409,'Классификация изменилась');
+ must(!old||f.effective_from>old.effective_from&&f.effective_from>=a.day&&f.kind!==old.kind,422,'Новая классификация должна изменять ветку с новой даты');
+ const id=randomUUID();db.run(branchSchema);
+ db.run('INSERT INTO lc9_branch_version VALUES(?,?,?,?,?,?,?,?)',[id,f.unit_id,(old?.rev??0)+1,f.effective_from,f.kind,a.accountId,a.at,why]);
+ a.audit('lc9.org.classify_branch',id);return {id,rev:(old?.rev??0)+1};
+}
+function checkBranchIntegrity(db){
+ const byUnit=new Map();
+ for(const x of branchHistory(db)){
+  const prev=byUnit.get(x.unit_id);
+  must(date(x.effective_from)&&branchTypes.includes(x.kind)&&x.rev===(prev?.rev??0)+1&&(!prev||x.effective_from>prev.effective_from),503,'Повреждена история классификации подразделения');
+  byUnit.set(x.unit_id,x);
+ }
+}
 const closeTables=Object.freeze({shift:'lc9_shift_unit',place:'lc9_place_assignment',reporting:'lc9_reporting_line'});
 export function changeOrgLinks(db,a,f){
  // Trusted server context; public HTTP routes never supply the actor.
  must(a?.accountId&&isId(a.site)&&date(a.day),403,'Административный контекст недоступен');
  must(f&&typeof f==='object'&&!Array.isArray(f),400,'Неверные поля');
  const why=note(f);let id;
+ if(f.command==='classify_branch')return classifyBranch(db,a,f,why);
  if(f.command==='bind_shift'){
   must(exact(f,['command','shift_id','unit_id','local_code','valid_from','valid_to','note']),400,'Неверные поля смены');
   const p=interval(f);must(isId(f.shift_id)&&isId(f.unit_id)&&validCode(f.local_code)&&local(db,f.unit_id,a.site)&&one(db,'SELECT id FROM work_shift WHERE id=? AND archived=0',[f.shift_id]),422,'Выберите смену и подразделение');
@@ -137,7 +169,8 @@ export function changeOrgLinks(db,a,f){
  a.audit('lc9.org.'+f.command,id);return {id,rev:1};
 }
 export function orgLinksAdmin(db,site,day){
- return {day,units:rows(db,'SELECT id,parent_id,name,code FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>local(db,x.id,site)),
+ return {day,units:rows(db,'SELECT id,parent_id,name,code FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>local(db,x.id,site)).map(x=>({...x,branch:branchAt(db,x.id,day)})),
+  branches:branchHistory(db),people:rows(db,'SELECT id,employee_code,display_name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>{const e=activeEmployment(db,p.id,day);return !!e&&local(db,e.unit_id,site)}),
   shifts:rows(db,'SELECT id,code,name FROM work_shift WHERE archived=0 ORDER BY name,id'),
   workplaces:rows(db,'SELECT id,unit_id,code,name FROM workplace WHERE archived=0 ORDER BY name,id').filter(x=>local(db,x.unit_id,site)),
   employment:rows(db,'SELECT id,person_id,unit_id,shift_id,shift_code,valid_from,valid_to FROM person_assignment ORDER BY valid_from,id').filter(e=>local(db,e.unit_id,site)),
@@ -152,6 +185,7 @@ export function ownOrgLinks(db,person,day,site){
  return {day,regime,workplaces:[...new Map(places.map(x=>[x.workplace_id,{...x,working:true}])).values()]};
 }
 export function checkOrgLinksIntegrity(db){
+ checkBranchIntegrity(db);
  const present=tableNames.filter(t=>exists(db,t));if(!present.length)return;
  must(present.length===tableNames.length,503,'Неполная схема организационных связей');
  for(const t of ['lc9_shift_unit','lc9_place_assignment','lc9_reporting_line']){

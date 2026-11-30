@@ -334,6 +334,15 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('person/card?id='+encodeURIComponent(id)),n=panel('Карточка сотрудника · '+d.person.display_name,el('p',[d.person.employee_code,d.person.unit,d.person.position,d.person.shift?'Смена: '+d.person.shift:null,...(d.person.roles||[])].filter(Boolean).join(' · ')));
   const tabs=el('div',undefined,'lc81-card-tabs row'),body=el('div'),search=input('person_records_search','Поиск связанных записей','search',false),quick=el('div',undefined,'row'),quickHost=el('div');
+  function organisation(){
+   const o=d.organisation;if(!o)return null;
+   const box=panel('Рабочие назначения'),sub=el('div');
+   if(o.regime)box.append(el('p',({shift:'Сменный график',day_5_2:'График 5/2 · без смены',unconfirmed:'Режим работы не подтверждён'})[o.regime]||'—'));
+   const learning=links=>{const cell=el('div');for(const t of links)cell.append(el('p',t.code+' · '+t.title+' · v'+t.version_no+(t.due_on?' · срок '+t.due_on:'')),button('Открыть обучение',()=>assignment(sub,t.assignment_id)));return cell.childElementCount?cell:'—'};
+   box.append(o.workplaces.length?table(['Рабочее место','Подразделение','Работаю','Обучаюсь'],o.workplaces.map(w=>[w.code+' · '+w.name,w.unit_name,w.working?'Да':'—',learning(w.studying)])):el('p','Нет подтверждённых рабочих мест или доступных назначений обучения.','muted'));
+   if(o.unresolved_training.length)box.append(el('p','У этих назначений не подтверждено рабочее место. Закрепление не создаётся автоматически.','muted'),learning(o.unresolved_training));
+   box.append(sub);return box;
+  }
   const groups=[
    ['overview','Обзор',[]],
    ['matrix','Матрицы',['matrix.read']],
@@ -368,7 +377,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    if(active==='effect'){body.replaceChildren(twiReport({person_id:id,day:d.day}));return}
    if(active==='overview'&&!query){
     const overview=el('div',undefined,'lc81-grid');for(const g of groups.filter(g=>g[0]!=='overview'&&enabled(g))){const count=sectionFor(g).reduce((n,s)=>n+s.items.length,0);overview.append(panel(g[1],el('p',g[0]==='effect'?'Отчёт по выбранному сотруднику':'Доступных записей: '+count),button('Открыть',()=>choose(g[0]))))}
-    body.replaceChildren(overview);return;
+    const org=organisation();body.replaceChildren(...(org?[org,overview]:[overview]));return;
    }
    const ss=active==='overview'?d.sections:sectionFor(group);
    body.replaceChildren(...(ss.length?ss.map(s=>records(s,query)):[empty()]));
