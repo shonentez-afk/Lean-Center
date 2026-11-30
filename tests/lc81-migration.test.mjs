@@ -483,28 +483,28 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   dp=store.developmentDetail(manager.id,1,goalPlan.id);
   await store.changeDevelopment(manager.id,1,{id:dp.id,expected_revision:dp.rev,command:'finish',fields:{reason:'Цели рассмотрены'}});
   assert.equal(store.developmentDetail(manager.id,1,goalPlan.id).state,'completed');
-  // Exact legacy and corporate methods remain independent.
+  // LC9 uses one working method even on synthetic fixtures.
   await store.installMentorMethod(manager.id,1,{kind:'rc1'});
-  await store.installMentorMethod(manager.id,1,{kind:'corporate'});
+  await assert.rejects(store.installMentorMethod(manager.id,1,{kind:'corporate'}),/недоступна/);
   await store.installMentorMethod(manager.id,1,{kind:'self'});
   await assert.rejects(store.installMentorMethod(manager.id,1,{kind:'rc1'}),/уже зарегистрирована/);
-  const auditOpts=store.qualityOptions(manager.id,1,'audit'),rc=auditOpts.methods.find(m=>m.method_code==='TWI_L1_RC1');
-  assert.equal(rc.criteria.length,20);assert.equal(auditOpts.methods.find(m=>m.method_code==='TWI_L1_APP13').criteria.length,17);
-  const observation=auditOpts.assignments.find(x=>x.id===newTraining.id);assert(observation);
-  const auditInput={assignment_id:newTraining.id,assignment_rev:observation.rev,method_id:rc.id,session_id:observation.sessions[0].id,observed_on:today,responses:rc.criteria.map((q,i)=>({criterion_id:q.id,value:i===0?0:1,note:i===0?'Учебное отклонение':''})),feedback:'Учебная обратная связь'};
+  const trainingRev=store.trainingDetail(manager.id,1,newTraining.id).rev;
   const auditScheduleOptions=store.calendarOptions(manager.id,1,'audit',newTraining.id);
   assert(auditScheduleOptions.owners.some(o=>o.id===x.f.actor),'Internal trainer grouped as instructor by directory must remain selectable');
   assert(!auditScheduleOptions.owners.some(o=>[x.f.trainee,x.f.mentor,x.f.other,x.personB].includes(o.id)),'Neither an ordinary mentor/instructor nor the trainee can be substituted for the independent internal trainer');
-  await assert.rejects(store.createSchedule(manager.id,1,{type:'audit',source_id:newTraining.id,source_rev:observation.rev,owner_id:x.f.other,due_on:today}),/ответственный недоступен/);
-  const scheduled=await store.createSchedule(manager.id,1,{type:'audit',source_id:newTraining.id,source_rev:observation.rev,owner_id:x.f.actor,due_on:today});
+  await assert.rejects(store.createSchedule(manager.id,1,{type:'audit',source_id:newTraining.id,source_rev:trainingRev,owner_id:x.f.other,due_on:today}),/ответственный недоступен/);
+  const scheduled=await store.createSchedule(manager.id,1,{type:'audit',source_id:newTraining.id,source_rev:trainingRev,owner_id:x.f.actor,due_on:today});
+  const auditOpts=store.plannedAuditOptions(manager.id,1,scheduled.id),rc=auditOpts.method,observation=auditOpts.assignment;
+  assert.equal(rc.method_code,'TWI_L1_RC1');assert.equal(rc.criteria.length,20);assert.equal(observation.id,newTraining.id);
+  assert.throws(()=>store.qualityOptions(manager.id,1,'audit'),/назначенный аудит/);
+  const auditInput={assignment_id:newTraining.id,assignment_rev:observation.rev,method_id:rc.id,session_id:observation.sessions[0].id,observed_on:today,responses:rc.criteria.map((q,i)=>({criterion_id:q.id,value:i===0?0:1,note:i===0?'Учебное отклонение':''})),feedback:'Учебная обратная связь'};
   assert.equal(store.calendarDetail(manager.id,1,scheduled.id).candidates.length,0);
   assert.equal(domainFeed(manager,'schedule_assigned',scheduled.id)[0].pending,true);
   await store.runNotificationBackground();assert(reminder(manager,'schedule_due',scheduled.id)?.pending);
   assert.equal(domainFeed(worker,'schedule_assigned',scheduled.id).length,0);
   assert.throws(()=>store.calendarDetail(worker.id,1,scheduled.id),/недоступен/);
   await assert.rejects(store.changeSchedule(manager.id,1,{id:scheduled.id,expected_revision:scheduled.rev,command:'complete',fields:{fact_id:newTraining.id}}),/доступный факт/);
-  // New one-screen planned workflow is checked independently of the
-  // legacy manual binding below. An additional plan can use a distinct fact.
+  // A second independent plan exercises exceptions and draft revisions.
   const secondSession=observation.sessions.find(s=>s.id!==auditInput.session_id);
   assert(secondSession,'QA needs two actual native training stages');
   const extraDate=new Date(Date.parse(today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
@@ -542,11 +542,10 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit+1);
   assert.throws(()=>store.plannedAuditOptions(manager.id,1,planned.id),/не открыт/);
   console.log('LC95_PLANNED_AUDIT_EXACT_METHOD_DRAFT_ATOMIC_COMPLETION_IDEMPOTENT_OK');
-  const recordedAudit=await store.createAudit(manager.id,1,auditInput);
+  const auditRequest={schedule_id:scheduled.id,expected_revision:scheduled.rev,workplace_id:null,expected_draft_revision:0,audit:auditInput,request_id:uuid()};
+  const auditSaved=await store.submitPlannedAudit(manager.id,1,auditRequest),recordedAudit={id:auditSaved.audit_id};
   assert.equal(domainFeed(instructor,'audit_result',recordedAudit.id).length,1);
   assert.equal(domainFeed(worker,'audit_result',recordedAudit.id).length,0);
-  assert(store.calendarDetail(manager.id,1,scheduled.id).candidates.some(q=>q.id===recordedAudit.id));
-  await store.changeSchedule(manager.id,1,{id:scheduled.id,expected_revision:scheduled.rev,command:'complete',fields:{fact_id:recordedAudit.id}});
   assert.equal(store.calendarDetail(manager.id,1,scheduled.id).state,'done');
   assert.equal(domainFeed(manager,'schedule_assigned',scheduled.id)[0].pending,false);
   assert.equal(reminder(manager,'schedule_due',scheduled.id),undefined);
@@ -558,7 +557,8 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert.equal(domainFeed(manager,'schedule_assigned',cancelSchedule.id)[0].pending,false);
   assert.equal(store.qualityDetail(manager.id,1,'audit',recordedAudit.id).stats.no,1);
   assert.equal(store.qualityDetail(instructor.id,1,'audit',recordedAudit.id).stats.expected,20);
-  await assert.rejects(store.createAudit(manager.id,1,auditInput),/уже зарегистрировано/);
+  assert.equal((await store.submitPlannedAudit(manager.id,1,auditRequest)).audit_id,recordedAudit.id);
+  await assert.rejects(store.submitPlannedAudit(manager.id,1,{...auditRequest,request_id:uuid()}),/не открыт/);
   const selfOpts=store.qualityOptions(instructor.id,1,'self'),sm=selfOpts.methods[0];assert.equal(sm.criteria.length,16);assert(selfOpts.can_create);
   const selfInput={method_id:sm.id,evaluated_on:today,place:'Учебный участок',responses:sm.criteria.map(q=>({criterion_id:q.id,value:2,note:''})),feedback:'Учебная самооценка'};
   const ownSchedule=await store.createSchedule(manager.id,1,{type:'self_eval',source_id:x.f.mentor,source_rev:null,owner_id:x.f.mentor,due_on:today});
@@ -749,13 +749,13 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await assert.rejects(store.transferEmployment(manager.id,1,move),/недоступно/);
   // Download real original workbook layouts and check the actual Office ZIP
   // parts, rather than asserting just a filename or a successful response.
-  const exports=[['order',groupOrder.id,'15','word/document.xml'],['audit',recordedAudit.id,'RC1','xl/workbook.xml'],['self',selfResult.id,'14','xl/workbook.xml'],['practical',practical.id,'practice','xl/workbook.xml'],['bank',newBank.id,'10','xl/workbook.xml'],['matrix',finalMatrix.id,'7','xl/workbook.xml'],['training_plan',newTraining.id,'6','xl/workbook.xml'],['journal',newTraining.id,'8','xl/workbook.xml'],['supplement',supp.id,'16','xl/workbook.xml'],['preparation',bundle.id,'17','xl/workbook.xml'],['entry',ad.id,'1','xl/workbook.xml'],['adaptation',bundle.id,'2','xl/workbook.xml'],['safety_program',bundle.id,'3','xl/workbook.xml'],['internship_program',bundle.id,'4','xl/workbook.xml']];
+  const exports=[['order',groupOrder.id,'15','word/document.xml'],['audit',recordedAudit.id,'L1','xl/workbook.xml'],['self',selfResult.id,'14','xl/workbook.xml'],['practical',practical.id,'practice','xl/workbook.xml'],['bank',newBank.id,'10','xl/workbook.xml'],['matrix',finalMatrix.id,'7','xl/workbook.xml'],['training_plan',newTraining.id,'6','xl/workbook.xml'],['journal',newTraining.id,'8','xl/workbook.xml'],['supplement',supp.id,'16','xl/workbook.xml'],['preparation',bundle.id,'17','xl/workbook.xml'],['entry',ad.id,'1','xl/workbook.xml'],['adaptation',bundle.id,'2','xl/workbook.xml'],['safety_program',bundle.id,'3','xl/workbook.xml'],['internship_program',bundle.id,'4','xl/workbook.xml']];
   for(const [kind,id,tag,part] of exports){
    const file=await store.exportForm(manager.id,1,{kind,appendix:null,id});
    assert(file.filename.startsWith('TWI-03-'+tag+'-'),kind);
    const entries=await readZip(file.bytes),text=new TextDecoder().decode(entries.find(x=>x.name===part).bytes);
    assert(text.length>100,kind);
-   if(kind==='audit')assert(text.includes('RC1 - 20'));
+   if(kind==='audit')assert(text.includes('Аудит 1-го уровня')&&!text.includes('RC1 - 20'));
    if(kind==='matrix')assert(text.includes('Исходный срез')&&text.includes('Расшифровка'));
    if(kind==='entry')assert(text.includes('Календарь план и факт')&&text.includes('Фактические записи'));
    if(kind==='adaptation')assert(text.includes('Выданные вопросы')&&text.includes('Комиссия')&&text.includes('Основания оценок'));
@@ -1138,7 +1138,8 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await assert.rejects(store.exportForm(worker.id,1,{kind:'rollout_report',id:rolloutRev,version:1}),/недоступен|недоступны/);
   await assert.rejects(store.exportForm(manager.id,1,{kind:'rollout_report',id:rolloutRev,version:999}),/недоступна/);
   const allForms=store.formsCatalog(manager.id,1).forms;
-  assert.deepEqual(allForms.map(x=>x.id),Array.from({length:17},(_,i)=>i+1));
+  assert.deepEqual(allForms.map(x=>x.id),Array.from({length:17},(_,i)=>i+1).filter(id=>id!==13));
+  await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix:13}),/доступный бланк/);
   for(const form of allForms){
    const file=await store.exportForm(manager.id,1,{kind:'blank',id:null,appendix:form.id});assert(file.bytes.length>100,'Appendix '+form.id);
    if(form.id===15){assert.match(file.filename,/\.docx$/);assert.equal(file.bytes.subarray(0,2).toString(),'PK')}

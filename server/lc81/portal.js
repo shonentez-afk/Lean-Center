@@ -787,7 +787,7 @@ assistantUI=createAssistantUI({api,button,panel,table,el,input,select,note,openL
 mobileUI=createMobileAuditUI({api,button,panel,table,el,input,select,form,value,note,discard});
 finalUI=createFinalUI({api,button,panel,table,el,input,select,note,discard,openLinked});
 trainingUI=createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),mobilePanel:()=>mobileUI.panel(),personCalendar:(mode,id)=>centerUI.calendar(mode,id),twiReport:context=>finalUI.twiReport(context),openFamiliarization,recovery});
-centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,workplaceAuditEditor:(host,context)=>trainingUI.workplaceAuditEditor(host,context),plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
+centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
  if(!user?.workspace_actions.includes('metrics.read'))return fallback();
  if(!discard())return;centerUI.focusMetric(id,scope);page='metrics.read';await render();
 }});

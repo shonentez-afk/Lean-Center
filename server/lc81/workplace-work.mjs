@@ -3,10 +3,8 @@
 import {one,rows,isId} from '../../src/core/primitives.js';
 import {currentStandard,observationProgress} from '../../src/modules/training/training-facts.js';
 import {pendingParticipation} from '../../src/modules/training/instruction-records.js';
-import {AUDIT_CODE} from '../../src/modules/training/domain.js';
 import {PilotError} from '../lc74-store.mjs';
 import {recordAccess} from './center-commands.mjs';
-import {qualityOptions} from './quality-commands.mjs';
 import {workplaceQrView,resolvePlacement} from './workplace-qr.mjs';
 const unavailable=()=>new PilotError(404,'Назначение рабочего места недоступно. Обновите список.');
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
@@ -58,19 +56,4 @@ export function requireWorkplaceWork(db,wa,a,place,type,id){
  const v=workplaceQrView(db,wa,place),item=type==='training'?trainingItem(db,wa,a,v,one(db,'SELECT * FROM training_assignment WHERE id=?',[id])):auditItem(db,wa,a,v,one(db,'SELECT * FROM schedule_event WHERE id=?',[id]));
  if(!item)throw unavailable();
  return item;
-}
-export function workplaceAuditOptions(db,wa,a,place,id){
- const item=requireWorkplaceWork(db,wa,a,place,'audit',id);
- must(item.can_record,403,'Регистрация аудита недоступна');
- const d=qualityOptions(db,a,'audit',{assignmentId:item.assignment_id,rc1Only:true});
- return {...d,workplace_work:item};
-}
-export function requireWorkplaceAuditCommand(db,wa,a,f){
- must(exact(f,['workplace_id','schedule_id','expected_revision','audit'])&&Number.isSafeInteger(f.expected_revision),400,'Неверный контекст планового аудита');
- const o=workplaceAuditOptions(db,wa,a,f.workplace_id,f.schedule_id),item=o.workplace_work;
- must(item.rev===f.expected_revision,409,'План аудита изменился');
- const b=f.audit,x=o.assignments.find(t=>t.id===item.assignment_id);
- must(b&&x&&b.assignment_id===x.id&&x.sessions.some(s=>s.id===b.session_id)&&o.methods.some(m=>m.id===b.method_id&&m.method_code===AUDIT_CODE&&m.criteria.length===20),403,'Источник или методика планового аудита недоступны');
- // No implicit completion; the existing native calendar command links the fact.
- return b;
 }

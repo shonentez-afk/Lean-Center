@@ -5,6 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
 import {setupApproval} from './lc83-approval-fixture.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
@@ -27,7 +28,7 @@ async function grants(x){
  const twi=await enable('twi',[...core,'operation.read','org.read','workplace.read','sop.read_effective','audit.read','audit.detail','audit.create','calendar.complete','calendar.cancel','sop.approval.twi'],{kind:'unit_tree',unit_id:x.unit});
  return {author,mentor,twi};
 }
-test('LC836 QR scopes existing training and L1 plan; native fact and explicit completion',async()=>{
+test('LC836 QR scopes existing training and L1 plan; native fact and atomic completion',async()=>{
  const x=await setupApproval({workplaceWork:true});
  const {store:s,users:u,admin:a,workplacePilot:p,workplaceWorkPilot:w}=x;
  try{
@@ -48,24 +49,22 @@ test('LC836 QR scopes existing training and L1 plan; native fact and explicit co
   assert.equal(s.trainingDetail(u.author.id,1,w.assignment,p.multi).workplace_work.revision_id,x.old);
   assert.equal(s.trainingSop(u.author.id,1,w.singleAssignment,p.single).version_no,1);
   const initial=s.calendarDetail(u.twi.id,1,w.audit,p.multi);assert.equal(initial.state,'planned');assert.equal(initial.candidates.length,0);
-  const o=s.qualityOptions(u.twi.id,1,'audit',p.multi,w.audit);
-  assert.equal(o.methods.length,1);assert.equal(o.methods[0].criteria.length,20);assert.equal(o.methods[0].id,w.method);
-  assert.deepEqual(o.assignments.map(i=>i.id),[w.assignment]);assert.deepEqual(o.assignments[0].sessions.map(i=>i.id),[w.session]);
-  assert.equal(s.qualityOptions(u.twi.id,1,'audit',p.single,w.singleAudit).assignments.length,0);
-  assert.throws(()=>s.qualityOptions(u.twi.id,1,'audit',p.single,w.audit),denied);
-  const audit={assignment_id:w.assignment,assignment_rev:o.assignments[0].rev,method_id:w.method,session_id:w.session,observed_on:x.day,responses:o.methods[0].criteria.map(c=>({criterion_id:c.id,value:1,note:''})),feedback:'QA наблюдение назначенного обучения'};
-  const command={workplace_id:p.multi,schedule_id:w.audit,expected_revision:initial.rev,audit};
-  await assert.rejects(s.createWorkplaceAudit(u.twi.id,1,{...command,workplace_id:p.single}),denied);
-  await assert.rejects(s.createWorkplaceAudit(u.twi.id,1,{...command,audit:{...audit,assignment_id:w.singleAssignment}}),denied);
-  await assert.rejects(s.createWorkplaceAudit(u.twi.id,1,{...command,expected_revision:initial.rev+1}),e=>e.status===409);
-  const fact=await s.createWorkplaceAudit(u.twi.id,1,command);
-  const after=s.calendarDetail(u.twi.id,1,w.audit,p.multi);
-  assert.equal(after.state,'planned');assert(after.candidates.some(c=>c.id===fact.id),'native fact should be selectable, not auto-completed');
-  const complete={id:w.audit,expected_revision:after.rev,command:'complete',fields:{fact_id:fact.id}};
-  await assert.rejects(s.changeSchedule(u.twi.id,1,complete,p.single),denied);
-  await s.changeSchedule(u.twi.id,1,complete,p.multi);
-  assert.equal(s.calendarDetail(u.twi.id,1,w.audit).state,'done');assert.deepEqual(view('twi',p.multi).audits.map(i=>i.id),[w.secondAudit]);
-  await assert.rejects(s.createWorkplaceAudit(u.twi.id,1,command),denied);
+  const o=s.plannedAuditOptions(u.twi.id,1,w.audit,p.multi);
+  assert.equal(o.method.criteria.length,20);assert.equal(o.method.id,w.method);
+  assert.equal(o.assignment.id,w.assignment);assert.deepEqual(o.assignment.sessions.map(i=>i.id),[w.session]);
+  assert.equal(s.plannedAuditOptions(u.twi.id,1,w.singleAudit,p.single).assignment,null);
+  assert.throws(()=>s.plannedAuditOptions(u.twi.id,1,w.audit,p.single),denied);
+  const audit={assignment_id:w.assignment,assignment_rev:o.assignment.rev,method_id:w.method,session_id:w.session,observed_on:x.day,responses:o.method.criteria.map(c=>({criterion_id:c.id,value:1,note:''})),feedback:'QA наблюдение назначенного обучения'};
+  const command={workplace_id:p.multi,schedule_id:w.audit,expected_revision:initial.rev,expected_draft_revision:0,request_id:randomUUID(),audit};
+  await assert.rejects(s.submitPlannedAudit(u.twi.id,1,{...command,workplace_id:p.single}),denied);
+  await assert.rejects(s.submitPlannedAudit(u.twi.id,1,{...command,audit:{...audit,assignment_id:w.singleAssignment}}),e=>e.status===409);
+  await assert.rejects(s.submitPlannedAudit(u.twi.id,1,{...command,expected_revision:initial.rev+1}),e=>e.status===409);
+  const fact=await s.submitPlannedAudit(u.twi.id,1,command);
+  const after=s.calendarDetail(u.twi.id,1,w.audit);
+  assert.equal(after.state,'done');assert.equal(after.fact.id,fact.audit_id);
+  assert.deepEqual(view('twi',p.multi).audits.map(i=>i.id),[w.secondAudit]);
+  assert.equal((await s.submitPlannedAudit(u.twi.id,1,command)).duplicate,true);
+  await assert.rejects(s.submitPlannedAudit(u.twi.id,1,{...command,request_id:randomUUID()}),denied);
   await s.revoke(a.id,g.author.id);
   assert.equal(view('author',p.multi).training.length,0);
   assert.throws(()=>s.trainingDetail(u.author.id,1,w.assignment,p.multi),denied);
@@ -205,40 +204,38 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   assert.equal(await auditor.content.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).count(),2);
   const row=auditor.content.locator('.lc836-work-row').filter({hasText:'Срок 2026-01-21'});
   await row.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).click();
-  await auditor.content.getByRole('button',{name:'Провести назначенный аудит L1',exact:true}).waitFor();await auditor.ready();
-  await auditor.content.getByRole('button',{name:'Провести назначенный аудит L1',exact:true}).click();
-  await auditor.content.getByRole('heading',{name:'Новый аудит первого уровня',exact:true}).waitFor();await auditor.ready();
-  assert.equal(await auditor.content.locator('select[name=method_id]').isDisabled(),true);
-  assert.equal(await auditor.content.locator('select[name=method_id]').inputValue(),w.method);
-  await auditor.content.getByRole('button',{name:'Открыть чек-лист',exact:true}).click();
-  const fixed=auditor.content.locator('select[name=assignment_id]');
-  await fixed.waitFor();assert.equal(await fixed.isDisabled(),true);assert.equal(await fixed.inputValue(),w.assignment);
-  assert.equal(await auditor.content.locator('select[name^=answer_]').count(),20);
+  await auditor.content.getByRole('button',{name:'Провести аудит 1-го уровня',exact:true}).waitFor();await auditor.ready();
+  await auditor.content.getByRole('button',{name:'Провести аудит 1-го уровня',exact:true}).click();
+  await auditor.content.getByRole('heading',{name:'Аудит 1-го уровня',exact:true}).waitFor();await auditor.ready();
+  assert.equal(await auditor.content.locator('[data-lc95-audit-question]').count(),20);
+  assert.equal(await auditor.content.locator('select[name=method_id],select[name=assignment_id]').count(),0);
   assert.equal(s.calendarDetail(u.twi.id,1,w.audit,p.multi).state,'planned');
-  assert.equal((await auditor.ctx.request.get(origin+'/api/lc81/quality/options?kind=audit&workplace_id='+p.single+'&schedule_id='+w.audit)).status(),404);
+  assert.equal((await auditor.ctx.request.get(origin+'/api/lc81/quality/planned-audit?id='+w.audit+'&workplace_id='+p.single)).status(),404);
+  assert.equal((await auditor.ctx.request.get(origin+'/api/lc81/quality/options?kind=audit')).status(),404);
   await auditor.content.locator('select[name=session_id]').selectOption(w.session);
   await auditor.content.locator('input[name=observed_on]').fill(x.day);
-  for(let i=0;i<20;i++)await auditor.content.locator('select[name=answer_'+i+']').selectOption(i===0?'0':'1');
+  for(let i=0;i<20;i++){const q=auditor.content.locator('[data-lc95-audit-question="'+(i+1)+'"]');await q.evaluate(n=>{n.closest('details').open=true});await q.locator('input[value="'+(i===0?'0':'1')+'"]').check();}
   await auditor.content.locator('input[name=note_0]').fill('QA наблюдение отклонения');
   await auditor.content.locator('input[name=feedback]').fill('QA мобильный аудит L1');
-  const observed=auditor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/quality/workplace-audit'));
-  await auditor.content.getByRole('button',{name:'Зарегистрировать аудит',exact:true}).click();
+  await auditor.content.getByRole('button',{name:'Проверить и завершить',exact:true}).click();
+  const observed=auditor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/quality/planned-audit/submit'));
+  await auditor.content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).click();
   const auditResponse=await observed;assert.equal(auditResponse.status(),200,await auditResponse.text());const fact=await auditResponse.json();
-  await auditor.content.getByText('Подтвердить выполнение',{exact:true}).waitFor();await auditor.ready();
-  const actual=s.qualityDetail(u.twi.id,1,'audit',fact.id);assert.equal(actual.questions.length,20);assert.equal(actual.stats.no,1);assert.equal(actual.summary,'QA мобильный аудит L1');
-  const planned=s.calendarDetail(u.twi.id,1,w.audit,p.multi);assert.equal(planned.state,'planned');assert(planned.candidates.some(c=>c.id===fact.id));
-  await auditor.content.getByText('Подтвердить выполнение',{exact:true}).click();
-  await auditor.content.locator('select[name=fact_id]').selectOption(fact.id);
-  const completed=auditor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/calendar/change?workplace_id='+p.multi));
-  await auditor.content.getByRole('button',{name:'Связать факт и завершить',exact:true}).click();
-  const done=await completed;assert.equal(done.status(),200,await done.text());
   await auditor.content.getByRole('heading',{name:'Назначения рабочего места',exact:true}).waitFor();await auditor.ready();
+  const actual=s.qualityDetail(u.twi.id,1,'audit',fact.audit_id);assert.equal(actual.questions.length,20);assert.equal(actual.stats.no,1);assert.equal(actual.summary,'QA мобильный аудит L1');
   assert.equal(s.calendarDetail(u.twi.id,1,w.audit).state,'done');
+  // Removed HTTP paths must not be a second registration entry. Use
+  // the live browser CSRF headers from the successful protected request.
+  const headers=auditResponse.request().headers(),oldBody=JSON.parse(auditResponse.request().postData()).audit;
+  for(const route of ['audit','workplace-audit']){
+   const denied=await auditor.ctx.request.post(origin+'/api/lc81/quality/'+route,{headers,data:oldBody});
+   assert([404,405].includes(denied.status()),'removed audit route '+route+' status '+denied.status());
+  }
   assert.equal(await auditor.content.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).count(),1);
   assert.equal(await auditor.content.locator('.lc836-work-row').filter({hasText:'Срок 2026-01-21'}).count(),0);
   await auditor.ctx.close();assert.deepEqual(errors,[]);
   console.log('LC836_WORKPLACE_MOBILE_TWI_L1_EXACT_20_QUESTIONS_OK');
-  console.log('LC836_MOBILE_NATIVE_TWI_AND_L1_EXPLICIT_COMPLETION_OK');
+  console.log('LC836_MOBILE_NATIVE_TWI_AND_L1_ATOMIC_COMPLETION_OK');
  }finally{await browser?.close();await close(proxy);await close(server);await x.cleanup()}
 });
 
@@ -250,7 +247,7 @@ test('LC836 source revision replacement, forbidden operation move and withdrawal
   const view=(who,id)=>s.workplaceQrView(u[who].id,1,id,true).work;
   const previous=s.trainingDetail(u.mentor.id,1,w.assignment,p.multi);
   const oldPlan=s.calendarDetail(u.twi.id,1,w.secondAudit,p.multi);
-  const oldOptions=s.qualityOptions(u.twi.id,1,'audit',p.multi,w.secondAudit);
+  const oldOptions=s.plannedAuditOptions(u.twi.id,1,w.secondAudit,p.multi);
   const protocol={id:w.assignment,expected_revision:previous.rev,facts:[{stage_code:previous.next,held_at:'2026-01-20T09:00',duration_minutes:10,result:'completed',notes:'QA stale QR',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:previous.next==='support'?'assigned':previous.next.startsWith('follow')?'conforms':previous.next.startsWith('try')?'independent':'ready',step_position:null,next_action:'',summary:null}}]};
   const next=(await x.passport(await x.draft('QA изменённая рабочая инструкция'))).revision_id;
   await x.submit(next);for(const stage of ['safety','engineering','twi','director'])await x.change(stage,next,stage);
@@ -283,11 +280,11 @@ test('LC836 source revision replacement, forbidden operation move and withdrawal
   assert.deepEqual(s.workplaceQrView(a.id,1,p.empty,true).work,{training:[],audits:[]});
   assert.throws(()=>s.trainingDetail(u.mentor.id,1,w.assignment,p.multi),denied);
   assert.throws(()=>s.calendarDetail(u.twi.id,1,w.secondAudit,p.multi),denied);
-  assert.throws(()=>s.qualityOptions(u.twi.id,1,'audit',p.multi,w.secondAudit),denied);
+  assert.throws(()=>s.plannedAuditOptions(u.twi.id,1,w.secondAudit,p.multi),denied);
   await assert.rejects(s.recordInstructionProtocol(u.mentor.id,1,protocol,p.multi),denied);
   await assert.rejects(s.changeSchedule(u.twi.id,1,{id:w.secondAudit,expected_revision:oldPlan.rev,command:'cancel',fields:{}},p.multi),denied);
-  const staleAudit={assignment_id:w.assignment,assignment_rev:oldOptions.assignments[0].rev,method_id:w.method,session_id:w.session,observed_on:x.day,responses:oldOptions.methods[0].criteria.map(c=>({criterion_id:c.id,value:1,note:''})),feedback:'QA stale workplace'};
-  await assert.rejects(s.createWorkplaceAudit(u.twi.id,1,{workplace_id:p.multi,schedule_id:w.secondAudit,expected_revision:oldPlan.rev,audit:staleAudit}),denied);
+  const staleAudit={assignment_id:w.assignment,assignment_rev:oldOptions.assignment.rev,method_id:w.method,session_id:w.session,observed_on:x.day,responses:oldOptions.method.criteria.map(c=>({criterion_id:c.id,value:1,note:''})),feedback:'QA stale workplace'};
+  await assert.rejects(s.submitPlannedAudit(u.twi.id,1,{workplace_id:p.multi,schedule_id:w.secondAudit,expected_revision:oldPlan.rev,expected_draft_revision:0,request_id:randomUUID(),audit:staleAudit}),denied);
   assert.equal(s.calendarDetail(u.twi.id,1,w.secondAudit).state,'planned');
   assert.deepEqual(s.trainingDetail(u.mentor.id,1,w.assignment).facts,previous.facts);
   console.log('LC836_REPLACED_REVISION_FORBIDDEN_MOVE_AND_WITHDRAWAL_FAIL_CLOSED_OK');

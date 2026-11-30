@@ -43,7 +43,7 @@ export function excelJS(){
  }
  return excel;
 }
-const forms=STANDARD_FORMS.map(({id,title,notes,page})=>({id,title,notes,page,format:id===15?'DOCX':'XLSX'}));
+const forms=STANDARD_FORMS.filter(f=>f.id!==13).map(({id,title,notes,page})=>({id,title,notes,page,format:id===15?'DOCX':'XLSX'}));
 export function formsCatalog(db,a){
  must(formsWorkspace(db,a),403,'Бланки недоступны');
  return {version:'03',forms,batch_types:a.personId&&a.permissions.includes('forms.export')?Object.entries(recordTypes).filter(([kind,t])=>kind!=='preparation_pack'&&a.permissions.includes(t.read)&&a.permissions.includes(t.detail)&&(!programFormKinds.has(kind)||programFormsAvailable(db,a))).map(([kind,t])=>({kind,read:t.read,appendix:t.appendix})):[]};
@@ -52,7 +52,7 @@ function blank(db,form){
  if(form.id===15)return {bytes:Buffer.from(builtinOrderDocx({organization:'________________',city:'________________',order_on:'',order_number:'____ /ОДП',approved_name:'________________',supplement_from:'',instructor_amount:5000,trainer_amount:7000},[])),extension:'docx'};
  const X=excelJS(),id=form.id;
  const blankJournal=()=>Array.from({length:12},()=>({values:Array(9).fill(''),facts:[],assignment:{assigned_on:'',due_on:'',state:''}}));
- const book=[9,13,14].includes(id)?assessmentMatrixWorkbook(X,id):id===16?supplementMatrixWorkbook(X,db):id===17?preparationStructureWorkbook(X):id===6?productionPlanWorkbook(X,{blank:true,rows:Array.from({length:12},()=>({}))}):id===8?productionWorkbook(X,blankJournal(),{title:form.title}):finalBlankWorkbook(X,id)||standardWorkbook(X,form);
+ const book=[9,14].includes(id)?assessmentMatrixWorkbook(X,id):id===16?supplementMatrixWorkbook(X,db):id===17?preparationStructureWorkbook(X):id===6?productionPlanWorkbook(X,{blank:true,rows:Array.from({length:12},()=>({}))}):id===8?productionWorkbook(X,blankJournal(),{title:form.title}):finalBlankWorkbook(X,id)||standardWorkbook(X,form);
  if(id===6)productionWorkbook(X,blankJournal(),{book,title:'Приложение 6 · План и реализация',includeDetails:false});
  return {book,extension:'xlsx'};
 }
@@ -95,10 +95,10 @@ export function canExportForm(db,a,kind,id){
  return !!r&&!!a.read(t.read,id)&&allowed(a,t.detail,id,r)&&allowed(a,'forms.export',id,r);
 }
 function methodOf(db,id){return JSON.parse(one(db,'SELECT methodology_json FROM checklist_version WHERE id=?',[id])?.methodology_json||'{}')}
-function rc1Workbook(X,d,lc9=false){
- const w=new X.Workbook(),s=w.addWorksheet(lc9?'Аудит 1-го уровня':'RC1 - 20',{pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});
+function l1Workbook(X,d){
+ const w=new X.Workbook(),s=w.addWorksheet('Аудит 1-го уровня',{pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});
  s.columns=[{width:8},{width:26},{width:75},{width:24},{width:48},{width:48}];
- s.mergeCells('A1:F1');s.getCell('A1').value=lc9?'АУДИТ 1-ГО УРОВНЯ (20 вопросов) · выписка без подписи':'АУДИТ L1 · RC1 (20 критериев) · выписка без подписи';s.getCell('A1').font={bold:true,size:14};
+ s.mergeCells('A1:F1');s.getCell('A1').value='АУДИТ 1-ГО УРОВНЯ (20 вопросов) · выписка без подписи';s.getCell('A1').font={bold:true,size:14};
  s.mergeCells('A2:F2');s.getCell('A2').value=[d.mentor,d.auditor,d.operation,d.date,'v'+d.version,d.state].filter(Boolean).join(' · ');
  s.mergeCells('A3:F3');s.getCell('A3').value='Наблюдалось '+d.stats.observed+' / '+d.stats.expected+' · Да '+d.stats.yes+' · Нет '+d.stats.no;
  s.addRow(['№','Раздел','Критерий','Ответ','Комментарий','Рекомендация']);
@@ -121,9 +121,9 @@ function populated(db,a,kind,id){
   const structure=populated(db,a,'preparation',id);
   return {parts:[...docs.map(v=>({book:v.book,filename:'TWI-03-'+v.id+'.xlsx'})),{book:structure.book,filename:'TWI-03-17.xlsx'}],extension:'zip',tag:'PACK'};
  }else if(kind==='audit'){
-  const d=qualityDetail(db,a,'audit',id),method=methodOf(db,r.version_id);
-  if(originalChecklistMatch(method,13))book=assessmentMatrixWorkbook(X,13,[{label:d.mentor,date:d.date,evaluator:d.auditor,feedback:d.summary,conclusion:d.state==='final'?'Зафиксирован':'Аннулирован',responses:d.questions.map(q=>({value:q.response==='yes'?1:q.response==='no'?0:null,note:q.note,state:d.labels[q.response]||q.response}))}],{method,date:d.date});
-  else{must(d.method==='TWI_L1_RC1'&&d.questions.length===20,422,'Методика не соответствует приложению 13 или RC1');book=rc1Workbook(X,d,a.lc9);tag=a.lc9?'L1':'RC1'}
+  const d=qualityDetail(db,a,'audit',id);
+  must(d.method==='TWI_L1_RC1'&&d.questions.length===20,422,'Выгружается только утверждённый аудит 1-го уровня');
+  book=l1Workbook(X,d);tag='L1';
  }else if(kind==='self'){
   const d=qualityDetail(db,a,'self',id),method=methodOf(db,r.method_id);
   must(originalChecklistMatch(method,14),422,'Методика не соответствует приложению 14');
@@ -272,7 +272,7 @@ export function prepareForm(db,a,f,c=null){
  let result,target,tag;
  if(f.kind==='blank'){
   formsCatalog(db,a);const form=STANDARD_FORMS.find(x=>x.id===f.appendix);
-  must(form&&f.id===null,400,'Выберите приложение 1–17');result=blank(db,form);target=programResource(db).units[0];tag=String(form.id);
+  must(form&&form.id!==13&&f.id===null,400,'Выберите доступный бланк');result=blank(db,form);target=programResource(db).units[0];tag=String(form.id);
  }else if(['production_plan','production_journal','production_combined'].includes(f.kind)){
   must(f.appendix===null&&isId(f.id),400,'Выберите согласованный план');
   const plan=productionPlanExport(db,a,f.id),isPlan=f.kind!=='production_journal';

@@ -34,7 +34,7 @@ export function plannedAuditList(db,a){
 export function plannedAuditOptions(db,a,id){
  const {s,d}=schedule(db,a,id);
  must(d.cap.conduct_audit&&d.state==='planned',403,'План не открыт для проведения аудита');
- const o=qualityOptions(db,a,'audit',{assignmentId:s.source_id,rc1Only:true}),assignment=o.assignments.find(t=>t.id===s.source_id)??null,m=o.methods.length===1?o.methods[0]:null;
+ const o=qualityOptions(db,a,'audit',{assignmentId:s.source_id}),assignment=o.assignments.find(t=>t.id===s.source_id)??null,m=o.methods.length===1?o.methods[0]:null;
  const method=m?{...m,criteria:m.criteria.map((q,i)=>({...q,recommendation:RC1_CRITERIA[i]?.recommendation??''}))}:null;
  const old=lookup(db,id),draft=old&&old.person_id===a.personId&&old.schedule_rev===s.rev&&old.assignment_rev===assignment?.rev&&old.method_id===method?.id?{rev:old.rev,audit:JSON.parse(old.payload_json),updated_at:old.updated_at}:null;
  return {day:a.day,plan:{id:s.id,rev:s.rev,date:s.due_on,title:d.title,owner:d.owner},method,assignment,draft,draft_revision:old?.rev??0,stale_draft:!!old&&!draft};

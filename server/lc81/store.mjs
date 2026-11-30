@@ -25,7 +25,7 @@ import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
-import {workplaceWork,requireWorkplaceWork,workplaceAuditOptions,requireWorkplaceAuditCommand} from './workplace-work.mjs';
+import {workplaceWork,requireWorkplaceWork} from './workplace-work.mjs';
 import {beginRemark,submitRemark,changeRemark,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
 import {PHOTO_STORAGE_KEY,PHOTO_STORAGE_FILES,externalRemarkPhotos,remarkPhotoRefs,readRemarkPhotoFile,persistRemarkPhoto,checkRemarkPhotoFiles,copyRemarkPhotoFiles,validateUploadedRemarkPhoto,migrateInlineRemarkPhotos} from './remark-photo-store.mjs';
 import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
@@ -49,7 +49,7 @@ import {mentorOptions,changeMentor,mentorView} from './mentor-commands.mjs';
 import {mentorWorkspace} from './mentor-workspace.mjs';
 import {candidateOptions,candidateEvidence,recordCandidateEvidence,voidCandidateEvidence} from './certification-evidence.mjs';
 import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment,developmentFromMatrix,bankOptions,bankDetail,saveBank,developmentView} from './development-commands.mjs';
-import {qualityOptions,installMentorMethod,createAudit,createSelf,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
+import {qualityOptions,installMentorMethod,createSelf,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
 import {plannedAuditList,plannedAuditOptions,savePlannedAuditDraft,submitPlannedAudit} from './lc9-audit-workflow.mjs';
 import {workflowView,orderOptions,registerOrder,orderDetail,supplementOptions,createSupplement,supplementDetail,changeSupplement} from './mentor-workflows.mjs';
 import {programView,programOptions,saveProgram,retireProgram,programDetail,enrollmentOptions,createEnrollment,changeEnrollment,enrollmentDetail,preparationOptions,createPreparation,preparationDetail,preparationFactOptions,recordPreparationFact} from './program-commands.mjs';
@@ -1055,7 +1055,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   assistantOptions(actor,revision){return read(db=>assistantOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   assistantContext(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantContext(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
   assistantRequest(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantRequest(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
-  qualityOptions(actor,revision,kind,workplaceId=null,scheduleId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d);if(workplaceId!==null||scheduleId!==null){must(kind==='audit'&&isId(workplaceId)&&isId(scheduleId),400,'Неверный контекст аудита');return workplaceAuditOptions(db,workplaceAccess(db,account,d),a,workplaceId,scheduleId)}return qualityOptions(db,a,kind)})},
+  qualityOptions(actor,revision,kind){return read(db=>{must(kind==='self',404,'Используйте назначенный аудит');return qualityOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind)})},
   plannedAuditList(actor,revision){return read(db=>plannedAuditList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   plannedAuditOptions(actor,revision,id,place=null){return read(db=>{
    const user=checkedAccount(db,actor,revision),a=trainingAccess(db,user,day(db));
@@ -1072,8 +1072,6 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return submitPlannedAudit(db,a,f,()=>{if(f.workplace_id!==null)requireWorkplaceWork(db,workplaceAccess(db,user,a.day),a,f.workplace_id,'audit',f.schedule_id)});
   })},
   installMentorMethod(actor,revision,input){return mutate(db=>installMentorMethod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  createAudit(actor,revision,input){return mutate(db=>createAudit(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  createWorkplaceAudit(actor,revision,input){return mutate(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),f=requireWorkplaceAuditCommand(db,workplaceAccess(db,account,d),a,input);return createAudit(db,a,f)})},
   createSelf(actor,revision,input){return mutate(db=>createSelf(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   voidAudit(actor,revision,input){return mutate(db=>voidAudit(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   qualityDetail(actor,revision,kind,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...qualityDetail(db,a,kind,id),forms:documentLinks(db,a,id,[kind])}})},
