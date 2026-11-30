@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pilotSql} from '../server/lc74-store.mjs';
 import {createDb,uuid} from '../src/core/db.js';
-import {readAuthorized,READ_ACTIONS} from '../server/lc81/read-policy.mjs';
+import {readAuthorized,READ_ACTIONS,canReadPersonCard,canUseTrainingResource} from '../server/lc81/read-policy.mjs';
 const {SQL,schema,migration}=await pilotSql();
 const day='2026-11-27';
 function fixture(t){
@@ -75,4 +75,46 @@ test('unknown actions, invalid IDs, duplicate policies, ambiguous accounts and c
  security.policies.push({...security.policies[0]});assert.equal(read('person.read_basic',i.personA),null);security.policies.pop();
  security.accounts.push({id:uuid(),person_id:i.personA,state:'active'});assert.equal(read('person.read_basic',i.personA),null);security.accounts.pop();
  db.run('UPDATE org_unit SET parent_id=? WHERE id=?',[i.unitA,i.site]);assert.equal(read('person.read_basic',i.personA),null);
+});
+
+test('LC9 shift directory is isolated by exact unit and shift, not by labels or other grants',t=>{
+ const {db,i,security,read}=fixture(t);
+ const shiftA=uuid(),shiftB=uuid(),sameShiftOtherUnit=uuid(),dayWorker=uuid(),legacyWorker=uuid(),ownShiftWorker=uuid(),otherShiftWorker=uuid();
+ for(const [id,code] of [[shiftA,'S-A'],[shiftB,'S-B']])db.run('INSERT INTO work_shift(id,code,name) VALUES(?,?,?)',[id,code,'Смена №1']);
+ db.run('UPDATE person_assignment SET shift_id=? WHERE person_id=?',[shiftA,i.personA]);
+ const people=[[ownShiftWorker,i.unitA,shiftA,null],[otherShiftWorker,i.unitA,shiftB,null],[sameShiftOtherUnit,i.unitB,shiftA,null],[dayWorker,i.unitA,null,null],[legacyWorker,i.unitA,null,'S-A']];
+ const employment={};
+ for(const [person,unit,shift,legacy] of people){
+  db.run('INSERT INTO person(id,employee_code,display_name) VALUES(?,?,?)',[person,person,'Учебный сотрудник']);
+  employment[person]=uuid();
+  db.run('INSERT INTO person_assignment(id,person_id,unit_id,shift_id,shift_code,valid_from) VALUES(?,?,?,?,?,?)',[employment[person],person,unit,shift,legacy,'2020-01-01']);
+ }
+ security.policies[0].permissions.push('person.read_directory','employment.read','role_assignment.read','person.read_card','matrix.detail','analytics.read');
+ security.grants[0].scope={kind:'shift',unit_id:i.unitA,shift_id:shiftA};
+ assert(read('person.read_basic',i.personA));
+ assert(read('person.read_directory',ownShiftWorker));
+ assert(read('employment.read',employment[ownShiftWorker]));
+ assert(read('role_assignment.read',i.assignmentA));
+ for(const person of [otherShiftWorker,sameShiftOtherUnit,dayWorker,legacyWorker]){
+  assert.equal(read('person.read_basic',person),null);
+  assert.equal(read('person.read_directory',person),null);
+  assert.equal(read('employment.read',employment[person]),null);
+ }
+ security.grants[1].scope={kind:'unit_tree',unit_id:i.site};
+ assert.equal(read('person.read_directory',sameShiftOtherUnit),null,'scope of other role is not borrowed');
+ assert.equal(read('sop.read_effective',i.revisionA),null,'unsupported scope actions deny');
+ assert.equal(canReadPersonCard(db,security,i.account,ownShiftWorker,day),false,'composite card not enabled');
+ assert.equal(canUseTrainingResource(db,security,i.account,'analytics.read',i.unitA,day,{data:{},self:null,units:[i.unitA],assigned:[]}),false,'unit aggregate not authorized by shift grant');
+ db.run('UPDATE person_assignment SET valid_to=? WHERE id=?',['2026-11-26',employment[ownShiftWorker]]);
+ db.run('INSERT INTO person_assignment(id,person_id,unit_id,shift_id,valid_from) VALUES(?,?,?,?,?)',[uuid(),ownShiftWorker,i.unitA,shiftB,day]);
+ assert.equal(read('person.read_directory',ownShiftWorker),null,'transfer closes access');
+ assert.equal(read('employment.read',employment[ownShiftWorker]),null,'old link cannot bypass transfer');
+ db.run('UPDATE work_shift SET archived=1 WHERE id=?',[shiftA]);
+ assert.equal(read('person.read_basic',i.personA),null,'archived shift denies');
+ db.run('UPDATE work_shift SET archived=0 WHERE id=?',[shiftA]);
+ security.grants[0].scope={kind:'shift',unit_id:i.unitA,shift_id:shiftA,extra:true};
+ assert.equal(read('person.read_basic',i.personA),null,'invalid scope shape denies');
+ security.grants[0].scope={kind:'shift',unit_id:i.unitA,shift_id:shiftA};
+ db.run('INSERT INTO person_assignment(id,person_id,unit_id,shift_id,valid_from) VALUES(?,?,?,?,?)',[uuid(),i.personA,i.unitA,shiftA,day]);
+ assert.equal(read('person.read_basic',i.personA),null,'ambiguous employment denies');
 });
