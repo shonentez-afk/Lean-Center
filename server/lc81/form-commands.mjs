@@ -2,7 +2,8 @@
 // No full database, raw journal or user-supplied executable code is exported.
 import {readFileSync} from 'node:fs';
 import {compileFunction} from 'node:vm';
-import {one,rows,isId} from '../../src/core/db.js';
+import {createHash} from 'node:crypto';
+import {one,rows,isId,canonical} from '../../src/core/db.js';
 import {STANDARD_FORMS,standardWorkbook} from '../../src/modules/training/standard-v03.js';
 import {finalBlankWorkbook} from '../../src/modules/training/standard-final-prints.js';
 import {assessmentMatrixWorkbook,originalChecklistMatch,supplementMatrixWorkbook,preparationStructureWorkbook} from '../../src/modules/training/standard-prints.js';
@@ -10,7 +11,7 @@ import {productionRows,productionWorkbook,productionPlanWorkbook,practicalWorkbo
 import {participationFacts,trainingFactOrderSql} from '../../src/modules/training/instruction-records.js';
 import {builtinOrderDocx,zipStored} from '../../src/modules/training/local-docx.js';
 import {entryForm,preparationForms,programFormsAvailable} from './program-form-commands.mjs';
-import {matrixFromRecord,matrixProjection,matrixWorkbook} from '../../src/modules/training/matrix-view.js';
+import {matrixFromRecord,matrixProjection,matrixWorkbook,sliceMatrixProjection} from '../../src/modules/training/matrix-view.js';
 import {preparationRows} from '../../src/modules/training/standard-workflows.js';
 import {assessmentAnswers} from '../../src/modules/training/assessment-review.js';
 import {programResource,enrollmentResource,trainingAssignmentResource,matrixResource,assessmentResource,auditResource,selfResource,orderResource,supplementResource,preparationResource} from './read-policy.mjs';
@@ -203,7 +204,28 @@ function productionOverviewWorkbook(d){
  sheet('Назначения',[...d.columns,['id','ID назначения'],['rev','Ревизия записи']],d.rows);
  return book;
 }
+export function matrixSliceToken(db,a,v){
+ if(!v.view?.filtered||!canExportForm(db,a,'matrix',v.id))return null;
+ return createHash('sha256').update(canonical({id:v.id,rev:v.rev,day:v.day,view:v.view,roster:v.roster,columns:v.columns,cells:v.cells,totals:v.totals,byPerson:v.byPerson,bySkill:v.bySkill,snapshot:v.snapshot})).digest('hex');
+}
 export function prepareForm(db,a,f){
+ if(f?.kind==='matrix_slice'){
+  must(exact(f,['kind','id','person_id','shift_id','token'])&&isId(f.id)&&(f.person_id===null||isId(f.person_id))&&(f.shift_id===null||f.shift_id==='none'||isId(f.shift_id))&&(f.person_id!==null||f.shift_id!==null)&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token),400,'Выберите разрез и его актуальный снимок');
+  must(canExportForm(db,a,'matrix',f.id),404,'Выгрузка недоступна');
+  const view=matrixDetail(db,a,f.id,{person_id:f.person_id,shift_id:f.shift_id});
+  must(matrixSliceToken(db,a,view)===f.token,409,'Разрез изменился; обновите лист перед выгрузкой');
+  const cfg=matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[f.id])),selected=new Set(view.roster.map(r=>r.person_id));
+  must(view.roster.length*cfg.columns.length<=30000,413,'Матрица слишком велика для одной выгрузки');
+  const p=sliceMatrixProjection(cfg,matrixProjection(db,cfg,a.day),selected);
+  if(p.snapshot){const s=p.snapshot;p.snapshot={...s,author_name:view.author,correction:s.correction?{...s.correction,changes:s.correction.changes.filter(x=>selected.has(x.person_id))}:null}}
+  const title=f.person_id&&f.shift_id?'Индивидуальный разрез смены':f.person_id?'Индивидуальный разрез':'Сменный разрез';
+  const book=matrixWorkbook(excelJS(),{...cfg,roster:cfg.roster.filter(r=>selected.has(r.person_id)),author_name:view.author,title:cfg.title+' · '+title},p,p.day??a.day);
+  const basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
+  basis.addRows([['Вид выписки',title],['Исходный лист',cfg.code],['ID исходного листа',cfg.id],['Версия',cfg.version_no],['Дата состояния',view.day],['Кадровое основание',view.view.membership_basis],['Дата состава смен',view.view.membership_on],['Сотрудник',f.person_id?view.roster.find(r=>r.person_id===f.person_id)?.name:null],['Смена',f.shift_id?view.view.shifts.find(s=>s.id===f.shift_id)?.name:null],['Строк',view.roster.length],['Примечание','Итоги только выбранных строк; исходный лист не изменён.']]);
+  a.audit('forms.export.matrix_slice',f.id);
+  return {book,extension:'xlsx',filename:'TWI-03-7-SLICE-'+f.id.slice(0,8)+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+ }
+
  if(f?.kind==='production_overview'){
   must(exact(f,['kind','filter','token']),400,'Выберите фильтры свода и его актуальный снимок');
   const d=productionOverviewExport(db,a,f.filter,f.token),book=productionOverviewWorkbook(d);

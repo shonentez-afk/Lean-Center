@@ -202,6 +202,11 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     return;
    }
    if(req.method==='GET'&&p==='/api/lc81/training/matrix-candidates'){reply(res,200,store.matrixTrainingCandidates(a.id,a.credential_revision,url.searchParams.get('unit_id')||null,Number(url.searchParams.get('page')||0)));return}
+   if(req.method==='GET'&&p==='/api/lc81/training/monthly-needs'){reply(res,200,store.monthlyMatrixNeeds(a.id,a.credential_revision,url.searchParams.get('id'),Number(url.searchParams.get('page')||0)));return}
+   if(req.method==='POST'&&p==='/api/lc81/training/monthly-batch'){
+    must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
+    try{reply(res,200,await store.createMonthlyMatrixBatch(a.id,a.credential_revision,await body(req)));return}finally{libraryBusy--}
+   }
    if(req.method==='POST'&&p==='/api/lc81/training/overview'){reply(res,200,store.productionOverview(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/training/plans'){reply(res,200,store.productionPlans(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/training/plan-create'){reply(res,200,await store.createProductionPlan(a.id,a.credential_revision,await body(req)));return}

@@ -10,7 +10,7 @@ import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from 
 import {shiftWorkspaceGrants,shiftWorkspace} from './lc9-shift-workspace.mjs';
 import {shiftPlanAccess,shiftPlanView,shiftPlanCreate,shiftPlanApprove} from './lc9-shift-plan-access.mjs';
 import {shiftMatrixCandidates,shiftMatrixOptions,resolveShiftMatrixBatch} from './lc9-shift-matrix.mjs';
-import {matrixTrainingCandidates} from './lc9-training-planning.mjs';
+import {matrixTrainingCandidates,monthlyMatrixNeeds,monthlyMatrixTrainingContext,canPlanMonthly} from './lc9-training-planning.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
 import fs from 'node:fs/promises';
@@ -81,7 +81,7 @@ import {mobileOptions,exportMobile,previewMobile,commitMobile,receiptMobile} fro
 import {assertImport,historyOptions,historyList,historyDetail,historyArchive,loadHistoryPlan,historyPreview,buildHistoryEvents,commitHistory} from './rc1-history.mjs';
 import {subjectOptions,subjectReport,subjectWorkbook,frvReportDetail} from './subject-reports.mjs';
 import {assistantOptions,assistantContext,assistantRequest,assistantRecords} from './assistant-commands.mjs';
-import {formsCatalog,prepareForm,serializeForm,canExportForm} from './form-commands.mjs';
+import {formsCatalog,prepareForm,serializeForm,canExportForm,matrixSliceToken} from './form-commands.mjs';
 import {refsForDb,checkContent,MAX_CONTENT,verifyDomainEvents,frvOriginSnapshot,inspectSource} from '../../src/modules/library/domain.js';
 export const ADMIN_ROLE='8c810000-0000-4000-8000-000000000001',MANAGER_ROLE='8c810000-0000-4000-8000-000000000002';
 const SITE='8c810000-0000-4000-8000-000000000003';
@@ -992,6 +992,22 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   },
   changeTraining(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'training',input?.id,{current:!['cancel','reschedule'].includes(input?.command)});return changeTraining(db,input,a)})},
   matrixTrainingCandidates(actor,revision,unit=null,page=0){return read(db=>matrixTrainingCandidates(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),unit,page))},
+  monthlyMatrixNeeds(actor,revision,id,page=0){return read(db=>monthlyMatrixNeeds(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id,page))},
+  async createMonthlyMatrixBatch(actor,revision,f){
+   must(f&&Object.keys(f).length===1&&Array.isArray(f.inputs)&&f.inputs.length>=1&&f.inputs.length<=40&&f.inputs.every(i=>i&&i.scenario==='development'&&i.matrix_basis?.kind==='monthly'&&isId(i.trainee_id)&&isId(i.skill_id))&&new Set(f.inputs.map(i=>i.trainee_id+':'+i.skill_id)).size===f.inputs.length&&new Set(f.inputs.map(i=>i.matrix_basis.matrix_id)).size===1,400,'Выберите от 1 до 40 уникальных ячеек одного месячного листа');
+   const resolve=db=>{
+    const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));
+    a.monthlyTrainingContext=monthlyMatrixTrainingContext(db,a,f.inputs[0].matrix_basis.matrix_id);
+    return {a,items:f.inputs.map(i=>resolveTrainingCreate(db,i,a))};
+   };
+   const first=read(db=>resolve(db).items);
+   try{await verifyDomainEvents(first.map(x=>({id:uuid(),entity_type:'training_assignment',entity_id:uuid(),operation:'create',expected_revision:0,payload:x.payload,occurred_at:at()})),ref=>readFile(ref))}
+   catch(e){throw new PilotError(422,'Проверьте исходные СОП и планы TWI: '+String(e.message||'ошибка').split('\n')[0].slice(0,200))}
+   return mutate(db=>{
+    const next=resolve(db);must(JSON.stringify(next.items)===JSON.stringify(first),409,'Основания или полномочия изменились; обновите подбор');
+    return {items:next.items.map(x=>createTraining(db,x,next.a))};
+   });
+  },
   productionPlans(actor,revision){return read(db=>productionPlans(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   productionOverview(actor,revision,f){return read(db=>productionOverview(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   createProductionPlan(actor,revision,input){return mutate(db=>createProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
@@ -1195,7 +1211,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   },
   saveMatrix(actor,revision,input){return mutate(db=>saveMatrix(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   retireMatrix(actor,revision,input){return mutate(db=>retireMatrix(db,input,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  matrixDetail(actor,revision,id,filters={}){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,user,d),v=matrixDetail(db,a,id,filters);return {...v,roster:v.roster.map(row=>({...row,can_card:cardAllowed(db,user,row.person_id,d)})),forms:v.view.filtered?[]:documentLinks(db,a,id,["matrix"])}})},
+  matrixDetail(actor,revision,id,filters={}){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,user,d),v=matrixDetail(db,a,id,filters);return {...v,roster:v.roster.map(row=>({...row,can_card:cardAllowed(db,user,row.person_id,d)})),forms:v.view.filtered?[]:documentLinks(db,a,id,["matrix"]),slice_export_token:matrixSliceToken(db,a,v),can_plan_monthly:canPlanMonthly(a,v)}})},
   personCard(actor,revision,id){return read(db=>{
    const a=checkedAccount(db,actor,revision),d=day(db),access=trainingAccess(db,a,d),v=libraryAccess(db,a,d);
    must(cardAllowed(db,a,id,d),404,'Карточка сотрудника недоступна');

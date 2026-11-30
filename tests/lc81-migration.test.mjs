@@ -1320,6 +1320,69 @@ test('LC9.3A: canonical matrix candidate, unknown not zero, stale basis and dupl
  }finally{await store.close()}
 });
 
+test('LC9.4E-F: confirmed monthly needs, native atomic batch, exact basis and XLSX slice',async t=>{
+ const x=await synthetic(t,{twiR2:true,lc93Plan:true}),pass=password();
+ await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass,siteTimeZone:'UTC'});
+ let store=await openSecureQA({dataDir:x.target});
+ try{
+  const admin=store.authenticate('admin',pass),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc94e-manager',password:password(),generate:false});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
+  const day=store.adminData(admin.id).clock.day,month=day.slice(0,7),unit_id=x.f.unit,scope={unit_id,month},due=new Date(Date.parse(day+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
+  const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc94e-worker',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','matrix.read']});
+  await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
+  await store.competencyChange(manager.id,1,{command:'requirement.create',fields:{profession_id:x.f.profession,skill_id:x.f.skill,scale_id:x.matrixScale,required_level:3,criticality:'important',valid_from:day,valid_to:null}});
+  await store.prepareMatrixPeriod(manager.id,1,{...scope,scale_id:x.matrixScale});
+  const get=()=>store.matrixPeriods(manager.id,1,unit_id,month);
+  await store.editMatrixPeriod(manager.id,1,{...scope,expected_revision:get().period.rev,keys:[x.f.skill+':'+x.f.doc.entity_id,x.generalSkill+':null'],reason:'QA конкретный перечень'});
+  const mentorEmployment=store.lc9OrgLinks(admin.id,1).employment.find(e=>e.person_id===x.f.mentor&&e.valid_from<=day&&(!e.valid_to||e.valid_to>=day));
+  assert(mentorEmployment);
+  await store.lc9ChangeOrgLinks(admin.id,1,{command:'assign_place',employment_id:mentorEmployment.id,workplace_id:x.f.workplace,valid_from:day,valid_to:null,note:'QA закреплено место'});
+  await store.changeMatrixPeriodRule(manager.id,1,{...scope,key:x.generalSkill+':null',selector_kind:'profession',selector_id:x.f.profession,expected_revision:0,mode:'exclude',reason:'QA общий навык вне профиля'});
+  await store.changeMatrixPeriodRule(manager.id,1,{...scope,key:x.f.skill+':'+x.f.doc.entity_id,selector_kind:'workplace',selector_id:x.f.workplace,expected_revision:0,mode:'exclude',reason:'QA конфликт с действующей целью'});
+  const draft=get();assert(draft.draft.can_confirm);
+  const confirmed=await store.confirmMatrixPeriod(manager.id,1,{...scope,expected_revision:draft.period.rev,token:draft.draft.token}),id=confirmed.matrix_id;
+  assert.throws(()=>store.monthlyMatrixNeeds(worker.id,1,id),/недоступны/);
+  const list=()=>store.monthlyMatrixNeeds(manager.id,1,id),initial=list();
+  assert(initial.counts.assigned>0);assert(initial.items.some(r=>r.trainee_id===x.f.trainee&&r.status==='assigned'));
+  assert(initial.counts.excluded>0);assert(initial.items.every(r=>r.skill_id!==x.generalSkill));
+  assert(initial.items.some(r=>r.trainee_id===x.f.mentor&&r.status==='conflict'));
+  const ready=initial.items.filter(r=>r.status==='ready'&&[x.f.other,x.daily].includes(r.trainee_id));
+  assert.equal(ready.length,2);assert(ready.every(r=>r.actual===null&&r.need===null&&r.target_level===3&&r.basis.matrix_id===id&&r.revision_id===x.revision.revision));
+  const requests=ready.map(row=>({operation_id:row.operation_id,trainee_id:row.trainee_id,authorization_id:x.f.auth,revision_id:row.revision_id,skill_id:row.skill_id,scale_id:row.scale_id,target_level:row.target_level,assigned_on:day,due_on:due,reason:row.reason,variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development',matrix_basis:row.basis}));
+  const count=()=>store.listResources(manager.id,'training.read').length,before=count();
+  await assert.rejects(store.createMonthlyMatrixBatch(worker.id,1,{inputs:requests}),/недоступны/);
+  await assert.rejects(store.createMonthlyMatrixBatch(manager.id,1,{inputs:[requests[0],requests[0]]}),/уникальных/);
+  await assert.rejects(store.createMonthlyMatrixBatch(manager.id,1,{inputs:[requests[0],{...requests[1],matrix_basis:{...requests[1].matrix_basis,token:'0'.repeat(64)}}]}),/Основание месячной матрицы/);
+  assert.equal(count(),before);assert.equal(list().counts.ready,initial.counts.ready);
+  await assert.rejects(store.createMonthlyMatrixBatch(manager.id,1,{inputs:[requests[0],{...requests[1],target_level:2}]}),/Основание месячной матрицы/);
+  assert.equal(count(),before);
+  const created=await store.createMonthlyMatrixBatch(manager.id,1,{inputs:requests});assert.equal(created.items.length,2);assert.equal(count(),before+2);
+  assert(ready.every(r=>list().items.some(z=>z.trainee_id===r.trainee_id&&z.status==='assigned')));
+  await assert.rejects(store.createMonthlyMatrixBatch(manager.id,1,{inputs:requests}),/Основание месячной матрицы/);
+  await setupPlanOrg(store,admin,x,[x.f.other]);
+  const planned=store.productionPlans(manager.id,1).candidates.find(r=>r.id===created.items[ready.findIndex(r=>r.trainee_id===x.f.other)].id);
+  assert(planned);const plan=await store.createProductionPlan(manager.id,1,{title:'QA из месячного листа',from:day,to:due,rows:[{id:planned.id,rev:planned.rev}]});assert.equal(plan.status,'draft');
+  assert.equal(store.trainingDetail(manager.id,1,planned.id).approved,false);
+  const slice=store.matrixDetail(manager.id,1,id,{person_id:x.f.other});
+  assert(slice.slice_export_token);
+  const file=await store.exportForm(manager.id,1,{kind:'matrix_slice',id,person_id:x.f.other,shift_id:null,token:slice.slice_export_token});
+  const book=new (excelJS().Workbook)();await book.xlsx.load(file.bytes);
+  assert.equal(book.getWorksheet('Исходный срез').rowCount,2);assert.equal(book.getWorksheet('Матрица компетенций').getCell('B7').text,slice.roster[0].name);assert(book.getWorksheet('Основание разреза'));
+  const shiftView=store.matrixDetail(manager.id,1,id,{shift_id:x.f.shift});
+  assert(shiftView.slice_export_token);
+  const shiftBook=new (excelJS().Workbook)();await shiftBook.xlsx.load((await store.exportForm(manager.id,1,{kind:'matrix_slice',id,person_id:null,shift_id:x.f.shift,token:shiftView.slice_export_token})).bytes);
+  assert.equal(shiftBook.getWorksheet('Исходный срез').rowCount,shiftView.roster.length+1);
+  await assert.rejects(store.exportForm(worker.id,1,{kind:'matrix_slice',id,person_id:x.f.other,shift_id:null,token:slice.slice_export_token}),/недоступна/);
+  await assert.rejects(store.exportForm(manager.id,1,{kind:'matrix_slice',id,person_id:x.f.other,shift_id:null,token:'0'.repeat(64)}),/Разрез изменился/);
+  const checkpoint=await fs.readFile(path.join(x.target,'secure.lc81')),db=openDb(SQL,new Uint8Array(checkpoint.subarray('LC81QA1\n'.length+65)),{upgrade:false});
+  try{for(const t of created.items){const b=JSON.parse(one(db,'SELECT basis_json FROM lc81_training_matrix_basis WHERE assignment_id=?',[t.id]).basis_json);assert.equal(b.matrix_id,id);assert.equal(b.target_level,3);assert.equal(b.actual,null);assert(b.requirement_id)}}finally{db.close()}
+  await store.close();store=await openSecureQA({dataDir:x.target});
+  assert.equal(count(),before+2);assert(list().counts.assigned>=initial.counts.assigned+2);
+  console.log('LC94E_MONTHLY_NEEDS_ATOMIC_NATIVE_BATCH_PLAN_AND_SLICE_OK');
+ }finally{await store.close()}
+});
+
 test('LC9.3B: external instructor authority without certificate/order, explicit role, direct onboarding and revocation',async t=>{
  const x=await synthetic(t,{twiR2:true}),pass=password();
  await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass});

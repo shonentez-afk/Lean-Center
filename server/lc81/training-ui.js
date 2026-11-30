@@ -14,7 +14,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const det=el('details');det.append(el('summary',title),form(fields,submit,fn));return det;
  }
  function setContent(host,n){host.replaceChildren(n);host.scrollIntoView({block:'nearest'})}
- async function assignmentEditor(host,link=null,retrain=null,personId=null,rollout=null,onSaved=null,matrix=null,shift=null){
+ async function assignmentEditor(host,link=null,retrain=null,personId=null,rollout=null,onSaved=null,matrix=null,shift=null,batch=null){
+  const multi=shift?.rows||batch;
   const context=link||retrain||rollout||matrix,repeatSame=!!retrain?.same_revision;
   const root=shift?{operations:[{id:matrix.operation_id,name:matrix.operation}]}:await api('training/options'),out=el('div'),op=select('operation_id','Операция',[['','— Выберите операцию —'],...opts(root.operations)]);
   if(context){const field=op.querySelector('select');field.value=context.operation_id;field.disabled=true;if(!field.value)throw Error('Операция задания недоступна')}
@@ -23,11 +24,11 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const d=shift?await api('lc9/shift-matrix-options',{grant_id:shift.grant_id,selection:{trainee_id:matrix.trainee_id,operation_id:matrix.operation_id,revision_id:matrix.revision_id,skill_id:matrix.skill_id,scale_id:matrix.scale_id,target_level:matrix.target_level,matrix_basis:matrix.basis}}):await api('training/options?operation_id='+encodeURIComponent(id));
    if(personId)d.people=d.people.filter(p=>p.id===personId);
    if(context){
-    d.people=d.people.filter(p=>p.id===context.trainee_id);if(matrix||retrain)d.mentors=d.mentors.filter(m=>shift?!shift.rows.some(r=>r.trainee_id===m.person_id):m.person_id!==context.trainee_id);d.revisions=d.revisions.filter(r=>r.id===context.revision_id);d.skills=d.skills.filter(s=>s.id===context.skill_id);
+    d.people=d.people.filter(p=>batch?batch.some(r=>r.trainee_id===p.id):p.id===context.trainee_id);if(matrix||retrain)d.mentors=d.mentors.filter(m=>multi?!multi.some(r=>r.trainee_id===m.person_id):m.person_id!==context.trainee_id);d.revisions=d.revisions.filter(r=>r.id===context.revision_id);d.skills=d.skills.filter(s=>s.id===context.skill_id);
     if(context.scale_id)d.scales=d.scales.filter(s=>s.id===context.scale_id);
     if(context.target_level!==null&&context.target_level!==undefined)d.scales=d.scales.map(s=>({...s,levels:s.levels.filter(l=>l.value===context.target_level)}));
    }
-   if(!d.people.length||!d.mentors.length||!d.revisions.length||!d.skills.length||!d.scales.length||context&&!d.scales[0]?.levels.length){out.replaceChildren(el('p','Для операции нужны обучаемые, действующий инструктор с полномочием, СОП, навык и шкала.'));return}
+   if(!d.people.length||batch&&d.people.length!==batch.length||!d.mentors.length||!d.revisions.length||!d.skills.length||!d.scales.length||context&&!d.scales[0]?.levels.length){out.replaceChildren(el('p','Для операции нужны обучаемые, действующий инструктор с полномочием, СОП, навык и шкала.'));return}
    const revision=select('revision_id','Действующая редакция СОП',opts(d.revisions,'title'));
    const scenario=select('scenario','Основание обучения по TWI 03',repeatSame?[['development','Обычное повторное обучение'],['rapid','Быстрое обучение при отклонении']]:[['','— Выберите —'],...Object.entries(d.scenarios||{})]);
    const scenarioHelp=el('p','Обычное обучение TWI по СОП, без оформления стажировки в портале.','muted');
@@ -49,11 +50,11 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const segments=input('segments','Дробный инструктаж · группы шагов (например 1-3,4-6)','text',false),hazard=check('hazardous','Требуется предварительная проверка безопасности');
    function mode(){const v=variant.querySelector('select').value;realShow.hidden=realTry.hidden=v!=='smed';segments.hidden=v!=='fractional';segments.querySelector('input').required=v==='fractional'}
    variant.querySelector('select').addEventListener('change',mode);mode();
-   out.replaceChildren(form([...(shift?[el('p','Обучаемые ('+shift.rows.length+'): '+shift.rows.map(r=>r.trainee).join(', '))]:[select('trainee_id','Обучаемый',opts(d.people))]),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',link&&link.start_on>d.day?link.start_on:d.day),dt('due_on','Срок',link?.due_on||''),...(!context||repeatSame?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason||matrix?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],shift?'Создать назначения ('+shift.rows.length+')':'Создать назначение',async f=>{
+   out.replaceChildren(form([...(multi?[el('p','Обучаемые ('+multi.length+'): '+multi.map(r=>r.trainee).join(', '))]:[select('trainee_id','Обучаемый',opts(d.people))]),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',link&&link.start_on>d.day?link.start_on:d.day),dt('due_on','Срок',link?.due_on||''),...(!context||repeatSame?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason||matrix?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],multi?'Создать назначения ('+multi.length+')':'Создать назначение',async f=>{
     const v=value(f,'variant'),parts=v==='fractional'?value(f,'segments').split(',').map(s=>{const m=/^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(s);if(!m)throw Error('Укажите группы шагов, например 1-3,4-6');return {from:Number(m[1]),to:Number(m[2])}}):[];
-    const request={operation_id:id,trainee_id:shift?matrix.trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context||repeatSame?{scenario:value(f,'scenario'),...(value(f,'scenario')==='onboarding'?{direct_onboarding:true}:{}),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})};
-    const created=shift?await api('lc9/shift-matrix-create',{grant_id:shift.grant_id,inputs:shift.rows.map(r=>({...request,trainee_id:r.trainee_id,matrix_basis:r.basis}))}):await api('training/create',request);
-    if(shift){f.lcResetForm?.();note('Создано назначений: '+created.items.length+'. Добавьте их в согласуемый состав.');await onSaved();return}
+    const request={operation_id:id,trainee_id:multi?matrix.trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context||repeatSame?{scenario:value(f,'scenario'),...(value(f,'scenario')==='onboarding'?{direct_onboarding:true}:{}),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})};
+    const created=shift?await api('lc9/shift-matrix-create',{grant_id:shift.grant_id,inputs:multi.map(r=>({...request,trainee_id:r.trainee_id,matrix_basis:r.basis}))}):batch?await api('training/monthly-batch',{inputs:multi.map(r=>({...request,trainee_id:r.trainee_id,matrix_basis:r.basis}))}):await api('training/create',request);
+    if(multi){f.lcResetForm?.();note('Создано назначений: '+created.items.length+'. Добавьте их в согласуемый состав.');await onSaved();return}
     note(created.rapid_confirmed?'Назначение создано и первое согласование подтверждено. Требуется решение второго руководителя.':'Назначение сохранено. Добавьте его в план производственного обучения для согласования.');if(onSaved)await onSaved();else await render();
    }));
   },'primary');
@@ -203,6 +204,27 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('training/sop?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):''));
   setContent(host,panel(d.code+' · '+d.title+' · v'+d.version_no,...(place?[button('← Назначение TWI',()=>assignment(host,id,'instruction',place)),button('← Рабочее место',place.back)]:[]),table(['Шаг','Действие','Ключевые моменты','Причина','Сек.'],d.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds]))));
+ }
+ async function monthlyNeedsPanel(host,id,page=0){
+  if(!discard())return;
+  const d=await api('training/monthly-needs?'+new URLSearchParams({id,page:String(page)})),n=panel('Потребности месячного листа · '+d.month+' · v'+d.version,button('← Исходная матрица',()=>matrix(host,id)),button('Планы производственного обучения · приложение 6',()=>productionPlanPanel(host)),el('p','Подбор из подтверждённых ячеек этого листа. Пустой факт не равен нулю. Конфликты, общие навыки и уже открытое обучение не создают новые назначения.','muted'));
+  n.append(el('p','Готово к подбору: '+d.counts.ready+' · Открыто обучение: '+d.counts.assigned+' · Конфликты: '+d.counts.conflict+' · Требуют уточнения: '+d.counts.review+' · Общие навыки: '+d.counts.general+' · Н/П: '+d.counts.excluded));
+  const labels={ready:'Подбор',assigned:'Уже назначено',conflict:'Конфликт',review:'Проверить',general:'Общий навык'};
+  if(d.items.length)n.append(table(['Сотрудник','Компетенция / СОП','Факт','Цель','Известный прирост','Состояние / основание'],d.items.map(r=>[r.trainee,r.sop||r.skill,r.actual??'Не подтверждено',r.target_level??'—',r.need??'—',labels[r.status]+' · '+r.reason])));else n.append(empty());
+  const ready=d.items.filter(r=>r.status==='ready'),by=new Map();
+  for(const r of ready){const k=[r.operation_id,r.skill_id,r.revision_id,r.scale_id,r.target_level].join(':');if(!by.has(k))by.set(k,[]);by.get(k).push(r)}
+  if(ready.length){
+   const group=select('monthly_group','Одна операция, редакция, шкала и цель',[...by].map(([k,rs])=>[k,rs[0].operation+' · '+rs[0].sop+' · уровень '+rs[0].target_level+' · '+rs.length])),box=el('div'),editor=el('div');
+   const draw=()=>{const rs=by.get(group.querySelector('select').value)||[];editor.replaceChildren();box.replaceChildren(form([el('p','Выберите сотрудников на этой странице. Для выбранной группы задаются общий инструктор, сроки и методика.'),...rs.map((r,i)=>check('monthly_'+i,r.trainee+' · '+(r.actual??'Нет факта')+' → '+r.target_level))],'Подготовить массовое назначение',async f=>{
+    const picked=rs.filter((r,i)=>checked(f,'monthly_'+i));if(!picked.length)throw Error('Выберите сотрудников');
+    await assignmentEditor(editor,null,null,null,null,()=>monthlyNeedsPanel(host,id,d.page),picked[0],null,picked);
+   }))};
+   group.querySelector('select').addEventListener('change',()=>{if(discard())draw()});draw();n.append(group,box,editor);
+  }
+  n.append(el('p','Потребностей и конфликтов: '+d.total+' · страница '+(d.page+1),'muted'));
+  if(d.page>0)n.append(button('Предыдущая',()=>monthlyNeedsPanel(host,id,d.page-1)));
+  if((d.page+1)*d.page_size<d.total)n.append(button('Следующая',()=>monthlyNeedsPanel(host,id,d.page+1)));
+  setContent(host,n);
  }
  async function matrixPlanPanel(host,unit=null,page=0){
   if(!discard())return;
@@ -535,6 +557,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const query=new URLSearchParams({id,...filters}),d=await api('matrix/detail?'+query),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
   n.append(button('← К списку матриц',()=>render()));
   if(d.monthly)n.append(button('Периоды подразделения',()=>matrixPeriodsPanel(host,d.unit_id,d.monthly)));
+  if(d.can_plan_monthly)n.append(button('Потребности и массовое обучение',()=>monthlyNeedsPanel(host,id),'primary'));
   if(d.snapshot?.state==='frozen')n.append(el('p','Закрытая версия · '+d.snapshot.closed_on+' · '+d.snapshot.reason+'. Факты, цели и итоговые значения сохранены на дату закрытия.','lc81-notice'));
   if(d.snapshot?.state==='legacy_unfrozen')n.append(el('p','Старая архивная версия без сохранённого среза. Значения пересчитаны на текущую дату; это не подтверждённая история закрытия.','lc81-notice'));
   if(d.snapshot?.correction){const c=d.snapshot.correction;n.append(el('p','Архивная корректировка · зарегистрирована '+c.registered_at.slice(0,16).replace('T',' ')+' UTC · '+c.reason+' · ячеек: '+c.changed_cells+'. Допуски и цели относятся к исходному закрытому снимку.','lc81-notice'));if(c.previous_matrix_id)n.append(button('Открыть предыдущую архивную версию',()=>matrix(host,c.previous_matrix_id)))}
@@ -543,7 +566,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(v){const group=select('matrix_shift','Смена',[['','Все смены и сотрудники'],...v.shifts.map(s=>[s.id,s.name+' · '+s.count])]),person=select('matrix_person','Сотрудник',[['','Все сотрудники'],...v.people.map(p=>[p.id,p.name])]);
    group.querySelector('select').value=v.shift_id??'';person.querySelector('select').value=v.person_id??'';
    const apply=()=>{const s=group.querySelector('select').value,p=person.querySelector('select').value;return matrix(host,id,{...(s?{shift_id:s}:{}),...(p?{person_id:p}:{})})};
-   n.append(panel('Разрез исходной матрицы',el('p',v.membership_basis==='frozen'?'Смены на дату сохранённого закрытия '+v.membership_on:v.membership_basis==='current'?'Смены по текущим кадровым данным на '+v.membership_on:'Исторический состав смен не сохранён. Доступен индивидуальный разрез.'),group,person,button('Показать выбранный разрез',apply,'primary'),...(v.filtered?[button('Вернуть полный лист',()=>matrix(host,id))]:[]),el('p','Строк '+d.roster.length+' из '+v.total_people+(v.unclassified?' · без доступной классификации по смене: '+v.unclassified:'')+(v.filtered?' · итоги пересчитаны только для выбранных строк; экспорт доступен из полного листа.':''),'muted')));
+   n.append(panel('Разрез исходной матрицы',el('p',v.membership_basis==='frozen'?'Смены на дату сохранённого закрытия '+v.membership_on:v.membership_basis==='current'?'Смены по текущим кадровым данным на '+v.membership_on:'Исторический состав смен не сохранён. Доступен индивидуальный разрез.'),group,person,button('Показать выбранный разрез',apply,'primary'),...(v.filtered?[button('Вернуть полный лист',()=>matrix(host,id))]:[]),el('p','Строк '+d.roster.length+' из '+v.total_people+(v.unclassified?' · без доступной классификации по смене: '+v.unclassified:'')+(v.filtered?' · итоги пересчитаны только для выбранных строк.':''),'muted')));
   }
   const headings=['№','ФИО','Должность',...d.columns.map(c=>c.title+(c.revision_no?' · ред. '+c.revision_no:'')),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'];
   const detail=el('div'),total=(s,k)=>s[k+'Count']?s[k]:'—';
@@ -568,7 +591,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   if(d.can_revise)n.append(button('Настроить · создать новую версию матрицы',()=>matrixEditor(host,d),'primary'));
   if(d.can_retire)n.append(groups('Закрыть матрицу',[input('reason','Причина')],'Закрыть',async f=>{await api('matrix/retire',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Матрица закрыта');await render()}));
-  appendExports(n,d);n.append(detail,assistant({type:'matrix',id}));setContent(host,n);
+  appendExports(n,d);if(d.slice_export_token)n.append(button('Скачать выбранный разрез XLSX',()=>downloadForm('matrix_slice',{id:d.id,person_id:d.view.person_id,shift_id:d.view.shift_id,token:d.slice_export_token})));n.append(detail,assistant({type:'matrix',id}));setContent(host,n);
  }
  async function generalMatrix(host){
   if(!discard())return;
