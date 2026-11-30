@@ -9,6 +9,7 @@ import {rc1Annulment} from './rc1-import.js';
 import {matchedComparison} from './mentor-comparison.js';
 import {applyPlannedAssessment,scheduleKind,plannedAuditFacts,scheduleDisplayState} from './center-planning.js';
 import {validDate} from '../library/sop-review.js';
+import {taskOwnershipEvents,validTaskOwnershipPayload,previousTaskOwner} from './task-ownership.js';
 export const ACTION_KINDS={corrective:'Корректирующее мероприятие',instructor_training:'Переобучение инструктора TWI',trainee_training:'Повторное производственное обучение',development:'Индивидуальное развитие'};
 export const ACTION_STATES={open:'Открыто',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',cancelled:'Отменено'};
 export const RESPONSE_LABELS={yes:'Да',no:'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо',legacy:'Историческая доля'};
@@ -116,12 +117,28 @@ export function applyLC5Event(db,e,old){
    insert(db,t,{id,finding_id:finding||null,goal_id:generic?.goal_id||null,source_assessment_id:generic?.assessment_id||null,source_self_id:generic?.self_id||null,comparison_self_id:p.comparison_self_id||null,source_criterion_id:generic?.criterion_id||null,source_assignment_id:generic?.assignment_id||null,source_evaluation_id:generic?.evaluation_id||null,source_weighted_event_id:generic?.weighted_event_id||null,source_weighted_position:generic?.weighted_position||null,owner_id:p.owner_id,title:p.title.trim(),due_on:p.due_on,state:'open',rev:1,kind:p.kind,subject_id:p.subject_id,priority:p.priority,created_at:e.occurred_at});return
   }
   invariant(e.operation==='update','Недопустимая операция');const a=actionRows(db,id)[0];
+  if(p.command==='handoff'){
+   exact(p,['command','previous_owner_id','owner_id','actor_id','reason','scope_units','business_offset_minutes']);
+   invariant(validTaskOwnershipPayload(p)&&p.previous_owner_id===old.owner_id&&['open','in_progress','ineffective'].includes(actionStatus(db,a)),'Неверный исполнитель или состояние передачи');
+   const on=economicEventDay(e);
+   person(db,p.actor_id);person(db,p.owner_id);person(db,p.previous_owner_id);
+   for(const id of [p.previous_owner_id,p.owner_id]){
+    const current=rows(db,'SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[id,on,on]);
+    invariant(current.length===1&&p.scope_units.includes(current[0].unit_id),'Нет однозначного кадрового основания для передачи');
+   }
+   invariant(p.scope_units.every(id=>one(db,'SELECT id FROM org_unit WHERE id=? AND archived=0',[id])),'Область передачи недоступна');
+   const last=taskOwnershipEvents(db,id).at(-1);
+   invariant(!last||last.owner_id===old.owner_id&&last.scope_units.every(x=>p.scope_units.includes(x)),'Нельзя потерять историческую область мероприятия');
+   // Do not rewrite the author, deadline, source, status, result or prior
+   // verification. The surrounding native change_event records all facts.
+   update(db,t,id,{owner_id:p.owner_id});return;
+  }
   if(p.command==='link_followup'){exact(p,['command','type','id']);invariant(['open','in_progress','ineffective'].includes(actionStatus(db,a))&&a.subject_id,'Связь добавляется до выполнения и только для определённого сотрудника');let x=null,column=null;if(p.type==='assignment'&&a.kind==='trainee_training'){x=one(db,"SELECT * FROM training_assignment WHERE id=? AND trainee_id=? AND state<>'cancelled'",[p.id,a.subject_id]);const src=a.source_assessment_id?one(db,'SELECT operation_id FROM assessment_session WHERE id=?',[a.source_assessment_id]):null;invariant(x&&x.id!==a.source_assignment_id&&x.operation_id===src?.operation_id,'Выберите новое обучение того же сотрудника по операции');column='followup_assignment_id'}else if(p.type==='enrollment'&&a.kind==='instructor_training'){x=one(db,"SELECT * FROM training_enrollment WHERE id=? AND trainee_id=? AND state<>'cancelled'",[p.id,a.subject_id]);column='followup_enrollment_id'}else if(p.type==='plan'&&a.kind==='development'){x=one(db,"SELECT * FROM development_plan WHERE id=? AND person_id=? AND state<>'cancelled'",[p.id,a.subject_id]);column='followup_plan_id'}invariant(x&&column,'Связанная программа / план недоступны');update(db,t,id,{[column]:p.id});return}
   if(p.command==='start'){exact(p,['command']);invariant(['open','ineffective'].includes(actionStatus(db,a)),'Мероприятие уже в работе или закрыто');update(db,t,id,{state:'in_progress',result_note:null,implemented_at:null});if(a.finding_id)db.run("UPDATE finding SET state='open' WHERE id=?",[a.finding_id]);return}
   if(p.command==='implement'){exact(p,['command','result',...(Object.hasOwn(p,'business_offset_minutes')?['business_offset_minutes']:[])]);economicEventDay(e);invariant(['open','in_progress','ineffective'].includes(actionStatus(db,a))&&required(p.result),'Укажите фактический результат выполнения');for(const [table,id] of [['training_assignment',a.followup_assignment_id],['training_enrollment',a.followup_enrollment_id],['development_plan',a.followup_plan_id]])if(id)invariant(one(db,'SELECT state FROM '+table+' WHERE id=?',[id])?.state==='completed','Связанное обучение / план ещё не завершены');update(db,t,id,{state:'implemented',result_note:p.result,implemented_at:e.occurred_at});return}
   if(p.command==='cancel'){exact(p,['command','reason']);invariant(['open','in_progress','ineffective','implemented'].includes(actionStatus(db,a))&&required(p.reason),'Укажите основание отмены');update(db,t,id,{state:'cancelled',result_note:p.reason});return}
   exact(p,['command','verifier_id','audit_id','outcome','evidence',...(Object.hasOwn(p,'assessment_id')?['assessment_id']:[]),...(Object.hasOwn(p,'sop_evaluation_id')?['sop_evaluation_id']:[]),...(Object.hasOwn(p,'weighted_event_id')?['weighted_event_id']:[]),...(Object.hasOwn(p,'verification_date_basis')?['verification_date_basis']:[])]);invariant(!Object.hasOwn(p,'verification_date_basis')||p.verification_date_basis===ACTION_VERIFY_DATE_BASIS,'Неизвестное правило календаря проверки');const basis=p.verification_date_basis||'legacy-utc';invariant(p.command==='verify'&&old.state==='implemented'&&['effective','ineffective','insufficient'].includes(p.outcome)&&required(p.evidence),'Требуется выполненное мероприятие и результат проверки');
-  person(db,p.verifier_id);invariant(p.verifier_id!==old.owner_id,'Проверяющий должен отличаться от исполнителя');
+  person(db,p.verifier_id);invariant(p.verifier_id!==old.owner_id&&!previousTaskOwner(db,id,p.verifier_id),'Проверяющий должен отличаться от текущего и прежних исполнителей');
   if(p.audit_id!==null)invariant(evidenceForAction(db,a,basis).some(x=>x.id===p.audit_id&&x.observed_at.slice(0,10)<=day(e)),'Нужен последующий аудит того же инструктора, операции, СОП и версии методики');
   if(p.outcome==='effective'&&a.audit_id)invariant(effectiveEvidence(db,a,p.audit_id,basis),'Эффект не подтверждён: нет положительного повторного аудита или нарушение повторилось');
   if(p.assessment_id)invariant(a.source_assessment_id&&practicalEvidenceForAction(db,a,basis).some(x=>x.id===p.assessment_id&&x.assessed_at.slice(0,10)<=day(e)),'Требуется последующая практическая оценка того же сотрудника и операции');

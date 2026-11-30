@@ -13,6 +13,7 @@ import {ACTION_VERIFY_DATE_BASIS} from '../../src/modules/training/action-calend
 import {auditResource,selfResource,developmentResource,practicalResource,taskResource,trainingAssignmentResource,enrollmentResource,personWorkResource,programResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
+import {taskOwnershipEvents,previousTaskOwner} from '../../src/modules/training/task-ownership.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -187,30 +188,54 @@ function taskSourceLabel(db,a,t){
  if(['sop_evaluation','weighted_sop'].includes(x.kind))return evaluationAccess(db,a,x.kind,x.id)?x.label:'Связанная оценка СОП';
  return 'Связанный документ';
 }
+function handoffResource(db,a,t,r,person){
+ if(!r||!a.personId||a.personId===t.owner_id||a.personId===person||t.owner_id===person||!a.read('person.read_directory',person))return null;
+ const recipient=personWorkResource(db,[person],a.day),next=join(r,recipient);
+ if(!next)return null;
+ next.self=person;
+ // The new owner must already be able to read and complete their own task
+ // and see it in the personal plan. Assignment is not permission issuance.
+ return a.handoffAllowed(t.id,next)&&a.taskRecipientAllowed(person,t.id,next)?next:null;
+}
+function handoffOptions(db,a,t,r,open){
+ if(!open||!a.personId||a.personId===t.owner_id||!a.handoffAllowed(t.id,r))return [];
+ return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>handoffResource(db,a,t,r,p.id));
+}
 export function taskDetail(db,a,id){
  const t=isId(id)?actionRows(db,id)[0]:null,r=taskResource(db,t,a.day);
  must(t&&a.read('task.read',id)&&allowed(a,'task.detail',id,r),404,'Карточка задачи недоступна');
  const status=actionStatus(db,t),open=['open','in_progress','ineffective'].includes(status),cap=k=>!!a.personId&&allowed(a,k,id,r);
  const follow=t.followup_assignment_id||t.followup_enrollment_id||t.followup_plan_id||null;
  const link=t.followup_assignment_id&&a.read('training.read',follow)&&allowed(a,'training.detail',follow,trainingAssignmentResource(db,follow,a.day))?{type:'assignment',id:follow}:t.followup_enrollment_id&&a.read('training.enrollment.read',follow)&&allowed(a,'training.enrollment.detail',follow,enrollmentResource(db,find(db,'training_enrollment',follow),a.day))?{type:'enrollment',id:follow}:t.followup_plan_id&&a.read('development.read',follow)&&allowed(a,'development.detail',follow,developmentResource(db,find(db,'development_plan',follow),a.day))?{type:'plan',id:follow}:null;
- const canVerify=cap('task.verify')&&a.personId!==t.owner_id&&status==='implemented';
+ const canVerify=cap('task.verify')&&a.personId!==t.owner_id&&!previousTaskOwner(db,id,a.personId)&&status==='implemented';
+ const handoff=handoffOptions(db,a,t,r,open);
+ const ownership=a.personId&&a.handoffAllowed(id,r)?taskOwnershipEvents(db,id).map(h=>({at:h.at,previous:name(a,h.previous_owner_id),owner:name(a,h.owner_id),actor:name(a,h.actor_id),reason:h.reason})):[];
+
  return {id,rev:t.rev,title:t.title,owner:name(a,t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
-  cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!['trainee_training','instructor_training'].includes(t.kind)||!!follow),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify},
+  cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!['trainee_training','instructor_training'].includes(t.kind)||!!follow),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
+  handoff,ownership,
   candidates:cap('task.link')&&open?linkedCandidates(db,a,t,r):{type:null,items:[]},evidence:canVerify?taskEvidence(db,a,t,r):{audits:[],practical:[]},
   verification:rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id])};
 }
 export function changeTask(db,a,f){
- must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify'].includes(f.command),400,'Неверная команда задачи');
+ must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify','handoff'].includes(f.command),400,'Неверная команда задачи');
  const t=actionRows(db,f.id)[0],r=taskResource(db,t,a.day),action='task.'+f.command;
  must(t&&a.read('task.read',t.id)&&allowed(a,action,t.id,r),403,'Задача недоступна');
  must(t.rev===f.expected_revision,409,'Задача изменилась');
  let p;
+ if(f.command==='handoff'){
+  must(exact(f.fields,['owner_id','reason'])&&isId(f.fields.owner_id)&&txt(f.fields.reason,500),400,'Укажите нового исполнителя и основание передачи');
+  must(['open','in_progress','ineffective'].includes(actionStatus(db,t)),409,'Передавать можно только открытое мероприятие, не ожидающее проверки');
+  const next=handoffResource(db,a,t,r,f.fields.owner_id);
+  must(next,403,'Нет единого полномочия на передачу или у нового исполнителя нет действующего доступа');
+  return emit(db,a,'action_item',t.id,'update',t.rev,{command:'handoff',previous_owner_id:t.owner_id,owner_id:f.fields.owner_id,actor_id:a.personId,reason:f.fields.reason.trim(),scope_units:[...new Set(next.units)].sort(),business_offset_minutes:a.offsetMinutes},'task.handoff');
+ }
  if(f.command==='start'){must(a.personId===t.owner_id&&exact(f.fields,[]),403,'Начало работы регистрирует исполнитель');p={command:'start'}}
  else if(f.command==='link'){
   const c=linkedCandidates(db,a,t,r);must(exact(f.fields,['type','id'])&&f.fields.type===c.type&&c.items.some(x=>x.id===f.fields.id),422,'Связанная программа недоступна');p={command:'link_followup',...f.fields};
  }else if(f.command==='cancel'){must(exact(f.fields,['reason'])&&txt(f.fields.reason),400,'Укажите причину');p={command:'cancel',...f.fields}}
  else{
-  const v=f.fields,extended=exact(v,['outcome','evidence','audit_id','assessment_id','sop_evaluation_id','weighted_event_id']);must(a.personId!==t.owner_id&&(extended||exact(v,['outcome','evidence','audit_id','assessment_id']))&&['effective','ineffective','insufficient'].includes(v.outcome)&&txt(v.evidence)&&(v.audit_id===null||isId(v.audit_id))&&(v.assessment_id===null||isId(v.assessment_id)),403,'Нужна независимая проверка');
+  const v=f.fields,extended=exact(v,['outcome','evidence','audit_id','assessment_id','sop_evaluation_id','weighted_event_id']);must(a.personId!==t.owner_id&&!previousTaskOwner(db,t.id,a.personId)&&(extended||exact(v,['outcome','evidence','audit_id','assessment_id']))&&['effective','ineffective','insufficient'].includes(v.outcome)&&txt(v.evidence)&&(v.audit_id===null||isId(v.audit_id))&&(v.assessment_id===null||isId(v.assessment_id)),403,'Нужна независимая проверка');
   const e=taskEvidence(db,a,t,r);
   must((v.audit_id===null||e.audits.some(x=>x.id===v.audit_id))&&(v.assessment_id===null||e.practical.some(x=>x.id===v.assessment_id)),403,'Доказательство недоступно');
   if(extended)must((v.sop_evaluation_id===null||isId(v.sop_evaluation_id)&&e.sop.some(x=>x.kind==='sop_evaluation'&&x.id===v.sop_evaluation_id))&&(v.weighted_event_id===null||isId(v.weighted_event_id)&&e.sop.some(x=>x.kind==='weighted_sop'&&x.id===v.weighted_event_id))&&!(v.sop_evaluation_id&&v.weighted_event_id),403,'Повторная оценка СОП недоступна');

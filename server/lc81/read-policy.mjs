@@ -5,6 +5,7 @@ import {projectSopReviewRow} from '../../src/modules/library/sop-review.js';
 // All account, grant, policy and date inputs MUST come from trusted server state.
 // No client-supplied role, scope, actor, SQL, or resource attributes are accepted.
 import {scheduleKind,scheduleScopeDate} from '../../src/modules/training/center-planning.js';
+import {taskOwnershipEvents,validTaskOwnershipPayload} from '../../src/modules/training/task-ownership.js';
 import {one,rows,isId} from '../../src/core/primitives.js';
 
 import {READ_ACTIONS,PERMISSIONS,DIRECTORY_COMMANDS,LIBRARY_COMMANDS,TRAINING_COMMANDS,SOP_APPROVAL_COMMANDS} from './access-contract.mjs';
@@ -163,9 +164,18 @@ export function sopEvaluationResource(db,kind,id,day){
 }
 export function taskResource(db,t,day){
  if(!t)return null;
- const r=personWorkResource(db,[t.owner_id,...(t.subject_id?[t.subject_id]:[])],day,t.created_at?[t.created_at.slice(0,10)]:[]);
+ const history=memoRead(db,'policy.task.ownership',[t.id],()=>taskOwnershipEvents(db,t.id)),last=history.at(-1);
+ const r=last?personWorkResource(db,[t.owner_id],day):personWorkResource(db,[t.owner_id,...(t.subject_id?[t.subject_id]:[])],day,t.created_at?[t.created_at.slice(0,10)]:[]);
  if(!r)return null;
  const rs=[r],add=x=>{if(!x)return false;rs.push(x);return true};
+ // The old authorized scope is preserved when a replacement is hired later
+ // or the former owner subsequently moves. Do not recalculate it from the
+ // new owner's employment at the original creation date.
+ if(last){
+  if(!validTaskOwnershipPayload(last)||last.owner_id!==t.owner_id||last.scope_units.some(id=>!lineage(db,id)))return null;
+  rs.push({units:last.scope_units});
+  if(t.subject_id&&!add(personWorkResource(db,[t.subject_id],day,t.created_at?[t.created_at.slice(0,10)]:[])))return null;
+ }
  // Server-private feedback link is part of the task's unit scope.
  if(one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc834_remark'")){
   const remark=one(db,'SELECT unit_id FROM lc834_remark WHERE task_id=?',[t.id]);
@@ -548,6 +558,17 @@ export function canReadLibraryAtOperation(db,security,accountId,kind,id,day){
  return !!action&&!!decide(db,security,accountId,action,id,day,'operation.read');
 }
 
+// The handoff command needs one unit grant covering the old task, its
+// entire protected source and the prospective recipient, never a union.
+export function canUseScopedTaskHandoff(db,security,accountId,id,day,resource){
+ if(!resource||!isId(id))return false;
+ const required=['task.handoff','task.read','task.detail','person.read_directory','org.read'];
+ const grants=security.grants.filter(g=>{
+  const p=security.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
+  return g.scope?.kind==='unit_tree'&&p&&required.every(k=>p.permissions.includes(k));
+ });
+ return !!decide(db,{...security,grants},accountId,'task.handoff',id,day,'task.handoff',resource);
+}
 export function canUseTrainingResource(db,security,accountId,action,id,day,resource){
  const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','credential.read','appointment.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','order.read','order.detail','supplement.read','supplement.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
  return !!resource&&allowed.includes(action)&&!!decide(db,security,accountId,action,id,day,action,resource);

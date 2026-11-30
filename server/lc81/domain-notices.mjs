@@ -4,6 +4,7 @@ import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
+import {taskOwnerAtEvent} from '../../src/modules/training/task-ownership.js';
 import {scheduleKind,scheduleDisplayState,scheduleLabels,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
 
 const table='lc824_domain_notice';
@@ -41,9 +42,10 @@ const evidence=(db,e)=>{
  }
  if(t==='action_item'){
   const r=find(db,t,e.entity_id);if(!r)return null;
-  if(create)return {kind:'task_assigned',family:'task',target:r,person:r.owner_id};
-  if(update&&p.command==='verify')return {kind:'task_result',family:'task',target:r,person:r.owner_id};
-  if(update&&p.command==='cancel')return {kind:'task_cancelled',family:'task',target:r,person:r.owner_id};
+  const owner=taskOwnerAtEvent(db,r,e,p);
+  if(create||update&&p.command==='handoff')return {kind:'task_assigned',family:'task',target:r,person:owner};
+  if(update&&p.command==='verify')return {kind:'task_result',family:'task',target:r,person:owner};
+  if(update&&p.command==='cancel')return {kind:'task_cancelled',family:'task',target:r,person:owner};
  }
  return null;
 };
@@ -107,9 +109,12 @@ export function domainNoticeView(db,a,n){
   if(r.state!=='confirmed')return null;
   category='audit';label='Зарегистрирована практическая оценка';title=t.read('operation.read',r.operation_id)?.data.name||'Практическая оценка';reason='Вы оценённый сотрудник';state='Результат зарегистрирован';
  }else if(n.family==='task'){
+  // History remains valid, but a former recipient must not keep an active
+  // task or a deliverable notification after the explicit handoff.
+  if(r.owner_id!==a.personId)return null;
   category='task';const full=actionRows(db,r.id)[0];if(!full)return null;
   const s=actionStatus(db,full);
-  label=n.kind==='task_assigned'?'Назначено мероприятие':n.kind==='task_cancelled'?'Мероприятие отменено':p.outcome==='ineffective'?'Мероприятие требует доработки':'Зарегистрирована проверка мероприятия';
+  label=n.kind==='task_assigned'?(p.command==='handoff'?'Передано мероприятие':'Назначено мероприятие'):n.kind==='task_cancelled'?'Мероприятие отменено':p.outcome==='ineffective'?'Мероприятие требует доработки':'Зарегистрирована проверка мероприятия';
   title=r.title;reason='Вы назначены исполнителем';due=r.due_on;state=ACTION_STATES[s]||s;
   pending=latest&&n.kind!=='task_cancelled'&&['open','in_progress','ineffective'].includes(s);
  }else return null;

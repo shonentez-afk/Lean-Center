@@ -26,7 +26,7 @@ import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
-import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
+import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,createProductionPlan,approveProductionPlan,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
@@ -59,6 +59,7 @@ import {approvalPlanItems,approvalList,approvalDetail,approvalBadge,prepareAppro
 import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
 import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-person.mjs';
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
+import {taskOwnershipIntegrity} from '../../src/modules/training/task-ownership.js';
 import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
@@ -276,6 +277,11 @@ function trainingAccess(db,a,d){
  audit:(action,target)=>audit(db,a.id,action,target),
  transferAllowed:(id,unit,extras=[])=>a.bootstrap!==1&&canUseScopedEmploymentTransfer(db,security(db,a.id),a.id,id,unit,d,extras),
  receivingGrant:(unit,extras=[],grantId=null)=>a.bootstrap!==1?receivingEmploymentGrant(db,security(db,a.id),a.id,unit,d,extras,grantId):null,
+ handoffAllowed:(id,resource)=>a.bootstrap!==1&&canUseScopedTaskHandoff(db,security(db,a.id),a.id,id,d,resource),
+ taskRecipientAllowed:(person,id,resource)=>{
+  const raw=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[person]),other=raw&&account(db,raw.id);
+  return !!other&&resource?.self===person&&['task.read','task.detail','task.implement_own','plan.read'].every(k=>canUseTrainingResource(db,security(db,other.id),other.id,k,id,d,resource));
+ },
  actorAccess:(id,revision)=>{const other=account(db,id);return other&&other.credential_revision===revision?trainingAccess(db,other,d):null}};
 }
 function assistantAccess(db,a,d){
@@ -399,6 +405,7 @@ function checkPrivate(db){
  checkBackgroundIntegrity(db);
  checkPushIntegrity(db);
  checkEmailIntegrity(db);
+ must(taskOwnershipIntegrity(db),503,'Нарушена история передачи мероприятий');
  checkDomainNoticeIntegrity(db);
  checkSopReviewOwnerIntegrity(db);
  checkRemarkIntegrity(db);
