@@ -4,8 +4,28 @@ import {setupShiftAccess,plus} from './lc9-shift-access-fixture.mjs';
 import {SHIFT_CORE_ACTIONS} from '../server/lc81/lc9-shift-grants.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {excelJS} from '../server/lc81/form-commands.mjs';
+import {SQL} from './lc4-fixture.mjs';
+import {currentMonthlyMatrixId} from '../server/lc81/lc9-training-planning.mjs';
 const reject=status=>e=>e?.status===status;
 const close=s=>s?.listening?new Promise(r=>{s.close(r);s.closeAllConnections?.()}):Promise.resolve();
+test('LC9.4EF: current month follows the approved native pointer, not a nonexistent period state',()=>{
+ const db=new SQL.Database();
+ try{
+  assert.equal(currentMonthlyMatrixId(db,'u','2026-11-15'),null);
+  db.run("CREATE TABLE lc9_matrix_period(id TEXT,unit_id TEXT,month TEXT,matrix_id TEXT); CREATE TABLE competency_matrix(id TEXT,unit_id TEXT,code TEXT,state TEXT);");
+  db.run("INSERT INTO lc9_matrix_period VALUES('draft','u','2026-11',NULL),('other','v','2026-11','foreign'),('next','u','2026-12','future')");
+  db.run("INSERT INTO competency_matrix VALUES('active','u','LC9M:u:2026-11','active'),('closed','u','LC9M:u:2026-11','retired'),('foreign','v','LC9M:v:2026-11','active'),('future','u','LC9M:u:2026-12','active'),('nonmonthly','u','manual','active')");
+  assert.equal(currentMonthlyMatrixId(db,'u','2026-11-15'),null);
+  assert.equal(currentMonthlyMatrixId(db,'v','2026-11-15'),'foreign');
+  assert.equal(currentMonthlyMatrixId(db,'u','2026-12-01'),'future');
+  for(const [id,expected] of [['closed',null],['nonmonthly',null],['foreign',null],['active','active']]){
+   db.run("UPDATE lc9_matrix_period SET matrix_id=? WHERE id='draft'",[id]);
+   assert.equal(currentMonthlyMatrixId(db,'u','2026-11-15'),expected);
+  }
+  console.log('LC94EF_MONTH_POINTER_REAL_SCHEMA_OK');
+ }finally{db.close()}
+});
+
 test('LC9 shift workbench: native records, scoped counts, masked cross-shift mentor, fact versus target, old role and revocation',async()=>{
  const q=await setupShiftAccess({workspace:true}),{x,s,c,m,day,until,same,other,role,request,createLogin,approve,replacement}=q;
  let server;

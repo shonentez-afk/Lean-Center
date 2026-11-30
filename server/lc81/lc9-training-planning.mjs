@@ -65,7 +65,7 @@ export function canPlanMonthly(a,v){
  return eligibleAccess(a)&&a.permissions.includes('matrix.detail')&&!v.view?.filtered&&v.state==='active'&&v.monthly===a.day.slice(0,7)&&canUnit(a,v.unit_id);
 }
 export function currentMonthlyMatrixId(db,unit,day){
- return exists(db,'lc9_matrix_period')?one(db,"SELECT p.matrix_id FROM lc9_matrix_period p JOIN competency_matrix m ON m.id=p.matrix_id WHERE p.unit_id=? AND p.month=? AND p.state='active' AND m.state='active'",[unit,day.slice(0,7)])?.matrix_id??null:null;
+ return exists(db,'lc9_matrix_period')?one(db,"SELECT p.matrix_id FROM lc9_matrix_period p JOIN competency_matrix m ON m.id=p.matrix_id WHERE p.unit_id=? AND p.month=? AND m.unit_id=p.unit_id AND m.state='active' AND substr(m.code,1,5)='LC9M:'",[unit,day.slice(0,7)])?.matrix_id??null:null;
 }
 export function monthlyMatrixTrainingContext(db,a,id){
  const restricted=typeof a.monthlySelection==='function';

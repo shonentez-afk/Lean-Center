@@ -99,3 +99,64 @@ test('LC9 dated transfer is atomic; work and reporting links clipped; no grant e
   console.log('LC9_TRANSFER_ATOMIC_SCOPE_AND_INDEPENDENT_GRANT_OK');
  }finally{if(reopened)await reopened.close();await x.cleanup()}
 });
+
+
+// Exact cross-unit transfer, including a same-day transfer after approval.
+// No aggregate matrix permission on the employee; only the standard
+// self-role basis, renewed explicitly on the new employment.
+test('LC9.4F: transferred employee sees own pinned archive and new unit, never old live or other rows',async()=>{
+ const x=await setupApproval({workplaceQr:true,lc9Org:true});let s=x.store,reopened;
+ try{
+  const {shiftA,shiftB,members:m}=x.orgPilot,p=x.workplacePilot,admin=x.admin.id,manager=x.users.manager.id,day=x.day,month=day.slice(0,7);
+  for(const [shift_id,unit_id] of [[shiftA,x.unit],[shiftB,x.unitB]])await s.lc9ChangeOrgLinks(admin,1,{command:'bind_shift',shift_id,unit_id,local_code:'01',valid_from:'2020-01-01',valid_to:null,note:'QA смены подразделений'});
+  await s.lc9ChangeOrgLinks(admin,1,{command:'confirm_regime',employment_id:m.a.employment,mode:'shift',note:'QA исходный режим'});
+  const employee=await s.createAccount(admin,{person_id:m.a.person,login:'lc94-transfer-own',password:x.password,generate:false},1);
+  const role=await s.createReference(admin,'business_role',{code:'LC94-SELF',name:'QA обучаемый TWI'},1);
+  await s.setPolicy(admin,{role_id:role.id,revision:0,permissions:['person.read_basic','assessment.read','development.read']},1);
+  const grant=()=>s.assignAccess(admin,{account_id:employee.id,role_id:role.id,scope:{kind:'self'},valid_to:null},1);
+  const original=await grant(),own={kind:'self',grant_id:null,id:null},get=(id=null)=>s.scopedMatrix(employee.id,1,{...own,id});
+  assert(!s.session(employee.id,1).permissions.includes('matrix.read'));
+  const scale=await s.changeDirectory(manager,1,{type:'rating_scale',operation:'create',id:null,expected_revision:0,fields:{name:'Производственная компетенция (1–4)',version_no:'1',levels:'1: Обучен\n2: Выполняет работу самостоятельно\n3: Выполняет работу мастерски\n4: Инструктор-наставник'}});
+  const category=await s.competencyChange(manager,1,{command:'category.create',fields:{name:'QA общая категория переноса'}}),skill=await s.competencyChange(manager,1,{command:'skill.create',fields:{category_id:category.id,name:'QA общий навык переноса'}});
+  const make=async(unit_id,key)=>{
+   const q={unit_id,month};
+   await s.prepareMatrixPeriod(manager,1,{...q,scale_id:scale.id});
+   const draft=s.matrixPeriods(manager,1,unit_id,month);
+   assert(draft.draft.choices.some(c=>c.key===key));
+   await s.editMatrixPeriod(manager,1,{...q,expected_revision:draft.period.rev,keys:[key],reason:'QA выбран перечень'});
+   const reviewed=s.matrixPeriods(manager,1,unit_id,month);
+   assert(reviewed.draft.can_confirm);
+   return s.confirmMatrixPeriod(manager,1,{...q,expected_revision:reviewed.period.rev,token:reviewed.draft.token});
+  };
+  const old=await make(x.unit,x.skill+':'+x.document),source=s.matrixDetail(manager,1,old.matrix_id);
+  assert(source.roster.some(r=>r.person_id===m.a.person));assert(source.roster.length>1);
+  const ownBefore=get(old.matrix_id);assert.equal(ownBefore.roster.length,1);assert.equal(ownBefore.export_token,null);
+  assert.throws(()=>s.matrixDetail(employee.id,1,old.matrix_id),reject(404));
+  const e=s.employmentDetail(manager,1,m.a.employment);
+  const moved=await s.transferEmployment(manager,1,{id:e.id,expected_revision:e.rev,unit_id:x.unitB,profession_id:null,position_id:null,shift_id:shiftB,valid_from:day,mode:'shift',workplace_ids:[p.other],reason:'QA перевод после подтверждения месячного листа'});
+  assert.equal(moved.closed_id,m.a.employment);
+  assert.equal(s.adminData(admin,1).grants.find(g=>g.id===original.id).status,'employment_changed');
+  assert.throws(()=>get(),reject(403));
+  await grant();
+  assert(!get().items.some(r=>r.id===old.matrix_id));
+  assert.throws(()=>get(old.matrix_id),reject(404),'old live row is not a current competence view after transfer');
+  assert.throws(()=>s.matrixDetail(manager,1,old.matrix_id),reject(404),'old full live sheet fails closed until an explicit revision');
+  const current=s.matrixPeriods(manager,1,x.unit,month),change={unit_id:x.unit,month,expected_revision:current.period.rev,keys:[x.skill+':'+x.document]};
+  const preview=s.matrixPeriodRevisionPreview(manager,1,change);
+  assert(preview.can_confirm);assert(!preview.roster.some(r=>r.person_id===m.a.person));
+  const next=await s.reviseMatrixPeriod(manager,1,{...change,token:preview.token,reason:'QA новый состав после перевода'});
+  assert(!s.matrixDetail(manager,1,next.matrix_id).roster.some(r=>r.person_id===m.a.person));
+  const archive=get(old.matrix_id);
+  assert.equal(archive.state,'retired');assert.equal(archive.roster.length,1);
+  assert.deepEqual(archive.roster,ownBefore.roster);assert.deepEqual(archive.columns,ownBefore.columns);
+  assert.equal(archive.export_token,null);
+  assert.throws(()=>get(next.matrix_id),reject(404));
+  const receiver=await make(x.unitB,skill.id+':null'),received=get(receiver.matrix_id);
+  assert.equal(received.roster.length,1);assert.equal(received.unit,'Другой участок');assert.equal(received.state,'active');assert.equal(received.columns[0].title,'QA общий навык переноса');
+  assert.deepEqual(new Set(get().items.map(r=>r.id)),new Set([old.matrix_id,receiver.matrix_id]));
+  assert.throws(()=>s.matrixDetail(employee.id,1,receiver.matrix_id),reject(404));
+  await s.close();reopened=await openSecureQA({dataDir:x.target});s=reopened;
+  assert.deepEqual(get(old.matrix_id),archive);assert.deepEqual(get(receiver.matrix_id),received);
+  console.log('LC94F_SAME_DAY_CROSS_UNIT_TRANSFER_PINNED_OWN_ARCHIVE_REGRANT_NEW_UNIT_RESTART_OK');
+ }finally{if(reopened)await reopened.close();await x.cleanup()}
+});

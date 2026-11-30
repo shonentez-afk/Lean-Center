@@ -96,12 +96,24 @@ export function freezeMatrixVersion(db,row,{day,at,actorId=null,eventId,reason})
  const unitName=id=>id?one(db,'SELECT name FROM org_unit WHERE id=?',[id])?.name??null:null;
  const shiftName=id=>id?one(db,'SELECT name FROM work_shift WHERE id=?',[id])?.name??null:null;
  const hasRegime=!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc9_work_regime'");
+ const membershipLabels=r=>({...r,unit:unitName(r.unit_id),shift:shiftName(r.shift_id),regime:hasRegime?one(db,'SELECT mode FROM lc9_work_regime WHERE employment_id=?',[r.id])?.mode??null:null});
  const employment=(id,on)=>{
   const a=rows(db,"SELECT id,unit_id,shift_id,profession_id,position_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[id,on,on]);
-  if(a.length!==1)return null;
-  const r=a[0];return {...r,unit:unitName(r.unit_id),shift:shiftName(r.shift_id),regime:hasRegime?one(db,'SELECT mode FROM lc9_work_regime WHERE employment_id=?',[r.id])?.mode??null:null};
+  return a.length===1?membershipLabels(a[0]):null;
  };
- const people=cfg.roster.map(r=>({...r,base_membership:employment(r.person_id,cfg.base_on),closing_membership:employment(r.person_id,day)}));
+ // Confirmation pinned the actual employment ID and attributes. An effective
+ // same-day transfer can shorten that employment BEFORE base_on in the live
+ // directory. Do not replace the approved historical basis with the receiver.
+ // Legacy non-monthly records and earlier databases retain their old fallback.
+ const pinnedRecord=cfg.code?.startsWith('LC9M:')&&one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc9_matrix_period_version'")?one(db,'SELECT membership_json FROM lc9_matrix_period_version WHERE matrix_id=?',[cfg.id]):null;
+ const pinned=pinnedRecord?new Map(JSON.parse(pinnedRecord.membership_json).map(r=>[r.person_id,r])):null;
+ const baseMembership=id=>{
+  if(!pinned)return employment(id,cfg.base_on);
+  const x=pinned.get(id),e=x&&one(db,'SELECT id,unit_id FROM person_assignment WHERE id=? AND person_id=?',[x.membership_id,id]);
+  invariant(e&&e.unit_id===cfg.unit_id,'Нарушена закреплённая кадровая связь месячной матрицы');
+  return membershipLabels({id:e.id,unit_id:e.unit_id,shift_id:x.shift_id,profession_id:x.profession_id,position_id:x.position_id});
+ };
+ const people=cfg.roster.map(r=>({...r,base_membership:baseMembership(r.person_id),closing_membership:employment(r.person_id,day)}));
  const columns=cfg.columns.map(c=>{
   const r=c.document_id?one(db,"SELECT r.id,r.version_no,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.document_id=? AND r.state='effective' AND d.archived=0",[c.document_id]):null;
   return {...c,revision_id:r?.id??null,revision_no:r?.version_no??null,operation_id:r?.operation_id??null};
