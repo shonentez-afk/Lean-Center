@@ -32,6 +32,7 @@ import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRec
 import {BUILTIN_PRACTICAL,BUILTIN_SOP,BUILTIN_SELF,SELF_LEVELS,RC1_CRITERIA,FORM_CATALOG,INITIAL_PROGRAM_TASKS,previewCriteria} from './builtin-forms.js';
 import {SCALE_NAME,CORPORATE_LEVELS,practicalCriteriaFromSheet,calendarData,calendarFacts,matrixPoints,personalTargets,productionHeaders,productionRows,productionWorkbook,entryWorkbook,practicalWorkbook,criteriaFromTabularSheet} from './corporate-forms.js';
 import {fillOrderTemplate,draftDocx,orderPayment,builtinOrderDocx} from './local-docx.js';
+import {participationFor} from './instruction-records.js';
 // LC4 uses the same workspace, event log, directory and corporate UI as LC3.
 import {rows,one,list,uuid,invariant,sha256,canonical,meta} from '../../core/db.js';
 import {directoryPeople} from '../master-data/people-directory.js';
@@ -151,7 +152,8 @@ export function trainingScreen(main,page,c){
   }))
  }
  function productionData(items){
-  const ids=new Set(items.map(a=>a.id)),facts=rows(db,'SELECT * FROM training_session WHERE stage_code IS NOT NULL ORDER BY held_at,recorded_at,id').filter(x=>ids.has(x.assignment_id));
+  const confirmed=new Map(items.map(a=>[a.id,participationFor(db,a.id).confirmedIds]));
+  const facts=rows(db,'SELECT * FROM training_session WHERE stage_code IS NOT NULL ORDER BY held_at,recorded_at,id').filter(x=>confirmed.has(x.assignment_id)).map(x=>({...x,trainee_confirmed:confirmed.get(x.assignment_id).has(x.id)}));
   return productionRows(items,facts,{unit:a=>one(db,"SELECT u.name FROM person_assignment p JOIN org_unit u ON u.id=p.unit_id WHERE p.person_id=? AND p.valid_from<=? AND coalesce(p.valid_to,'9999-12-31')>=? ORDER BY p.valid_from DESC LIMIT 1",[a.trainee_id,a.assigned_on,a.assigned_on])?.name||'',person:id=>n('person',id),revision:revLabel})
  }
  function productionExport(items,title){

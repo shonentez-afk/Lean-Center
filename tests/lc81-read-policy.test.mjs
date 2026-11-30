@@ -71,6 +71,7 @@ test('LC9.3D completed native instruction remains visible only to its assigned i
  const {db,i,security,read}=fixture(t);
  db.run("UPDATE training_assignment SET state='completed' WHERE id=?",[i.trainA]);
  assert.equal(read('training.read',i.trainA),null,'No history access for a non-native assignment');
+ db.run('INSERT INTO attachment(sha256,mime,byte_size,original_name) VALUES(?,?,?,?)',['a'.repeat(64),'application/json',1,'qa.json']);
  db.run('UPDATE training_assignment SET source_sha256=? WHERE id=?',['a'.repeat(64),i.trainA]);
  assert.equal(read('training.read',i.trainA)?.data.id,i.trainA);
  const another=uuid();

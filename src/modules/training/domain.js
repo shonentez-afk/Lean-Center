@@ -16,7 +16,7 @@ import {STANDARD_TYPES,PROGRAM_DOCS,applyStandardEvent} from './standard-workflo
 import {PREPARATION_FACT_TYPES,applyPreparationEvent,preparationFinishAllowed,preparationProgress} from './preparation-results.js';
 import {equivalentRevisions} from './revision-impact.js';
 import {validateJi2,ji2Stages,jiConfig} from './ji-v03.js';
-import {instructionOutcomeResult} from './instruction-records.js';
+import {instructionOutcomeResult,participationFor} from './instruction-records.js';
 export const TRAINING_TYPES=Object.freeze({...LC5_TYPES,...STANDARD_TYPES,...PREPARATION_FACT_TYPES,
  competency_matrix:'Матрица компетенций',audit_session:'Аудит инструктора',mentor_self_evaluation:'Самооценка наставника',mentor_order:'Групповой приказ',mentor_credential:'Документы о подготовке',mentor_appointment:'Приказы о назначении',mentor_authorization:'Полномочия наставника',
  training_program:'Программа обучения',training_enrollment:'Персональная программа',training_task_result:'Результат задания программы',
@@ -385,13 +385,11 @@ export function applyTrainingEvent(db,e,old){
   if(p.command==='confirm_participation'){
    exact(p,['command','actor_id','fact_ids','note']);
    invariant(old.source_sha256&&p.actor_id===old.trainee_id&&Array.isArray(p.fact_ids)&&p.fact_ids.length>=1&&p.fact_ids.length<=100&&new Set(p.fact_ids).size===p.fact_ids.length&&p.fact_ids.every(isId)&&text(p.note,500),'Участие подтверждает только сам обучаемый по конкретным фактам');
-   for(const fid of p.fact_ids){
-    const f=one(db,'SELECT * FROM training_session WHERE id=? AND assignment_id=?',[fid,id]);
-    invariant(f?.stage_code&&f.mentor_ack===1&&f.trainee_ack===0,'Факт недоступен или участие уже подтверждено');
-   }
-   // The original observation, result and timestamps are immutable.
-   // This acknowledgment is derived only from this independent event.
-   for(const fid of p.fact_ids)db.run('UPDATE training_session SET trainee_ack=1 WHERE id=? AND assignment_id=?',[fid,id]);
+   const pending=new Set(participationFor(db,id).pending);
+   invariant(p.fact_ids.every(fid=>pending.has(fid)),'Факт недоступен или участие уже подтверждено');
+   // The unchanged assignment state and its new revision are persisted here.
+   // applyEvent appends this acknowledgment to change_event atomically.
+   // Never update a training_session, even its acknowledgment flag.
    update(db,t,id,{state:old.state});return
   }
   invariant(old.source_sha256&&['planned','in_progress'].includes(old.state),'Назначение закрыто или не содержит исходной редакции');

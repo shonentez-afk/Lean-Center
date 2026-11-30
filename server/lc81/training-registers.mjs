@@ -5,7 +5,7 @@ import {retrainingQueue} from '../../src/modules/training/center-overview.js';
 import {revisionImpact,sameWorkContent} from '../../src/modules/training/revision-impact.js';
 import {checkContent} from '../../src/modules/library/source-validation.js';
 import {currentStandard,progressFor} from '../../src/modules/training/training-facts.js';
-import {instructionMeta,instructionOutcomeLabel} from '../../src/modules/training/instruction-records.js';
+import {instructionMeta,instructionOutcomeLabel,participationFor} from '../../src/modules/training/instruction-records.js';
 import {validDate} from '../../src/modules/library/sop-review.js';
 import {trainingAssignmentResource,programResource,personWorkResource} from './read-policy.mjs';
 import {recordAccess} from './center-commands.mjs';
@@ -33,12 +33,12 @@ export function journalWorkspace(db,a,f){
   if(!cache.has(x.assignment_id)){
    const t=one(db,'SELECT * FROM training_assignment WHERE id=?',[x.assignment_id]),read=recordAccess(db,a,'training',t.id),rev=revision(a,t.sop_revision_id),op=a.read('operation.read',t.operation_id)?.data;
    const trainee=name(a,t.trainee_id),unit=op&&a.read('org.read',op.unit_id)?.data.name;
-   cache.set(t.id,read&&rev&&op&&trainee&&unit?{t,rev,unit,trainee,stages:progressFor(db,t).stages}:null);
+   cache.set(t.id,read&&rev&&op&&trainee&&unit?{t,rev,unit,trainee,stages:progressFor(db,t).stages,participation:participationFor(db,t.id)}:null);
   }
   const c=cache.get(x.assignment_id);if(!c)continue;
   const day=x.held_at.slice(0,10),r=trainingAssignmentResource(db,c.t.id,a.day,[x.mentor_id,x.witness_id].filter(Boolean),day),mentor=name(a,x.mentor_id);
   if(!mentor||!full(a,'training.detail',c.t.id,r))continue;
-  const labels=JSON.parse(c.t.recorded_names_json||'{}'),item={id:x.id,assignment_id:c.t.id,date:x.held_at,unit:c.unit,trainee:labels.trainee||c.trainee,mentor:labels.instructor||mentor,sop:c.rev.label,stage:c.stages.find(s=>s.code===x.stage_code)?.label||x.stage_code,minutes:x.duration_minutes,result:x.result,outcome:instructionOutcomeLabel(x),protocol:instructionMeta(x),trainee_confirmed:!!x.trainee_ack,note:x.notes||'',can_export:a.personId&&full(a,'forms.export',c.t.id,r)};
+  const labels=JSON.parse(c.t.recorded_names_json||'{}'),item={id:x.id,assignment_id:c.t.id,date:x.held_at,unit:c.unit,trainee:labels.trainee||c.trainee,mentor:labels.instructor||mentor,sop:c.rev.label,stage:c.stages.find(s=>s.code===x.stage_code)?.label||x.stage_code,minutes:x.duration_minutes,result:x.result,outcome:instructionOutcomeLabel(x),protocol:instructionMeta(x),trainee_confirmed:c.participation.confirmedIds.has(x.id),note:x.notes||'',can_export:a.personId&&full(a,'forms.export',c.t.id,r)};
   if(match(Object.values(item)))items.push(item);
  }
  return {...page(items,f.offset),day:a.day,minutes:items.reduce((n,x)=>n+(Number(x.minutes)||0),0),from:f.from,to:f.to};

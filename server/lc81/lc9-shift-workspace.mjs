@@ -8,6 +8,7 @@ import {confirmedRegime} from './lc9-org-links.mjs';
 import {trainingAssignmentResource,assessmentResource,taskResource,scheduleResource} from './read-policy.mjs';
 import {matrixData} from '../../src/modules/training/domain.js';
 import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
+import {participationFor} from '../../src/modules/training/instruction-records.js';
 import {taskOwnershipEvents} from '../../src/modules/training/task-ownership.js';
 import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState} from '../../src/modules/training/center-planning.js';
@@ -66,8 +67,8 @@ export function shiftWorkspace(db,c,f){
   const op=operation.get(t.operation_id),revision=t.sop_revision_id&&one(db,"SELECT r.id,r.version_no,r.state FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.operation_id=? AND d.kind='sop' AND d.archived=0",[t.sop_revision_id,t.operation_id]);
   const enrollment=t.enrollment_id&&one(db,'SELECT trainee_id FROM training_enrollment WHERE id=?',[t.enrollment_id]);
   if(op&&revision&&t.source_sha256&&date(t.assigned_on)&&date(t.due_on)&&currentMember(t.trainee_id,t.assigned_on)&&(!t.shift_id||t.shift_id===s.shift_id)&&(!t.enrollment_id||enrollment?.trainee_id===t.trainee_id)&&allLocal(trainingAssignmentResource(db,t.id,day),s)){
-   const lesson=lessonSchedule(db,t),ack=one(db,'SELECT count(*) n FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL AND trainee_ack=0 AND mentor_ack=1',[t.id]),observations=observationProgress(db,t,day);
-   result={id:t.id,date:t.due_on,participation_pending:ack.n,observations_open:observations.filter(v=>v.pending).length,observations_overdue:observations.filter(v=>v.overdue).length,lesson_date:lesson?.date??null,lesson_time:lesson?.time??null,lesson_pending:lesson?.pending??false,lesson_held:lesson?.held??false,person_id:t.trainee_id,person:name(t.trainee_id),operation:op.code+' · '+op.name,revision:revision.version_no,revision_state:revision.state,state:t.state,approved:!!t.approval_json,target:t.target_level??null,
+   const lesson=lessonSchedule(db,t),ack=participationFor(db,t.id),observations=observationProgress(db,t,day);
+   result={id:t.id,date:t.due_on,participation_pending:ack.pending.length,observations_open:observations.filter(v=>v.pending).length,observations_overdue:observations.filter(v=>v.overdue).length,lesson_date:lesson?.date??null,lesson_time:lesson?.time??null,lesson_pending:lesson?.pending??false,lesson_held:lesson?.held??false,person_id:t.trainee_id,person:name(t.trainee_id),operation:op.code+' · '+op.name,revision:revision.version_no,revision_state:revision.state,state:t.state,approved:!!t.approval_json,target:t.target_level??null,
     // Participants from another shift/day schedule may teach this worker.
     // Their identity, notes, approvals and linked source IDs are not sent.
     instructor:currentMember(t.mentor_id,t.assigned_on)?name(t.mentor_id):null,overdue:trainingOpen(t.state)&&t.due_on<day};

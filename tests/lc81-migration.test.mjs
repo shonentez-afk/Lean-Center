@@ -1122,7 +1122,22 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const confirm={id:first.id,expected_revision:pending.rev,command:'confirm_participation',fields:{fact_ids:pending.participation.pending,note:'Участвовал лично'}};
   await assert.rejects(store.changeTraining(instructor.id,1,confirm),/только сам обучаемый/);
   await assert.rejects(store.changeTraining(worker.id,1,{...confirm,fields:{...confirm.fields,fact_ids:[uuid()]}}),/недоступен/);
-  await store.changeTraining(worker.id,1,confirm);
+  const rawFacts=async()=>{const checkpoint=await fs.readFile(path.join(x.target,'secure.lc81')),db=openDb(SQL,new Uint8Array(checkpoint.subarray('LC81QA1\n'.length+65)),{upgrade:false});try{
+   const facts=rows(db,'SELECT * FROM training_session WHERE assignment_id=? ORDER BY id',[first.id]);
+   assert(facts.length&&facts.every(f=>f.trainee_ack===0));
+   assert.throws(()=>db.run('UPDATE training_session SET trainee_ack=1 WHERE id=?',[facts[0].id]),/immutable training fact/);
+   return facts;
+  }finally{db.close()}};
+  const originalFacts=await rawFacts();
+  const firstAck={...confirm,fields:{...confirm.fields,fact_ids:[pending.participation.pending[0]]}};
+  await store.changeTraining(worker.id,1,firstAck);
+  const partialAck=store.trainingDetail(worker.id,1,first.id);
+  assert.equal(partialAck.participation.confirmed,1);
+  assert.equal(partialAck.participation.pending.length,d.stages.length-1);
+  assert.equal(partialAck.facts.filter(f=>f.trainee_confirmed).length,1);
+  await assert.rejects(store.changeTraining(worker.id,1,{...firstAck,expected_revision:partialAck.rev}),/уже подтверждено/);
+  await store.changeTraining(worker.id,1,{...confirm,expected_revision:partialAck.rev,fields:{...confirm.fields,fact_ids:partialAck.participation.pending}});
+  assert.deepEqual(await rawFacts(),originalFacts,'Independent participation must never modify original training_session rows');
   const acknowledged=store.trainingDetail(worker.id,1,first.id);
   const instructorHistory=store.trainingDetail(instructor.id,1,first.id);
   assert.equal(instructorHistory.state,'completed');assert.equal(instructorHistory.participation.pending.length,0);
@@ -1169,6 +1184,12 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const duration=v=>v instanceof Date?(v.getTime()-Date.UTC(1899,11,30))/86400000:Number(v);
   assert(Math.abs(duration(js.getCell('H7').value)+duration(js.getCell('H8').value)-(d.stages.length+sd.stages.length)*10/1440)<1e-8);
   assert(!js.getCell('I7').value&&!js.getCell('J7').value);assert.equal(jd.rowCount,1+d.stages.length+sd.stages.length);
+  const ackColumn=Array.from({length:jd.rowCount-1},(_,i)=>jd.getCell(i+2,12).text);
+  assert.equal(ackColumn.filter(v=>v==='Да').length,d.stages.length);
+  assert.equal(ackColumn.filter(v=>v==='Ожидается').length,sd.stages.length);
+  const journal=store.journalWorkspace(manager.id,1,{from:day,to:day,q:'',offset:0});
+  assert.equal(journal.items.filter(v=>v.assignment_id===first.id&&v.trainee_confirmed).length,d.stages.length);
+  assert.equal(journal.items.filter(v=>v.assignment_id===second.id&&v.trainee_confirmed).length,0);
   const combinedFile=await store.exportForm(manager.id,1,{kind:'production_combined',appendix:null,id:p.id}),combinedBook=new (excelJS().Workbook)();await combinedBook.xlsx.load(combinedFile.bytes);
   assert(combinedBook.getWorksheet('Согласованный план'));assert(combinedBook.getWorksheet('Основания строк'));
   const cs=combinedBook.getWorksheet('План и реализация'),cd=combinedBook.getWorksheet('Назначения и факты');

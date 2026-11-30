@@ -7,6 +7,7 @@ import {STANDARD_FORMS,standardWorkbook} from '../../src/modules/training/standa
 import {finalBlankWorkbook} from '../../src/modules/training/standard-final-prints.js';
 import {assessmentMatrixWorkbook,originalChecklistMatch,supplementMatrixWorkbook,preparationStructureWorkbook} from '../../src/modules/training/standard-prints.js';
 import {productionRows,productionWorkbook,productionPlanWorkbook,practicalWorkbook} from '../../src/modules/training/corporate-forms.js';
+import {participationFacts} from '../../src/modules/training/instruction-records.js';
 import {builtinOrderDocx,zipStored} from '../../src/modules/training/local-docx.js';
 import {entryForm,preparationForms,programFormsAvailable} from './program-form-commands.mjs';
 import {matrixFromRecord,matrixProjection,matrixWorkbook} from '../../src/modules/training/matrix-view.js';
@@ -143,7 +144,7 @@ function populated(db,a,kind,id){
   const facts=rows(db,'SELECT * FROM training_session WHERE assignment_id=? AND stage_code IS NOT NULL ORDER BY held_at,id',[id]);
   must(facts.length<=2000,413,'Слишком много фактов для одной выгрузки');
   for(const x of facts){const v=trainingAssignmentResource(db,id,a.day,[x.mentor_id,x.witness_id].filter(Boolean),x.held_at.slice(0,10));must(v&&a.scope('training.detail',id,{...v,self:null,assigned:[]})&&a.scope('forms.export',id,{...v,self:null,assigned:[]}),403,'Исторический факт недоступен');}
-  const data=productionRows([r],facts,{unit:()=>a.read('org.read',op.data.unit_id)?.data.name||'',person:p=>name(a,p),revision:()=>rev.data.code+' · '+rev.data.title+' · v'+rev.data.version_no});
+  const data=productionRows([r],participationFacts(db,id,facts),{unit:()=>a.read('org.read',op.data.unit_id)?.data.name||'',person:p=>name(a,p),revision:()=>rev.data.code+' · '+rev.data.title+' · v'+rev.data.version_no});
   book=productionWorkbook(X,data,{title:STANDARD_FORMS.find(x=>x.id===t.appendix).title,date:a.day});
  }else if(kind==='supplement'){
   const d=supplementDetail(db,a,id);
@@ -180,7 +181,7 @@ function productionJournal(db,a,plan,{book=null,title=STANDARD_FORMS.find(x=>x.i
    const {event_payload,...fact}=x;facts.push(fact);
   }
   total+=facts.length;must(total<=2000,413,'Слишком много фактов для одной выгрузки');
-  data.push(...productionRows([{...r,assigned_on:row.assigned_on,due_on:row.due_on,state:end?'Исторический состав':r.state}],facts,{unit:()=>row.unit,person:p=>p===r.mentor_id?row.instructor:row.trainee,revision:()=>row.sop}));
+  data.push(...productionRows([{...r,assigned_on:row.assigned_on,due_on:row.due_on,state:end?'Исторический состав':r.state}],participationFacts(db,r.id,facts),{unit:()=>row.unit,person:p=>p===r.mentor_id?row.instructor:row.trainee,revision:()=>row.sop}));
  }
  return productionWorkbook(excelJS(),data,{book,title,scope:plan.title+' · '+plan.from+' — '+plan.to,date:a.day});
 }
