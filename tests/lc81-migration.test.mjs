@@ -1631,7 +1631,13 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
  let store=await openSecureQA({dataDir:x.target});
  try{
   const admin=store.authenticate('admin',pass),managerPass=password(),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc94b-manager',password:managerPass,generate:false});
-  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
+  // The center manager is a site-wide role. Verify that rule, then use an
+  // independent, explicitly scoped matrix coordinator for the unit test.
+  await assert.rejects(store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null}),/Управляющий назначается на площадку/);
+  const localRole=(await store.createReference(admin.id,'business_role',{code:'LC94B-MATRIX-COORDINATOR',name:'QA ответственный за матрицу участка'})).id;
+  const localAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.actor,role_id:localRole,valid_from:'2020-01-01',valid_to:null})).id;
+  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail']});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:localAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
   const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc94b-worker',password:password(),generate:false});
   await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','matrix.read']});
   await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
@@ -1668,7 +1674,7 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   await assert.rejects(store.saveMatrix(manager.id,1,{code:sheet.code,title:'Подмена',unit_id,scale_id:x.matrixScale,base_on:day,target_on:sheet.target_on,person_ids:sheet.roster.map(r=>r.person_id),columns:sheet.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:sheet.id,previous_rev:sheet.rev}),/месячный период/);
   // A prepared future period has no native matrix or cloned training. The
   // worker is tested on an isolated private checkpoint with a fixed clock.
-  const bytes=await fs.readFile(path.join(x.target,'secure.lc81')),db=openDb(SQL,new Uint8Array(bytes.subarray('LC81QA1\\n'.length+65)),{upgrade:false});
+  const bytes=await fs.readFile(path.join(x.target,'secure.lc81')),db=openDb(SQL,new Uint8Array(bytes.subarray('LC81QA1\n'.length+65)),{upgrade:false});
   try{
    const clock={configured:true,day:matrixPreparationStart(next,3),at:matrixPreparationStart(next,3)+'T12:00:00.000Z'};
    const due=dueMatrixPeriods(db,clock,3);assert.equal(due.length,1);assert.equal(due[0].month,next);
