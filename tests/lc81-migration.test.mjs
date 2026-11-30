@@ -19,7 +19,7 @@ import {monthBounds,matrixPreparationStart,dueMatrixPeriods,prepareDueMatrixPeri
 import {closedMatrixSnapshot,matrixFromRecord,matrixProjection,matrixWorkbook} from '../src/modules/training/matrix-view.js';
 import {latestQualification} from '../src/modules/training/domain.js';
 import {matrixWorkingDay,matrixReviewDue,changeMatrixCalendar,checkMatrixCycleIntegrity} from '../server/lc81/matrix-cycle.mjs';
-import {checkMatrixRuleIntegrity} from '../server/lc81/matrix-rules.mjs';
+import {checkMatrixRuleIntegrity,matrixRulePlan} from '../server/lc81/matrix-rules.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function synthetic(t,{twiR2=false,lc93Plan=false,sameTrainingGroup=false}={}){
@@ -1629,6 +1629,37 @@ test('LC9.3C2A: one responsibility group, dated direct manager, no mixed shift/d
 });
 
 
+test('LC9.4C2: applicability resolves only actual dated employment and workplace links',()=>{
+ const db=new SQL.Database(),day='2026-11-30';
+ try{
+  db.run(`CREATE TABLE person_assignment(id TEXT,person_id TEXT,unit_id TEXT,profession_id TEXT,valid_from TEXT,valid_to TEXT);
+   CREATE TABLE lc9_matrix_rule_version(id TEXT,rule_id TEXT,unit_id TEXT,skill_id TEXT,document_id TEXT,selector_kind TEXT,selector_id TEXT,rev INTEGER,mode TEXT);
+   CREATE TABLE lc9_place_assignment(employment_id TEXT,workplace_id TEXT,valid_from TEXT,valid_to TEXT);
+   CREATE TABLE workplace(id TEXT,unit_id TEXT,archived INTEGER);
+   CREATE TABLE operation(id TEXT,unit_id TEXT,workplace_id TEXT,archived INTEGER);
+   CREATE TABLE document(id TEXT,operation_id TEXT);
+   INSERT INTO workplace VALUES('w','u',0);
+   INSERT INTO operation VALUES('o','u','w',0);
+   INSERT INTO document VALUES('d','o');
+   INSERT INTO lc9_matrix_rule_version VALUES('r1','r1','u','g',NULL,'profession','pr',1,'exclude'),('r2','r2','u','s','d','profession','pr',1,'exclude'),('r3','r3','u','s','d','workplace','w',1,'include'),('r4','r4','u','unused',NULL,'profession','pr',1,'exclude');`);
+  for(const [id,p,u,pr,from,to] of [
+   ['e1','current','u','pr','2020-01-01',null],['e2','boundary','u','pr',day,day],
+   ['e3','expired','u','pr','2020-01-01','2026-11-29'],['e4','future','u','pr','2026-12-01',null],
+   ['e5','foreign','other','pr','2020-01-01',null],['e6','ambiguous','u','pr','2020-01-01',null],
+   ['e7','ambiguous','u','pr','2020-01-01',null],['e8','unknown','u',null,'2020-01-01',null]
+  ])db.run('INSERT INTO person_assignment VALUES(?,?,?,?,?,?)',[id,p,u,pr,from,to]);
+  db.run("INSERT INTO lc9_place_assignment VALUES('e1','w','2020-01-01',NULL),('e2','w','2020-01-01','2026-11-29'),('e5','w','2020-01-01',NULL)");
+  const roster=['current','boundary','expired','future','foreign','ambiguous','unknown'].map(person_id=>({person_id}));
+  const columns=[{skill_id:'g',document_id:null},{skill_id:'s',document_id:'d'}];
+  assert.deepEqual(matrixRulePlan(db,'u',roster,columns,day),[
+   {person_id:'current',skill_id:'g',decision:'exclude',rule_ids:['r1']},
+   {person_id:'current',skill_id:'s',decision:'conflict',rule_ids:['r2','r3']},
+   {person_id:'boundary',skill_id:'g',decision:'exclude',rule_ids:['r1']},
+   {person_id:'boundary',skill_id:'s',decision:'exclude',rule_ids:['r2']}
+  ]);
+  assert.deepEqual(matrixRulePlan(db,'u',roster,[],day),[]);
+ }finally{db.close()}
+});
 test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-month preparation and restart',async t=>{
  const x=await synthetic(t),pass=password();
  await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass,siteTimeZone:'UTC'});

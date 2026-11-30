@@ -63,7 +63,7 @@ export function matrixRulePlan(db,unit,roster,columns,on){
  const byColumn=new Map();for(const r of rules){const k=columnKey(r);if(!byColumn.has(k))byColumn.set(k,[]);byColumn.get(k).push(r)}
  const hasPlaces=exists(db,'lc9_place_assignment'),people=new Map(),places=new Map(),out=[];
  for(const p of roster){
-  const found=rows(db,"SELECT id,profession_id FROM person_assignment WHERE person_id=? AND unit_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[p.person_id,unit,on]);
+  const found=rows(db,"SELECT id,profession_id FROM person_assignment WHERE person_id=? AND unit_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[p.person_id,unit,on,on]);
   if(found.length!==1)continue;const e=found[0];people.set(p.person_id,e);
   places.set(p.person_id,new Set(hasPlaces?rows(db,"SELECT a.workplace_id FROM lc9_place_assignment a JOIN workplace w ON w.id=a.workplace_id AND w.archived=0 WHERE a.employment_id=? AND w.unit_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=?",[e.id,unit,on,on]).map(x=>x.workplace_id):[]));
  }
