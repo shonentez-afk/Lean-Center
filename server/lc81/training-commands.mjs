@@ -7,6 +7,7 @@ import {trainingResource,trainingAssignmentResource,enrollmentResource,preparati
 import {PilotError} from '../lc74-store.mjs';
 import {assertFamiliarizationTraining} from './sop-familiarization.mjs';
 import {validateMatrixTrainingBasis} from './lc9-training-planning.mjs';
+import {productionScope,productionGroupKey,productionScopeView,rememberProductionScope,savedProductionScope,productionScopeCurrent,productionSigner} from './lc9-production-plan-scope.mjs';
 const must=(ok,status,message)=>{if(!ok)throw new PilotError(status,message)};
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const text=(s,n=2000)=>typeof s==='string'&&s.length<=n;
@@ -166,14 +167,16 @@ function pendingApprovals(db,a){
 }
 function approvalValid(db,a,v,access){
  const other=access.actorAccess(v.account_id,v.credential_revision);
- return !!other&&other.personId===v.person_id&&v.person_id!==a.trainee_id&&other.read('training.read',a.id)&&allowed(db,other,a,'training.approve_'+v.kind);
+ return !!other&&other.personId===v.person_id&&v.person_id!==a.trainee_id&&other.read('training.read',a.id)&&allowed(db,other,a,'training.approve_'+v.kind)&&productionSigner(db,other,a,v.kind);
 }
 function vote(db,a,kind,note,access){
  must(!approved(a)&&['planned','in_progress'].includes(a.state)&&text(note,900),422,'План уже согласован или недоступен');
+ must(productionSigner(db,access,a,kind),403,'Нет действующей организационной связи для согласования');
  db.run(approvalSchema);
  // A stale or revoked vote never grants authority.
  for(const v of pendingApprovals(db,a))if(!approvalValid(db,a,v,access))db.run('DELETE FROM lc81_training_approval WHERE assignment_id=? AND assignment_rev=? AND kind=?',[a.id,a.rev,v.kind]);
  const votes=pendingApprovals(db,a),own=votes.find(v=>v.kind===kind),other=votes.find(v=>v.kind!==kind);
+ must(kind!=='head'||productionScope(db,a,access.day).kind==='legacy'||other?.kind==='responsible',409,'Сначала требуется согласование непосредственного руководителя');
  must(!other||other.person_id!==access.personId,403,'Два согласующих должны быть разными сотрудниками');
  must(!own||own.account_id===access.accountId,409,'Это согласование уже зарегистрировано другим сотрудником');
  if(!own){
@@ -194,6 +197,7 @@ function planState(db,p,items,access){
  if(p.head_vote&&!p.responsible_vote)return 'stale';
  const current=items.map(x=>one(db,'SELECT * FROM training_assignment WHERE id=?',[x.assignment_id]));
  if(!items.length||current.some((a,i)=>!a||a.rev!==items[i].expected_rev||approved(a)||!['planned','in_progress'].includes(a.state)||!currentStandard(db,a.sop_revision_id)||currentStandard(db,a.sop_revision_id).state!=='effective'))return 'stale';
+ if(!productionScopeCurrent(db,p,items,current,access.day))return 'stale';
  for(const key of ['responsible_vote','head_vote'])if(p[key]){
   const v=JSON.parse(p[key]);
   if(current.some(a=>!approvalValid(db,a,v,access)))return 'stale';
@@ -210,7 +214,7 @@ function planAccess(db,a,id){
 }
 function planEligible(db,a,t){
  const s=currentStandard(db,t.sop_revision_id);
- return !!a.personId&&a.personId!==t.trainee_id&&['planned','in_progress'].includes(t.state)&&!approved(t)&&s?.state==='effective'&&!s.archived&&allowed(db,a,t,'training.create')&&
+ return !!a.personId&&a.personId!==t.trainee_id&&['planned','in_progress'].includes(t.state)&&!approved(t)&&s?.state==='effective'&&!s.archived&&allowed(db,a,t,'training.create')&&productionScope(db,t,a.day).kind!=='blocked'&&
  !pendingApprovals(db,t).some(v=>approvalValid(db,t,v,a))&&!livePlan(db,t,a);
 }
 const planRow=(db,t)=>({id:t.id,rev:t.rev,assigned_on:t.assigned_on,due_on:t.due_on,lesson_date:lessonSchedule(db,t)?.date??null,lesson_time:lessonSchedule(db,t)?.time??null,trainee:label(db,t.trainee_id),instructor:label(db,t.mentor_id),operation:one(db,'SELECT name FROM operation WHERE id=?',[t.operation_id])?.name??'',target_level:t.target_level,scenario:scenarioFor(db,t.id)});
@@ -244,24 +248,39 @@ function projectPlan(db,a,p){
  const status=planState(db,p,items,a);
  const votes=Object.fromEntries(['responsible','head'].map(kind=>{
   const v=p[kind+'_vote']?JSON.parse(p[kind+'_vote']):null;
-  return [kind,{done:!!v,day:v?.decided_at.slice(0,10)??null,can:status==='draft'&&!v&&!!a.personId&&(kind!=='head'||!!p.responsible_vote&&JSON.parse(p.responsible_vote).person_id!==a.personId)&&current.every(t=>a.personId!==t.trainee_id&&allowed(db,a,t,'training.approve_'+kind))}];
+  return [kind,{done:!!v,day:v?.decided_at.slice(0,10)??null,can:status==='draft'&&!v&&!!a.personId&&(kind!=='head'||!!p.responsible_vote&&JSON.parse(p.responsible_vote).person_id!==a.personId)&&current.every(t=>a.personId!==t.trainee_id&&allowed(db,a,t,'training.approve_'+kind)&&productionSigner(db,a,t,kind))}];
  }));
- return {id:p.id,title:p.title,from:p.from_on,to:p.to_on,status,can_export:!!planExportRows(db,a,p,items,current),rows:current.map((t,i)=>({...planRow(db,t),rev:items[i].expected_rev,assigned_on:items[i].assigned_on,due_on:items[i].due_on})),votes};
+ const scope=savedProductionScope(db,p.id,items[0].assignment_id)||{kind:'legacy'};
+ return {id:p.id,title:p.title,from:p.from_on,to:p.to_on,status,scope:productionScopeView(db,a,scope),can_export:!!planExportRows(db,a,p,items,current),rows:current.map((t,i)=>({...planRow(db,t),rev:items[i].expected_rev,assigned_on:items[i].assigned_on,due_on:items[i].due_on})),votes};
 }
 export function productionPlans(db,a){
  must(a.personId&&a.permissions.includes('training.read')&&a.permissions.includes('training.detail'),403,'План обучения недоступен');
  const plans=hasTable(db,'lc81_production_plan')?rows(db,'SELECT * FROM lc81_production_plan ORDER BY created_at DESC,id').map(p=>projectPlan(db,a,p)).filter(Boolean).slice(0,100):[];
  const can_create=a.permissions.includes('training.create');
- const candidates=can_create?rows(db,"SELECT id FROM training_assignment WHERE state IN('planned','in_progress') AND approval_json IS NULL ORDER BY assigned_on,id").map(x=>planAccess(db,a,x.id)).filter(t=>t&&planEligible(db,a,t)).slice(0,200).map(t=>planRow(db,t)):[];
- return {day:a.day,plans,candidates,can_create,can_matrix:!!a.personId&&['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>a.permissions.includes(k)),scenarios:TWI_SCENARIOS};
+ const visibleCandidates=can_create?rows(db,"SELECT id FROM training_assignment WHERE state IN('planned','in_progress') AND approval_json IS NULL ORDER BY assigned_on,id").map(x=>planAccess(db,a,x.id)).filter(t=>t&&allowed(db,a,t,'training.create')&&a.personId!==t.trainee_id):[];
+ const candidates=visibleCandidates.filter(t=>planEligible(db,a,t)).slice(0,200).map(t=>({...planRow(db,t),scope:productionScopeView(db,a,productionScope(db,t,a.day))}));
+ const blocked=visibleCandidates.flatMap(t=>{const b=productionScope(db,t,a.day);return b.kind==='blocked'?[{...planRow(db,t),reason:b.reason}]:[]}).slice(0,100);
+ // Only already projected plans, not hidden rows or department-wide totals.
+ const summary=new Map();
+ for(const p of plans.filter(p=>p.scope.kind==='managed')){
+  const key=canonical([p.scope.unit_key,p.from,p.to]);
+  if(!summary.has(key))summary.set(key,{unit:p.scope.unit,from:p.from,to:p.to,draft:0,approved:0,stale:0,groups:new Set(),assignments:new Set()});
+  const v=summary.get(key);v[p.status]++;v.groups.add(p.scope.key);
+  if(p.status!=='stale')for(const r of p.rows)v.assignments.add(r.id);
+ }
+ const rollup=[...summary.values()].map(({groups,assignments,...v})=>({...v,groups:groups.size,assignments:assignments.size}));
+ return {day:a.day,plans,candidates,blocked,rollup,can_create,can_matrix:!!a.personId&&['training.create','training.read','training.detail','matrix.read','skill.read','requirement.read','assessment.read','assessment.detail'].every(k=>a.permissions.includes(k)),scenarios:TWI_SCENARIOS};
 }
 export function createProductionPlan(db,a,f){
  must(a.personId&&a.permissions.includes('training.create')&&exact(f,['title','from','to','rows'])&&required(f.title)&&f.title.length<=200&&date(f.from)&&date(f.to)&&f.from<=f.to&&Date.parse(f.to)-Date.parse(f.from)<=366*86400000&&Array.isArray(f.rows)&&f.rows.length>=1&&f.rows.length<=200&&new Set(f.rows.map(x=>x?.id)).size===f.rows.length&&f.rows.every(x=>exact(x,['id','rev'])&&isId(x.id)&&Number.isSafeInteger(x.rev)),400,'Укажите период, название и состав плана (до 200 строк)');
  const items=f.rows.map(x=>planAccess(db,a,x.id));
  must(items.every((t,i)=>t&&t.rev===f.rows[i].rev&&planEligible(db,a,t)&&t.assigned_on>=f.from&&t.assigned_on<=f.to),409,'Строка недоступна, изменена, уже согласуется или начало выходит за период плана');
+ const bases=items.map(t=>productionScope(db,t,a.day));
+ must(bases.every(b=>b.kind!=='blocked')&&new Set(bases.map(productionGroupKey)).size===1,422,'Один состав плана — одно подразделение, режим, смена и непосредственный руководитель; выберите одну группу');
  db.run(planSchema);const id=uuid();
  db.run('INSERT INTO lc81_production_plan(id,title,from_on,to_on,created_by,created_at) VALUES(?,?,?,?,?,?)',[id,f.title.trim(),f.from,f.to,a.personId,a.at]);
  for(const t of items)db.run('INSERT INTO lc81_production_plan_row VALUES(?,?,?,?,?)',[id,t.id,t.rev,t.assigned_on,t.due_on]);
+ rememberProductionScope(db,id,items,bases);
  a.audit('training.plan_create',id);return {id,status:'draft'};
 }
 export function approveProductionPlan(db,a,f){
@@ -370,6 +389,8 @@ export function trainingDetail(db,access,id){
  cap.schedule_lesson=cap.schedule_lesson&&!!a.approval_json&&['planned','in_progress'].includes(a.state)&&!pr.intro&&currentStandard(db,a.sop_revision_id)?.state==='effective';
  if(plan){cap.approve_responsible=false;cap.approve_head=false}
  const decisions=pendingApprovals(db,a).filter(v=>approvalValid(db,a,v,access)).map(v=>({kind:v.kind,decided_at:v.decided_at}));
+ const responsibility=productionScope(db,a,access.day);
+ for(const kind of ['responsible','head'])cap['approve_'+kind]=cap['approve_'+kind]&&productionSigner(db,access,a,kind)&&(kind!=='head'||responsibility.kind==='legacy'||decisions.some(v=>v.kind==='responsible'));
  const verification=['safety','theory'].map(kind=>{
   const v=latestVerification(db,a.id,kind),source=verificationSourceId(db,v),b=source&&preparationVerificationBasis(db,a,kind,access.day),option=cap.verify_source?sourceOption(db,a,access,kind):null;
   return {kind,result:v?.result??null,day:v?.evaluated_on??null,source:!!source,source_day:b?.id===source?b.day:null,current:v?.result==='pass'?verificationPass(db,a,v,access.day):null,option:option?{id:option.id,day:option.day,preparation_id:option.preparation_id}:null};

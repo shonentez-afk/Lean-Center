@@ -180,16 +180,25 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('training/plans'),n=panel('Планы производственного обучения',el('p','Согласование всего выбранного состава. При изменении строки требуется новый план; прошлые согласования остаются в истории.','muted'));
   if(d.can_create&&d.can_matrix)n.append(button('Подобрать из матрицы',()=>matrixPlanPanel(host),'primary'));
+  const groupName=s=>s.unit+' · '+s.regime+(s.responsible?' · '+s.responsible:'');
+  if(d.rollup?.length)n.append(panel('Свод показанных составов по подразделениям',el('p','Только доступные планы в выдаче. Устаревшие версии исключены из числа уникальных назначений.','muted'),table(['Подразделение','Период','Группы','На согласовании','Согласовано','Устарело','Назначений'],d.rollup.map(s=>[s.unit,s.from+' — '+s.to,s.groups,s.draft,s.approved,s.stale,s.assignments]))));
   if(d.can_create&&d.candidates.length){
-   const fields=d.candidates.map((t,i)=>[check('row_'+i,'Включить'),t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,d.scenarios[t.scenario]||'Основание ранее не классифицировано',t.target_level]);
+   const by=new Map();for(const t of d.candidates){if(!by.has(t.scope.key))by.set(t.scope.key,[]);by.get(t.scope.key).push(t)}
+   const choice=select('responsibility_group','Подразделение / смена / руководитель',[...by].map(([key,v])=>[key,groupName(v[0].scope)])),editor=el('div');
    const day=d.day,end=new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7)),0)).toISOString().slice(0,10);
-   n.append(groups('Составить план',[input('title','Название плана'),dt('from','Начало периода',day),dt('to','Конец периода',end),table(['Выбор','Сотрудник','Операция','Инструктор','Начало','Срок','Основание','Целевой уровень'],fields)],'Зафиксировать состав плана',async f=>{
-    const rows=d.candidates.flatMap((t,i)=>checked(f,'row_'+i)?[{id:t.id,rev:t.rev}]:[]);
-    await api('training/plan-create',{title:value(f,'title'),from:value(f,'from'),to:value(f,'to'),rows});note('Состав плана сохранён');await render();
-   }));
+   const draw=()=>{
+    const selected=by.get(choice.querySelector('select').value)||[],fields=selected.map((t,i)=>[check('row_'+i,'Включить'),t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,d.scenarios[t.scenario]||'Основание ранее не классифицировано',t.target_level]);
+    editor.replaceChildren(groups('Составить план',[el('p',selected.length?groupName(selected[0].scope):'Нет состава'),input('title','Название плана'),dt('from','Начало периода',day),dt('to','Конец периода',end),table(['Выбор','Сотрудник','Операция','Инструктор','Начало','Срок','Основание','Целевой уровень'],fields)],'Зафиксировать состав плана',async f=>{
+     const rows=selected.flatMap((t,i)=>checked(f,'row_'+i)?[{id:t.id,rev:t.rev}]:[]);
+     await api('training/plan-create',{title:value(f,'title'),from:value(f,'from'),to:value(f,'to'),rows});note('Состав плана сохранён');await render();
+    }));
+   };
+   choice.querySelector('select').addEventListener('change',draw);draw();n.append(choice,editor);
   }
+  if(d.blocked?.length)n.append(panel('Требуется уточнить организационные связи',table(['Сотрудник','Операция','Причина'],d.blocked.map(t=>[t.trainee,t.operation,t.reason]))));
+
   for(const p of d.plans){
-   const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),table(['Сотрудник','Операция','Инструктор','Начало','Срок','Дата занятия','Целевой уровень','Действие'],p.rows.map(t=>[t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',t.target_level,button('Открыть назначение',()=>assignment(host,t.id))])));
+   const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),el('p',groupName(p.scope),'muted'),table(['Сотрудник','Операция','Инструктор','Начало','Срок','Дата занятия','Целевой уровень','Действие'],p.rows.map(t=>[t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',t.target_level,button('Открыть назначение',()=>assignment(host,t.id))])));
    for(const kind of ['responsible','head']){
     const v=p.votes[kind],label=kind==='responsible'?'Непосредственный руководитель / ответственный':'Руководитель подразделения';
     box.append(el('p',label+': '+(v.done?'Подтверждено '+v.day:kind==='head'&&!p.votes.responsible.done?'После первого согласования':'Ожидается')));

@@ -17,7 +17,7 @@ import {READ_ACTIONS,PERMISSIONS,LC9_ADMIN_ACTIONS} from '../server/lc81/access-
 import {readManagerProjection} from '../server/lc81/read-policy.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
-async function synthetic(t,{twiR2=false}={}){
+async function synthetic(t,{twiR2=false,lc93Plan=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc81-migrate-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const f=await fixture();t.after(()=>f.w.close());const w=f.w;
  const site=w.edit('org_unit',null,{code:'QA-SITE',name:'Учебное предприятие',kind:'Предприятие',parent_id:null});
@@ -49,13 +49,18 @@ async function synthetic(t,{twiR2=false}={}){
  const bareDoc=await f.save('document',{command:'create',code:'QA-NO-SKILL-SOP',title:'Учебная операция без навыка',operation_id:bareOperation,source:bareSource.source,projection:bareSource.projection});
  await f.save('document',{command:'passport',revision_id:bareDoc.id,print_format:'portrait',changed_on:'2026-01-20'},bareDoc.entity_id);
  for(const command of ['submit','approve','effect'])await f.save('document',{command,revision_id:bareDoc.id,actor_id:f.actor,note:''},bareDoc.entity_id);
+ let daily=null;
+ if(lc93Plan){
+  daily=w.edit('person',null,{employee_code:'QA-LC93-DAILY',display_name:'QA сотрудник 5/2'});
+  w.edit('person_assignment',null,{person_id:daily,unit_id:f.unit,profession_id:f.profession,position_id:null,shift_id:null,shift_code:null,valid_from:'2020-01-01',valid_to:null});
+ }
  const revision=await f.revise();
  await w.acceptOwn(f.readContent);
  const snapshot=await prepareSnapshot(w);
  const source=path.join(root,'legacy-copy'),target=path.join(root,'secure-copy');
  await copyPilotCheckpoint({SQL,snapshot,readSource:f.readContent,target:source});
  const sourceHash=sha(await fs.readFile(path.join(source,PILOT_STATE)));
- return {root,source,target,sourceHash,snapshot,site,unitB,personB,adminRole,managerRole,managerAssignment,workerRole,workerAssignment,assignment,ownTask,otherTask,instructorTask,revision,matrixScale,badMatrixScale,generalSkill,category,bank,bareOperation,bareRevision:bareDoc.id,f};
+ return {root,source,target,sourceHash,snapshot,site,unitB,personB,adminRole,managerRole,managerAssignment,workerRole,workerAssignment,assignment,ownTask,otherTask,instructorTask,revision,matrixScale,badMatrixScale,generalSkill,category,bank,bareOperation,bareRevision:bareDoc.id,daily,f};
 }
 test('migration keeps all existing v17 records and referenced sources, reuses role IDs and copies authenticated state',async t=>{
  const x=await synthetic(t),pass=password();
@@ -1330,5 +1335,60 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   assert.equal(detail().lesson,null);assert.equal(detail().approved,false);assert.equal(detail().due_on,plus(25));
   assert(detail().lesson_history.some(h=>h.command==='reschedule'));
   console.log('LC93_LESSON_NATIVE_SCHEDULE_CALENDAR_NOTICE_HISTORY_OK');
+ }finally{await store.close()}
+});
+
+test('LC9.3C2A: one responsibility group, dated direct manager, no mixed shift/day and stale org snapshot',async t=>{
+ const x=await synthetic(t,{twiR2:true,lc93Plan:true}),pass=password();
+ await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass});
+ let store=await openSecureQA({dataDir:x.target});
+ try{
+  const admin=store.authenticate('admin',pass),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc93c2-manager',password:password(),generate:false});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
+  const day=store.adminData(admin.id).clock.day,due=new Date(Date.parse(day+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
+  const ref=(type,fields)=>store.createReference(admin.id,type,fields,1);
+  const role=(await ref('business_role',{code:'LC93C2-HEAD',name:'QA руководитель подразделения'})).id,ra=(await ref('role_assignment',{person_id:x.f.other,role_id:role,valid_from:'2020-01-01',valid_to:null})).id;
+  const head=await store.createAccount(admin.id,{person_id:x.f.other,login:'lc93c2-head',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:role,revision:0,permissions:['training.read','training.detail','training.approve_head','training.approve_responsible']});
+  await store.grant(admin.id,{account_id:head.id,assignment_id:ra,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
+  const org=f=>store.lc9ChangeOrgLinks(admin.id,1,{note:'QA явная оргсвязь',...f});
+  const es=store.lc9OrgLinks(admin.id,1).employment;
+  const employment=person=>es.find(e=>e.person_id===person&&e.valid_from<=day&&(!e.valid_to||e.valid_to>=day)).id;
+  const traineeE=employment(x.f.trainee),dailyE=employment(x.daily),managerE=employment(x.f.actor),headE=employment(x.f.other);
+  await org({command:'bind_shift',shift_id:x.f.shift,unit_id:x.f.unit,local_code:'QA-A',valid_from:'2020-01-01',valid_to:null});
+  await org({command:'confirm_regime',employment_id:traineeE,mode:'shift'});
+  await org({command:'confirm_regime',employment_id:dailyE,mode:'day_5_2'});
+  const request={operation_id:x.f.operation,trainee_id:x.f.trainee,authorization_id:x.f.auth,revision_id:x.revision.revision,skill_id:x.f.skill,scale_id:x.matrixScale,target_level:2,assigned_on:day,due_on:due,reason:'QA сменный план',variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development'};
+  const a=await store.createTraining(manager.id,1,request),b=await store.createTraining(manager.id,1,{...request,trainee_id:x.daily});
+  const listing=()=>store.productionPlans(manager.id,1),row=id=>({id,rev:store.trainingDetail(manager.id,1,id).rev});
+  assert(listing().blocked.some(x=>x.id===a.id&&/руководитель/.test(x.reason)));
+  assert(!listing().candidates.some(x=>x.id===a.id));
+  const report=(subject,manager)=>org({command:'assign_reporting',subject_employment_id:subject,manager_employment_id:manager,kind:'direct',valid_from:day,valid_to:null});
+  const link=await report(traineeE,managerE);await report(dailyE,headE);
+  const ca=listing().candidates.find(x=>x.id===a.id),cb=listing().candidates.find(x=>x.id===b.id);
+  assert(ca&&cb);assert.notEqual(ca.scope.key,cb.scope.key);assert.equal(cb.scope.regime,'5/2');
+  const make=rs=>store.createProductionPlan(manager.id,1,{title:'QA общий план',from:day,to:due,rows:rs});
+  await assert.rejects(make([row(a.id),row(b.id)]),/одну группу/);
+  const directVote=(actor,id,kind)=>store.changeTraining(actor.id,1,{id,expected_revision:row(id).rev,command:'approve_'+kind,fields:{note:'QA'}});
+  await assert.rejects(directVote(manager,b.id,'responsible'),/организационной связи/);
+  await assert.rejects(directVote(head,a.id,'head'),/Сначала требуется/);
+  const p=await make([row(a.id)]),q=await make([row(b.id)]);
+  const approve=(actor,id,kind)=>store.approveProductionPlan(actor.id,1,{id,kind,note:'QA'});
+  assert.equal(listing().plans.find(x=>x.id===q.id).votes.responsible.can,false);
+  await assert.rejects(approve(manager,q.id,'responsible'),/недоступно/);
+  await assert.rejects(approve(head,p.id,'responsible'),/недоступно/);
+  await approve(manager,p.id,'responsible');
+  await org({command:'close',kind:'reporting',id:link.id,expected_revision:1,valid_to:day});
+  assert.equal(listing().plans.find(x=>x.id===p.id).status,'stale');
+  await assert.rejects(approve(head,p.id,'head'),/изменились/);
+  const fresh=await make([row(a.id)]);
+  await approve(manager,fresh.id,'responsible');await approve(head,fresh.id,'head');
+  assert(store.trainingDetail(manager.id,1,a.id).approved);
+  const total=listing().rollup.find(v=>v.from===day&&v.to===due);
+  assert.equal(total.draft,1);assert.equal(total.approved,1);assert.equal(total.stale,1);assert.equal(total.assignments,2);
+  await store.close();store=await openSecureQA({dataDir:x.target});
+  assert.equal(listing().plans.find(x=>x.id===fresh.id).status,'approved');
+  assert.equal(listing().plans.find(x=>x.id===p.id).status,'stale');
+  console.log('LC93_GROUP_SCOPE_DIRECT_SIGNER_SNAPSHOT_ROLLUP_OK');
  }finally{await store.close()}
 });
