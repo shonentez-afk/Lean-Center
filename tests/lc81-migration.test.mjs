@@ -1636,7 +1636,7 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   await assert.rejects(store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null}),/Управляющий назначается на площадку/);
   const localRole=(await store.createReference(admin.id,'business_role',{code:'LC94B-MATRIX-COORDINATOR',name:'QA ответственный за матрицу участка'})).id;
   const localAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.actor,role_id:localRole,valid_from:'2020-01-01',valid_to:null})).id;
-  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail']});
+  await store.setPolicy(admin.id,{role_id:localRole,revision:0,permissions:['org.read','person.read_basic','person.read_directory','matrix.read','matrix.detail','matrix.create','matrix.retire','scale.read','skill.read','operation.read','sop.read_effective','shift.read','training.read','training.detail','development.read','development.detail','assessment.read','assessment.detail','person.create']});
   await store.grant(admin.id,{account_id:manager.id,assignment_id:localAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
   const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc94b-worker',password:password(),generate:false});
   await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','matrix.read']});
@@ -1672,6 +1672,30 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
   assert.equal((await prepare()).matrix_id,sheet.id);
   if(day<sheet.target_on)await assert.rejects(store.retireMatrix(manager.id,1,{id:sheet.id,expected_revision:sheet.rev,reason:'Слишком рано'}),/последнего дня/);
   await assert.rejects(store.saveMatrix(manager.id,1,{code:sheet.code,title:'Подмена',unit_id,scale_id:x.matrixScale,base_on:day,target_on:sheet.target_on,person_ids:sheet.roster.map(r=>r.person_id),columns:sheet.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:sheet.id,previous_rev:sheet.rev}),/месячный период/);
+  // A live monthly revision is a native replacement, not a second period.
+  const revInput=(expected_revision,keys)=>({...scope,expected_revision,keys});
+  const newPerson=await store.changeDirectory(manager.id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'LC94B-NEW',display_name:'QA новый сотрудник матрицы',unit_id}});
+  let review=get();
+  assert(review.revision.differences.joining.includes('QA новый сотрудник матрицы'));assert(review.revision.comparison_exact);
+  const input=revInput(review.period.rev,keys);
+  assert.throws(()=>store.matrixPeriodRevisionPreview(worker.id,1,input),/недоступен/);
+  const preview=store.matrixPeriodRevisionPreview(manager.id,1,input);
+  assert(preview.can_confirm);assert(preview.roster.some(r=>r.person_id===newPerson.id));
+  await assert.rejects(store.reviseMatrixPeriod(manager.id,1,{...input,token:preview.token,reason:''}),/основание/);
+  await assert.rejects(store.reviseMatrixPeriod(manager.id,1,{...input,token:'0'.repeat(64),reason:'Новый состав'}),/изменились/);
+  const attempts=await Promise.allSettled([store.reviseMatrixPeriod(manager.id,1,{...input,token:preview.token,reason:'Приём нового сотрудника'}),store.reviseMatrixPeriod(manager.id,1,{...input,token:preview.token,reason:'Повтор того же пересмотра'})]);
+  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);assert.equal(attempts.filter(x=>x.status==='rejected').length,1);
+  review=get();assert.equal(review.period.id,confirmed.id);assert.equal(review.period.version,2);assert.notEqual(review.period.matrix_id,sheet.id);assert.equal(review.versions.length,2);
+  const firstClosed=store.matrixDetail(manager.id,1,sheet.id),second=store.matrixDetail(manager.id,1,review.period.matrix_id);
+  assert.equal(firstClosed.snapshot.reason,'Приём нового сотрудника');assert.equal(firstClosed.state,'retired');assert(!firstClosed.roster.some(r=>r.person_id===newPerson.id));assert(second.roster.some(r=>r.person_id===newPerson.id));assert.equal(second.code,sheet.code);
+  assert.equal(second.cells[second.roster.findIndex(r=>r.person_id===newPerson.id)][0].actual,null);
+  assert(!review.revision.can_confirm);assert(!review.revision.changed);
+  await assert.rejects(store.reviseMatrixPeriod(manager.id,1,{...revInput(review.period.rev,keys),token:review.revision.token,reason:'Без изменений'}),/Нет изменений/);
+  const reorder=revInput(review.period.rev,[...keys].reverse()),reordered=store.matrixPeriodRevisionPreview(manager.id,1,reorder);
+  const third=await store.reviseMatrixPeriod(manager.id,1,{...reorder,token:reordered.token,reason:'Уточнён порядок компетенций'});
+  assert.equal(third.version,3);assert.deepEqual(store.matrixDetail(manager.id,1,sheet.id).totals,firstClosed.totals);
+  const finalKeys=[...keys].reverse(),latest=store.matrixDetail(manager.id,1,third.matrix_id);
+  assert.deepEqual(latest.columns.map(c=>c.skill_id+':'+c.document_id),finalKeys);
   // A prepared future period has no native matrix or cloned training. The
   // worker is tested on an isolated private checkpoint with a fixed clock.
   const bytes=await fs.readFile(path.join(x.target,'secure.lc81')),db=openDb(SQL,new Uint8Array(bytes.subarray('LC81QA1\n'.length+65)),{upgrade:false});
@@ -1680,20 +1704,24 @@ test('LC9.4B: one monthly draft, explicit review, stable native sheet, next-mont
    const due=dueMatrixPeriods(db,clock,3);assert.equal(due.length,1);assert.equal(due[0].month,next);
    assert.equal(prepareDueMatrixPeriods(db,clock,due,3),1);
    assert.equal(prepareDueMatrixPeriods(db,clock,due,3),0);
-   assert.deepEqual(JSON.parse(one(db,'SELECT selection_json FROM lc9_matrix_period WHERE unit_id=? AND month=?',[unit_id,next]).selection_json),keys);
+   assert.deepEqual(JSON.parse(one(db,'SELECT selection_json FROM lc9_matrix_period WHERE unit_id=? AND month=?',[unit_id,next]).selection_json),finalKeys);
    assert.equal(one(db,'SELECT matrix_id FROM lc9_matrix_period WHERE unit_id=? AND month=?',[unit_id,next]).matrix_id,null);
    checkMatrixPeriodIntegrity(db);
    assert.throws(()=>db.run('UPDATE lc9_matrix_period_event SET reason=reason'),/immutable matrix period event/);
+   assert.throws(()=>db.run('UPDATE lc9_matrix_period_version SET reason=reason'),/immutable matrix period version/);
   }finally{db.close()}
   const future=await prepare(next,null);assert.equal(future.state,'draft');
-  const n=get(next);assert.deepEqual(n.draft.selected,keys);assert(n.draft.previous_preliminary);assert(!n.draft.can_confirm);
+  const n=get(next);assert.deepEqual(n.draft.selected,finalKeys);assert(n.draft.previous_preliminary);assert(!n.draft.can_confirm);
   await assert.rejects(store.confirmMatrixPeriod(manager.id,1,{unit_id,month:next,expected_revision:n.period.rev,token:n.draft.token}),/текущем месяце/);
   assert.deepEqual(store.listResources(manager.id,'training.read').map(r=>r.id).sort(),beforeTraining);
   await store.close();store=await openSecureQA({dataDir:x.target});
   const again=store.authenticate('lc94b-manager',managerPass);
-  assert.equal(store.matrixPeriods(again.id,1,unit_id,month).period.matrix_id,sheet.id);
+  assert.equal(store.matrixPeriods(again.id,1,unit_id,month).period.matrix_id,latest.id);
+  assert.equal(store.matrixPeriods(again.id,1,unit_id,month).versions.length,3);
+  assert.deepEqual(store.matrixDetail(again.id,1,sheet.id).totals,firstClosed.totals);
   assert.equal(store.matrixPeriods(again.id,1,unit_id,next).period.id,future.id);
-  assert.deepEqual(store.matrixPeriods(again.id,1,unit_id,next).draft.selected,keys);
+  assert.deepEqual(store.matrixPeriods(again.id,1,unit_id,next).draft.selected,finalKeys);
+  console.log('LC94B2A_MONTH_REVISION_NATIVE_VERSION_FROZEN_SNAPSHOT_CONCURRENT_ROSTER_OK');
   console.log('LC94B_MONTH_UNIQUE_EXPLICIT_REVIEW_BACKGROUND_NO_CLONING_RESTART_OK');
  }finally{await store.close()}
 });

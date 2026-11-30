@@ -36,7 +36,7 @@ import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,ca
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
-import {matrixPeriods,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
+import {matrixPeriods,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity} from './matrix-periods.mjs';
 import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
 import {calendarWorkspace,calendarOptions,calendarDetail,createSchedule,changeSchedule,scheduleView,centerOptions,centerWorkspace,metricEvidence} from './center-commands.mjs';
@@ -1156,6 +1156,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   prepareMatrixPeriod(actor,revision,f){return mutate(db=>prepareMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   editMatrixPeriod(actor,revision,f){return mutate(db=>editMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   confirmMatrixPeriod(actor,revision,f){return mutate(db=>confirmMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  matrixPeriodRevisionPreview(actor,revision,f){return read(db=>matrixPeriodRevisionPreview(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  reviseMatrixPeriod(actor,revision,f){return mutate(db=>reviseMatrixPeriod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   // Process-only: the same unique draft constructor as the manual route.
   async runMatrixPeriodBackground(){
    const result={prepared:0,deferred:0};

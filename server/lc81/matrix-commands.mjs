@@ -39,7 +39,7 @@ export function suggestMatrix(db,a,f){
 function authorizeMatrix(db,a,m,action){
  must(a.read('matrix.read',m.id)&&a.allows(action,m.id,matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on)),403,'Матрица недоступна');
 }
-export function saveMatrix(db,input,a,{monthly=false}={}){
+export function saveMatrix(db,input,a,{monthly=false,monthlyRevision=null}={}){
  const keys=['code','title','unit_id','scale_id','base_on','target_on','person_ids','columns','previous_id','previous_rev'],filtered=exact(input,[...keys,'shift_id','profession_id','workplace_id','category_id']);
  must((exact(input,keys)||filtered)&&a.personId&&typeof input.code==='string'&&input.code.trim().length>0&&input.code.length<=80&&input.code===input.code.trim()&&typeof input.title==='string'&&input.title.trim().length>0&&input.title.length<=200&&isId(input.unit_id)&&isId(input.scale_id)&&date(input.base_on)&&date(input.target_on)&&input.base_on<=a.day&&input.target_on>=input.base_on,400,'Неверные реквизиты матрицы');
  must(Array.isArray(input.person_ids)&&input.person_ids.length>0&&input.person_ids.length<=300&&input.person_ids.every(isId)&&new Set(input.person_ids).size===input.person_ids.length&&Array.isArray(input.columns)&&input.columns.length>0&&input.columns.length<=150&&input.person_ids.length*input.columns.length<=12000&&input.columns.every(x=>exact(x,['skill_id','document_id'])&&isId(x.skill_id)&&(x.document_id===null||isId(x.document_id)))&&new Set(input.columns.map(x=>x.skill_id)).size===input.columns.length,400,'Неверный состав матрицы');
@@ -52,10 +52,15 @@ export function saveMatrix(db,input,a,{monthly=false}={}){
  const resource=matrixResource(db,input.unit_id,roster,columns,a.day,input.base_on);
  must(a.allows('matrix.create',input.unit_id,resource)&&a.allows('matrix.read',input.unit_id,resource),403,'Матрица выходит за область полномочий');
  const past=rows(db,'SELECT * FROM competency_matrix WHERE code=?',[input.code]);
- for(const row of past){must(row.unit_id===input.unit_id,403,'Матрица недоступна');authorizeMatrix(db,a,matrixFromRecord(row),'matrix.create')}
  const previous=past.find(x=>x.state==='active');
+ // Only the explicit monthly period command can replace its current version.
+ // A departing employee may make the old sheet unreadable to this unit; the
+ // replacement exposes no old data and requires both unit-level rights.
+ if(monthlyRevision){
+  must(monthly&&input.code.startsWith('LC9M:')&&previous?.id===monthlyRevision.previous_id&&input.previous_id===previous.id&&past.every(row=>row.unit_id===input.unit_id&&row.scale_id===input.scale_id&&!row.shift_id&&row.target_on===input.target_on)&&a.allows('matrix.retire',input.unit_id,unitResource(input.unit_id))&&a.allows('matrix.detail',input.unit_id,resource),403,'Пересмотр месячной матрицы недоступен');
+ }else for(const row of past){must(row.unit_id===input.unit_id,403,'Матрица недоступна');authorizeMatrix(db,a,matrixFromRecord(row),'matrix.create')}
  must(input.previous_id===(previous?.id??null)&&input.previous_rev===(previous?.rev??0),409,'Матрица изменена, обновите карточку');
- const payload={code:input.code,title:input.title.trim(),author_id:a.personId,unit_id:input.unit_id,shift_id:filters.shift_id??null,scale_id:input.scale_id,base_on:input.base_on,target_on:input.target_on,roster,columns,baseline:matrixBaseline(db,roster,columns,input.scale_id,input.base_on),previous_id:input.previous_id,previous_rev:input.previous_rev,business_offset_minutes:a.offsetMinutes??0};
+ const payload={code:input.code,title:input.title.trim(),author_id:a.personId,unit_id:input.unit_id,shift_id:filters.shift_id??null,scale_id:input.scale_id,base_on:input.base_on,target_on:input.target_on,roster,columns,baseline:matrixBaseline(db,roster,columns,input.scale_id,input.base_on),previous_id:input.previous_id,previous_rev:input.previous_rev,business_offset_minutes:a.offsetMinutes??0,...(monthlyRevision?{revision_reason:monthlyRevision.reason}:{})};
  const id=uuid(),eventId=uuid();
  try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:id,operation:'create',expected_revision:0,payload,occurred_at:a.at})}catch(e){throw new PilotError(422,'Матрица не прошла проверку: '+String(e.message||'ошибка').split('\n')[0].slice(0,220))}
  a.audit('matrix.create',eventId);

@@ -25,7 +25,7 @@ export function matrixPreparationStart(month,weekdays=3){
  while(weekdays){d.setUTCDate(d.getUTCDate()-1);if(d.getUTCDay()!==0&&d.getUTCDay()!==6)weekdays--}
  return d.toISOString().slice(0,10);
 }
-const table='lc9_matrix_period',events='lc9_matrix_period_event';
+const table='lc9_matrix_period',events='lc9_matrix_period_event',versions='lc9_matrix_period_version';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[table]);
 const lookup=(db,unit,month)=>exists(db)?one(db,'SELECT * FROM '+table+' WHERE unit_id=? AND month=?',[unit,month]):null;
 const native=(db,id)=>id?one(db,'SELECT * FROM competency_matrix WHERE id=?',[id]):null;
@@ -35,6 +35,10 @@ const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
 const canRead=(a,id)=>!!a.read('org.read',id)&&a.scope('matrix.read',id,unitResource(id));
 const canPrepare=(a,id)=>!!a.personId&&canRead(a,id)&&a.allows('matrix.create',id,unitResource(id))&&a.allows('matrix.detail',id,unitResource(id));
 const readablePerson=(a,id)=>a.read('person.read_directory',id)||a.read('person.read_basic',id);
+const canRevise=(a,r,m)=>!!m&&m.state==='active'&&r.month===a.day.slice(0,7)&&canPrepare(a,r.unit_id)&&a.allows('matrix.retire',r.unit_id,unitResource(r.unit_id));
+const hasVersions=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[versions]);
+const versionRecord=(db,id)=>hasVersions(db)?one(db,'SELECT * FROM '+versions+' WHERE matrix_id=?',[id]):null;
+const membershipSlice=roster=>roster.map(({person_id,membership_id,shift_id,profession_id,position_id})=>({person_id,membership_id,shift_id,profession_id,position_id}));
 const scaleOptions=matrixScaleOptions;
 function ensure(db){
  db.run(`CREATE TABLE IF NOT EXISTS lc9_matrix_period(
@@ -49,10 +53,21 @@ function ensure(db){
  actor_id TEXT REFERENCES person(id), occurred_at TEXT NOT NULL, reason TEXT NOT NULL,
  selection_json TEXT NOT NULL CHECK(json_valid(selection_json)), UNIQUE(period_id,rev));
  CREATE TRIGGER IF NOT EXISTS lc9_matrix_period_event_no_update BEFORE UPDATE ON lc9_matrix_period_event BEGIN SELECT RAISE(ABORT,'immutable matrix period event'); END;
- CREATE TRIGGER IF NOT EXISTS lc9_matrix_period_event_no_delete BEFORE DELETE ON lc9_matrix_period_event BEGIN SELECT RAISE(ABORT,'immutable matrix period event'); END;`);
+ CREATE TRIGGER IF NOT EXISTS lc9_matrix_period_event_no_delete BEFORE DELETE ON lc9_matrix_period_event BEGIN SELECT RAISE(ABORT,'immutable matrix period event'); END;
+ CREATE TABLE IF NOT EXISTS lc9_matrix_period_version(
+ matrix_id TEXT PRIMARY KEY REFERENCES competency_matrix(id),
+ period_id TEXT NOT NULL REFERENCES lc9_matrix_period(id), period_rev INTEGER NOT NULL,
+ previous_matrix_id TEXT UNIQUE REFERENCES competency_matrix(id), actor_id TEXT NOT NULL REFERENCES person(id),
+ occurred_at TEXT NOT NULL, reason TEXT NOT NULL, membership_json TEXT NOT NULL CHECK(json_valid(membership_json)),
+ UNIQUE(period_id,period_rev));
+ CREATE TRIGGER IF NOT EXISTS lc9_matrix_period_version_no_update BEFORE UPDATE ON lc9_matrix_period_version BEGIN SELECT RAISE(ABORT,'immutable matrix period version'); END;
+ CREATE TRIGGER IF NOT EXISTS lc9_matrix_period_version_no_delete BEFORE DELETE ON lc9_matrix_period_version BEGIN SELECT RAISE(ABORT,'immutable matrix period version'); END;`);
 }
 function log(db,r,action,actor,at,reason){
  db.run('INSERT INTO '+events+' VALUES(?,?,?,?,?,?,?,?)',[uuid(),r.id,r.rev,action,actor,at,reason,r.selection_json]);
+}
+function recordVersion(db,r,matrixId,previousId,a,roster,reason){
+ ensure(db);db.run('INSERT INTO '+versions+' VALUES(?,?,?,?,?,?,?,?)',[matrixId,r.id,r.rev,previousId,a.personId,a.at,reason,canonical(membershipSlice(roster))]);
 }
 function createDraft(db,{unit,month,scale,keys,origin=null,actor=null,at,reason}){
  ensure(db);const old=lookup(db,unit,month);if(old)return old;
@@ -86,6 +101,15 @@ function descriptor(db,a,r){
  const canOpen=!!cfg&&!!a.read('matrix.read',m.id)&&a.allows('matrix.detail',m.id,matrixResource(db,m.unit_id,cfg.roster,cfg.columns,a.day,m.base_on));
  return {id:r.id,month:r.month,rev:r.rev,state:m?(m.state==='retired'?'closed':'active'):'draft',matrix_id:canOpen?m.id:null,version:canOpen?m.version_no:null,can_open:canOpen,updated_at:r.updated_at,manual:!!r.manual};
 }
+function periodVersions(db,a,r){
+ if(!r?.matrix_id)return [];
+ return rows(db,'SELECT * FROM competency_matrix WHERE code=? AND unit_id=? ORDER BY version_no DESC',[monthlyMatrixCode(r.unit_id,r.month),r.unit_id]).flatMap(m=>{
+  const d=descriptor(db,a,{...r,matrix_id:m.id});
+  if(!d.can_open)return [];
+  const v=versionRecord(db,m.id);
+  return [{id:m.id,version:m.version_no,state:m.id===r.matrix_id?d.state:'superseded',base_on:m.base_on,created_at:m.created_at,reason:v?.reason??null}];
+ });
+}
 function preview(db,a,r){
  must(canPrepare(a,r.unit_id),403,'Подготовка матрицы недоступна');
  const {start,end}=monthBounds(r.month),on=start>a.day?start:a.day,current=rosterAt(db,r.unit_id,a.day),future=rosterAt(db,r.unit_id,on),currentSet=new Set(current.map(x=>x.person_id));
@@ -93,7 +117,7 @@ function preview(db,a,r){
  const roster=visible.map(x=>{
   const m=membership(db,x.person_id,on);
   const localShift=m.shift_id&&a.scope('shift.read',m.shift_id,unitResource(r.unit_id))?one(db,'SELECT name FROM work_shift WHERE id=? AND archived=0',[m.shift_id])?.name:null;
-  return {...x,membership_id:m.id,shift_id:m.shift_id,shift:m.shift_id?(a.read('shift.read',m.shift_id)?.data.name??localShift??'Смена'):null,current:currentSet.has(x.person_id)};
+  return {...x,membership_id:m.id,shift_id:m.shift_id,profession_id:m.profession_id,position_id:m.position_id,shift:m.shift_id?(a.read('shift.read',m.shift_id)?.data.name??localShift??'Смена'):null,current:currentSet.has(x.person_id)};
  });
  const choices=catalog(db,a,r.unit_id),selectedKeys=readKeys(r),selected=selectedKeys.map(k=>choices.find(c=>c.key===k)),columns=selected.filter(Boolean);
  const currentRows=visible.filter(x=>currentSet.has(x.person_id));
@@ -142,7 +166,8 @@ export function matrixPeriods(db,a,unit=null,month=null){
  const history=exists(db)?rows(db,'SELECT * FROM '+table+' WHERE unit_id=? ORDER BY month DESC',[unit]).map(r=>descriptor(db,a,r)):[];
  return {day:a.day,current_month:current,next_month:next,units,unit_id:unit,month:m,period:descriptor(db,a,p),history,
   can_prepare:may&&!p&&[current,next].includes(m),scales:may?scaleOptions(db,a,unit):[],prior_scale:may?prior?.scale_id??null:null,
-  draft:p&&!p.matrix_id&&may?preview(db,a,p):null};
+  draft:p&&!p.matrix_id&&may?preview(db,a,p):null,
+  versions:periodVersions(db,a,p),revision:p&&canRevise(a,p,native(db,p.matrix_id))?revisionView(db,a,p,native(db,p.matrix_id),readKeys(p)):null};
 }
 export function prepareMatrixPeriod(db,a,f){
  must(exact(f,['unit_id','month','scale_id'])&&isId(f.unit_id)&&(f.scale_id===null||isId(f.scale_id)),400,'Неверные реквизиты периода');
@@ -184,8 +209,54 @@ export function confirmMatrixPeriod(db,a,f){
  const title='Матрица компетенций · '+r.month+' · '+a.read('org.read',r.unit_id).data.name;
  const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:null,previous_rev:0},a,{monthly:true});
  db.run('UPDATE '+table+' SET matrix_id=?,rev=rev+1,updated_at=? WHERE id=?',[matrix.id,a.at,r.id]);
- const v=lookup(db,r.unit_id,r.month);log(db,v,'confirm',a.personId,a.at,'Подтверждение рабочего листа');a.audit('matrix.period.confirm',r.id);
+ const v=lookup(db,r.unit_id,r.month);log(db,v,'confirm',a.personId,a.at,'Подтверждение рабочего листа');recordVersion(db,v,matrix.id,null,a,p.roster,'Подтверждение рабочего листа');a.audit('matrix.period.confirm',r.id);
  return descriptor(db,a,v);
+}
+// Revising an active period creates the next native competency_matrix version.
+// The approved pointer and immutable journal advance in the same mutation.
+const validSelection=keys=>Array.isArray(keys)&&keys.length<=150&&keys.every(k=>typeof k==='string'&&k.length<=80)&&new Set(keys).size===keys.length;
+function activeForRevision(db,a,f){
+ must(isId(f.unit_id)&&monthValid(f.month)&&Number.isSafeInteger(f.expected_revision)&&f.expected_revision>0,400,'Неверный период или версия');
+ must(canPrepare(a,f.unit_id)&&a.allows('matrix.retire',f.unit_id,unitResource(f.unit_id)),403,'Пересмотр матрицы недоступен');
+ const r=lookup(db,f.unit_id,f.month),m=native(db,r?.matrix_id);
+ must(r&&canRevise(a,r,m),409,'Пересмотр возможен только для действующего листа текущего месяца; закрытый период не открывается заново');
+ must(r.rev===f.expected_revision,409,'Период изменён; откройте его заново');
+ return {r,m};
+}
+function revisionView(db,a,r,m,keys){
+ const oldKeys=readKeys(r),choices=catalog(db,a,r.unit_id);
+ // An inaccessible old reference may be retained only as an unresolved item.
+ const selected=keys.map(k=>choices.find(c=>c.key===k));
+ must(keys.every((k,i)=>!!selected[i]||oldKeys.includes(k))&&new Set(selected.filter(Boolean).map(c=>c.skill_id)).size===selected.filter(Boolean).length,403,'Есть недоступные или повторяющиеся навыки');
+ const p=preview(db,a,{...r,selection_json:canonical(keys)}),old=matrixFromRecord(m),v=versionRecord(db,m.id);
+ const oldMembership=v?JSON.parse(v.membership_json):old.roster.map(x=>{const h=membership(db,x.person_id,m.base_on);return {person_id:x.person_id,membership_id:h?.id??null,shift_id:h?.shift_id??null,profession_id:h?.profession_id??null,position_id:h?.position_id??null}});
+ const oldByPerson=new Map(old.roster.map(x=>[x.person_id,x])),oldLinks=new Map(oldMembership.map(x=>[x.person_id,x])),newIds=new Set(p.roster.map(x=>x.person_id));
+ const currentLinks=membershipSlice(p.roster),linkMap=new Map(currentLinks.map(x=>[x.person_id,x]));
+ const changed=p.roster.filter(x=>{const b=oldByPerson.get(x.person_id);return b&&(b.name!==x.name||b.position!==x.position||b.instructor!==x.instructor||canonical(oldLinks.get(x.person_id)??null)!==canonical(linkMap.get(x.person_id)))});
+ const joining=p.roster.filter(x=>!oldByPerson.has(x.person_id)),leaving=old.roster.filter(x=>!newIds.has(x.person_id));
+ const visibleLeaving=leaving.filter(x=>readablePerson(a,x.person_id));
+ const altered=!v||canonical(oldKeys)!==canonical(keys)||joining.length>0||leaving.length>0||changed.length>0||canonical(old.roster.map(x=>x.person_id))!==canonical(p.roster.map(x=>x.person_id));
+ const token=createHash('sha256').update(canonical({preview:p.token,matrix_id:m.id,matrix_rev:m.rev,keys})).digest('hex');
+ // Never disclose keys for inaccessible old columns. The unresolved count
+ // and explicit selection of accessible columns are sufficient to review.
+ return {...p,token,keys:keys.filter((k,i)=>!!selected[i]),comparison_exact:!!v,changed:!!altered,can_confirm:p.can_confirm&&altered,
+  differences:{joining:joining.map(x=>x.name),leaving:visibleLeaving.map(x=>x.name),changed:changed.map(x=>x.name),hidden_leaving:visibleLeaving.length!==leaving.length}};
+}
+export function matrixPeriodRevisionPreview(db,a,f){
+ must(exact(f,['unit_id','month','expected_revision','keys'])&&validSelection(f.keys),400,'Неверный перечень для пересмотра');
+ const {r,m}=activeForRevision(db,a,f);
+ return revisionView(db,a,r,m,f.keys);
+}
+export function reviseMatrixPeriod(db,a,f){
+ must(exact(f,['unit_id','month','expected_revision','keys','token','reason'])&&validSelection(f.keys)&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token)&&typeof f.reason==='string'&&f.reason.trim().length>0&&f.reason.length<=500,400,'Укажите перечень, проверенный предпросмотр и основание новой версии');
+ const {r,m}=activeForRevision(db,a,f),p=revisionView(db,a,r,m,f.keys),reason=f.reason.trim();
+ must(p.can_confirm,409,'Нет изменений либо неполный состав, шкала или перечень');
+ must(p.token===f.token,409,'Исходные данные изменились; повторно проверьте лист');
+ const title='Матрица компетенций · '+r.month+' · '+a.read('org.read',r.unit_id).data.name;
+ const matrix=saveMatrix(db,{code:monthlyMatrixCode(r.unit_id,r.month),title:title.slice(0,200),unit_id:r.unit_id,scale_id:r.scale_id,base_on:a.day,target_on:p.end,person_ids:p.roster.map(x=>x.person_id),columns:p.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),previous_id:m.id,previous_rev:m.rev},a,{monthly:true,monthlyRevision:{previous_id:m.id,reason}});
+ db.run('UPDATE '+table+' SET matrix_id=?,selection_json=?,rev=rev+1,updated_at=?,manual=1 WHERE id=?',[matrix.id,canonical(f.keys),a.at,r.id]);
+ const next=lookup(db,r.unit_id,r.month);log(db,next,'confirm',a.personId,a.at,reason);recordVersion(db,next,matrix.id,m.id,a,p.roster,reason);a.audit('matrix.period.revise',r.id);
+ return descriptor(db,a,next);
 }
 // Process-only preparation. No synthetic user, no approval, no copied values.
 // A missed start is caught up in the current month from its immediate prior
@@ -217,6 +288,19 @@ export function checkMatrixPeriodIntegrity(db){
   const keys=readKeys(r),history=rows(db,'SELECT * FROM '+events+' WHERE period_id=? ORDER BY rev',[r.id]),m=native(db,r.matrix_id);
   must(isId(r.id)&&isId(r.unit_id)&&isId(r.scale_id)&&monthValid(r.month)&&Array.isArray(keys)&&keys.length<=150&&new Set(keys).size===keys.length&&keys.every(k=>typeof k==='string'&&k.length<=80)&&history.length===r.rev&&history.every((e,i)=>e.rev===i+1)&&history[0]?.action==='prepare'&&history.at(-1)?.selection_json===r.selection_json,503,'Повреждён месячный период матрицы');
   must(!r.origin_id||one(db,'SELECT id FROM '+table+' WHERE id=? AND unit_id=? AND month=?',[r.origin_id,r.unit_id,previousMonth(r.month)]),503,'Неверное происхождение периода');
-  if(r.matrix_id)must(m&&m.code===monthlyMatrixCode(r.unit_id,r.month)&&m.unit_id===r.unit_id&&m.scale_id===r.scale_id&&!m.shift_id&&m.base_on.slice(0,7)===r.month&&m.target_on===monthBounds(r.month).end&&canonical(matrixFromRecord(m).columns.map(key))===r.selection_json&&history.at(-1)?.action==='confirm',503,'Неверная связь рабочего листа и периода');
+  if(r.matrix_id){
+   must(m&&m.code===monthlyMatrixCode(r.unit_id,r.month)&&m.unit_id===r.unit_id&&m.scale_id===r.scale_id&&!m.shift_id&&m.base_on.slice(0,7)===r.month&&m.target_on===monthBounds(r.month).end&&canonical(matrixFromRecord(m).columns.map(key))===r.selection_json&&history.at(-1)?.action==='confirm',503,'Неверная связь рабочего листа и периода');
+   const nativeVersions=rows(db,'SELECT * FROM competency_matrix WHERE code=? ORDER BY version_no',[m.code]),confirmed=history.filter(e=>e.action==='confirm');
+   must(nativeVersions.length===confirmed.length&&nativeVersions.at(-1)?.id===m.id,503,'Нарушена последовательность версий месячного листа');
+   for(const [i,n] of nativeVersions.entries()){
+    const e=confirmed[i],v=versionRecord(db,n.id),cfg=matrixFromRecord(n);
+    must(n.version_no===i+1&&n.unit_id===r.unit_id&&n.scale_id===r.scale_id&&!n.shift_id&&n.base_on.slice(0,7)===r.month&&n.target_on===monthBounds(r.month).end&&canonical(cfg.columns.map(key))===e.selection_json&&(!i||!!v),503,'Повреждена версия месячной матрицы');
+    if(i<nativeVersions.length-1)must(n.state==='retired'&&!!one(db,'SELECT matrix_id FROM matrix_closed_snapshot WHERE matrix_id=?',[n.id]),503,'Отсутствует закрытый срез предыдущей версии');
+    if(v){
+     const members=JSON.parse(v.membership_json);
+     must(v.period_id===r.id&&v.period_rev===e.rev&&v.previous_matrix_id===(nativeVersions[i-1]?.id??null)&&v.actor_id===e.actor_id&&v.reason===e.reason&&v.occurred_at===e.occurred_at&&Array.isArray(members)&&members.length===cfg.roster.length&&members.every((x,j)=>x.person_id===cfg.roster[j].person_id&&isId(x.membership_id)&&[x.shift_id,x.profession_id,x.position_id].every(id=>id===null||isId(id))),503,'Нарушен журнал версий матрицы');
+    }
+   }
+  }else must(history.every(e=>e.action!=='confirm'),503,'Подтверждённый период потерял рабочий лист');
  }
 }

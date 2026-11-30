@@ -314,6 +314,10 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const history=el('details');history.append(el('summary','История периодов'),d.history.length?table(['Период','Состояние','Версия','Действие'],d.history.map(r=>[r.month,periodStatus(r),r.version??'—',button(r.can_open?'Открыть лист':'Открыть период',()=>matrixPeriodsPanel(host,unitId,r.month,true))])):empty());n.append(history);
   if(p?.can_open)n.append(button('Открыть рабочий лист',()=>matrix(host,p.matrix_id),'primary'));
   else if(p&&p.state!=='draft')n.append(el('p','Рабочий лист сохранён, но полный состав недоступен по текущим полномочиям.','lc81-notice'));
+  if(d.versions?.length){
+   const versions=el('details');versions.append(el('summary','Версии листа за месяц'),table(['Версия','Состояние','Исходный срез','Основание',''],d.versions.map(v=>['v'+v.version,v.state==='superseded'?'Заменена':periodStatus(v),v.base_on,v.reason||'Ранее подтверждённая версия',button('Открыть v'+v.version,()=>matrix(host,v.id))])));n.append(versions);
+  }
+  if(d.revision)n.append(button('Пересмотреть состав и перечень',()=>matrixRevisionPanel(host,unitId,d.month,p,d.revision),'primary'));
   if(d.can_prepare){
    if(!d.scales.length)n.append(el('p','Корпоративная шкала 1–4 недоступна.','lc81-notice'));
    else{
@@ -357,6 +361,27 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   n.append(detail);setContent(host,n);
  }
 
+ async function matrixRevisionPanel(host,unitId,month,period,initial){
+  if(!discard())return;
+  const n=panel('Пересмотр действующей матрицы · '+month,el('p','Новая версия заменяет только рабочий лист. Прежняя версия закрывается с сохранением фактов и итогов; обучение, оценки, цели и допуски не создаются и не меняются.','lc81-notice'),button('← К месячному периоду',()=>matrixPeriodsPanel(host,unitId,month)));
+  const picker=matrixPicker('Перечень компетенций и порядок',initial.choices.map(c=>({key:c.key,label:c.title+' · '+c.skill})),'revision_',initial.selected),out=el('div'),request={unit_id:unitId,month,expected_revision:period.rev};
+  if(initial.unresolved)n.append(el('p','Есть недоступные прежние связи: '+initial.unresolved+'. Проверьте перечень явно.','lc81-notice'));
+  const load=async()=>{const keys=picker.keys(),q=await api('matrix/period/revision-preview',{...request,keys});
+   const diff=q.differences,parts=Object.entries({joining:'Добавляются',leaving:'Выбывают',changed:'Меняется кадровая связь, смена, должность или роль'}).filter(([k])=>diff[k].length).map(([k,l])=>el('p',l+': '+diff[k].join(', ')));
+   if(diff.hidden_leaving)parts.push(el('p','Часть прежнего состава больше недоступна; персональные данные не раскрываются.','muted'));
+   if(!q.comparison_exact)parts.push(el('p','Прежняя версия создана до фиксации кадровой связи в журнале; сравнение этой связи предварительное.','muted'));
+   const fields=[panel('Изменения состава',...(parts.length?parts:[el('p','Нет видимых кадровых изменений.','muted')]))];
+   if(q.size_ok&&q.roster.length&&q.columns.length){const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name,r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',(x.actual??'—')+(x.target!==null?' / '+x.target:''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');fields.push(panel('Новый лист · факт / цель на '+q.day,sheet))}
+   if(q.can_confirm)fields.push(form([input('reason','Основание новой версии')],'Подтвердить новую версию',async f=>{
+    if(JSON.stringify(picker.keys())!==JSON.stringify(keys))throw Error('Перечень изменился. Обновите предпросмотр');
+    const saved=await api('matrix/period/revise',{...request,keys,token:q.token,reason:value(f,'reason')});f.lcResetForm?.();note('Новая версия подтверждена; прежний лист сохранён');await matrix(host,saved.matrix_id);
+   }));
+   else fields.push(el('p',q.changed?'Неполный состав, шкала или перечень. Подтверждение недоступно.':'Нет изменений состава или перечня. Новая версия не нужна.','lc81-notice'));
+   out.replaceChildren(...fields);
+  };
+  n.append(picker.box,button('Проверить новый состав',load,'primary'),out);setContent(host,n);
+  if(!initial.unresolved)await load();
+ }
  async function matrixEditor(host,previous=null){
   if(!discard())return;
   const info=await api('matrix/info'),unit=select('unit_id','Подразделение',opts(info.units)),base=dt('base_on','Дата исходного среза',previous?.base_on||info.day),out=el('div');

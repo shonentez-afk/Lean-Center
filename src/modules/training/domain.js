@@ -221,7 +221,7 @@ export function applyTrainingEvent(db,e,old){
    freezeMatrixVersion(db,old,{day:closedOn,at:e.occurred_at,actorId:p.actor_id??null,eventId:e.id,reason:p.reason});
    update(db,t,id,{state:'retired'});return
   }
-  createOnly(e,old);exact(p,['code','title','author_id','unit_id','shift_id','scale_id','base_on','target_on','roster','columns','baseline','previous_id','previous_rev',...offset]);
+  createOnly(e,old);exact(p,['code','title','author_id','unit_id','shift_id','scale_id','base_on','target_on','roster','columns','baseline','previous_id','previous_rev',...offset,...(Object.hasOwn(p,'revision_reason')?['revision_reason']:[])]);
   invariant(required(p.code,80)&&required(p.title,200)&&period(p.base_on,p.target_on)&&p.target_on&&p.base_on<=eventDay(e),'Укажите код, название, дату среза и целевую дату');
   person(db,p.author_id);if(p.unit_id)active(db,'org_unit',p.unit_id);if(p.shift_id)active(db,'work_shift',p.shift_id);
   invariant(corporateScaleValid(db,p.scale_id),'Для матрицы нужна точная корпоративная шкала 1–4');
@@ -252,7 +252,8 @@ export function applyTrainingEvent(db,e,old){
   const current=one(db,"SELECT * FROM competency_matrix WHERE code=? AND state='active'",[p.code]);
   invariant(p.previous_id===(current?.id||null)&&p.previous_rev===(current?.rev||0),'Матрица уже изменена другим пользователем. Обновите данные перед сохранением');
   const prev=one(db,'SELECT MAX(version_no) n FROM competency_matrix WHERE code=?',[p.code])?.n||0;
-  if(current)freezeMatrixVersion(db,current,{day:closedOn,at:e.occurred_at,actorId:p.author_id,eventId:e.id,reason:'Создание следующей версии матрицы'});
+  if(Object.hasOwn(p,'revision_reason'))invariant(current&&p.code.startsWith('LC9M:')&&required(p.revision_reason,500),'Основание пересмотра допустимо только для действующего месячного листа');
+  if(current)freezeMatrixVersion(db,current,{day:closedOn,at:e.occurred_at,actorId:p.author_id,eventId:e.id,reason:p.revision_reason??'Создание следующей версии матрицы'});
   db.run("UPDATE competency_matrix SET state='retired',rev=rev+1 WHERE code=? AND state='active'",[p.code]);
   store(db,t,{id,code:p.code,title:p.title,author_id:p.author_id,unit_id:p.unit_id,shift_id:p.shift_id,scale_id:p.scale_id,base_on:p.base_on,target_on:p.target_on,roster_json:canonical(p.roster),columns_json:canonical(p.columns),baseline_json:canonical(p.baseline),created_at:e.occurred_at,state:'active',version_no:prev+1,rev:1});return
  }
