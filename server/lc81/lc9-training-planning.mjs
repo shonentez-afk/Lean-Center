@@ -32,6 +32,7 @@ function candidate(db,a,p,s,c){
  if(one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND skill_id=? AND state IN('planned','in_progress')",[p.id,s.id]))return null;
  const actual=c.valid&&c.same&&c.revisionCurrent?fact.level:null;
  const reason=actual!==null?'Факт ниже цели':!fact?'Нет подтверждённой оценки':fact.observation_state!=='rated'?'Нет подтверждённого уровня':!c.valid?'Срок оценки истёк':!c.same?'Другая шкала оценки':'Требуется подтверждение по актуальной редакции СОП';
+ if(a.matrixCandidateAllowed&&!a.matrixCandidateAllowed(p,s))return null;
  return {trainee_id:p.id,trainee:pRead.data.display_name,unit_id:p.unit_id,shift_id:p.shift_id??null,operation_id:s.operation_id,operation:operation.data.name,skill_id:s.id,skill:s.name,scale_id:goal.scale_id,target_level:goal.required_level,actual,reason,revision_id:standard.id,sop:sop.data.code+' · '+sop.data.title+' · v'+sop.data.version_no,basis:{day:a.day,requirement_id:goal.id,requirement_rev:goal.rev,assessment_id:fact?.session_id??null}};
 }
 export function matrixTrainingCandidates(db,a,unit=null,page=0){

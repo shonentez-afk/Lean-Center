@@ -928,10 +928,32 @@ async function firstSetupPanel(){
  });
  n.append(el('p','Укажите не менее двух разных людей. При совмещении отметьте несколько ролей в одной карточке. Начальное кадровое назначение: дневной график 5/2, без смены. Импорт XLSX не требуется.'),f,review);return n;
 }
+async function shiftMatrixPanel(grantId,onBack,page=0){
+ const d=await api('lc9/shift-matrix-candidates?'+new URLSearchParams({grant_id:grantId,page:String(page)})),root=el('div');
+ const refresh=async(next=0)=>{if(!root.isConnected)return;const n=await shiftMatrixPanel(grantId,onBack,next);root.replaceWith(n);refreshIndicator()};
+ root.append(panel('Подбор обучения из матрицы смены',button('← Планы смены',onBack),el('p','Только подтверждённый состав выбранной смены, актуальные требования и СОП. Неоценённое не равно нулю. Выберите сотрудников с одинаковой операцией, целью и методикой, затем укажите инструктора. Из другой смены доступны только имена действующих инструкторов этой операции своего подразделения, без их карточек.','muted')));
+ const by=new Map();for(const r of d.items){const k=JSON.stringify([r.operation_id,r.skill_id,r.scale_id,r.revision_id,r.target_level]);if(!by.has(k))by.set(k,[]);by.get(k).push(r)}
+ for(const rs of by.values()){
+  const first=rs[0];
+  const choices=table(['Выбор','Сотрудник','Факт','Цель','Основание'],rs.map((r,i)=>[check('row_'+i,'Включить'),r.trainee,r.actual??'Не подтверждено',r.target_level,r.reason]));
+  root.append(panel(first.operation+' · '+first.skill,el('p',first.sop,'muted'),form([choices],'Подготовить назначения',async f=>{
+   const selected=rs.filter((r,i)=>f.elements.namedItem('row_'+i).checked);
+   if(!selected.length)throw Error('Выберите сотрудников');
+   f.lcResetForm?.();
+   const editor=el('div');root.replaceChildren(button('← Подбор из матрицы',async()=>{if(discard())await refresh(d.page)}),editor);
+   await trainingUI.shiftMatrixAssignmentEditor(editor,grantId,selected,()=>refresh(d.page));
+  })));
+ }
+ if(!d.items.length)root.append(panel('Нет новых кандидатов',el('p','Проверьте требования, открытые назначения, организационные связи и действующие редакции СОП.')));
+ const nav=el('div',undefined,'row');nav.append(el('span','Кандидатов: '+d.total+' · страница '+(d.page+1)));
+ if(d.page>0)nav.append(button('Назад',async()=>{if(discard())await refresh(d.page-1)}));
+ if((d.page+1)*d.page_size<d.total)nav.append(button('Далее',async()=>{if(discard())await refresh(d.page+1)}));
+ root.append(nav);return root;
+}
 async function shiftProductionPlansPanel(grantId,from,to,onBack){
  const data=await api('lc9/shift-plans?'+new URLSearchParams({grant_id:grantId})),root=el('div');
  const refresh=async()=>{if(!root.isConnected)return;const next=await shiftProductionPlansPanel(grantId,from,to,onBack);root.replaceWith(next);refreshIndicator()};
- root.append(panel('Планы производственного обучения смены',button('← Моя смена',onBack),el('p',(data.scope==='substitute'?'Временное замещение · ':'Собственная смена · ')+'Составы из существующих назначений. Подпись доступна только назначенному непосредственному руководителю или его уполномоченному заместителю; руководитель подразделения согласует отдельно.','muted')));
+ root.append(panel('Планы производственного обучения смены',button('← Моя смена',onBack),button('Подобрать из матрицы смены',async()=>{if(!discard())return;const n=await shiftMatrixPanel(grantId,async()=>{if(!discard())return;const p=await shiftProductionPlansPanel(grantId,from,to,onBack);n.replaceWith(p);refreshIndicator()});root.replaceChildren(n)},'primary'),el('p',(data.scope==='substitute'?'Временное замещение · ':'Собственная смена · ')+'Составы из существующих назначений. Подпись доступна только назначенному непосредственному руководителю или его уполномоченному заместителю; руководитель подразделения согласует отдельно.','muted')));
  const tableRows=rs=>rs.map(t=>[t.trainee,t.operation,t.instructor||'Не раскрывается',t.assigned_on,t.due_on,t.target_level??'—']);
  const headers=['Обучаемый','Операция','Инструктор','Начало','Срок','Цель'];
  if(data.candidates.length){

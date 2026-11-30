@@ -121,3 +121,41 @@ test('LC9.3C2B: exact shift plan preparation and explicit replacement signature,
   console.log('LC93_SHIFT_PLAN_EXACT_GRANT_DIRECT_MANAGER_DEPUTY_REVOCATION_OK');
  }finally{await x.cleanup()}
 });
+
+test('LC9.3C2B2: matrix batch in exact shift, source checks, atomic validation, no generic write or duplicate',async()=>{
+ const q=await setupShiftAccess({workspace:true,matrixOnly:true}),{x,s,c,m,day,request,createLogin,approve}=q;
+ try{
+  const actor=c.requester.id,admin=c.admin;
+  const r=await request(m.a.person,m.a.employment),primary=await createLogin(r,'shift-matrix-primary'),issued=await approve(r,primary.rev),grant_id=issued.grant_id;
+  const profession=s.lc9OrgLinks(admin,1).employment.find(e=>e.id===m.ws2.employment).profession_id;
+  assert(profession);
+  const create=(code,shift_id)=>s.changeDirectory(actor,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:code,display_name:code,unit_id:x.unit,profession_id:profession,position_id:null,shift_id},initial:{valid_from:'2020-01-02',mode:'shift',workplace_ids:[],reason:'QA новый сотрудник'}});
+  const one=await create('LC93-MATRIX-ONE',q.shift),two=await create('LC93-MATRIX-TWO',q.shift),foreign=await create('LC93-MATRIX-OTHER',q.localShift);
+  for(const person of [one,two])await s.lc9ChangePersonnelLinks(actor,1,{command:'assign_reporting',subject_employment_id:person.employment_id,manager_employment_id:m.a.employment,kind:'direct',valid_from:day,valid_to:null,note:'QA непосредственный руководитель'});
+  const view=()=>s.lc9ShiftMatrixCandidates(primary.id,1,grant_id,0),d=view();
+  const a=d.items.find(t=>t.trainee_id===one.id),b=d.items.find(t=>t.trainee_id===two.id);
+  assert(a&&b);assert.equal(a.actual,null);assert.equal(a.target_level,3);assert.equal(a.revision_id,x.old);
+  assert(!d.items.some(t=>t.trainee_id===foreign.id||t.trainee_id===m.ws2.person));
+  assert.throws(()=>s.lc9ShiftMatrixCandidates(primary.id,1,q.foreignShift,0),reject(403));
+  const select=r=>({trainee_id:r.trainee_id,operation_id:r.operation_id,revision_id:r.revision_id,skill_id:r.skill_id,scale_id:r.scale_id,target_level:r.target_level,matrix_basis:r.basis});
+  const opts=s.lc9ShiftMatrixOptions(primary.id,1,{grant_id,selection:select(a)});
+  assert(opts.mentors.length);
+  const input=r=>({...select(r),authorization_id:opts.mentors[0].id,assigned_on:day,due_on:plus(day,30),reason:r.reason,variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development'});
+  const batch={grant_id,inputs:[input(a),input(b)]};
+  await assert.rejects(s.createTraining(primary.id,1,input(a)),reject(403));
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,{...batch,inputs:[input(a),{...input(b),target_level:2}]}),reject(409));
+  assert(view().items.some(t=>t.trainee_id===one.id));
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,{...batch,inputs:[input(a),{...input(b),trainee_id:foreign.id}]}),reject(403));
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,{...batch,inputs:[input(a),input(a)]}),reject(400));
+  const saved=await s.lc9CreateShiftMatrixBatch(primary.id,1,batch);assert.equal(saved.items.length,2);
+  assert(saved.items.every(t=>t.rev===1));
+  assert(!view().items.some(t=>[one.id,two.id].includes(t.trainee_id)));
+  await assert.rejects(s.lc9CreateShiftMatrixBatch(primary.id,1,batch),reject(409));
+  const plans=s.lc9ShiftPlans(primary.id,1,grant_id),items=saved.items.map(t=>plans.candidates.find(r=>r.id===t.id));assert(items.every(Boolean));
+  const plan=await s.lc9CreateShiftPlan(primary.id,1,{grant_id,plan:{title:'QA из матрицы',from:day,to:plus(day,30),rows:items.map(r=>({id:r.id,rev:r.rev}))}});
+  await s.lc9ApproveShiftPlan(primary.id,1,{grant_id,id:plan.id,note:'QA первый голос'});
+  await s.approveProductionPlan(x.users.leader.id,1,{id:plan.id,kind:'head',note:'QA второй голос'});
+  assert(saved.items.every(t=>s.trainingDetail(x.users.leader.id,1,t.id).approved));
+  console.log('LC93_SHIFT_MATRIX_ATOMIC_BATCH_NATIVE_PLAN_TWO_SIGNATURES_OK');
+ }finally{await x.cleanup()}
+});

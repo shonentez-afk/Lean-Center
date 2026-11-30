@@ -3,8 +3,8 @@ import {setupApproval} from './lc83-approval-fixture.mjs';
 import {accessFixture} from './lc9-access-fixture.mjs';
 import {ROLE_PRESETS} from '../server/lc81/role-presets.mjs';
 export const plus=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
-export async function setupShiftAccess({workspace=false}={}){
- const x=await setupApproval({lc9Org:true,workplaceQr:true,lc9ShiftWork:workspace});const s=x.store;
+export async function setupShiftAccess({workspace=false,matrixOnly=false}={}){
+ const x=await setupApproval({lc9Org:true,workplaceQr:!matrixOnly,lc9ShiftWork:workspace});const s=x.store;
  try{
   const c=await accessFixture(x),m=c.m,day=x.day,until=plus(day,30),shift=x.orgPilot.shiftA,foreignShift=x.orgPilot.shiftB;
   const presets=s.adminData(c.admin,1).rolePresets;

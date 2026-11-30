@@ -9,6 +9,7 @@ import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShi
 import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
 import {shiftWorkspaceGrants,shiftWorkspace} from './lc9-shift-workspace.mjs';
 import {shiftPlanAccess,shiftPlanView,shiftPlanCreate,shiftPlanApprove} from './lc9-shift-plan-access.mjs';
+import {shiftMatrixCandidates,shiftMatrixOptions,resolveShiftMatrixBatch} from './lc9-shift-matrix.mjs';
 import {matrixTrainingCandidates} from './lc9-training-planning.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
@@ -740,6 +741,19 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   })},
   lc9ShiftWorkspace(actor,revision,f){return read(db=>shiftWorkspace(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
   lc9ShiftPlans(actor,revision,grantId){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanView(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),grantId)})},
+  lc9ShiftMatrixCandidates(actor,revision,grantId,page){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftMatrixCandidates(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),grantId,page)})},
+  lc9ShiftMatrixOptions(actor,revision,f){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftMatrixOptions(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},
+  async lc9CreateShiftMatrixBatch(actor,revision,f){
+   const resolve=db=>{const a=checkedAccount(db,actor,revision);return resolveShiftMatrixBatch(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)};
+   const first=read(db=>resolve(db).map(x=>x.resolved));
+   try{await verifyDomainEvents(first.map(x=>({id:uuid(),entity_type:'training_assignment',entity_id:uuid(),operation:'create',expected_revision:0,payload:x.payload,occurred_at:at()})),ref=>readFile(ref))}
+   catch(e){throw new PilotError(422,'Проверьте исходные СОП и планы TWI: '+String(e.message||'ошибка').split('\n')[0].slice(0,200))}
+   return mutate(db=>{
+    const next=resolve(db);
+    must(JSON.stringify(next.map(x=>x.resolved))===JSON.stringify(first),409,'Основание или полномочия изменились; обновите подбор');
+    return {items:next.map(x=>createTraining(db,x.resolved,x.access))};
+   });
+  },
   lc9CreateShiftPlan(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanCreate(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},
   lc9ApproveShiftPlan(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanApprove(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},
   lc9PersonnelLinks(actor,revision){return read(db=>personnelLinksView(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},

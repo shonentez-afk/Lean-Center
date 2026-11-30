@@ -154,6 +154,11 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     for(const k of ['training_page','task_page','calendar_page','person_page','skill_page']){const raw=url.searchParams.get(k);q[k]=raw===null?0:/^\d+$/.test(raw)?Number(raw):NaN}
     reply(res,200,store.lc9ShiftWorkspace(a.id,a.credential_revision,q));return;
    }
+   if(req.method==='GET'&&p==='/api/lc81/lc9/shift-matrix-candidates'){
+    const raw=url.searchParams.get('page');reply(res,200,store.lc9ShiftMatrixCandidates(a.id,a.credential_revision,url.searchParams.get('grant_id'),raw===null?0:/^\d+$/.test(raw)?Number(raw):NaN));return;
+   }
+   if(req.method==='POST'&&p==='/api/lc81/lc9/shift-matrix-options'){reply(res,200,store.lc9ShiftMatrixOptions(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/shift-matrix-create'){reply(res,200,await store.lc9CreateShiftMatrixBatch(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/shift-plans'){reply(res,200,store.lc9ShiftPlans(a.id,a.credential_revision,url.searchParams.get('grant_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/shift-plan-create'){reply(res,200,await store.lc9CreateShiftPlan(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/shift-plan-approve'){reply(res,200,await store.lc9ApproveShiftPlan(a.id,a.credential_revision,await body(req)));return}
