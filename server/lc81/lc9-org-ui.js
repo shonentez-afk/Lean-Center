@@ -21,6 +21,8 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
  async function open(host,context={}){
   if(!discard())return;
   let active=context.tab||'branches',data=await api('admin/lc9-organisation');
+  const visibleTabs=data.mode==='reference'?tabs.filter(([k])=>['branches','shifts','history'].includes(k)):tabs;
+  if(!visibleTabs.some(([k])=>k===active))active=visibleTabs[0][0];
   let unit=context.unit_id||'',person=context.person_id||'';
   const root=panel('Организационные связи',el('p','Рабочие назначения и справочные связи с датами действия. Они не создают учётную запись, право доступа, оценку или подпись.','muted'));
   root.dataset.lc9Organisation='1';
@@ -29,7 +31,7 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
   const people=()=>data.people.map(x=>[x.id,x.display_name+' · '+x.employee_code]);
   const unitFilter=field('filter_unit','Подразделение',units(),unit),personFilter=field('filter_person','Сотрудник',people(),person);
   for(const [f,label] of [[unitFilter,'Все подразделения'],[personFilter,'Все сотрудники']]){const s=f.querySelector('select');s.required=false;s.options[0].textContent=label}
-  filters.append(unitFilter,personFilter);
+  filters.append(unitFilter);if(data.mode!=='reference')filters.append(personFilter);
   const name=id=>byId(data.units,id)?.name||'Архивное подразделение';
   const emp=id=>byId(data.employment,id);
   const employee=id=>byId(data.people,id)?.display_name||'Архивная запись';
@@ -112,7 +114,7 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
     body.replaceChildren(panel('Версии классификации',grid(['Подразделение','Версия','Действует с','Ветка','Основание','Дата записи'],data.branches.filter(r=>scopeUnit(r.unit_id)).map(r=>[name(r.unit_id),r.rev,r.effective_from,branchLabels[r.kind],r.note,r.changed_at]))),panel('История завершения связей',grid(['Связь','Версия','Было','Стало','Основание','Дата записи'],data.closures.filter(visibleClosure).map(r=>[closureLabel(r),r.rev,r.old_valid_to||'Бессрочно',r.new_valid_to,r.note,r.changed_at]))));
    }
   }
-  for(const [key,label] of tabs){const b=button(label,()=>{if(!discard())return;active=key;closeEditor();draw()},'lc81-card-tab');b.dataset.tab=key;nav.append(b)}
+  for(const [key,label] of visibleTabs){const b=button(label,()=>{if(!discard())return;active=key;closeEditor();draw()},'lc81-card-tab');b.dataset.tab=key;nav.append(b)}
   function filterChange(){if(!discard()){unitFilter.querySelector('select').value=unit;personFilter.querySelector('select').value=person;return}unit=unitFilter.querySelector('select').value;person=personFilter.querySelector('select').value;closeEditor();draw()}
   unitFilter.querySelector('select').addEventListener('change',filterChange);personFilter.querySelector('select').addEventListener('change',filterChange);
   root.append(filters,nav,editor,body);draw();host.replaceChildren(root);root.scrollIntoView({block:'nearest'});

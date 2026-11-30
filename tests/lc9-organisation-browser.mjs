@@ -96,9 +96,12 @@ try{
  for(const [shift_id,unit_id] of [[o.shiftA,x.unit],[o.shiftB,x.unitB]])await s.lc9ChangeOrgLinks(admin.id,1,{command:'bind_shift',shift_id,unit_id,local_code:'02',valid_from:'2020-01-01',valid_to:null,note:'Учебные смены перевода'});
  const manager=await profile('manager');await manager.go('employment.read');
  const member=snapshot().people.find(r=>r.id===o.members.a.person);
- const empRow=manager.content.getByRole('row').filter({has:manager.content.getByRole('cell',{name:member.display_name,exact:true})});
+ assert(s.employmentDetail(u.manager.id,1,o.members.a.employment).can_transfer,'server grants transfer to fixture manager');
+ // has is evaluated relative to each row, not relative to #content.
+ const empRow=manager.content.getByRole('row').filter({has:manager.page.getByRole('cell',{name:member.display_name,exact:true})});
+ await empRow.waitFor();assert.equal(await empRow.count(),1,'employee row in permitted registry');
  await empRow.getByRole('button',{name:'Изменить назначение',exact:true}).click();
- const edit=manager.content.locator('form').filter({has:manager.content.getByRole('button',{name:'Оформить новое назначение',exact:true})});
+ const edit=manager.content.locator('form').filter({has:manager.page.getByRole('button',{name:'Оформить новое назначение',exact:true})});
  await edit.waitFor();await manager.ready();
  const mf=name=>edit.locator('[name="'+name+'"]');
  await mf('mode').selectOption('shift');

@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import https from 'node:https';
+import {execFileSync} from 'node:child_process';
+import {chromium} from 'playwright';
+import {setupApproval} from './lc83-approval-fixture.mjs';
+import {accessFixture} from './lc9-access-fixture.mjs';
+import {createSecureQAServer} from '../server/lc81/http.mjs';
+const x=await setupApproval({lc9Org:true,workplaceQr:true});let browser,server,proxy;
+const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
+try{
+ const c=await accessFixture(x),s=x.store,day=x.day,until=new Date(Date.parse(day+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
+ const key=path.join(x.root,'lc9-access-key.pem'),cert=path.join(x.root,'lc9-access-cert.pem');
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-days','1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
+ proxy=https.createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},(req,res)=>{
+  const up=http.request({hostname:'127.0.0.1',port:server.address().port,path:req.url,method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res)});
+  up.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()});req.pipe(up);
+ });
+ await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+ const origin='https://127.0.0.1:'+proxy.address().port;
+ server=createSecureQAServer({store:s,origin});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ browser=await chromium.launch({headless:true});const errors=[];
+ async function profile(name,mobile=false){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),content=page.locator('#content');
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  await page.goto(origin);await page.locator('#login input[name=login]').fill(name);await page.locator('#login input[name=password]').fill(x.password);
+  await page.getByRole('button',{name:'Войти',exact:true}).click();
+  await page.locator('#workspace').waitFor();
+  const ready=async()=>{await page.bringToFront();await page.locator('html:not(.lc81-access-check)').waitFor();await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});await page.locator('#save-indicator[data-kind="saved"]').waitFor();assert.equal(await page.locator('#status.error').count(),0)};
+  const go=async action=>{
+   await ready();const nav=page.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
+   await nav.waitFor({state:'attached'});
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   await nav.click();await page.locator('#nav [data-action="'+action+'"][aria-current="page"]').waitFor({state:'attached'});await ready();
+  };
+  const submit=async(form,label,route)=>{
+   const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/'+route&&r.request().method()==='POST');
+   await form.getByRole('button',{name:label,exact:true}).click();const res=await response;assert.equal(res.status(),200,'protected command '+route);const data=await res.json();await ready();return data;
+  };
+  await ready();return {ctx,page,content,ready,go,submit};
+ }
+ const ref=await profile('lc9-reference');await ref.go('org.read');
+ await ref.content.getByRole('button',{name:'Организационные связи',exact:true}).click();
+ const org=ref.content.locator('[data-lc9-organisation="1"]');await org.waitFor();
+ assert.equal(await org.getByRole('button',{name:'Графики',exact:true}).count(),0);
+ assert.equal(await org.getByRole('button',{name:'Рабочие места',exact:true}).count(),0);
+ assert.equal(await ref.page.locator('#nav [data-action="lc9.access.manage"]').count(),0);
+ await org.getByRole('button',{name:'Уточнить ветку',exact:true}).click();
+ const rf=org.locator('form');await rf.locator('[name=unit_id]').selectOption(x.unit);await rf.locator('[name=kind]').selectOption('production');await rf.locator('[name=note]').fill('Учебная ветка');
+ await ref.submit(rf,'Сохранить','admin/lc9-organisation');await ref.ctx.close();
+ const requester=await profile('leader',true);await requester.go('person.read_directory');
+ const row=requester.content.locator('tr').filter({hasText:'Учебный LC9 d'});
+ await row.getByRole('button',{name:'Запросить доступ',exact:true}).click();
+ const form=requester.content.locator('form').filter({has:requester.page.getByRole('button',{name:'Отправить запрос',exact:true})});
+ await form.waitFor();
+ assert.equal(await form.locator('[name=person_id]').inputValue(),c.m.d.person);
+ assert.equal(await form.locator('[name=person_id] option[value="'+c.m.c.person+'"]').count(),0);
+ assert.equal(await form.locator('[name=role_id] option[value="'+c.accessRole+'"]').count(),0);
+ await form.locator('[name=role_id]').selectOption(c.personalRole);assert.equal(await form.locator('[name=scope]').inputValue(),'self');
+ await form.locator('[name=valid_to]').fill(until);await form.locator('[name=reason]').fill('Учебный запрос из карточки');
+ await form.locator('[name=confirmed]').check();
+ const r=await requester.submit(form,'Отправить запрос','lc9/access-request');await requester.ctx.close();
+ const access=await profile('lc9-access');await access.go('lc9.access.manage');
+ assert.equal(await access.page.locator('#nav [data-action="admin"]').count(),0);
+ assert.equal(await access.page.locator('#nav [data-action="person.read_directory"]').count(),0);
+ const requestRow=()=>access.content.locator('tr').filter({hasText:'Учебный LC9 d'});
+ await requestRow().getByRole('button',{name:'Создать учётную запись',exact:true}).click();
+ const accountForm=access.content.locator('form').filter({has:access.page.getByRole('button',{name:'Создать учётную запись',exact:true})});
+ await accountForm.locator('[name=login]').fill('lc9-browser-target');
+ await accountForm.locator('[name=note]').fill('Отдельное создание входа');await accountForm.locator('[name=confirmed]').check();
+ const created=await access.submit(accountForm,'Создать учётную запись','lc9/access-request/change');
+ assert.deepEqual(s.session(created.id,1).permissions,[]);
+ await access.page.locator('#issued').waitFor();await access.page.getByRole('button',{name:'Пароль записан · скрыть',exact:true}).click();
+ await requestRow().getByRole('button',{name:'Подтвердить доступ',exact:true}).click();
+ const grantForm=access.content.locator('form').filter({has:access.page.getByRole('button',{name:'Подтвердить доступ',exact:true})});
+ await grantForm.locator('[name=note]').fill('Доступ подтверждён отдельно');await grantForm.locator('[name=confirmed]').check();
+ const result=await access.submit(grantForm,'Подтвердить доступ','lc9/access-request/change');assert.equal(result.id,r.id);assert.equal(result.state,'approved');
+ assert(s.session(created.id,1).permissions.includes('person.read_card'));
+ assert(!s.session(created.id,1).permissions.includes('org.read'));
+ assert.deepEqual(errors,[]);
+ console.log('LC9_ACCESS_REQUEST_MOBILE_TO_SEPARATE_ACCOUNT_AND_APPROVAL_OK');
+ await access.ctx.close();
+}finally{await browser?.close();await close(proxy);await close(server);await x.cleanup()}

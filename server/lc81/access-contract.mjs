@@ -63,6 +63,10 @@ export const TRAINING_COMMANDS=Object.freeze(['training.create','training.approv
 export const SOP_APPROVAL_COMMANDS=Object.freeze(['sop.approval.safety','sop.approval.engineering','sop.approval.twi','sop.approval.director','sop.approval.publish','sop.approval.withdraw']);
 export const COMMAND_ACTIONS=Object.freeze(['task.implement_own',...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...TRAINING_COMMANDS,...SOP_APPROVAL_COMMANDS]);
 export const DETAIL_ACTIONS=Object.freeze(['sop.read_photo','sop.read_twi','sop.read_linked_frv','frv.read_summary','training.detail','training.read_sop','matrix.detail','person.read_card','program.detail','training.enrollment.detail','preparation.detail','order.detail','supplement.detail','development.detail','audit.detail','self.detail','task.detail','bank.detail','assessment.detail','calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read']);
-export const PERMISSIONS=Object.freeze([...READ_ACTIONS,...COMMAND_ACTIONS,...DETAIL_ACTIONS]);
-export const MANAGER_PERMISSIONS=Object.freeze(PERMISSIONS.filter(k=>!SOP_APPROVAL_COMMANDS.includes(k)));
+// Administrative responsibilities are not part of the legacy manager policy.
+export const LC9_ADMIN_ACTIONS=Object.freeze(['lc9.reference.admin','lc9.access.admin','lc9.access.request']);
+export const LC9_REFERENCE_PERMISSIONS=Object.freeze(['lc9.reference.admin','org.read','org.create','org.update','profession.read','profession.create','profession.update','position.read','position.create','position.update','shift.read','shift.create','shift.update']);
+export const LC9_ACCESS_PERMISSIONS=Object.freeze(['lc9.access.admin']);
+export const PERMISSIONS=Object.freeze([...READ_ACTIONS,...COMMAND_ACTIONS,...DETAIL_ACTIONS,...LC9_ADMIN_ACTIONS]);
+export const MANAGER_PERMISSIONS=Object.freeze(PERMISSIONS.filter(k=>!SOP_APPROVAL_COMMANDS.includes(k)&&!LC9_ADMIN_ACTIONS.includes(k)));
 export const REFERENCE_CREATE_TYPES=Object.freeze(['person','org_unit','business_role','role_assignment','person_assignment']);

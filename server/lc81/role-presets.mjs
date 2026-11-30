@@ -1,6 +1,6 @@
 // Editable initial access profiles. Installing the catalogue never creates
 // users, assignments, grants, certificates or production facts.
-import {PERMISSIONS} from './access-contract.mjs';
+import {PERMISSIONS,LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
 import {rows} from '../../src/core/db.js';
 const unique=(...parts)=>Object.freeze([...new Set(parts.flat())].sort());
 const own=['person.read_basic','person.read_card','training.read','training.detail','training.read_sop','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','assessment.read','assessment.detail','development.read','development.detail','task.read','task.detail','task.start','task.implement_own','calendar.read','calendar.detail','plan.read','assistant.read'];
@@ -29,7 +29,9 @@ export const ROLE_PRESETS=Object.freeze([
  profile('chief_engineer','Главный инженер','unit_tree','Технические документы, ФРВ, сводки и решения по назначенным СОП.',unique(['org.read','operation.read','workplace.read','equipment.read','sop.read_effective','sop.read_steps','sop.read_photo','frv.read','frv.read_summary','center.read','analytics.read','assistant.read','sop.approval.engineering']),['chief_engineer']),
  profile('director','Директор предприятия','unit_tree','Сводные показатели, утверждение назначенных СОП и отдельное право ввода в действие.',unique(['org.read','operation.read','center.read','analytics.read','metrics.read','sop.read_effective','sop.read_steps','assistant.read','sop.approval.director','sop.approval.publish','sop.approval.withdraw']),['director','директор']),
  profile('sop_author','Разработчик СОП','self','Общая библиотека и собственные черновики СОП и ФРВ.',unique(['person.read_basic','person.read_card','task.read','task.detail','task.start','task.implement_own','plan.read','assistant.read']),['sop_author','ответственный за разработку соп']),
- profile('observer','Наблюдатель','unit_tree','Разрешённые сводки без дополнительных прав записи; общий базовый доступ сотрудника сохранён.',unique(['org.read','operation.read','center.read','analytics.read','metrics.read','assistant.read']),['observer'])
+ profile('observer','Наблюдатель','unit_tree','Разрешённые сводки без дополнительных прав записи; общий базовый доступ сотрудника сохранён.',unique(['org.read','operation.read','center.read','analytics.read','metrics.read','assistant.read']),['observer']),
+ profile('reference_admin','Администратор справочников','unit_tree','Структура, ветки, профессии, должности и смены предприятия; без управления доступом, результатами и подписями.',LC9_REFERENCE_PERMISSIONS),
+ profile('access_admin','Администратор доступа и настроек','unit_tree','Отдельная очередь запросов доступа и учётные записи по подтверждённым запросам. Остальные административные функции пока у защищённого администратора.',LC9_ACCESS_PERMISSIONS)
 ]);
 for(const p of ROLE_PRESETS)if(p.permissions.some(x=>!PERMISSIONS.includes(x)))throw Error('Unknown preset permission: '+p.key);
 const normalize=v=>String(v??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');

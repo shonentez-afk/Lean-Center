@@ -482,7 +482,9 @@ test('Stage43 AI: explicit separate opt-in, exact confirmation, fixed destinatio
 test('preconfigured role profiles: no automatic grants, personal scope, administrator-only installation and no overwrite',async t=>{
  const h=await harness(t),admin=await h.login('admin',h.adminPassword),ac=admin.cookie,d=await h.admin(ac);
  const presets=d.rolePresets,by=key=>presets.find(p=>p.key===key);
- assert.equal(presets.length,16);assert(presets.every(p=>p.status==='ready'));
+ assert.equal(presets.length,18);assert(presets.every(p=>p.status==='ready'));
+ assert(by('reference_admin').permissions.includes('lc9.reference.admin'));assert(!by('reference_admin').permissions.includes('lc9.access.admin'));
+ assert.deepEqual(by('access_admin').permissions,['lc9.access.admin']);
  assert.equal(d.accounts.length,1);assert.equal(d.grants.length,0);assert.equal(d.people.length,0);
  assert.equal(by('instructor').scope,'assigned');assert(by('instructor').permissions.includes('training.stage'));assert(!by('instructor').permissions.includes('training.admit'));assert(!by('instructor').permissions.includes('audit.create'));
  assert(by('internal_trainer').permissions.includes('audit.create'));assert(!by('hr').permissions.includes('training.qualify'));assert(!by('director').permissions.some(x=>x.includes('approve')));
