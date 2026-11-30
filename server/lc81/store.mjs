@@ -62,6 +62,7 @@ import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisi
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
 import {sopEvaluationWorkspace,sopEvaluationOptions,sopEvaluationDetail,createSopEvaluation,installSopMethod,sopEvaluationsForRevision} from './sop-evaluation-commands.mjs';
 import {importTypes,importAllowed,inspectDirectoryFile,parseDirectoryFile,planDirectoryImport,makeImportToken,checkImportToken} from './import-commands.mjs';
+import {makeWholeWorkbook,parseWholeWorkbook,planWholeWorkbook,checkWholeScope} from './lc9-workbook-import.mjs';
 import {mobileOptions,exportMobile,previewMobile,commitMobile,receiptMobile} from './mobile-audit-commands.mjs';
 import {assertImport,historyOptions,historyList,historyDetail,historyArchive,loadHistoryPlan,historyPreview,buildHistoryEvents,commitHistory} from './rc1-history.mjs';
 import {subjectOptions,subjectReport,subjectWorkbook,frvReportDetail} from './subject-reports.mjs';
@@ -1519,7 +1520,39 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   sopEvaluationDetail(actor,revision,kind,id){return read(db=>sopEvaluationDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind,id))},
   createSopEvaluation(actor,revision,f){return mutate(db=>createSopEvaluation(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   installSopMethod(actor,revision,f){return mutate(db=>installSopMethod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
-  importTypes(actor,revision){return read(db=>({types:importTypes(trainingAccess(db,checkedAccount(db,actor,revision),day(db))),max_bytes:2*1024*1024}))},
+  importTypes(actor,revision){return read(db=>{const a=checkedAccount(db,actor,revision),c=lc9AdminContext(db,a),caps=administrativeCapabilities(db,c);return {types:importTypes(trainingAccess(db,a,c.day)),max_bytes:2*1024*1024,whole_book:caps.reference,reference_only:!c.bootstrap}})},
+  async wholeWorkbookTemplate(actor,revision){
+   const v=read(db=>{const c=lc9AdminContext(db,checkedAccount(db,actor,revision));must(administrativeCapabilities(db,c).reference,403,'Первичное заполнение недоступно');return {code:one(db,'SELECT code FROM org_unit WHERE id=?',[c.site]).code,referenceOnly:!c.bootstrap}});
+   const file=await makeWholeWorkbook(v.code,v.referenceOnly);
+   read(db=>{const c=lc9AdminContext(db,checkedAccount(db,actor,revision));must(administrativeCapabilities(db,c).reference,403,'Первичное заполнение недоступно')});
+   return {file,name:'LeanCenter-LC9-directories.xlsx',reference_only:v.referenceOnly};
+  },
+  async previewWholeWorkbook(actor,revision,f){
+   read(db=>{const c=lc9AdminContext(db,checkedAccount(db,actor,revision));must(administrativeCapabilities(db,c).reference,403,'Первичное заполнение недоступно')});
+   const parsed=await parseWholeWorkbook(f);
+   return read(db=>{
+    const a=checkedAccount(db,actor,revision),c=lc9AdminContext(db,a);
+    must(administrativeCapabilities(db,c).reference,403,'Первичное заполнение недоступно');checkWholeScope(parsed,!c.bootstrap);
+    const access=trainingAccess(db,a,c.day),copy=openDb(SQL,bytesOf(db),{upgrade:false});
+    try{
+     const previewContext={...c,audit:()=>{}};
+     const result=planWholeWorkbook(copy,previewContext,parsed,{day:c.day,at:c.at,site:c.site,read:(action,id)=>readFor(copy,a,action,id,c.day),allows:(action,anchor,id)=>directoryAllowed(copy,a,action,anchor,id,c.day),audit:()=>{}});
+     return {...result,token:result.can_commit?makeImportToken(db,access,parsed):null};
+    }finally{copy.close()}
+   });
+  },
+  async commitWholeWorkbook(actor,revision,f){
+   read(db=>{const c=lc9AdminContext(db,checkedAccount(db,actor,revision));must(administrativeCapabilities(db,c).reference,403,'Первичное заполнение недоступно')});
+   const parsed=await parseWholeWorkbook(f,true);
+   return mutate(db=>{
+    const a=checkedAccount(db,actor,revision),c=lc9AdminContext(db,a),access=trainingAccess(db,a,c.day);
+    must(administrativeCapabilities(db,c).reference,403,'Первичное заполнение недоступно');checkWholeScope(parsed,!c.bootstrap);checkImportToken(db,access,parsed,f.token);
+    const result=planWholeWorkbook(db,c,parsed,{day:c.day,at:c.at,site:c.site,read:(action,id)=>readFor(db,a,action,id,c.day),allows:(action,anchor,id)=>directoryAllowed(db,a,action,anchor,id,c.day),audit:c.audit});
+    must(result.can_commit,409,'Импорт всей книги не подтверждён: повторите предварительную проверку');
+    const event=uuid();db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['reason:'+event,parsed.reason]);c.audit('lc9.import.workbook',event);
+    return {counts:result.counts};
+   });
+  },
   async inspectDirectoryFile(actor,revision,f){
    read(db=>importAllowed(trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f?.type));
    const data=await inspectDirectoryFile(f);

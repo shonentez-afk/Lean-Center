@@ -669,9 +669,44 @@ function formsPanel(d){
  }
  return root;
 }
+function wholeWorkbookPanel(d){
+ const host=el('div'),out=el('div'),file=input('whole_file','Книга XLSX до 2 МБ','file'),fi=file.querySelector('input'),reason=input('whole_reason','Основание импорта'),updates=check('whole_updates','Разрешить обновление существующих записей');
+ fi.accept='.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';reason.querySelector('input').maxLength=500;
+ let preview=null,epoch=0;
+ const invalidate=()=>{preview=null;epoch++;out.replaceChildren()};
+ for(const n of [fi,reason.querySelector('input'),updates.querySelector('input')]){n.addEventListener('change',invalidate);n.addEventListener('input',invalidate)}
+ const download=async()=>{
+  const generation=authGeneration,r=await api('import/whole-template');
+  if(generation!==authGeneration)return;
+  const bytes=Uint8Array.from(atob(r.file),c=>c.charCodeAt(0)),blob=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=r.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ };
+ const fields=[file,reason,updates];
+ const f=form(fields,'Проверить всю книгу',async f=>{
+  const selected=fi.files?.[0],generation=epoch;
+  if(!selected||selected.size>d.max_bytes||!selected.name.toLowerCase().endsWith('.xlsx'))throw Error('Выберите XLSX до 2 МБ');
+  const bytes=new Uint8Array(await selected.arrayBuffer());let bin='';for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  const body={file:btoa(bin),allow_updates:f.elements.whole_updates.checked,reason:value(f,'whole_reason')},r=await api('import/whole-preview',body);
+  if(generation!==epoch)return;
+  const names={create:'Создать',update:'Обновить',same:'Без изменений',error:'Ошибка'};
+  const controls=el('div');
+  preview=r.can_commit?{...body,token:r.token}:null;
+  if(preview)controls.append(button('Подтвердить всю книгу',async()=>{
+   if(!preview||generation!==epoch||!confirm('Подтвердить весь пакет: создать '+r.counts.create+', обновить '+r.counts.update+'? При конфликте ничего не будет записано.'))return;
+   const result=await api('import/whole-commit',preview);invalidate();f.reset();f.lcResetForm?.();
+   out.replaceChildren(el('p','Вся книга сохранена: '+Object.entries(result.counts).map(([k,v])=>names[k]+': '+v).join(' · ')));note('Первичное заполнение подтверждено сервером');
+  },'primary'));
+  const filter=select('whole_result_filter','Результат',[['all','Все'],...Object.entries(names)]),filterSelect=filter.querySelector('select'),rowsHost=el('div');
+  function draw(){rowsHost.replaceChildren(table(['Лист','Строка','Результат','Проверка','Было → станет'],r.results.filter(x=>filterSelect.value==='all'||x.status===filterSelect.value).map(x=>[x.sheet,x.row,names[x.status],x.message,x.changes.map(c=>c.field+': '+(c.before??'—')+' → '+(c.after??'—')).join(' ; ')])))}
+  filterSelect.addEventListener('change',draw);draw();
+  out.replaceChildren(el('p',Object.entries(r.counts).map(([k,v])=>names[k]+': '+v).join(' · ')),el('p',r.counts.error?'Есть ошибки. Вся книга заблокирована до исправления.':r.can_commit?'Предпросмотр не записал данные. Подтвердите проверенный пакет.':'Все записи совпадают; повторный импорт не нужен.'),filter,rowsHost,controls);
+  f.lcResetForm?.();refreshIndicator();
+ });
+ host.append(panel('Первичное заполнение · одна книга XLSX',el('p',d.reference_only?'Ваш шаблон содержит подразделения, профессии, должности и смены. Сотрудники и рабочие связи требуют отдельного полномочия.':'Заполните все необходимые листы одной книги. Сервер сам упорядочит зависимости. Даты и ведущие нули сохраняются; пароли и права доступа не импортируются.'),button('Скачать шаблон',download),el('p','До 200 строк на лист, 600 строк во всей книге. Переводы и закрытие прежних связей оформляются отдельно. Отсутствие строки ничего не удаляет.','muted'),f,out));
+ return host;
+}
 async function importPanel(){
  const d=await api('import/types'),host=el('div'),out=el('div');
- if(!d.types.length)return panel('Импорт XLSX',el('p','Нет доступных для импорта справочников.'));
+ if(!d.types.length)return d.whole_book?wholeWorkbookPanel(d):panel('Импорт XLSX',el('p','Нет доступных для импорта справочников.'));
  const type=select('import_type','Справочник',d.types.map(x=>[x.type,x.label])),file=input('import_file','Файл XLSX до 2 МБ','file'),fi=file.querySelector('input');
  fi.accept='.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
  const sheet=select('import_sheet','Лист',[['0','Первый лист']]),header=input('import_header','Строка заголовков','number'),hr=header.querySelector('input');hr.value='1';hr.min=1;hr.max=20;hr.step=1;
@@ -705,7 +740,12 @@ async function importPanel(){
    out.replaceChildren(el('p',Object.entries(result.counts).map(([k,v])=>labels[k]+': '+v).join(' · ')),table(['Строка','Результат','Проверка','Изменения (было → станет)'],result.results.map(r=>[r.row,labels[r.status],r.message,r.changes.map(c=>c.field+': '+(c.before??'—')+' → '+(c.after??'—')).join(' ; ')])),controls);
   },'primary'));
  };
- return panel('Импорт справочников XLSX',el('p','Создание и явно разрешённое обновление записей. До 200 строк за пакет. Формулы, макросы, внешние ссылки и неизвестные ключи отклоняются. Кадровые перемещения, бизнес-роли, права доступа и исторические оценки здесь не импортируются.'),type,file,sheet,header,ul,button('Прочитать заголовки',inspect),host,out);
+ const single=panel('Импорт справочников XLSX',el('p','Создание и явно разрешённое обновление записей. До 200 строк за пакет. Формулы, макросы, внешние ссылки и неизвестные ключи отклоняются. Кадровые перемещения, бизнес-роли, права доступа и исторические оценки здесь не импортируются.'),type,file,sheet,header,ul,button('Прочитать заголовки',inspect),host,out);
+ if(!d.whole_book)return single;
+ const root=el('div'),tabs=el('div',undefined,'row'),body=el('div');
+ const switchMode=mode=>{if(!discard())return;body.replaceChildren(mode==='whole'?wholeWorkbookPanel(d):single);refreshIndicator()};
+ tabs.append(button('Первичное заполнение',()=>switchMode('whole')),button('Один справочник',()=>switchMode('single')));
+ body.append(wholeWorkbookPanel(d));root.append(tabs,body);return root;
 }
 
 assistantUI=createAssistantUI({api,button,panel,table,el,input,select,note,openLinked,permitted:()=>!!user?.permissions.includes('assistant.read')});

@@ -13,7 +13,7 @@ export function directorySchema(type){
 }
 // Commands accept only domain fields, never actor_id, arbitrary event payloads,
 // server revisions, SQL or permission changes. Caller verifies current session.
-export function applyDirectoryCommand(db,input,{day,at,read,allows,audit,site}){
+export function applyDirectoryCommand(db,input,{day,at,read,allows,audit,site,initialDate=day}){
  must(exact(input,['type','operation','id','expected_revision','fields'])&&Object.hasOwn(DIRECTORIES,input.type),400,'Неизвестный справочник');
  const {type,operation,id,expected_revision,fields}=input,d=DIRECTORIES[type];
  must(['create','update','archive'].includes(operation)&&d[operation],403,'Действие недоступно');
@@ -37,7 +37,12 @@ export function applyDirectoryCommand(db,input,{day,at,read,allows,audit,site}){
   }
  }
  if(initial){for(const [key,action] of [['profession_id','profession.read'],['position_id','position.read'],['shift_id','shift.read']])if(fields[key])must(isId(fields[key])&&read(action,fields[key]),403,'Кадровый справочник недоступен')}
- if(initial)checkKnownShift(db,fields.unit_id,fields.shift_id??null,day);
+ if(initial){
+  // Only a trusted server caller (whole-book import) supplies initialDate.
+  // Existing interactive/legacy requests retain the enterprise day.
+  must(typeof initialDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(initialDate)&&Number.isFinite(Date.parse(initialDate+'T00:00:00Z'))&&new Date(initialDate+'T00:00:00Z').toISOString().slice(0,10)===initialDate&&initialDate<=day,422,'Некорректная дата первого назначения');
+  checkKnownShift(db,fields.unit_id,fields.shift_id??null,initialDate);
+ }
  if(!archiving&&type==='operation'){
   for(const [key,action] of [['equipment_id','equipment.read'],['workplace_id','workplace.read']]){
    if(fields[key]&&(creating||fields[key]!==old[key]))must(isId(fields[key])&&read(action,fields[key]),403,'Связанная запись недоступна');
@@ -49,7 +54,7 @@ export function applyDirectoryCommand(db,input,{day,at,read,allows,audit,site}){
   applyEvent(db,{id:eventId,entity_type:type,entity_id:entityId,operation,expected_revision,payload,occurred_at:at});
   if(type==='person'&&creating){
    const assignmentId=uuid(),assignmentEvent=uuid();
-   applyEvent(db,{id:assignmentEvent,entity_type:'person_assignment',entity_id:assignmentId,operation:'create',expected_revision:0,payload:{person_id:entityId,unit_id:fields.unit_id,profession_id:fields.profession_id??null,position_id:fields.position_id??null,shift_id:fields.shift_id??null,shift_code:null,valid_from:day,valid_to:null},occurred_at:at});
+   applyEvent(db,{id:assignmentEvent,entity_type:'person_assignment',entity_id:assignmentId,operation:'create',expected_revision:0,payload:{person_id:entityId,unit_id:fields.unit_id,profession_id:fields.profession_id??null,position_id:fields.position_id??null,shift_id:fields.shift_id??null,shift_code:null,valid_from:initialDate,valid_to:null},occurred_at:at});
    audit('directory.person.initial_assignment',assignmentEvent);
   }
  }catch(e){throw new PilotError(422,'Запись не прошла существующую проверку: '+String(e.message||'некорректные поля').split('\n')[0].slice(0,240))}

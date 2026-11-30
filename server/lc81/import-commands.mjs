@@ -25,7 +25,7 @@ export function importAllowed(a,type){
  must(importTypes(a).some(x=>x.type===type),403,'Импорт справочника недоступен');
 }
 function colNumber(s){let n=0;for(const c of s)n=n*26+c.charCodeAt(0)-64;return n}
-async function parseBook(file){
+export async function parseBook(file){
  must(typeof file==='string'&&file.length<=Math.ceil(MAX_FILE/3)*4&&/^[A-Za-z0-9+/]+={0,2}$/.test(file),400,'Выберите XLSX до 2 МБ');
  const bytes=Buffer.from(file,'base64');must(bytes.length<=MAX_FILE&&bytes.toString('base64')===file,400,'Некорректный XLSX');
  try{

@@ -454,6 +454,10 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/sop-evaluation/detail'){reply(res,200,store.sopEvaluationDetail(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/sop-evaluation/create'){reply(res,200,await store.createSopEvaluation(a.id,a.credential_revision,await body(req,300000)));return}
    if(req.method==='POST'&&p==='/api/lc81/sop-evaluation/install'){reply(res,200,await store.installSopMethod(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='GET'&&p==='/api/lc81/import/whole-template'){reply(res,200,await store.wholeWorkbookTemplate(a.id,a.credential_revision));return}
+   if(req.method==='POST'&&['/api/lc81/import/whole-preview','/api/lc81/import/whole-commit'].includes(p)){
+    const f=await body(req,3000000),method=p.endsWith('preview')?'previewWholeWorkbook':'commitWholeWorkbook';reply(res,200,await store[method](a.id,a.credential_revision,f));return
+   }
    if(req.method==='GET'&&p==='/api/lc81/import/types'){reply(res,200,store.importTypes(a.id,a.credential_revision));return}
    if(req.method==='POST'&&['/api/lc81/import/inspect','/api/lc81/import/preview','/api/lc81/import/commit'].includes(p)){
     const f=await body(req,3000000),method=p.endsWith('/inspect')?'inspectDirectoryFile':p.endsWith('/preview')?'previewDirectoryFile':'commitDirectoryFile';

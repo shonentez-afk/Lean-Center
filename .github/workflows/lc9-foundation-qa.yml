@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           node --check server/lc81/lc9-org-ui.js
           node --check tests/lc9-organisation-browser.mjs
-          node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-org-links.test.mjs tests/lc9-transfer.test.mjs tests/lc9-access-requests.test.mjs tests/lc9-templates.test.mjs tests/lc9-admin-console.test.mjs
+          node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-org-links.test.mjs tests/lc9-transfer.test.mjs tests/lc9-access-requests.test.mjs tests/lc9-templates.test.mjs tests/lc9-admin-console.test.mjs tests/lc9-workbook-import.test.mjs
       - name: E2 stable SOP QR, independent decode and protected mobile browser
         shell: bash
         run: |
