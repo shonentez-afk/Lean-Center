@@ -503,6 +503,35 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert.equal(domainFeed(worker,'schedule_assigned',scheduled.id).length,0);
   assert.throws(()=>store.calendarDetail(worker.id,1,scheduled.id),/недоступен/);
   await assert.rejects(store.changeSchedule(manager.id,1,{id:scheduled.id,expected_revision:scheduled.rev,command:'complete',fields:{fact_id:newTraining.id}}),/доступный факт/);
+  // New one-screen planned workflow is checked independently of the
+  // legacy manual binding below. An additional plan can use a distinct fact.
+  const secondSession=observation.sessions.find(s=>s.id!==auditInput.session_id);
+  assert(secondSession,'QA needs two actual native training stages');
+  const extraDate=new Date(Date.parse(today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  const planned=await store.createSchedule(manager.id,1,{type:'audit',source_id:newTraining.id,source_rev:observation.rev,owner_id:x.f.actor,due_on:extraDate});
+  const plannedView=store.plannedAuditOptions(manager.id,1,planned.id);
+  assert.equal(plannedView.method.id,rc.id);assert.equal(plannedView.method.criteria.length,20);assert.equal(plannedView.assignment.id,newTraining.id);
+  assert(store.plannedAuditList(manager.id,1).items.some(p=>p.id===planned.id&&p.can_conduct));
+  assert.throws(()=>store.plannedAuditOptions(worker.id,1,planned.id),/недоступен/);
+  const payload={schedule_id:planned.id,expected_revision:planned.rev,workplace_id:null,expected_draft_revision:0,audit:{...auditInput,session_id:secondSession.id,responses:auditInput.responses.map((r,i)=>i===1?{...r,value:null}:r)}};
+  const beforeAudit=store.listResources(manager.id,'audit.read').length;
+  const draft=await store.savePlannedAuditDraft(manager.id,1,payload);assert.equal(draft.rev,1);
+  assert.deepEqual(store.plannedAuditOptions(manager.id,1,planned.id).draft.audit,payload.audit);
+  assert.equal(store.calendarDetail(manager.id,1,planned.id).state,'planned');assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit);
+  await assert.rejects(store.savePlannedAuditDraft(manager.id,1,payload),/черновик изменился/);
+  const submission={...payload,expected_draft_revision:1,request_id:uuid()};
+  await assert.rejects(store.submitPlannedAudit(manager.id,1,submission),/ответ и основание/);
+  assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit);
+  assert.equal(store.calendarDetail(manager.id,1,planned.id).state,'planned');
+  const completedPayload={...submission,audit:{...submission.audit,responses:auditInput.responses}};
+  const complete=await store.submitPlannedAudit(manager.id,1,completedPayload);
+  assert.equal(complete.state,'done');assert.equal(store.calendarDetail(manager.id,1,planned.id).fact.id,complete.audit_id);
+  assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit+1);
+  assert.equal((await store.submitPlannedAudit(manager.id,1,completedPayload)).duplicate,true);
+  await assert.rejects(store.submitPlannedAudit(manager.id,1,{...completedPayload,audit:{...completedPayload.audit,feedback:'Изменённый повтор'}}),/другим содержимым/);
+  assert.equal(store.listResources(manager.id,'audit.read').length,beforeAudit+1);
+  assert.throws(()=>store.plannedAuditOptions(manager.id,1,planned.id),/не открыт/);
+  console.log('LC95_PLANNED_AUDIT_EXACT_METHOD_DRAFT_ATOMIC_COMPLETION_IDEMPOTENT_OK');
   const recordedAudit=await store.createAudit(manager.id,1,auditInput);
   assert.equal(domainFeed(instructor,'audit_result',recordedAudit.id).length,1);
   assert.equal(domainFeed(worker,'audit_result',recordedAudit.id).length,0);

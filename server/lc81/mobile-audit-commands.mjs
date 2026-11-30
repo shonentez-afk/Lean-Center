@@ -26,7 +26,7 @@ export function mobileOptions(db,a){
  must(a.personId&&a.permissions.includes('audit.read')&&a.permissions.includes('audit.create')&&['audit.mobile.export','audit.mobile.import'].some(k=>a.permissions.includes(k)),403,'Мобильный аудит недоступен');
  const out={day:a.day,can_import:a.permissions.includes('audit.mobile.import'),methods:[],assignments:[]};
  if(a.permissions.includes('audit.mobile.export')){
-  out.methods=methods(db).map(m=>({id:m.id,label:'RC1 · версия '+m.version_no}));
+  out.methods=methods(db).map(m=>({id:m.id,label:'Аудит 1-го уровня · версия '+m.version_no}));
   out.assignments=rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND approval_json IS NOT NULL AND state<>'cancelled' ORDER BY assigned_on DESC,id").filter(t=>access(db,a,t,'audit.mobile.export',a.day)).map(t=>({id:t.id,rev:t.rev,label:assignmentLabel(a,t)}));
  }
  return out;

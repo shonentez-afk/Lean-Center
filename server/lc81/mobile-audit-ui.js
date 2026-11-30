@@ -2,7 +2,7 @@
 export function createMobileAuditUI({api,button,panel,table,el,input,select,form,value,note,discard}){
  const save=(filename,body,type)=>{const blob=new Blob([body],{type}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)};
  async function panelFor(){
-  const d=await api('mobile-audit/options'),n=panel('Мобильный аудит L1 · RC1',el('p','Автономный HTML работает без сети. Форму можно использовать только от своего имени. После наблюдения сохраните JSON, затем импортируйте его в защищённый центр. Скачанный файл и очередь браузера содержат служебные данные; храните их только на разрешённом устройстве.'));
+  const d=await api('mobile-audit/options'),n=panel('Мобильный аудит 1-го уровня',el('p','Автономный HTML работает без сети. Форму можно использовать только от своего имени. После наблюдения сохраните JSON, затем импортируйте его в защищённый центр. Скачанный файл и очередь браузера содержат служебные данные; храните их только на разрешённом устройстве.'));
   if(d.assignments.length&&d.methods.length){
    const consent=el('input');consent.type='checkbox';consent.name='offline_consent';consent.required=true;const label=el('label','Разрешено хранение служебного бланка на этом устройстве','field');label.append(consent);
    n.append(panel('1. Подготовить автономный бланк',form([select('assignment_id','Согласованное назначение',d.assignments.map(x=>[x.id,x.label])),select('method_id','Методика',d.methods.map(x=>[x.id,x.label])),label],'Скачать мобильный HTML',async f=>{
@@ -10,7 +10,7 @@ export function createMobileAuditUI({api,button,panel,table,el,input,select,form
     const r=await api('mobile-audit/export',{assignment_id:t.id,assignment_rev:t.rev,method_id:value(f,'method_id'),confirmed:true});
     save(r.filename,r.html,'text/html;charset=utf-8');note('Автономный бланк сформирован. Это не зарегистрированный аудит.');
    })));
-  }else n.append(el('p','Нет доступных назначений или действующей методики RC1 для выгрузки. Проверьте назначение ВТ и права.'));
+  }else n.append(el('p','Нет доступных назначений или действующей методики аудита для выгрузки. Проверьте назначение ВТ и права.'));
   if(!d.can_import)return n;
   const file=input('mobile_packet','Мобильный пакет JSON до 5 МБ','file'),fi=file.querySelector('input');fi.accept='.json,application/json';const out=el('div');let packet=null;
   fi.addEventListener('change',()=>{packet=null;out.replaceChildren()});

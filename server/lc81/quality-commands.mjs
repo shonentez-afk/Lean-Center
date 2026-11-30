@@ -32,11 +32,25 @@ function emit(db,a,t,id,operation,rev,payload,action){
  a.audit(action,e);return {id,rev:one(db,'SELECT rev FROM '+t+' WHERE id=?',[id]).rev};
 }
 const activeMethods=(db,kind)=>(kind==='audit'?auditMethods(db):trainingMethods(db,SELF_CODE)).filter(m=>m.state==='active');
-const methodView=(db,m)=>({id:m.id,label:methodLabel(m),method_code:m.method_code,criteria:practicalCriteria(db,m.id).map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question})),...(m.method_code===SELF_CODE?{levels:selfLevelsForMethod(db,m.id)}:{})});
+const methodView=(db,m,lc9=false)=>({id:m.id,label:lc9&&m.method_code===AUDIT_CODE?'Аудит 1-го уровня · версия '+m.version_no:methodLabel(m),method_code:m.method_code,criteria:practicalCriteria(db,m.id).map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question})),...(m.method_code===SELF_CODE?{levels:selfLevelsForMethod(db,m.id)}:{})});
+// Match the approved twenty questions, their order and the original sections.
+// Titles and internal codes are not a reason to migrate historical methods.
+export function workingAuditMethod(db,m){
+ if(!m||m.method_code!==AUDIT_CODE||m.state!=='active'||m.legacy_context_json)return false;
+ const c=practicalCriteria(db,m.id);
+ return c.length===RC1_CRITERIA.length&&c.every((q,i)=>q.position===RC1_CRITERIA[i].code&&q.section_code===RC1_CRITERIA[i].section&&q.question===RC1_CRITERIA[i].question);
+}
+export function seedWorkingAudit(db,at){
+ if(activeMethods(db,'audit').some(m=>workingAuditMethod(db,m)))return;
+ must(!activeMethods(db,'audit').some(m=>m.method_code===AUDIT_CODE),409,'Действующая методика аудита не совпадает с утверждёнными 20 вопросами');
+ const p={...METHODS.rc1.payload,title:'Аудит 1-го уровня',source_sha256:createHash('sha256').update(canonical(METHODS.rc1.payload.criteria)).digest('hex')};
+ applyEvent(db,{id:uuid(),entity_type:'checklist_version',entity_id:uuid(),operation:'create',expected_revision:0,payload:p,occurred_at:at});
+}
 export function installMentorMethod(db,a,f){
  must(a.personId&&site(db,a,'mentor.method.install')&&exact(f,['kind'])&&Object.hasOwn(METHODS,f.kind),403,'Установка методики недоступна');
+ must(!a.lc9||f.kind!=='corporate',403,'Приложение 13 не является рабочим аудитом LC9');
  const m=METHODS[f.kind];must(!trainingMethods(db,m.code).some(x=>x.state==='active'),409,'Действующая методика уже зарегистрирована; замена отдельно');
- const payload=f.kind==='rc1'?{...m.payload,source_sha256:createHash('sha256').update(canonical(m.payload.criteria)).digest('hex')}:m.payload;
+ const payload=f.kind==='rc1'?{...m.payload,...(a.lc9?{title:'Аудит 1-го уровня'}:{}),source_sha256:createHash('sha256').update(canonical(m.payload.criteria)).digest('hex')}:m.payload;
  return emit(db,a,'checklist_version',uuid(),'create',0,payload,'mentor.method.install');
 }
 function auditCreateResource(db,a,t,on){
@@ -45,8 +59,8 @@ function auditCreateResource(db,a,t,on){
 }
 export function qualityOptions(db,a,kind,{assignmentId=null,rc1Only=false}={}){
  must(['audit','self'].includes(kind),400,'Неизвестный раздел');
- const methods=activeMethods(db,kind).map(m=>methodView(db,m)),missing=Object.entries(METHODS).filter(([k,m])=>(kind==='self'?k==='self':k!=='self')&&!trainingMethods(db,m.code).some(x=>x.state==='active')).map(([k])=>k);
- const out={day:a.day,methods:rc1Only?methods.filter(m=>m.method_code===AUDIT_CODE&&m.criteria.length===20):methods,installable:!rc1Only&&a.personId&&site(db,a,'mentor.method.install')?missing:[]};
+ const single=kind==='audit'&&(a.lc9||rc1Only),methods=activeMethods(db,kind).filter(m=>!single||workingAuditMethod(db,m)).map(m=>methodView(db,m,a.lc9||rc1Only)),missing=Object.entries(METHODS).filter(([k,m])=>(kind==='self'?k==='self':single?k==='rc1':k!=='self')&&!trainingMethods(db,m.code).some(x=>x.state==='active')).map(([k])=>k);
+ const out={day:a.day,lc9:!!a.lc9,methods,installable:!rc1Only&&a.personId&&site(db,a,'mentor.method.install')?missing:[]};
  if(kind==='audit'){
   must(a.permissions.includes('audit.read'),403,'Аудиты недоступны');
   out.assignments=a.personId&&a.permissions.includes('audit.create')?rows(db,"SELECT * FROM training_assignment WHERE state<>'cancelled' AND approval_json IS NOT NULL"+(assignmentId?" AND id=?":"")+" ORDER BY assigned_on DESC,id",assignmentId?[assignmentId]:[]).filter(t=>a.read('training.read',t.id)&&allowed(a,'audit.create',t.id,auditCreateResource(db,a,t,a.day))&&(!rc1Only||allowed(a,'audit.read',t.id,auditCreateResource(db,a,t,a.day)))).flatMap(t=>{
@@ -63,7 +77,7 @@ export function createAudit(db,a,f){
  const t=find(db,'training_assignment',f.assignment_id),r=auditCreateResource(db,a,t,f.observed_on);
  must(t&&a.read('training.read',t.id)&&allowed(a,'audit.create',t.id,r)&&allowed(a,'audit.read',t.id,r),403,'Аудит выходит за область полномочий');
  must(t.rev===f.assignment_rev,409,'Назначение изменилось');
- must(activeMethods(db,'audit').some(x=>x.id===f.method_id),422,'Методика недоступна');
+ must(activeMethods(db,'audit').some(x=>x.id===f.method_id&&(!a.lc9||workingAuditMethod(db,x))),422,'Методика недоступна');
  // Native event preserves exact ordered responses and deduplicates an observation.
  return emit(db,a,'audit_session',uuid(),'create',0,{...f,command:'observe_lc5',auditor_id:a.personId},'audit.create');
 }
@@ -85,7 +99,7 @@ export function qualityDetail(db,a,kind,id){
   const t=find(db,'audit_session',id),r=auditResource(db,t,a.day);
   must(t&&!isHistoricalRC1(db,t.id)&&a.read('audit.read',id)&&allowed(a,'audit.detail',id,r),404,'Аудит недоступен; исторический RC1 открывается в архиве');
   const d=auditDetails(db,id);
-  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r)};
+  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?'Аудит 1-го уровня':d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r)};
  }
  must(kind==='self',400,'Неизвестный вид');
  const s=find(db,'mentor_self_evaluation',id),r=selfResource(db,s,a.day);

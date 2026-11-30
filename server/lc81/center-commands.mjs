@@ -110,7 +110,7 @@ export function calendarDetail(db,a,id){
  must(s&&detail(a,'calendar.read','calendar.detail',id,r),404,'План недоступен');
  const source=sourceLink(db,a,s),fact=factLink(db,a,s),state=scheduleDisplayState(db,s),cap=k=>!!a.personId&&allowed(a,k,id,r);
  const complete=state==='planned'&&cap('calendar.complete')&&a.personId===s.owner_id&&!!source;
- return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabels[scheduleKind(s)],owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),candidates:complete?scheduleCandidates(db,a,s):[],cap:{complete,cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source}};
+ return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabels[scheduleKind(s)],owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),candidates:complete?scheduleCandidates(db,a,s):[],cap:{complete,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
 }
 const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':type==='practical'?'practical_assignment':'self_person',source_id:source,owner_id:owner,due_on:due,state:'planned'});
 function planResource(db,a,type,source,owner,due){return scheduleResource(db,makePlan(type,source,owner,due),a.day)}

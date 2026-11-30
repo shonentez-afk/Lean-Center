@@ -296,6 +296,10 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
      must(enabled('center'),403,'Внешний ИИ отключён');store.assistantRequest(a.id,a.credential_revision,request);reply(res,200,result);return;
     }finally{res.removeListener('close',cancel);cloudBusy--}
    }
+   if(req.method==='GET'&&p==='/api/lc81/quality/planned-audits'){reply(res,200,store.plannedAuditList(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/quality/planned-audit'){reply(res,200,store.plannedAuditOptions(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
+   if(req.method==='POST'&&p==='/api/lc81/quality/planned-audit/draft'){reply(res,200,await store.savePlannedAuditDraft(a.id,a.credential_revision,await body(req,512*1024)));return}
+   if(req.method==='POST'&&p==='/api/lc81/quality/planned-audit/submit'){reply(res,200,await store.submitPlannedAudit(a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='GET'&&p==='/api/lc81/quality/options'){reply(res,200,store.qualityOptions(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('workplace_id'),url.searchParams.get('schedule_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/quality/detail'){reply(res,200,store.qualityDetail(a.id,a.credential_revision,url.searchParams.get('kind'),url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/install'){reply(res,200,await store.installMentorMethod(a.id,a.credential_revision,await body(req)));return}

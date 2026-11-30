@@ -50,6 +50,7 @@ import {mentorWorkspace} from './mentor-workspace.mjs';
 import {candidateOptions,candidateEvidence,recordCandidateEvidence,voidCandidateEvidence} from './certification-evidence.mjs';
 import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment,developmentFromMatrix,bankOptions,bankDetail,saveBank,developmentView} from './development-commands.mjs';
 import {qualityOptions,installMentorMethod,createAudit,createSelf,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
+import {plannedAuditList,plannedAuditOptions,savePlannedAuditDraft,submitPlannedAudit} from './lc9-audit-workflow.mjs';
 import {workflowView,orderOptions,registerOrder,orderDetail,supplementOptions,createSupplement,supplementDetail,changeSupplement} from './mentor-workflows.mjs';
 import {programView,programOptions,saveProgram,retireProgram,programDetail,enrollmentOptions,createEnrollment,changeEnrollment,enrollmentDetail,preparationOptions,createPreparation,preparationDetail,preparationFactOptions,recordPreparationFact} from './program-commands.mjs';
 import {requestDigest,getReceipt,addReceipt} from './library-receipts.mjs';
@@ -124,7 +125,7 @@ function sanitized(db,a){
 // union stays the same (e.g. one of two units is revoked). The scope epoch
 // includes changes to organizational/assigned resource relationships.
 function sessionView(db,a,withWorkspace=true){
- const view=sanitized(db,a);
+ const view=sanitized(db,a);view.lc9=!!firstSetupState(db);
  if(firstSetupPending(db))view.first_setup='verification';
  const lc9_admin=administrativeCapabilities(db,lc9AdminContext(db,a));
  view.lc9_admin=lc9_admin;
@@ -286,7 +287,7 @@ function libraryPeople(db,a,d){
 }
 function trainingAccess(db,a,d){
  const clock=siteClock(db);d=clock.day;
- return {accountId:a.id,personId:a.person_id,credentialRevision:a.credential_revision,day:d,at:clock.at,clockConfigured:clock.configured,offsetMinutes:clock.offset_minutes,permissions:permissionsFor(db,a),
+ return {accountId:a.id,personId:a.person_id,credentialRevision:a.credential_revision,lc9:!!firstSetupState(db),day:d,at:clock.at,clockConfigured:clock.configured,offsetMinutes:clock.offset_minutes,permissions:permissionsFor(db,a),
  read:(action,id)=>readFor(db,a,action,id,d),
  scope:(action,id,resource)=>a.bootstrap===1?(READ_ACTIONS.includes(action)||DETAIL_ACTIONS.includes(action))&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
  allows:(action,id,resource)=>a.bootstrap===1?DETAIL_ACTIONS.includes(action)&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
@@ -1055,6 +1056,21 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   assistantContext(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantContext(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
   assistantRequest(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantRequest(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
   qualityOptions(actor,revision,kind,workplaceId=null,scheduleId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d);if(workplaceId!==null||scheduleId!==null){must(kind==='audit'&&isId(workplaceId)&&isId(scheduleId),400,'Неверный контекст аудита');return workplaceAuditOptions(db,workplaceAccess(db,account,d),a,workplaceId,scheduleId)}return qualityOptions(db,a,kind)})},
+  plannedAuditList(actor,revision){return read(db=>plannedAuditList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
+  plannedAuditOptions(actor,revision,id,place=null){return read(db=>{
+   const user=checkedAccount(db,actor,revision),a=trainingAccess(db,user,day(db));
+   if(place!==null)requireWorkplaceWork(db,workplaceAccess(db,user,a.day),a,place,'audit',id);
+   return plannedAuditOptions(db,a,id);
+  })},
+  savePlannedAuditDraft(actor,revision,f){return mutate(db=>{
+   const user=checkedAccount(db,actor,revision),a=trainingAccess(db,user,day(db));
+   if(f?.workplace_id!==null&&isId(f?.workplace_id))requireWorkplaceWork(db,workplaceAccess(db,user,a.day),a,f.workplace_id,'audit',f.schedule_id);
+   return savePlannedAuditDraft(db,a,f);
+  })},
+  submitPlannedAudit(actor,revision,f){return mutate(db=>{
+   const user=checkedAccount(db,actor,revision),a=trainingAccess(db,user,day(db));
+   return submitPlannedAudit(db,a,f,()=>{if(f.workplace_id!==null)requireWorkplaceWork(db,workplaceAccess(db,user,a.day),a,f.workplace_id,'audit',f.schedule_id)});
+  })},
   installMentorMethod(actor,revision,input){return mutate(db=>installMentorMethod(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   createAudit(actor,revision,input){return mutate(db=>createAudit(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   createWorkplaceAudit(actor,revision,input){return mutate(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),f=requireWorkplaceAuditCommand(db,workplaceAccess(db,account,d),a,input);return createAudit(db,a,f)})},
