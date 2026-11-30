@@ -40,7 +40,7 @@ export function shiftPlanAccess(db,c,base,grantId){
   return null;
  };
  const allows=(action,id)=>local(id)&&(['training.detail','training.create'].includes(action)||action==='training.approve_responsible'&&canSign);
- return {...base,permissions:['training.read','training.detail','training.create',...(canSign?['training.approve_responsible']:[])],read,allows,scope:allows,shiftAuthority:{grant_id:grantId,unit_id:scope.unit_id,shift_id:scope.shift_id,principal_id:principal.person_id,principal_employment_id:principalGrant.employment_id,basis:binding.kind}};
+ return {...base,permissions:['training.read','training.detail','training.create',...(canSign?['training.approve_responsible']:[])],read,allows,scope:allows,planInstructorVisible:t=>member(t.mentor_id)&&member(t.mentor_id,t.assigned_on),shiftAuthority:{grant_id:grantId,unit_id:scope.unit_id,shift_id:scope.shift_id,principal_id:principal.person_id,principal_employment_id:principalGrant.employment_id,basis:binding.kind}};
 }
 function authorized(db,c,base,grantId){
  const a=shiftPlanAccess(db,c,base,grantId);must(a,403,'Нет действующего полномочия на план выбранной смены');return a;

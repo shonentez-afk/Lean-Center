@@ -31,7 +31,7 @@ export function shiftWorkspaceGrants(db,c){
   const p=c.security.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
   if(g.scope?.kind!=='shift'||!p?.permissions.includes('lc9.shift.read')||!safeShiftPolicy(db,g.role_id,p.permissions)||grantStatus(db,g,c.day,c.site)!=='effective')continue;
   const unit=one(db,'SELECT name FROM org_unit WHERE id=? AND archived=0',[g.scope.unit_id]),shift=one(db,'SELECT name FROM work_shift WHERE id=? AND archived=0',[g.scope.shift_id]);
-  if(unit&&shift)out.push({grant_id:g.id,unit_id:g.scope.unit_id,shift_id:g.scope.shift_id,unit:unit.name,shift:shift.name,basis:shiftBasisRecord(db,g.id).kind,valid_to:g.valid_to});
+  if(unit&&shift)out.push({grant_id:g.id,unit_id:g.scope.unit_id,shift_id:g.scope.shift_id,unit:unit.name,shift:shift.name,basis:shiftBasisRecord(db,g.id).kind,valid_to:g.valid_to,can_plan:p.permissions.includes('lc9.shift.plan')});
  }
  return out.sort((a,b)=>a.unit.localeCompare(b.unit,'ru')||a.shift.localeCompare(b.shift,'ru')||a.grant_id.localeCompare(b.grant_id));
 }

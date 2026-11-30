@@ -218,7 +218,7 @@ function planEligible(db,a,t){
  return !!a.personId&&a.personId!==t.trainee_id&&['planned','in_progress'].includes(t.state)&&!approved(t)&&s?.state==='effective'&&!s.archived&&allowed(db,a,t,'training.create')&&productionScope(db,t,a.day).kind!=='blocked'&&
  !pendingApprovals(db,t).some(v=>approvalValid(db,t,v,a))&&!livePlan(db,t,a);
 }
-const planRow=(db,t,a)=>({id:t.id,rev:t.rev,assigned_on:t.assigned_on,due_on:t.due_on,lesson_date:lessonSchedule(db,t)?.date??null,lesson_time:lessonSchedule(db,t)?.time??null,trainee:label(db,t.trainee_id),instructor:a.shiftAuthority?(a.read('person.read_basic',t.mentor_id)?.data?.display_name??null):label(db,t.mentor_id),operation:one(db,'SELECT name FROM operation WHERE id=?',[t.operation_id])?.name??'',target_level:t.target_level,scenario:scenarioFor(db,t.id)});
+const planRow=(db,t,a)=>({id:t.id,rev:t.rev,assigned_on:t.assigned_on,due_on:t.due_on,lesson_date:lessonSchedule(db,t)?.date??null,lesson_time:lessonSchedule(db,t)?.time??null,trainee:label(db,t.trainee_id),instructor:a.shiftAuthority?(a.planInstructorVisible?.(t)?label(db,t.mentor_id):null):label(db,t.mentor_id),operation:one(db,'SELECT name FROM operation WHERE id=?',[t.operation_id])?.name??'',target_level:t.target_level,scenario:scenarioFor(db,t.id)});
 function planExportRows(db,a,p,items,current){
  if(!a.personId||!p.approved_at||!completeProductionSnapshot(db,p.id,items))return null;
  const result=[];
