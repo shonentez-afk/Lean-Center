@@ -17,14 +17,14 @@ import {READ_ACTIONS,PERMISSIONS,LC9_ADMIN_ACTIONS} from '../server/lc81/access-
 import {readManagerProjection} from '../server/lc81/read-policy.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
-async function synthetic(t,{twiR2=false,lc93Plan=false}={}){
+async function synthetic(t,{twiR2=false,lc93Plan=false,sameTrainingGroup=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc81-migrate-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const f=await fixture();t.after(()=>f.w.close());const w=f.w;
  const site=w.edit('org_unit',null,{code:'QA-SITE',name:'Учебное предприятие',kind:'Предприятие',parent_id:null});
  w.edit('org_unit',f.unit,{code:'QA',name:'Учебный участок',kind:'Участок',parent_id:site});
  const unitB=w.edit('org_unit',null,{code:'QA-B',name:'Учебный участок Б',kind:'Участок',parent_id:site});
  const personB=w.edit('person',null,{employee_code:'QA-B',display_name:'Учебный Б'});
- w.edit('person_assignment',null,{person_id:personB,unit_id:unitB,profession_id:null,position_id:null,shift_id:null,shift_code:null,valid_from:'2020-01-01',valid_to:null});
+ w.edit('person_assignment',null,{person_id:personB,unit_id:sameTrainingGroup?f.unit:unitB,profession_id:null,position_id:null,shift_id:sameTrainingGroup?f.shift:null,shift_code:null,valid_from:'2020-01-01',valid_to:null});
  const adminRole=w.edit('business_role',null,{code:'EXISTING-ADMIN',name:'Администратор'}),managerRole=w.edit('business_role',null,{code:'EXISTING-MANAGER',name:'Управляющий центром TWI'});
  const managerAssignment=w.edit('role_assignment',null,{person_id:f.actor,role_id:managerRole,valid_from:'2020-01-01',valid_to:null});
  const trainerRole=w.edit('business_role',null,{code:'INTERNAL_TRAINER',name:'Внутренний тренер'});
@@ -61,6 +61,19 @@ async function synthetic(t,{twiR2=false,lc93Plan=false}={}){
  await copyPilotCheckpoint({SQL,snapshot,readSource:f.readContent,target:source});
  const sourceHash=sha(await fs.readFile(path.join(source,PILOT_STATE)));
  return {root,source,target,sourceHash,snapshot,site,unitB,personB,adminRole,managerRole,managerAssignment,workerRole,workerAssignment,assignment,ownTask,otherTask,instructorTask,revision,matrixScale,badMatrixScale,generalSkill,category,bank,bareOperation,bareRevision:bareDoc.id,daily,f};
+}
+// Production plan tests must use the same explicit organisation as a new
+// LC9 site. Test fixtures never get a special legacy approval exception.
+async function setupPlanOrg(store,admin,x,people){
+ const org=f=>store.lc9ChangeOrgLinks(admin.id,1,{note:'QA настройка нового предприятия',...f});
+ const data=store.lc9OrgLinks(admin.id,1),day=store.adminData(admin.id).clock.day;
+ const employment=id=>data.employment.find(e=>e.person_id===id&&e.valid_from<=day&&(!e.valid_to||e.valid_to>=day));
+ await org({command:'bind_shift',shift_id:x.f.shift,unit_id:x.f.unit,local_code:'QA-A',valid_from:'2020-01-01',valid_to:null});
+ for(const id of people){
+  const e=employment(id);assert(e&&e.shift_id===x.f.shift&&e.unit_id===x.f.unit);
+  await org({command:'confirm_regime',employment_id:e.id,mode:'shift'});
+  await org({command:'assign_reporting',subject_employment_id:e.id,manager_employment_id:employment(x.f.actor).id,kind:'direct',valid_from:day,valid_to:null});
+ }
 }
 test('migration keeps all existing v17 records and referenced sources, reuses role IDs and copies authenticated state',async t=>{
  const x=await synthetic(t),pass=password();
@@ -341,6 +354,8 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const domainFeed=(actor,kind,id)=>store.notificationFeed(actor.id,1,{limit:50}).items.filter(n=>n.kind===kind&&n.route.id===id);
   assert.equal(domainFeed(worker,'task_assigned',x.ownTask).length,0,'legacy history must not be replayed');
   assert.equal(domainFeed(worker,'training_assigned',newTraining.id).length,0,'draft training is not a confirmed instruction');
+  await assert.rejects(cmd(manager.id,'approve_responsible',{note:'Нельзя без оргсвязей'}),/организационной связи/);
+  await setupPlanOrg(store,admin,x,[x.f.trainee]);
   const first=await cmd(manager.id,'approve_responsible',{note:'Подтверждение ответственного'});
   assert(first.approval_pending);
   await assert.rejects(cmd(manager.id,'approve_head',{note:'Не второй сотрудник'}),/разными/);
@@ -975,7 +990,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
 });
 
 test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidate evidence, rollout and journals',async t=>{
- const x=await synthetic(t,{twiR2:true}),pass=password();
+ const x=await synthetic(t,{twiR2:true,sameTrainingGroup:true}),pass=password();
  await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass});
  let store=await openSecureQA({dataDir:x.target});
  try{
@@ -991,7 +1006,7 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const headAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.other,role_id:headRole,valid_from:'2020-01-01',valid_to:null})).id;
   const head=await store.createAccount(admin.id,{person_id:x.f.other,login:'twi-head',password:password(),generate:false});
   await store.setPolicy(admin.id,{role_id:headRole,revision:0,permissions:['training.read','training.detail','training.approve_head']});
-  const localGrant=await store.grant(admin.id,{account_id:head.id,assignment_id:headAssignment,scope:{kind:'unit_tree',unit_id:x.f.unit},valid_to:null});
+  const localGrant=await store.grant(admin.id,{account_id:head.id,assignment_id:headAssignment,scope:{kind:'unit_tree',unit_id:x.unitB},valid_to:null});
   const workerPass=password(),worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'twi-worker',password:workerPass,generate:false});
   await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','person.read_card','training.read','training.detail','assessment.read','assessment.detail']});
   await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
@@ -1005,6 +1020,7 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await assert.rejects(store.createTraining(manager.id,1,{...create,rapid_confirm:true}),/Оперативное согласование/);
   const first=await store.createTraining(manager.id,1,create),second=await store.createTraining(manager.id,1,{...create,trainee_id:x.personB,scenario:'rapid'});
   assert.equal(store.trainingDetail(manager.id,1,second.id).scenario,'rapid');
+  await setupPlanOrg(store,admin,x,[x.f.trainee,x.personB]);
   const stalePlan=await store.createProductionPlan(manager.id,1,{title:'Версия до уточнения',from:day,to:due,rows:[{id:first.id,rev:first.rev}]});
   assert.equal(store.productionPlans(manager.id,1).plans.find(z=>z.id===stalePlan.id).votes.head.can,false);
   await assert.rejects(store.approveProductionPlan(manager.id,1,{id:stalePlan.id,kind:'head',note:'Нельзя раньше первого согласования'}),/Сначала требуется/);
@@ -1013,7 +1029,7 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   assert.equal(store.productionPlans(manager.id,1).plans.find(p=>p.id===stalePlan.id).status,'stale');
   await assert.rejects(store.approveProductionPlan(head.id,1,{id:stalePlan.id,kind:'head',note:'Устаревший состав'}),/изменились/);
   const row=store.trainingDetail(manager.id,1,first.id),p=await store.createProductionPlan(manager.id,1,{title:'План двух сотрудников',from:day,to:due,rows:[{id:first.id,rev:row.rev},{id:second.id,rev:second.rev}]});
-  assert.equal(store.productionPlans(head.id,1).plans.some(z=>z.id===p.id),false,'A partly visible plan cannot disclose its other rows');
+  assert.equal(store.productionPlans(head.id,1).plans.some(z=>z.id===p.id),false,'An out-of-scope plan must not disclose rows');
   assert.equal(store.productionPlans(worker.id,1).plans.some(z=>z.id===p.id),false);
   await assert.rejects(store.changeTraining(manager.id,1,{id:first.id,expected_revision:row.rev,command:'approve_responsible',fields:{note:'В обход общего плана'}}),/общий план/);
   await store.approveProductionPlan(manager.id,1,{id:p.id,kind:'responsible',note:'Согласован весь состав'});
@@ -1230,6 +1246,8 @@ test('LC9.3A: canonical matrix candidate, unknown not zero, stale basis and dupl
   await assert.rejects(store.createTraining(manager.id,1,{...request,target_level:2}),/Основание матрицы/);
   await assert.rejects(store.createTraining(manager.id,1,{...request,matrix_basis:{...row.basis,requirement_rev:row.basis.requirement_rev+1}}),/Основание матрицы/);
   const created=await store.createTraining(manager.id,1,request);
+  assert(store.productionPlans(manager.id,1).blocked.some(z=>z.id===created.id));
+  await setupPlanOrg(store,admin,x,[x.f.other]);
   assert(store.productionPlans(manager.id,1).candidates.some(z=>z.id===created.id));
   assert(!list().items.some(r=>r.trainee_id===row.trainee_id&&r.skill_id===row.skill_id));
   await assert.rejects(store.createTraining(manager.id,1,request),/Основание матрицы/);
@@ -1301,6 +1319,7 @@ test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, t
   const detail=()=>store.trainingDetail(manager.id,1,id),cmd=(actor,command,fields,rev=detail().rev)=>store.changeTraining(actor.id,1,{id,expected_revision:rev,command,fields});
   const fields={scheduled_on:plus(3),scheduled_time:'09:15',reason:'QA время занятия'};
   await assert.rejects(cmd(manager,'schedule_lesson',fields),/согласованного/);
+  await setupPlanOrg(store,admin,x,[x.f.trainee]);
   const plan=await store.createProductionPlan(manager.id,1,{title:'QA общий план',from:day,to:due,rows:[{id,rev:detail().rev}]});
   await store.approveProductionPlan(manager.id,1,{id:plan.id,kind:'responsible',note:'QA'});
   await store.approveProductionPlan(head.id,1,{id:plan.id,kind:'head',note:'QA'});
@@ -1361,6 +1380,7 @@ test('LC9.3C2A: one responsibility group, dated direct manager, no mixed shift/d
   const request={operation_id:x.f.operation,trainee_id:x.f.trainee,authorization_id:x.f.auth,revision_id:x.revision.revision,skill_id:x.f.skill,scale_id:x.matrixScale,target_level:2,assigned_on:day,due_on:due,reason:'QA сменный план',variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development'};
   const a=await store.createTraining(manager.id,1,request),b=await store.createTraining(manager.id,1,{...request,trainee_id:x.daily});
   const listing=()=>store.productionPlans(manager.id,1),row=id=>({id,rev:store.trainingDetail(manager.id,1,id).rev});
+  // The missing-organisation case is also tested before setupPlanOrg above.
   assert(listing().blocked.some(x=>x.id===a.id&&/руководитель/.test(x.reason)));
   assert(!listing().candidates.some(x=>x.id===a.id));
   const report=(subject,manager)=>org({command:'assign_reporting',subject_employment_id:subject,manager_employment_id:manager,kind:'direct',valid_from:day,valid_to:null});

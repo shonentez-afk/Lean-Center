@@ -2,7 +2,7 @@
 // dated organisational records. No new assignment, role or access grant.
 import {createHash} from 'node:crypto';
 import {one,rows,canonical} from '../../src/core/db.js';
-import {confirmedRegime,shiftUnitAt,managedEmployment} from './lc9-org-links.mjs';
+import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 const table='lc9_production_plan_scope';
 const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[t]);
 const activeAt=(db,person,day)=>{
@@ -13,7 +13,6 @@ const blocked=reason=>({kind:'blocked',reason});
 function at(db,t,day){
  const e=activeAt(db,t.trainee_id,day);
  if(!e)return blocked('Нет однозначного действующего кадрового назначения');
- if(!managedEmployment(db,e))return {kind:'legacy'};
  const mode=confirmedRegime(db,e.id);
  if(!mode)return blocked('Не подтверждён режим работы сотрудника');
  const op=one(db,'SELECT unit_id FROM operation WHERE id=? AND archived=0',[t.operation_id]);
@@ -34,13 +33,11 @@ export function productionScope(db,t,day){
  return now;
 }
 export function productionGroupKey(b){
- if(b.kind==='blocked')return null;
- if(b.kind==='legacy')return 'legacy';
+ if(b?.kind!=='managed')return null;
  return createHash('sha256').update(canonical([b.unit_id,b.mode,b.shift_id,b.manager_id])).digest('hex');
 }
 export function productionScopeView(db,a,b){
- if(b.kind==='blocked')return {kind:b.kind,reason:b.reason};
- if(b.kind==='legacy')return {kind:b.kind,key:'legacy',unit:'Прежний учёт',regime:'Оргсвязи не классифицированы',responsible:null};
+ if(b?.kind!=='managed')return {kind:'blocked',reason:b?.reason??'Не зафиксировано организационное основание',unit:'Не определено',regime:'Требуется настройка',responsible:null};
  const unit=a.read('org.read',b.unit_id)?.data?.name??'Подразделение';
  // The team label is only derived for a row the caller may already read.
  const shift=b.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=? AND archived=0',[b.shift_id]);
@@ -60,12 +57,17 @@ export function productionScopeCurrent(db,plan,items,current,day){
  const bases=current.map((t,i)=>{
   if(!t)return null;
   const b=productionScope(db,t,day),saved=savedProductionScope(db,plan.id,items[i].assignment_id);
-  if(b.kind==='blocked'||!saved&&b.kind!=='legacy'||saved&&canonical(saved)!==canonical(b))return null;
+  if(b.kind!=='managed'||saved?.kind!=='managed'||canonical(saved)!==canonical(b))return null;
   return b;
  });
  return !!bases.length&&bases.every(Boolean)&&new Set(bases.map(productionGroupKey)).size===1;
 }
 export function productionSigner(db,a,t,kind){
  const b=productionScope(db,t,a.day);
- return b.kind==='legacy'||b.kind==='managed'&&(kind!=='responsible'||b.manager_id===a.personId);
+ return b.kind==='managed'&&(kind!=='responsible'||b.manager_id===a.personId);
+}
+
+export function completeProductionSnapshot(db,planId,items){
+ const keys=items.map(x=>productionGroupKey(savedProductionScope(db,planId,x.assignment_id)));
+ return keys.length>0&&keys.every(Boolean)&&new Set(keys).size===1;
 }

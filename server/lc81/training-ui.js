@@ -180,7 +180,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('training/plans'),n=panel('Планы производственного обучения',el('p','Согласование всего выбранного состава. При изменении строки требуется новый план; прошлые согласования остаются в истории.','muted'));
   if(d.can_create&&d.can_matrix)n.append(button('Подобрать из матрицы',()=>matrixPlanPanel(host),'primary'));
-  const groupName=s=>s.unit+' · '+s.regime+(s.responsible?' · '+s.responsible:'');
+  const groupName=s=>s.kind==='blocked'?s.reason:s.unit+' · '+s.regime+(s.responsible?' · '+s.responsible:'');
   if(d.rollup?.length)n.append(panel('Свод показанных составов по подразделениям',el('p','Только доступные планы в выдаче. Устаревшие версии исключены из числа уникальных назначений.','muted'),table(['Подразделение','Период','Группы','На согласовании','Согласовано','Устарело','Назначений'],d.rollup.map(s=>[s.unit,s.from+' — '+s.to,s.groups,s.draft,s.approved,s.stale,s.assignments]))));
   if(d.can_create&&d.candidates.length){
    const by=new Map();for(const t of d.candidates){if(!by.has(t.scope.key))by.set(t.scope.key,[]);by.get(t.scope.key).push(t)}
