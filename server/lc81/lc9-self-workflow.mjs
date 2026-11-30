@@ -3,8 +3,7 @@ import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
-import {matchesApprovalRole} from './role-presets.mjs';
-import {selfPlan,selfPlans,selfAttempts,selfRole,selfUnit,selfRoot,workingSelfMethod,selfLevels} from '../../src/modules/training/self-plan.js';
+import {selfPlan,selfPlans,selfAttempts,selfRole,selfUnit,selfRoot,workingSelfMethod,selfLevels,SELF_UNASSESSED,validSelfValue,selfCoordinatorRole} from '../../src/modules/training/self-plan.js';
 import {personWorkResource} from './read-policy.mjs';
 import {createSelf,qualityDetail} from './quality-commands.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
@@ -20,7 +19,7 @@ const personal=(db,a,rights)=>{const r=own(db,a);return !!r&&rights.every(k=>a.p
 const directory=(a,id)=>a.read('person.read_directory',id)||a.read('person.read_basic',id);
 function planningRole(db,a,role){
  const p=directoryPeople(db,a.day).find(x=>x.id===a.personId);
- return !!p&&(role==='instructor'?selfRole(db,a.personId,'internal_trainer',a.day):p.roles.some(r=>['twi_portal_head','unit_head','line_manager'].some(k=>matchesApprovalRole(k,r))));
+ return !!p&&(role==='instructor'?selfRole(db,a.personId,'internal_trainer',a.day):selfCoordinatorRole(db,a.personId,role,a.day));
 }
 export function selfPlanVisibility(db,a,id=null){
  if(!a.personId)return {can_self_plans:false,can_self_assign:false};
@@ -40,12 +39,12 @@ function availableReviewer(db,a,id,person,unit){
 function method(db){
  const active=rows(db,"SELECT v.id,v.version_no FROM checklist_version v JOIN checklist c ON c.id=v.checklist_id WHERE c.code='TWI_SELF_APP12' AND v.state='active'").filter(x=>workingSelfMethod(db,x.id));
  if(active.length!==1)return null;const m=active[0];
- return {...m,levels:selfLevels,criteria:rows(db,'SELECT id,position,question FROM checklist_criterion WHERE version_id=? ORDER BY position',[m.id])};
+ return {...m,levels:selfLevels,unassessed_label:'Пока не могу оценить',criteria:rows(db,'SELECT id,position,question FROM checklist_criterion WHERE version_id=? ORDER BY position',[m.id])};
 }
 function reviewer(db,a,p){return a.personId===p.reviewer_id&&p.person_id!==a.personId&&selfRole(db,a.personId,'internal_trainer',a.day)&&selfUnit(db,a.personId,a.day)===p.reviewer_unit_id&&selfUnit(db,p.person_id,a.day)===p.unit_id&&personal(db,a,['self.read','self.detail'])}
 function author(db,a,p){return a.personId===p.person_id&&personal(db,a,['self.read','self.detail'])}
 function canAnswer(db,a,p){return author(db,a,p)&&selfUnit(db,a.personId,a.day)===p.unit_id&&selfRole(db,a.personId,p.role,a.day)&&personal(db,a,['self.create'])&&['assigned','draft','returned'].includes(p.state)}
-function coordinator(db,a,p){const r=personWorkResource(db,[p.person_id],a.day);return !!a.personId&&!!r&&!!directory(a,p.person_id)&&a.permissions.includes('calendar.read')&&a.scope('calendar.read',p.schedule_id,{...r,units:[...new Set([...r.units,p.unit_id])]})}
+function coordinator(db,a,p){const r=personWorkResource(db,[p.person_id],a.day);return !!a.personId&&!!r&&selfCoordinatorRole(db,a.personId,p.role,a.day)&&!!directory(a,p.person_id)&&a.permissions.includes('calendar.read')&&a.scope('calendar.read',p.schedule_id,{...r,units:[...new Set([...r.units,p.unit_id])]})}
 function canCoordinate(db,a,p,right){const r=personWorkResource(db,[p.person_id],a.day);return !!r&&coordinator(db,a,p)&&a.permissions.includes(right)&&a.scope(right,p.schedule_id,{...r,units:[...new Set([...r.units,p.unit_id])]})}
 function access(db,a,id){
  const p=isId(id)&&selfPlan(db,id),s=p&&one(db,'SELECT * FROM schedule_event WHERE id=?',[id]);
@@ -85,7 +84,7 @@ export function listSelfPlans(db,a,person=null){
 }
 export function selfPlanDetail(db,a,id){
  const {p,s}=access(db,a,id),d=view(db,a,p,s),m=method(db);
- const history=d.can_read_answers?selfAttempts(db,id).filter(x=>a.read('self.read',x.fact_id)).map(x=>({attempt_no:x.attempt_no,fact_id:x.fact_id,submitted_at:x.submitted_at,reviewed_at:x.reviewed_at,disposition:x.disposition,feedback:x.feedback})):[];
+ const history=(d.can_read_answers||p.person_id===a.personId)?selfAttempts(db,id).filter(x=>a.read('self.read',x.fact_id)).map(x=>({attempt_no:x.attempt_no,fact_id:x.fact_id,submitted_at:x.submitted_at,reviewed_at:x.reviewed_at,disposition:x.disposition,feedback:x.feedback})):[];
  return {...d,method:d.can_answer&&m?.id===p.method_id?m:null,draft:d.can_answer&&p.draft_json?JSON.parse(p.draft_json):null,history,
   result:d.can_read_answers&&s.completed_self_id&&a.read('self.read',s.completed_self_id)?qualityDetail(db,a,'self',s.completed_self_id):null,
   reviewer_options:d.can_set_reviewer?directoryPeople(db,a.day).filter(x=>x.id!==p.reviewer_id&&availableReviewer(db,a,x.id,p.person_id,p.unit_id)).map(x=>({id:x.id,name:x.display_name})):[]};
@@ -95,7 +94,7 @@ function validated(db,a,f,submit){
  const {p,s}=access(db,a,f.id);must(canAnswer(db,a,p)&&s.state==='planned',403,'Самооценка не открыта для заполнения');
  must(p.rev===f.expected_revision,409,'Самооценка изменилась');
  const m=method(db);must(m&&m.id===p.method_id,409,'Методика изменилась');
- must(Array.isArray(f.responses)&&f.responses.length===16&&f.responses.every((r,i)=>exact(r,['criterion_id','value','note'])&&r.criterion_id===m.criteria[i].id&&[1,2,3,...(submit?[]:[null])].includes(r.value)&&text(r.note,2000)),422,'Заполните все 16 вопросов допустимыми уровнями 1–3');
+ must(Array.isArray(f.responses)&&f.responses.length===16&&f.responses.every((r,i)=>exact(r,['criterion_id','value','note'])&&r.criterion_id===m.criteria[i].id&&validSelfValue(r.value,!submit)&&text(r.note,2000)),422,'Заполните все 16 вопросов допустимыми уровнями 1–3');
  return {p,s,m};
 }
 export function saveSelfDraft(db,a,f){

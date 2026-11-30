@@ -2,22 +2,23 @@
 import {rows,one} from '../../core/db.js';
 import {selfLevelsForMethod} from './domain.js';
 import {SELF_LEVELS} from './builtin-forms.js';
+import {selfAttempt,SELF_UNASSESSED} from './self-plan.js';
 import {actionRows,actionStatus,actionPeople} from './audit-domain.js';
 const parse=s=>{try{const x=JSON.parse(s||'[]');return Array.isArray(x)?x:[]}catch{return []}};
 export const ASSESSMENT_LABELS={practical:'Практическая оценка',self_eval:'Самооценка'};
 export function assessmentRegistry(db,type){
  const practical=type==='practical';
  return practical?rows(db,`SELECT a.*,a.assessed_at date,v.version_no,t.mentor_id,t.shift_id,o.unit_id FROM assessment_session a JOIN checklist_version v ON v.id=a.method_id LEFT JOIN training_assignment t ON t.id=a.assignment_id LEFT JOIN operation o ON o.id=a.operation_id WHERE a.assessment_kind='practical' ORDER BY a.assessed_at DESC,a.recorded_at DESC,a.id`):
- rows(db,`SELECT s.*,s.evaluated_on date,v.version_no,'confirmed' state,pa.unit_id,pa.shift_id FROM mentor_self_evaluation s JOIN checklist_version v ON v.id=s.method_id LEFT JOIN person_assignment pa ON pa.id=(SELECT id FROM person_assignment WHERE person_id=s.person_id AND valid_from<=s.evaluated_on AND coalesce(valid_to,'9999-12-31')>=s.evaluated_on ORDER BY valid_from DESC,id LIMIT 1) ORDER BY s.evaluated_on DESC,s.recorded_at DESC,s.id`);
+ rows(db,`SELECT s.*,s.evaluated_on date,v.version_no,'confirmed' state,pa.unit_id,pa.shift_id FROM mentor_self_evaluation s JOIN checklist_version v ON v.id=s.method_id LEFT JOIN person_assignment pa ON pa.id=(SELECT id FROM person_assignment WHERE person_id=s.person_id AND valid_from<=s.evaluated_on AND coalesce(valid_to,'9999-12-31')>=s.evaluated_on ORDER BY valid_from DESC,id LIMIT 1) ORDER BY s.evaluated_on DESC,s.recorded_at DESC,s.id`).filter(s=>selfAttempt(db,s.id)?.disposition!=='returned');
 }
 export function assessmentAnswers(db,record,type){
  const byId=new Map(parse(record.responses_json).map(x=>[x.criterion_id,x])),levels=type==='self_eval'?selfLevelsForMethod(db,record.method_id):null;
- return rows(db,'SELECT * FROM checklist_criterion WHERE version_id=? ORDER BY position',[record.method_id]).map(q=>{const r=byId.get(q.id),value=r?.value;return {...q,value:type==='practical'?[0,1].includes(value)?value:null:Number.isInteger(value)&&Object.hasOwn(levels,String(value))?value:null,note:r?.note||'',...(levels?{self_levels:levels}:{})}})
+ return rows(db,'SELECT * FROM checklist_criterion WHERE version_id=? ORDER BY position',[record.method_id]).map(q=>{const r=byId.get(q.id),value=r?.value;return {...q,value:type==='practical'?[0,1].includes(value)?value:null:value===SELF_UNASSESSED?value:Number.isInteger(value)&&Object.hasOwn(levels,String(value))?value:null,note:r?.note||'',...(levels?{self_levels:levels}:{})}})
 }
 export function assessmentScore(answers,type,methodLevels=null){
  const levels=methodLevels||answers[0]?.self_levels||SELF_LEVELS,keys=Object.keys(levels).map(Number),max=Math.max(...keys),values=answers.map(x=>x.value).filter(x=>type==='practical'?[0,1].includes(x):Number.isInteger(x)&&Object.hasOwn(levels,String(x))),sum=values.reduce((a,b)=>a+b,0);
- const count=values.length,expected=answers.length;
- return {count,expected,sum,missing:expected-count,value:count?(type==='practical'?100*sum/count:sum/count):null,distribution:keys.map(x=>values.filter(v=>v===x).length),levels,max};
+ const count=values.length,expected=answers.length,unassessed=type==='self_eval'?answers.filter(x=>x.value===SELF_UNASSESSED).length:0;
+ return {count,expected,sum,unassessed,missing:expected-count-unassessed,value:count?(type==='practical'?100*sum/count:sum/count):null,distribution:keys.map(x=>values.filter(v=>v===x).length),levels,max};
 }
 export function assessmentSummary(db,type,filters={}){
  const {versionId,from='',to='',personId='',unitId='',shiftId=''}=filters;

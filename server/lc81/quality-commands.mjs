@@ -5,7 +5,7 @@ import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
 import {auditMethods,trainingMethods,practicalCriteria,selfLevelsForMethod,AUDIT_CODE,AUDIT_STANDARD_CODE,SELF_CODE,methodLabel} from '../../src/modules/training/domain.js';
 import {RC1_CRITERIA} from '../../src/modules/training/builtin-forms.js';
 import {SELF_V03} from '../../src/modules/training/standard-v03.js';
-import {workingSelfMethod,selfLevels as lc9SelfLevels,selfAttempt} from '../../src/modules/training/self-plan.js';
+import {workingSelfMethod,selfLevels as lc9SelfLevels,selfAttempt,validSelfValue} from '../../src/modules/training/self-plan.js';
 import {auditDetails,actionRows,actionStatus,actionSource,actionSourceOf,evidenceForAction,practicalEvidenceForAction,ACTION_KINDS,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
 import {sopEvidence} from '../../src/modules/library/sop-assessment-review.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
@@ -88,7 +88,7 @@ export function createAudit(db,a,f){
 }
 export function createSelf(db,a,f){
  must(a.personId&&exact(f,['method_id','evaluated_on','place','responses','feedback'])&&isId(f.method_id)&&date(f.evaluated_on)&&f.evaluated_on<=a.day&&txt(f.place)&&string(f.feedback)&&Array.isArray(f.responses)&&f.responses.length<=100,400,'Неверная самооценка');
- must(workingSelfMethod(db,f.method_id)&&f.responses.length===16&&f.responses.every(x=>[1,2,3].includes(x.value)),422,'Самооценка TWI: только уровни 1–3 и все 16 вопросов');
+ must(workingSelfMethod(db,f.method_id)&&f.responses.length===16&&f.responses.every(x=>validSelfValue(x.value)),422,'Самооценка TWI: только уровни 1–3 и все 16 вопросов');
  const r=selfResource(db,{person_id:a.personId,evaluated_on:f.evaluated_on},a.day);
  must(allowed(a,'self.create',a.personId,r)&&allowed(a,'self.read',a.personId,r),403,'Самооценка недоступна');
  return emit(db,a,'mentor_self_evaluation',uuid(),'create',0,{...f,person_id:a.personId},'self.create');
@@ -112,7 +112,7 @@ export function qualityDetail(db,a,kind,id){
  must(s&&a.read('self.read',id)&&allowed(a,'self.detail',id,r),404,'Самооценка недоступна');
  const answers=JSON.parse(s.responses_json),method=one(db,'SELECT version_no FROM checklist_version WHERE id=?',[s.method_id]),attempt=selfAttempt(db,id);
  must(attempt,404,'Самооценка недоступна вне назначения');
- return {id,date:s.evaluated_on,person_name:s.person_name,place:s.place,feedback:s.feedback,review_feedback:attempt.feedback,reviewed_at:attempt.reviewed_at,disposition:attempt.disposition,plan_id:attempt.schedule_id,attempt_no:attempt.attempt_no,role:attempt.role,version:method.version_no,levels:lc9SelfLevels,questions:practicalCriteria(db,s.method_id).map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,value:answers.find(x=>x.criterion_id===q.id)?.value??null,note:answers.find(x=>x.criterion_id===q.id)?.note??''})),can_task:!!a.personId&&allowed(a,'task.create',id,r)};
+ return {id,date:s.evaluated_on,person_name:s.person_name,place:s.place,feedback:s.feedback,review_feedback:attempt.feedback,reviewed_at:attempt.reviewed_at,disposition:attempt.disposition,plan_id:attempt.schedule_id,attempt_no:attempt.attempt_no,role:attempt.role,version:method.version_no,levels:lc9SelfLevels,unassessed_label:'Пока не могу оценить',questions:practicalCriteria(db,s.method_id).map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,value:answers.find(x=>x.criterion_id===q.id)?.value??null,note:answers.find(x=>x.criterion_id===q.id)?.note??''})),can_task:!!a.personId&&allowed(a,'task.create',id,r)};
 }
 // Source references are resolved server-side, not accepted as display labels,
 // person identities or permission attributes from the browser.

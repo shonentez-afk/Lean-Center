@@ -14,6 +14,7 @@ import {verifyMobileContext,recordMobileMapping,mobileObservationExists} from '.
 import {isRC1Import,applyRC1Event} from './rc1-import.js';
 import {LC5_TYPES,applyLC5Event} from './audit-domain.js';
 import {SELF_LEVELS} from './builtin-forms.js';
+import {workingSelfMethod,SELF_UNASSESSED} from './self-plan.js';
 import {STANDARD_TYPES,PROGRAM_DOCS,applyStandardEvent} from './standard-workflows.js';
 import {PREPARATION_FACT_TYPES,applyPreparationEvent,preparationFinishAllowed,preparationProgress} from './preparation-results.js';
 import {equivalentRevisions} from './revision-impact.js';
@@ -277,7 +278,7 @@ export function applyTrainingEvent(db,e,old){
   const who=person(db,p.person_id);hasRole(db,p.person_id,p.evaluated_on,['mentor','instructor','internal_trainer']);
   invariant(trainingMethods(db,SELF_CODE).some(x=>x.id===p.method_id&&x.state==='active')&&required(p.place)&&text(p.feedback),'Выберите действующую методику самооценки и место');
   const criteria=practicalCriteria(db,p.method_id),levels=selfLevelsForMethod(db,p.method_id);invariant(Array.isArray(p.responses)&&criteria.length>0&&p.responses.length===criteria.length,'Оцените все критерии самооценки');
-  p.responses.forEach((x,i)=>{exact(x,['criterion_id','value','note']);invariant(x.criterion_id===criteria[i].id&&Number.isInteger(x.value)&&Object.hasOwn(levels,String(x.value))&&text(x.note),'Самооценка: уровень '+Object.keys(levels)[0]+'–'+Object.keys(levels).at(-1)+', незаполненное не равно нулю')});
+  p.responses.forEach((x,i)=>{exact(x,['criterion_id','value','note']);invariant(x.criterion_id===criteria[i].id&&(Number.isInteger(x.value)&&Object.hasOwn(levels,String(x.value))||x.value===SELF_UNASSESSED&&workingSelfMethod(db,p.method_id))&&text(x.note),'Самооценка: уровень '+Object.keys(levels)[0]+'–'+Object.keys(levels).at(-1)+', незаполненное не равно нулю')});
   store(db,t,{id,person_id:p.person_id,method_id:p.method_id,evaluated_on:p.evaluated_on,place:p.place,person_name:who.display_name,responses_json:canonical(p.responses),feedback:p.feedback,recorded_at:e.occurred_at,rev:1});return
  }
  if(t==='audit_session'){

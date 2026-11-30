@@ -34,7 +34,7 @@ const specs={
  practical:{label:'Практические оценки',rights:PRACTICE,filters:['method','person','shift']},
  competence:{label:'Компетенции и обеспеченность',rights:SKILL,filters:['person','shift']},
  audit:{label:'Аудит L1',rights:AUDIT,filters:['method','person','shift']},
- self_eval:{label:'Самооценка',rights:SELF,filters:['method','person','shift']},
+ self_eval:{label:'Самооценка TWI',rights:SELF,filters:['method','person','shift']},
  comparison:{label:'Самооценка и аудиты',rights:[...SELF,...AUDIT,'sop.read_history'],filters:['person','method','self','revision']},
  sop:{label:'Оценки СОП',rights:SOP,filters:['sop_kind','method','person']},
  frv:{label:'ФРВ',rights:['frv.read','frv.read_summary','operation.read'],filters:['person','operation']},
@@ -105,7 +105,7 @@ function build(db,a,f){
   fact('Доступных отправленных листов',records.length);
   tab('Исходные самооценки',['Дата','Сотрудник','Версия'],records.map(y=>row([y.date,y.person_name||who(a,y.person_id),y.version_no],link('self',y.id))));
  }else if(f.kind==='practical'){
-  const type=f.kind,x=assessmentSummary(db,type,filters),kind=type==='practical'?'assessment':'self',by=new Map(x.records.map(y=>[y.id,link(kind,y.id)]));note(type==='practical'?'Практическая оценка: положительные бинарные ответы; решение о допуске отдельно.':'Самооценка — собственная шкала выбранной версии, не процент аудита.');
+  const type='practical',x=assessmentSummary(db,type,filters),by=new Map(x.records.map(y=>[y.id,link('assessment',y.id)]));note('Практическая оценка: положительные бинарные ответы; решение о допуске отдельно.');
   fact('Записей',x.records.length);fact('Ответов',x.stats.count);fact('Среднее по методике',x.stats.value);
   if(type==='practical')for(const [k,l] of [['not_meet','Не соответствует'],['basic','Базовый'],['exceeds','Выше базового']])fact(l,x.conclusions[k]);
   tab('Критерии',['№','Критерий',...measureHeaders],x.byCriterion.map(y=>row([y.position,y.question,...score(y)])));
@@ -126,7 +126,7 @@ function build(db,a,f){
   fact('Сотрудник',requiredName(s.person_id));fact('Начало сравнения',s.date);fact('Следующая самооценка',x.nextDate);fact('Несопоставимых критериев',x.unmapped);
   tab('Исходная самооценка',['Дата','Методика'],[row([s.date,s.version_no],sr)]);
   const status={unmapped:'Не проверяется L1',no_evidence:'Нет наблюдений',no_self:'Нет самооценки',discuss:'Требуется обсуждение',development:'Основание для развития',observed:'Положительные наблюдения'};
-  for(const g of x.groups){const rev=revision(g.revisionId);tab(rev+' · сопоставление',['Критерий','Уровень','Критерии L1','Да','Нет','Без оценки','Интерпретация','Основание'],g.rows.map(q=>row([q.criterion.question,q.level,q.criteria.map(c=>c.position).join(', '),q.kind==='unmapped'?null:q.yes,q.kind==='unmapped'?null:q.no,q.kind==='unmapped'?null:q.unrated,status[q.status],q.basis])));tab(rev+' · отрицательные наблюдения',['Дата','Критерий','Интерпретация'],g.rows.flatMap(q=>q.negative.map(n=>row([n.date,n.criterion.question,status[q.status]],by.get(n.auditId)))));tab(rev+' · фактические аудиты',['Дата','ВТ'],g.audits.map(y=>row([y.observed_at,requiredName(y.auditor_id)],by.get(y.id))))}
+  for(const g of x.groups){const rev=revision(g.revisionId);tab(rev+' · сопоставление',['Критерий','Уровень','Критерии L1','Да','Нет','Без оценки','Интерпретация','Основание'],g.rows.map(q=>row([q.criterion.question,q.level==='unassessed'?'Пока не могу оценить':q.level,q.criteria.map(c=>c.position).join(', '),q.kind==='unmapped'?null:q.yes,q.kind==='unmapped'?null:q.no,q.kind==='unmapped'?null:q.unrated,status[q.status],q.basis])));tab(rev+' · отрицательные наблюдения',['Дата','Критерий','Интерпретация'],g.rows.flatMap(q=>q.negative.map(n=>row([n.date,n.criterion.question,status[q.status]],by.get(n.auditId)))));tab(rev+' · фактические аудиты',['Дата','ВТ'],g.audits.map(y=>row([y.observed_at,requiredName(y.auditor_id)],by.get(y.id))))}
  }else if(f.kind==='preparation'){
   const x=preparationControl(db,a.day,{...scope,role:'trainee',filter:f.state}),z=preparationStats(x),by=new Map(x.map(y=>[y.id,link('preparation',y.id)]));note('Когорта по началу адаптации; состояние и просрочка на дату предприятия.');
   for(const [k,l] of [['total','Комплектов'],['people','Обучаемых'],['complete','Завершено'],['overdue','Просрочено'],['review','Повторная проверка'],['shifts','Фактических смен']])fact(l,z[k]);

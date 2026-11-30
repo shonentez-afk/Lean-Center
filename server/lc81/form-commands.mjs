@@ -99,9 +99,9 @@ function selfWorkbook(X,d=null){
  const w=new X.Workbook(),s=w.addWorksheet('Самооценка TWI',{pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0}});
  s.columns=[{width:7},{width:78},{width:27},{width:50}];s.mergeCells('A1:D1');s.getCell('A1').value='Самооценка TWI · приложение 14';s.getCell('A1').font={bold:true,size:14};
  s.mergeCells('A2:D2');s.getCell('A2').value=d?[d.person_name,d.role==='internal_trainer'?'Внутренний тренер':'Инструктор',d.place,d.date,'Попытка '+d.attempt_no].join(' · '):'ФИО / роль / подразделение / дата';
- s.mergeCells('A3:D3');s.getCell('A3').value=Object.entries(lc9SelfLevels).map(([k,l])=>k+' — '+l).join('; ');s.getRow(3).height=30;
+ s.mergeCells('A3:D3');s.getCell('A3').value=Object.entries(lc9SelfLevels).map(([k,l])=>k+' — '+l).join('; ')+'; Пока не могу оценить — отдельная отметка';s.getRow(3).height=30;
  s.addRow(['№','Критерий','Уровень','Комментарий / пример']).font={bold:true};
- for(const [i,q] of SELF_V03.criteria.entries()){const answer=d?.questions[i];const row=s.addRow([q.code,q.question,answer?.value??null,answer?.note??'']);row.height=37;row.alignment={wrapText:true,vertical:'middle'}}
+ for(const [i,q] of SELF_V03.criteria.entries()){const answer=d?.questions[i];const row=s.addRow([q.code,q.question,answer?.value==='unassessed'?'Пока не могу оценить':answer?.value??null,answer?.note??'']);row.height=37;row.alignment={wrapText:true,vertical:'middle'}}
  s.addRow(['','Независимая обратная связь',d?.reviewed_at??'',d?.review_feedback??'']);s.getRow(s.rowCount).alignment={wrapText:true};
  s.addRow(['','Назначение: развитие, не сертификация. Общий балл не рассчитывается.']);
  return w;
