@@ -132,10 +132,26 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   const facts=d.stages.filter(v=>!v.done).map(v=>({stage_code:v.code,held_at:'2026-01-20T08:01',duration_minutes:5,result:'completed',notes:'QA обязательный этап',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:v.outcomes[0][0],step_position:null,next_action:'',summary:null}}));
   await s.recordInstructionProtocol(u.mentor.id,1,{id:lessonId,expected_revision:d.rev,facts});
   assert.equal(read().state,'completed');
-  // No QR listing of completed work for the instructor until there is work;
-  // create a follow-up through the native command and return to it on mobile.
+  const qrWork=who=>s.workplaceQrView(u[who].id,1,p.single,true).work.training;
+  assert(!qrWork('mentor').some(v=>v.id===lessonId),'Mandatory training completed; no further instructor work yet');
+  assert(qrWork('author').some(v=>v.id===lessonId),'Learner still has independent confirmations');
+  // Create a follow-up through the native command and reopen the same QR.
   await s.changeTraining(u.mentor.id,1,{id:lessonId,expected_revision:read().rev,command:'add_observation',fields:{scheduled_on:x.day,scheduled_time:null,reason:'QA дополнительная проверка'}});
-  await instructor.page.reload();await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).waitFor();await instructor.ready();
+  const plannedExtra=read().observations.find(v=>v.additional);
+  assert(plannedExtra?.pending&&plannedExtra.scheduled_on===x.day,'Additional observation must be open on the server');
+  assert(qrWork('mentor').some(v=>v.id===lessonId&&v.current),'Instructor must see completed training with a new open observation at the exact workplace');
+  assert(qrWork('author').some(v=>v.id===lessonId));
+  assert.throws(()=>s.trainingDetail(u.mentor.id,1,lessonId,p.multi),denied);
+  // Successful QR navigation intentionally consumes the hash. Reloading the
+  // current URL starts the role landing page, not the previously scanned QR.
+  // Refresh from the workplace and then exercise a real repeat scan.
+  await instructor.content.getByRole('button',{name:'Обновить список',exact:true}).click();
+  await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).waitFor();await instructor.ready();
+  assert.equal(new URL(instructor.page.url()).hash,'');
+  const openedAgain=instructor.page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/library/workplace?workplace_id='+p.single));
+  await instructor.page.goto(workplaceQrLink(origin,p.single));
+  const reopened=await openedAgain;assert.equal(reopened.status(),200,await reopened.text());
+  await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).waitFor();await instructor.ready();
   await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
   await instructor.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await instructor.ready();
   const extraProtocol=instructor.content.locator('form').filter({has:instructor.page.getByRole('button',{name:'Проверить и записать',exact:true})});
@@ -149,18 +165,40 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   const extraRecorded=instructor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/protocol?workplace_id='+p.single));
   await extraProtocol.getByRole('button',{name:'Проверить и записать',exact:true}).click();
   const extraSaved=await extraRecorded;assert.equal(extraSaved.status(),200,await extraSaved.text());
-  await instructor.ready();assert.equal(read().state,'completed');assert(read().observations.find(v=>v.additional)?.done);
+  await instructor.content.getByRole('heading',{name:'СОП рабочего места',exact:true}).waitFor();await instructor.ready();
+  assert.equal(read().state,'completed');assert(read().observations.find(v=>v.additional)?.done);
+  assert(!qrWork('mentor').some(v=>v.id===lessonId),'Completed extra observation must disappear from instructor work');
+  assert.equal(await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).count(),0);
+  assert(qrWork('author').some(v=>v.id===lessonId),'Confirmation is still the learner’s own pending action');
   await instructor.ctx.close();
   const learner=await profile('author',p.single);
   await learner.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
   await learner.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await learner.ready();
   await learner.content.getByText('Подтвердить своё участие',{exact:true}).click();
   const ack=learner.content.locator('form').filter({has:learner.page.getByRole('button',{name:'Подтвердить моё участие',exact:true})});
-  await ack.locator('input[type=checkbox]').first().check();
+  const beforeAck=read().participation;
+  assert(beforeAck.pending.length>1);
+  await ack.locator('input[name=fact_0]').check();
   const confirmed=learner.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/change?workplace_id='+p.single));
   await ack.getByRole('button',{name:'Подтвердить моё участие',exact:true}).click();
-  const response=await confirmed;assert.equal(response.status(),200,await response.text());await learner.ready();
-  assert.equal(read().participation.confirmed,1);
+  const response=await confirmed;assert.equal(response.status(),200,await response.text());
+  await learner.content.getByRole('heading',{name:'Назначения рабочего места',exact:true}).waitFor();await learner.ready();
+  const afterAck=read().participation;
+  assert.equal(afterAck.confirmed,beforeAck.confirmed+1);assert.equal(afterAck.pending.length,beforeAck.pending.length-1);
+  assert(qrWork('author').some(v=>v.id===lessonId),'Partial confirmation must not close the remaining action');
+  await learner.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
+  await learner.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await learner.ready();
+  await learner.content.getByText('Подтвердить своё участие',{exact:true}).click();
+  const remaining=learner.content.locator('form').filter({has:learner.page.getByRole('button',{name:'Подтвердить моё участие',exact:true})});
+  const checks=remaining.locator('input[name^=fact_]');assert.equal(await checks.count(),afterAck.pending.length);
+  for(const checkbox of await checks.all())await checkbox.check();
+  const confirmedAll=learner.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/change?workplace_id='+p.single));
+  await remaining.getByRole('button',{name:'Подтвердить моё участие',exact:true}).click();
+  const finalAck=await confirmedAll;assert.equal(finalAck.status(),200,await finalAck.text());
+  await learner.content.getByRole('heading',{name:'СОП рабочего места',exact:true}).waitFor();await learner.ready();
+  assert.equal(read().participation.pending.length,0);
+  assert(!qrWork('author').some(v=>v.id===lessonId),'No pending work remains after all confirmations');
+  assert.equal(await learner.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).count(),0);
   await learner.ctx.close();
   console.log('LC93E2_MOBILE_QR_COMPLETED_EXTRA_AND_PERSONAL_ACK_OK');
   const auditor=await profile('twi',p.multi);
