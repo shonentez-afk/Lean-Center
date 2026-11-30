@@ -137,7 +137,7 @@ function populated(db,a,kind,id){
  }else if(kind==='matrix'){
   matrixDetail(db,a,id);const cfg=matrixFromRecord(r);
   must(cfg.roster.length*cfg.columns.length<=30000,413,'Матрица слишком велика для одной выгрузки');
-  book=matrixWorkbook(X,cfg,matrixProjection(db,cfg,a.day),a.day);
+  const projection=matrixProjection(db,cfg,a.day);book=matrixWorkbook(X,cfg,projection,projection.day??a.day);
  }else if(kind==='training_plan'||kind==='journal'){
   trainingDetail(db,a,id);const rev=a.read('sop.read_history',r.sop_revision_id),op=a.read('operation.read',r.operation_id);
   must(rev&&op,403,'Для выписки требуется доступ к редакции СОП и операции');

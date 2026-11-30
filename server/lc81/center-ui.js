@@ -94,7 +94,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     const actionRows=selected?actions:actions.filter(a=>!(a.key==='observation_open'&&actions.some(b=>b.stage===a.stage&&['observation_late','observation_help'].includes(b.key)))&&!(a.key==='repeat_practice'&&actions.some(b=>b.stage===a.stage&&b.key==='observation_help')));
     for(const a of actionRows)info.append(el('p',a.label+(a.date?' · '+a.date+(a.time?' '+a.time:''):'') ));
     if(selected&&d.groups[2].metrics.some(([k])=>k===selected)){info.append(el('p','Факт занятия: '+(x.held_on||'—')+' · завершение: '+(x.completion_on||'—')));if(x.difficulties)info.append(el('p','Затруднения: '+x.difficulties))}
-    row.append(info,x.route?route(sub,x.route):el('span','Сводка смены','muted'));p.append(row);
+    row.append(info,x.route?route(sub,x.route,'Открыть назначение из сводки'):el('span','Сводка смены','muted'));p.append(row);
    }
    if(!current.length)p.append(empty('Нет доступных источников по выбранному показателю.'));
    if(all.length>pageSize){const prev=button('Назад',()=>{index--;show()}),next=button('Далее',()=>{index++;show()});prev.disabled=index===0;next.disabled=(index+1)*pageSize>=all.length;p.append(prev,el('span',(index*pageSize+1)+'–'+Math.min(all.length,(index+1)*pageSize)+' из '+all.length),next)}

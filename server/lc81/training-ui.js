@@ -323,8 +323,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    });
    out.replaceChildren(form([warn,code,title,scale,dt('target_on','Целевая дата',previous?.target_on||''),people.box,include,suggest,summary,columns.box],'Сохранить матрицу',async f=>{
     const current=filters();if(JSON.stringify(current)!==JSON.stringify(q)||unit.querySelector('select').value!==u||base.querySelector('input').value!==b)throw Error('Фильтры изменились. Повторно выберите состав');
-    await api('matrix/save',{code:value(f,'code'),title:value(f,'title'),unit_id:u,scale_id:value(f,'scale_id'),base_on:b,target_on:value(f,'target_on'),...q,person_ids:people.keys(),columns:columns.keys().map(k=>{const r=d.columns.find(x=>x.skill_id+':'+x.document_id===k);return {skill_id:r.skill_id,document_id:r.document_id}}),previous_id:previous?.id??null,previous_rev:previous?.rev??0});
-    note('Матрица сохранена · уровни взяты из подтверждённых оценок');await render();
+    const saved=await api('matrix/save',{code:value(f,'code'),title:value(f,'title'),unit_id:u,scale_id:value(f,'scale_id'),base_on:b,target_on:value(f,'target_on'),...q,person_ids:people.keys(),columns:columns.keys().map(k=>{const r=d.columns.find(x=>x.skill_id+':'+x.document_id===k);return {skill_id:r.skill_id,document_id:r.document_id}}),previous_id:previous?.id??null,previous_rev:previous?.rev??0});
+    f.lcResetForm?.();note('Матрица сохранена · уровни взяты из подтверждённых оценок');await matrix(host,saved.id);
    }));
   }
   unit.querySelector('select').addEventListener('change',()=>{workplace.querySelector('select').value=''});
@@ -332,17 +332,31 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function matrix(host,id){
   if(!discard())return;
-  const d=await api('matrix/detail?id='+encodeURIComponent(id)),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p','Срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
-  const headings=['Сотрудник','Должность',...d.columns.map(c=>c.title),'Исходный','Факт','Цель','Потребность'];
-  const detail=el('div'),rows=d.roster.map((r,i)=>[r.can_card?button(r.name,()=>card(detail,r.person_id)):r.name,r.position,...d.cells[i].map(x=>{const cell=el('div',x.actual??'—','lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title='Срез: '+(x.base??'—')+' · Цель: '+(x.target??'—')+' · Потребность: '+(x.need??'—')+' · '+x.reason+' · '+x.admission;return cell}),d.byPerson[i].base,d.byPerson[i].actual,d.byPerson[i].target,d.byPerson[i].need]);
-  rows.push(['ИТОГО','',...d.bySkill.map(x=>x.actual),d.totals.base,d.totals.actual,d.totals.target,d.totals.need]);n.append(el('p','Матрица прокручивается по горизонтали; все навыки и итоговые столбцы сохранены.','muted'),table(headings,rows,{wide:true}));
+  const d=await api('matrix/detail?id='+encodeURIComponent(id)),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
+  n.append(button('← К списку матриц',()=>render()));
+  if(d.snapshot?.state==='frozen')n.append(el('p','Закрытая версия · '+d.snapshot.closed_on+' · '+d.snapshot.reason+'. Факты, цели и итоговые значения сохранены на дату закрытия.','lc81-notice'));
+  if(d.snapshot?.state==='legacy_unfrozen')n.append(el('p','Старая архивная версия без сохранённого среза. Значения пересчитаны на текущую дату; это не подтверждённая история закрытия.','lc81-notice'));
+  const headings=['№','ФИО','Должность',...d.columns.map(c=>c.title+(c.revision_no?' · ред. '+c.revision_no:'')),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'];
+  const detail=el('div'),total=(s,k)=>s[k+'Count']?s[k]:'—';
+  function cellDetail(r,c,x){
+   if(!discard())return;
+   const box=panel(r.name+' · '+c.title,el('p','Срез: '+(x.base??'—')+' · Факт: '+(x.actual??'—')+' · Целевой уровень: '+(x.target_level??'—')+' · Известная потребность: '+(x.need??'—')),el('p',x.reason||'Сопоставимая оценка'),el('p','Допуск: '+(x.admission||'Нет доступного решения')));
+   if(x.fact){box.append(el('p','Основание оценки: '+(x.fact.date||'—')+(x.fact.evaluator?' · '+x.fact.evaluator:'')),button('Открыть оценку',()=>openLinked(detail,{type:'assessment',id:x.fact.id})));if(x.fact.revision_id)box.append(button('СОП оценки',()=>openLinked(detail,{type:'sop',id:x.fact.revision_id})))}
+   else box.append(el('p','Подробное основание оценки не раскрывается или отсутствует.','muted'));
+   box.append(panel(d.snapshot?.state==='frozen'?'Связанное обучение на дату закрытия':'Доступные открытые назначения обучения',x.training.length?table(['Срок','Состояние','Действие'],x.training.map(t=>[t.due_on,state[t.state]||t.state,button('Открыть назначение',()=>assignment(detail,t.id))])):empty()),button('Закрыть ячейку',()=>detail.replaceChildren()));
+   setContent(detail,box);
+  }
+  const lines=d.roster.map((r,i)=>[i+1,r.can_card?button(r.name+(r.instructor?' · И':'') ,()=>card(detail,r.person_id)):el('span',r.name+(r.instructor?' · И':''),r.instructor?'lc9-matrix-instructor':''),r.position,...d.cells[i].map((x,j)=>{const label=(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:''),cell=button(label,()=>cellDetail(r,d.columns[j],x),'lc81-matrix-cell lc9-matrix-value');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title='Факт / цель · '+(x.reason||'')+' · '+x.admission;cell.setAttribute('aria-label',r.name+' · '+d.columns[j].title+' · факт '+(x.actual??'нет')+' · цель '+(x.target_level??'нет'));return cell}),...['base','actual','target','need'].map(k=>total(d.byPerson[i],k))]);
+  const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
+  for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...['base','actual','target','need'].map(v=>v===k?total(d.totals,k):'')]);
+  const sheet=table(headings,lines,{wide:true});sheet.classList.add('lc9-full-matrix');n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
   n.append(el('p',Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · Цели без факта: '+d.totals.unknown,'muted'));
   if(d.can_develop){
    n.append(groups('Поставить персональную цель по ячейке',[pick('person_id','Сотрудник',d.roster.map(r=>[r.person_id,r.name])),pick('skill_id','Навык',d.columns.map(c=>[c.skill_id,c.title])),pick('target_level','Цель',Object.entries(d.levels)),dt('due_on','Срок',d.target_on)],'Создать план и цель',async f=>{
     await api('development/from-matrix',{matrix_id:d.id,matrix_rev:d.rev,person_id:value(f,'person_id'),skill_id:value(f,'skill_id'),target_level:Number(value(f,'target_level')),due_on:value(f,'due_on')});note('Персональная цель создана');await render()
    }));
   }
-  if(d.can_revise)n.append(button('Создать новую версию матрицы',()=>matrixEditor(host,d),'primary'));
+  if(d.can_revise)n.append(button('Настроить · создать новую версию матрицы',()=>matrixEditor(host,d),'primary'));
   if(d.can_retire)n.append(groups('Закрыть матрицу',[input('reason','Причина')],'Закрыть',async f=>{await api('matrix/retire',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Матрица закрыта');await render()}));
   appendExports(n,d);n.append(detail,assistant({type:'matrix',id}));setContent(host,n);
  }

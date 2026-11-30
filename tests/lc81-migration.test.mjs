@@ -450,10 +450,19 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert.throws(()=>store.matrixDetail(worker.id,1,createdMatrix.id),/недоступна/);
   await assert.rejects(store.saveMatrix(manager.id,1,{...matrixRequest,person_ids:[x.personB],code:'QA-DENIED-MATRIX'}),/недоступны/);
   finalMatrix=await store.saveMatrix(manager.id,1,{...matrixRequest,previous_id:createdMatrix.id,previous_rev:createdMatrix.rev,title:'Учебная матрица v2'});
-  assert.equal(finalMatrix.version_no,2);assert.equal(store.matrixDetail(manager.id,1,createdMatrix.id).state,'retired');
+  assert.equal(finalMatrix.version_no,2);
+  const closedMatrix=store.matrixDetail(manager.id,1,createdMatrix.id);
+  assert.equal(closedMatrix.state,'retired');assert.equal(closedMatrix.snapshot.state,'frozen');assert.equal(closedMatrix.day,today);
+  const closedExport=await store.exportForm(manager.id,1,{kind:'matrix',appendix:null,id:createdMatrix.id}),closedBook=new (excelJS().Workbook)();await closedBook.xlsx.load(closedExport.bytes);
+  const closedSheet=closedBook.getWorksheet('Матрица компетенций');
+  assert.equal(closedSheet.getCell('D7').value,closedMatrix.cells[0][0].actual);
+  assert(closedSheet.getCell('A2').text.includes('Закрытая версия'));
+  assert(closedSheet.getCell('A2').text.includes(today));
   // Development: a real skill objective cannot be closed by assertion alone.
   const goalPlan=await store.developmentFromMatrix(manager.id,1,{matrix_id:finalMatrix.id,matrix_rev:finalMatrix.rev,person_id:x.f.trainee,skill_id:x.f.skill,target_level:3,due_on:due});
   let dp=store.developmentDetail(manager.id,1,goalPlan.id);
+  assert.deepEqual(store.matrixDetail(manager.id,1,createdMatrix.id).totals,closedMatrix.totals);
+  assert.equal(store.matrixDetail(manager.id,1,createdMatrix.id).cells[0][0].target_level,closedMatrix.cells[0][0].target_level);
   assert.equal(dp.goals[0].actual,2);assert.equal(dp.goals[0].reached,false);
   assert.equal(store.developmentDetail(worker.id,1,goalPlan.id).can_goal,false);
   const goalFields={goal_id:dp.goals[0].id,goal_rev:dp.goals[0].rev,reason:'Учебная проверка'};

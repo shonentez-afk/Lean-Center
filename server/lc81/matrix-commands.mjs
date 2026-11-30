@@ -53,7 +53,7 @@ export function saveMatrix(db,input,a){
  for(const row of past){must(row.unit_id===input.unit_id,403,'Матрица недоступна');authorizeMatrix(db,a,matrixFromRecord(row),'matrix.create')}
  const previous=past.find(x=>x.state==='active');
  must(input.previous_id===(previous?.id??null)&&input.previous_rev===(previous?.rev??0),409,'Матрица изменена, обновите карточку');
- const payload={code:input.code,title:input.title.trim(),author_id:a.personId,unit_id:input.unit_id,shift_id:filters.shift_id??null,scale_id:input.scale_id,base_on:input.base_on,target_on:input.target_on,roster,columns,baseline:matrixBaseline(db,roster,columns,input.scale_id,input.base_on),previous_id:input.previous_id,previous_rev:input.previous_rev};
+ const payload={code:input.code,title:input.title.trim(),author_id:a.personId,unit_id:input.unit_id,shift_id:filters.shift_id??null,scale_id:input.scale_id,base_on:input.base_on,target_on:input.target_on,roster,columns,baseline:matrixBaseline(db,roster,columns,input.scale_id,input.base_on),previous_id:input.previous_id,previous_rev:input.previous_rev,business_offset_minutes:a.offsetMinutes??0};
  const id=uuid(),eventId=uuid();
  try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:id,operation:'create',expected_revision:0,payload,occurred_at:a.at})}catch(e){throw new PilotError(422,'Матрица не прошла проверку: '+String(e.message||'ошибка').split('\n')[0].slice(0,220))}
  a.audit('matrix.create',eventId);
@@ -65,16 +65,25 @@ export function retireMatrix(db,input,a){
  const m=matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[input.id]));
  authorizeMatrix(db,a,m,'matrix.retire');must(m.rev===input.expected_revision,409,'Матрица изменена');
  const eventId=uuid();
- try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:m.id,operation:'update',expected_revision:m.rev,payload:{command:'retire',reason:input.reason.trim()},occurred_at:a.at})}catch(e){throw new PilotError(422,'Матрица не прошла проверку')}
+ try{applyEvent(db,{id:eventId,entity_type:'competency_matrix',entity_id:m.id,operation:'update',expected_revision:m.rev,payload:{command:'retire',reason:input.reason.trim(),actor_id:a.personId,business_offset_minutes:a.offsetMinutes??0},occurred_at:a.at})}catch(e){throw new PilotError(422,'Матрица не прошла проверку')}
  a.audit('matrix.retire',eventId);return {id:m.id,rev:m.rev+1,state:'retired'};
 }
 export function matrixDetail(db,a,id){
  must(isId(id)&&a.read('matrix.read',id),404,'Матрица недоступна');
  const m=matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[id]));
  authorizeMatrix(db,a,m,'matrix.detail');
- const p=matrixProjection(db,m,a.day),resource=matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on);
- return {id:m.id,code:m.code,title:m.title,version_no:m.version_no,rev:m.rev,state:m.state,unit_id:m.unit_id,shift_id:m.shift_id,scale_id:m.scale_id,base_on:m.base_on,target_on:m.target_on,day:a.day,columns:m.columns,roster:m.roster,levels:LEVEL_TEXT,
- cells:m.roster.map(r=>m.columns.map(c=>{const x=p.cells.get(r.person_id+':'+c.skill_id);return {base:x.base,actual:x.actual,target:x.target,need:x.need,reason:x.reason,admission:x.admission}})),
+ const p=matrixProjection(db,m,a.day),resource=matrixResource(db,m.unit_id,m.roster,m.columns,a.day,m.base_on),facts=new Map(),assignments=new Map();
+ const mayAssessment=id=>{if(!facts.has(id))facts.set(id,readableAssessment(db,a,id));return facts.get(id)};
+ const mayTraining=id=>{if(!assignments.has(id)){const r=trainingAssignmentResource(db,id,a.day);assignments.set(id,!!r&&!!a.read('training.read',id)&&a.scope('training.detail',id,r))}return assignments.get(id)};
+ const factView=f=>f&&mayAssessment(f.session_id)?{id:f.session_id,date:f.assessed_at?.slice(0,10)??null,evaluator:readablePerson(a,f.evaluator_id)?(p.snapshot?f.evaluator_name:readablePerson(a,f.evaluator_id)?.data.display_name)??null:null,revision_id:f.standard_revision_id&&a.read('sop.read_history',f.standard_revision_id)?f.standard_revision_id:null}:null;
+ const sourceAssignments=p.snapshot?.assignments??rows(db,"SELECT t.id,t.trainee_id,t.skill_id,t.sop_revision_id,t.due_on,t.state,r.document_id FROM training_assignment t LEFT JOIN document_revision r ON r.id=t.sop_revision_id WHERE t.source_sha256 IS NOT NULL AND t.scale_id=? AND t.state IN('planned','in_progress')",[m.scale_id]);
+ const sourceByCell=new Map();
+ const people=new Set(m.roster.map(r=>r.person_id)),cols=new Map(m.columns.map(c=>[c.skill_id,c]));
+ for(const t of sourceAssignments){const col=cols.get(t.skill_id);if(!people.has(t.trainee_id)||!col||col.document_id&&col.document_id!==t.document_id||!mayTraining(t.id))continue;const key=t.trainee_id+':'+t.skill_id;if(!sourceByCell.has(key))sourceByCell.set(key,[]);sourceByCell.get(key).push({id:t.id,due_on:t.due_on,state:t.state})}
+ return {id:m.id,code:m.code,title:m.title,version_no:m.version_no,rev:m.rev,state:m.state,unit_id:m.unit_id,shift_id:m.shift_id,scale_id:m.scale_id,base_on:m.base_on,target_on:m.target_on,day:p.day??a.day,columns:m.columns.map((c,i)=>({...c,revision_no:p.snapshot?.columns[i]?.revision_no??null})),roster:m.roster,levels:LEVEL_TEXT,
+ unit:p.snapshot?.unit??a.read('org.read',m.unit_id)?.data.name??null,shift:p.snapshot?.shift??(m.shift_id?a.read('shift.read',m.shift_id)?.data.name??null:null),author:p.snapshot?readablePerson(a,m.author_id)?p.snapshot.author_name:null:readablePerson(a,m.author_id)?.data.display_name??null,
+ snapshot:p.snapshot?{state:'frozen',closed_on:p.snapshot.closed_on,closed_at:p.snapshot.closed_at,reason:p.snapshot.reason,unit:p.snapshot.unit,shift:p.snapshot.shift}:m.state==='retired'?{state:'legacy_unfrozen'}:null,
+ cells:m.roster.map(r=>m.columns.map(c=>{const key=r.person_id+':'+c.skill_id,x=p.cells.get(key);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,fact:factView(x.fact),training:sourceByCell.get(key)||[]}})),
  totals:p.total,byPerson:m.roster.map(r=>p.byPerson.get(r.person_id)),bySkill:m.columns.map(c=>p.bySkill.get(c.skill_id)),
  can_develop:!!a.personId&&m.state==='active'&&a.allows('development.from_matrix',m.id,resource),
  can_revise:!!a.personId&&m.state==='active'&&a.allows('matrix.create',m.id,resource),can_retire:!!a.personId&&m.state==='active'&&a.allows('matrix.retire',m.id,resource)};

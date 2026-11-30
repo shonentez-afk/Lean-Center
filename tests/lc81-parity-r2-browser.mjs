@@ -116,13 +116,25 @@ try{
  for(const [title,link] of [['Назначения обучения по месяцам когорты','Открыть обучение'],['Факты аудита L1','Открыть аудит']]){
   const section=heading(title).locator('xpath=..');
   await rowWith(section,'2026-01').getByRole('button').first().click();
-  await button(link).waitFor();
-  await content.getByText('Период основания: 2026-01-15 — 2026-01-31',{exact:false}).last().waitFor();
+  const source=content.getByText('Период основания: 2026-01-15 — 2026-01-31',{exact:false}).last();
+  await source.waitFor();
+  await source.locator('xpath=..').getByRole('button',{name:link,exact:true}).waitFor();
  }
  await button('Открыть аудит').click();
  await content.getByRole('heading',{name:/^Аудит · /}).waitFor();
  await ready();
  console.log('PARITY_R2_DASHBOARD_OK');
+ // The new operational summary has its own explicit drilldown; the older
+ // monthly metric evidence remains independently clickable.
+ await go('center.read');
+ const activity=heading('Обучение по СОП').locator('xpath=..');
+ await activity.waitFor();
+ const link=activity.getByRole('button',{name:'Открыть назначение из сводки',exact:true});
+ await link.waitFor();
+ const response=p.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname==='/api/lc81/training/detail'&&new URL(r.url()).searchParams.get('id')===assignment);
+ await link.click();assert.equal((await response).status(),200);
+ await content.getByRole('heading',{name:/^Карточка обучения · /}).waitFor();await ready();
+ console.log('LC93E2B_DASHBOARD_EXACT_ACTIVITY_SOURCE_OK');
 
  await go('person.read_directory');
  await rowWith(content,'LC4-001').getByRole('button',{name:'Карточка',exact:true}).click();

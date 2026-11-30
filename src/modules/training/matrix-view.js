@@ -1,5 +1,5 @@
 import {REVISION_TITLE_SQL} from '../library/revision-title.js';
-// Corporate appendix 6: roster rows, ordered SOP columns and dated totals.
+// Corporate appendix 7: roster rows, ordered SOP columns and dated totals.
 // Blank/unconfirmed is not a zero. Planning never grants a qualification.
 import {rows,one,canonical,invariant} from '../../core/db.js';
 import {matrixData} from './domain.js';
@@ -46,7 +46,22 @@ function aggregate(a,x){
  if(x.targetLevel!==null&&x.actual===null)a.unknown++;
  if(x.explicit!==null)a.planned++;
 }
+const snapshotTable='matrix_closed_snapshot';
+const hasSnapshotTable=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[snapshotTable]);
+export function closedMatrixSnapshot(db,id){
+ if(!id||!hasSnapshotTable(db))return null;
+ const r=one(db,'SELECT payload_json FROM '+snapshotTable+' WHERE matrix_id=?',[id]);
+ return r?JSON.parse(r.payload_json):null;
+}
+const fromSnapshot=s=>({cells:new Map(s.cells),byPerson:new Map(s.byPerson),bySkill:new Map(s.bySkill),total:s.total,day:s.closed_on,snapshot:s});
 export function matrixProjection(db,config,day){
+ // Frozen records always use the closure slice. Active records and legacy
+ // archives without a slice retain the earlier calculation contract.
+ const s=config.state==='retired'&&closedMatrixSnapshot(db,config.id);
+ if(s)return fromSnapshot(s);
+ return liveMatrixProjection(db,config,day);
+}
+function liveMatrixProjection(db,config,day){
  const {roster,columns,scale_id,target_on,baseline=[]}=config,m=matrixData(db,day),base=new Map(baseline.map(x=>[matrixKey(x.person_id,x.skill_id),x.value])),goals=new Map();
  for(const g of personalTargets(db,day,target_on))if(g.scale_id===scale_id&&[1,2,3,4].includes(g.target_level)){const k=matrixKey(g.person_id,g.skill_id);goals.set(k,Math.max(goals.get(k)||0,g.target_level))}
  const cells=new Map(),byPerson=new Map(roster.map(r=>[r.person_id,empty()])),bySkill=new Map(columns.map(c=>[c.skill_id,empty()])),total=empty();
@@ -58,20 +73,58 @@ export function matrixProjection(db,config,day){
   const x={base:base.get(k)??null,actual,target,need,explicit,required,targetLevel,reason:v.reason,admission:v.x?.admission?.status||'',fact:v.fact};
   cells.set(k,x);aggregate(byPerson.get(r.person_id),x);aggregate(bySkill.get(c.skill_id),x);aggregate(total,x)
  }
- return {cells,byPerson,bySkill,total}
+ return {cells,byPerson,bySkill,total,day}
+}
+// Freeze in the same transaction as the native event retiring the version.
+// No new values or assessment events are created. The closure actor/date and
+// source identities are captured before any subsequent evaluation or revision.
+export function freezeMatrixVersion(db,row,{day,at,actorId=null,eventId,reason}){
+ invariant(row?.state==='active'&&typeof day==='string','Закрывается только действующая версия матрицы');
+ db.run(`CREATE TABLE IF NOT EXISTS matrix_closed_snapshot(
+  matrix_id TEXT PRIMARY KEY REFERENCES competency_matrix(id),
+  event_id TEXT NOT NULL UNIQUE,
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json))
+ );
+ CREATE TRIGGER IF NOT EXISTS matrix_closed_snapshot_no_update BEFORE UPDATE ON matrix_closed_snapshot BEGIN SELECT RAISE(ABORT,'immutable matrix snapshot'); END;
+ CREATE TRIGGER IF NOT EXISTS matrix_closed_snapshot_no_delete BEFORE DELETE ON matrix_closed_snapshot BEGIN SELECT RAISE(ABORT,'immutable matrix snapshot'); END;`);
+ const cfg=matrixFromRecord(row),p=liveMatrixProjection(db,cfg,day);
+ const personName=id=>id?one(db,'SELECT display_name FROM person WHERE id=?',[id])?.display_name??null:null;
+ const unitName=id=>id?one(db,'SELECT name FROM org_unit WHERE id=?',[id])?.name??null:null;
+ const shiftName=id=>id?one(db,'SELECT name FROM work_shift WHERE id=?',[id])?.name??null:null;
+ const hasRegime=!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc9_work_regime'");
+ const employment=(id,on)=>{
+  const a=rows(db,"SELECT id,unit_id,shift_id,profession_id,position_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[id,on,on]);
+  if(a.length!==1)return null;
+  const r=a[0];return {...r,unit:unitName(r.unit_id),shift:shiftName(r.shift_id),regime:hasRegime?one(db,'SELECT mode FROM lc9_work_regime WHERE employment_id=?',[r.id])?.mode??null:null};
+ };
+ const people=cfg.roster.map(r=>({...r,base_membership:employment(r.person_id,cfg.base_on),closing_membership:employment(r.person_id,day)}));
+ const columns=cfg.columns.map(c=>{
+  const r=c.document_id?one(db,"SELECT r.id,r.version_no,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.document_id=? AND r.state='effective' AND d.archived=0",[c.document_id]):null;
+  return {...c,revision_id:r?.id??null,revision_no:r?.version_no??null,operation_id:r?.operation_id??null};
+ });
+ const byPerson=new Set(people.map(r=>r.person_id)),bySkill=new Map(columns.map(c=>[c.skill_id,c]));
+ const assignments=rows(db,"SELECT a.id,a.trainee_id,a.skill_id,a.sop_revision_id,a.mentor_id,a.assigned_on,a.due_on,a.state,a.approval_json,r.document_id,r.state revision_state FROM training_assignment a LEFT JOIN document_revision r ON r.id=a.sop_revision_id WHERE a.source_sha256 IS NOT NULL AND a.assigned_on<=? AND a.scale_id=? ORDER BY a.due_on,a.id",[day,cfg.scale_id]).filter(t=>byPerson.has(t.trainee_id)&&bySkill.has(t.skill_id)&&(!bySkill.get(t.skill_id).document_id||bySkill.get(t.skill_id).document_id===t.document_id)).map(({approval_json,...t})=>({...t,instructor:personName(t.mentor_id),approved:!!approval_json}));
+ const cells=[...p.cells].map(([key,x])=>[key,{...x,fact:x.fact?{session_id:x.fact.session_id,assessed_at:x.fact.assessed_at,evaluator_id:x.fact.evaluator_id??null,evaluator_name:personName(x.fact.evaluator_id),standard_revision_id:x.fact.standard_revision_id??null,assignment_id:x.fact.assignment_id??null,scale_id:x.fact.scale_id,observation_state:x.fact.observation_state,level:x.fact.level??null,valid_until:x.fact.valid_until??null}:null}]);
+ const s={format:'matrix-close-v1',matrix_id:row.id,version_no:row.version_no,closed_on:day,closed_at:at,closed_by:actorId,closed_by_name:personName(actorId),reason,unit:unitName(row.unit_id),shift:shiftName(row.shift_id),author_name:personName(row.author_id),roster:people,columns,assignments,cells,byPerson:[...p.byPerson],bySkill:[...p.bySkill],total:p.total};
+ db.run('INSERT INTO '+snapshotTable+'(matrix_id,event_id,payload_json) VALUES(?,?,?)',[row.id,eventId,canonical(s)]);
+ return s;
 }
 export function matrixFromRecord(row){return {...row,roster:JSON.parse(row.roster_json),columns:JSON.parse(row.columns_json),baseline:JSON.parse(row.baseline_json)}}
 export function matrixWorkbook(ExcelJS,config,projection,day){
+ day=projection.day??day;
+ const frozen=projection.snapshot;
+ if(frozen)config={...config,author_name:frozen.author_name};
  const {roster,columns}=config,n=columns.length,right=n+4,last=right+3;
  const w=new ExcelJS.Workbook(),s=w.addWorksheet('Матрица компетенций',{pageSetup:{paperSize:8,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0}});
  s.columns=[{width:6},{width:30},{width:26},...columns.map(()=>({width:8})),...Array.from({length:4},()=>({width:14}))];
  const set=(sheet,r,c,value,fill=null,bold=false)=>{const x=sheet.getCell(r,c);x.value=value??null;x.font={name:'Arial',size:10,bold};x.alignment={vertical:'middle',horizontal:'center',wrapText:true};const b={style:'thin',color:{argb:'FFB4B4B4'}};x.border={top:b,bottom:b,left:b,right:b};if(fill)x.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+fill}};return x};
  const merge=(r,a,b,v)=>{s.mergeCells(r,a,r,b);set(s,r,a,v,'E7E9EC',true)};
- merge(1,1,last,config.title||'Матрица компетенций');merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on);
+ merge(1,1,last,(config.title||'Матрица компетенций')+(frozen?.unit?' · '+frozen.unit:''));merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on+(frozen?' · Закрытая версия':config.state==='retired'?' · Архив без сохранённого среза':''));
+
  merge(3,1,last,'Утверждаю: ____________________     Разработал: '+(config.author_name||'____________________')+'     Подписи: ____________________');
  merge(4,1,last,'Оценки только подтверждённые, пустая ячейка — нет сопоставимого факта. Потребность — известный прирост баллов, отдельно отмечены цели без факта.');
  for(const [i,h] of ['№','ФИО','Должность'].entries()){s.mergeCells(5,i+1,6,i+1);set(s,5,i+1,h,'E7E9EC',true)}
- columns.forEach((c,i)=>{s.mergeCells(5,i+4,6,i+4);const x=set(s,5,i+4,c.title,'F2F2F2',true);x.alignment={vertical:'middle',horizontal:'center',textRotation:90,wrapText:true}});
+ columns.forEach((c,i)=>{s.mergeCells(5,i+4,6,i+4);const x=set(s,5,i+4,c.title+(frozen?.columns[i]?.revision_no?' · ред. '+frozen.columns[i].revision_no:''),'F2F2F2',true);x.alignment={vertical:'middle',horizontal:'center',textRotation:90,wrapText:true}});
  merge(5,right,right+2,'Компетенции сотрудника');s.mergeCells(5,last,6,last);set(s,5,last,'Потребности сотрудника','FFCCFF',true);
  [config.base_on,day,config.target_on].forEach((d,i)=>set(s,6,right+i,d,'FFCCCC',true));
  s.getRow(5).height=125;s.getRow(6).height=27;

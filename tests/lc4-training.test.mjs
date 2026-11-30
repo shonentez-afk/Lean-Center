@@ -205,7 +205,7 @@ test('LC4.2 built-in order is an unsigned DOCX without external template',async(
  const xml=new TextDecoder().decode(parts.find(x=>x.name==='word/document.xml').bytes);assert.match(xml,/Учебный наставник, Должность/);assert.match(xml,/ПРОЕКТ · БЕЗ ПОДПИСИ/)
 });
 
-import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRecord,matrixKey} from '../src/modules/training/matrix-view.js';
+import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRecord,matrixKey,closedMatrixSnapshot} from '../src/modules/training/matrix-view.js';
 import {SCALE_NAME} from '../src/modules/training/corporate-forms.js';
 import {employeeRelations,employeeSourceLinks} from '../src/modules/master-data/employee-records.js';
 test('LC4.3 matrix roster, evidence baseline, targets, versions, employee relationships and restore',async()=>{
@@ -233,7 +233,27 @@ test('LC4.3 matrix roster, evidence baseline, targets, versions, employee relati
  const v2=await f.save('competency_matrix',{...base,previous_id:e.entity_id,previous_rev:1});
  assert.equal(one(db,'SELECT state FROM competency_matrix WHERE id=?',[e.entity_id]).state,'retired');assert.equal(one(db,'SELECT version_no FROM competency_matrix WHERE id=?',[v2.entity_id]).version_no,2);
  const restored=await restore(SQL,await backup(f.w),f.readContent);assert.equal(employeeRelations(restored.working,f.trainee).matrices.length,2);assert.deepEqual(rows(restored.working,'PRAGMA foreign_key_check'),[]);restored.close();
- const links=await employeeSourceLinks(db,f.trainee,f.readContent);assert(links.scanned>=1);assert.equal(links.items.length,0);assert.equal(links.errors.length,0)
+ const links=await employeeSourceLinks(db,f.trainee,f.readContent);assert(links.scanned>=1);assert.equal(links.items.length,0);assert.equal(links.errors.length,0);
+ const archived=()=>matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[e.entity_id])),snap=closedMatrixSnapshot(db,e.entity_id);
+ assert.equal(snap.closed_on,date);assert.equal(snap.closed_by,f.actor);assert.equal(snap.roster.find(r=>r.person_id===f.trainee).base_membership.shift_id,f.shift);
+ assert.equal(snap.columns[0].revision_id,f.doc.id);
+ assert(snap.assignments.some(t=>t.id===id));
+ const key=matrixKey(f.trainee,f.skill),initial=matrixProjection(db,archived(),date);
+ assert.equal(initial.cells.get(key).actual,2);assert.equal(initial.cells.get(key).targetLevel,3);
+ assert.throws(()=>db.run('UPDATE matrix_closed_snapshot SET payload_json=payload_json WHERE matrix_id=?',[e.entity_id]),/immutable matrix snapshot/);
+ assert.throws(()=>db.run('DELETE FROM matrix_closed_snapshot WHERE matrix_id=?',[e.entity_id]),/immutable matrix snapshot/);
+ const goal=one(db,'SELECT id FROM development_goal WHERE plan_id=?',[plan]);
+ f.advanceTo('2026-02-01');await f.save('development_goal',{command:'cancel',reason:'QA поздняя отмена'},goal.id);
+ const active=()=>matrixFromRecord(one(db,'SELECT * FROM competency_matrix WHERE id=?',[v2.entity_id]));
+ assert.equal(matrixProjection(db,active(),'2026-02-01').cells.get(key).targetLevel,null);
+ await f.revise();
+ assert.equal(matrixProjection(db,active(),'2026-02-01').cells.get(key).actual,null);
+ const late=matrixProjection(db,archived(),'2026-02-01');
+ assert.equal(late.day,date);assert.deepEqual(late.cells,initial.cells);assert.deepEqual(late.total,initial.total);
+ assert.deepEqual(closedMatrixSnapshot(db,e.entity_id),snap);
+ const replay=await restore(SQL,await backup(f.w),f.readContent);
+ try{assert.deepEqual(closedMatrixSnapshot(replay.working,e.entity_id),snap);assert.deepEqual(matrixProjection(replay.working,archived(),'2026-02-01').total,initial.total)}finally{replay.close()}
+ console.log('LC94A_IMMUTABLE_MATRIX_CLOSURE_TARGET_REVISION_REPLAY_OK');
  }finally{f.w.close()}
 });
 
