@@ -24,6 +24,7 @@ const publicFiles=new Map(await Promise.all([
  ['/training-ui.js','./training-ui.js','text/javascript; charset=utf-8'],
  ['/lc9-org-ui.js','./lc9-org-ui.js','text/javascript; charset=utf-8'],
  ['/lc9-access-ui.js','./lc9-access-ui.js','text/javascript; charset=utf-8'],
+ ['/lc9-template-ui.js','./lc9-template-ui.js','text/javascript; charset=utf-8'],
  ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
  ['/assistant-ui.js','./assistant-ui.js','text/javascript; charset=utf-8'],
  ['/mobile-audit-ui.js','./mobile-audit-ui.js','text/javascript; charset=utf-8'],
@@ -134,6 +135,12 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/lc9/own-organisation'){reply(res,200,store.lc9OwnOrgLinks(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,store.lc9OrgLinks(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,await store.lc9ChangeOrgLinks(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='GET'&&p==='/api/lc81/admin/lc9-templates'){reply(res,200,store.lc9Templates(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/admin/lc9-effective-access'){reply(res,200,store.lc9EffectiveAccess(a.id,a.credential_revision,url.searchParams.get('person_id')));return}
+   if(req.method==='POST'&&p.startsWith('/api/lc81/admin/lc9-template/')){
+    const methods={copy:'lc9CreateTemplate',draft:'lc9SaveTemplateDraft',preview:'lc9TemplatePreview',publish:'lc9PublishTemplate'},key=p.split('/').at(-1);
+    must(Object.hasOwn(methods,key),404,'Команда шаблона недоступна');reply(res,200,await store[methods[key]](a.id,a.credential_revision,await body(req)));return;
+   }
    if(req.method==='GET'&&p==='/api/lc81/lc9/access-requests'){reply(res,200,store.lc9AccessRequests(a.id,a.credential_revision,url.searchParams.get('mode')==='manage'));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/access-request'){reply(res,200,await store.lc9RequestAccess(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/access-request/change'){reply(res,200,await store.lc9ChangeAccessRequest(a.id,a.credential_revision,await body(req)));return}

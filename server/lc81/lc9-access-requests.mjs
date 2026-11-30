@@ -3,6 +3,7 @@
 import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {grantStatus} from './admin-commands.mjs';
+import {templateAllowsGrant} from './lc9-role-templates.mjs';
 import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -65,8 +66,8 @@ function roleOptions(db,c){
   if(c.protectedRoles.includes(r.id))return [];
   const p=readPolicy(db,r.id);if(!p)return [];
   const scopes=[];
-  if(subset(p.permissions,personal))scopes.push('self');
-  if(subset(p.permissions,directory)&&p.permissions.some(k=>!personal.includes(k)))scopes.push('unit_tree');
+  if(subset(p.permissions,personal)&&templateAllowsGrant(db,r.id,{kind:'self'}))scopes.push('self');
+  if(subset(p.permissions,directory)&&p.permissions.some(k=>!personal.includes(k))&&templateAllowsGrant(db,r.id,{kind:'unit_tree'}))scopes.push('unit_tree');
   return scopes.length?[{...r,policy_revision:p.revision,scopes,permissions:p.permissions}]:[];
  });
 }

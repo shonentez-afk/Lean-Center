@@ -13,7 +13,7 @@ import {readZip} from '../src/modules/training/local-docx.js';
 import {excelJS} from '../server/lc81/form-commands.mjs';
 import {builtinRC1Method} from '../src/modules/training/rc1-import.js';
 import {QUESTION_BANK_V03} from '../src/modules/training/question-bank-v03.js';
-import {READ_ACTIONS,PERMISSIONS} from '../server/lc81/access-contract.mjs';
+import {READ_ACTIONS,PERMISSIONS,LC9_ADMIN_ACTIONS} from '../server/lc81/access-contract.mjs';
 import {readManagerProjection} from '../server/lc81/read-policy.mjs';
 const password=()=>randomBytes(24).toString('base64url');
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -598,7 +598,8 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const monetary=await rcmd(manager.id,'fact.create',moneyFields);
   await assert.rejects(rcmd(manager.id,'fact.create',moneyFields),/пересекается/);
   await assert.rejects(rcmd(manager.id,'fact.confirm',{fact_id:monetary.id,fact_rev:monetary.rev,note:'Самоподтверждение'}),/независимый/);
-  await store.setPolicy(admin.id,{role_id:headRole,revision:1,permissions:PERMISSIONS.slice()});
+  await assert.rejects(store.setPolicy(admin.id,{role_id:headRole,revision:1,permissions:PERMISSIONS.slice()}),/Административный профиль нельзя смешивать/);
+  await store.setPolicy(admin.id,{role_id:headRole,revision:1,permissions:PERMISSIONS.filter(k=>!LC9_ADMIN_ACTIONS.includes(k))});
   await store.grant(admin.id,{account_id:head.id,assignment_id:headAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
   const confirmed=await rcmd(head.id,'fact.confirm',{fact_id:monetary.id,fact_rev:monetary.rev,note:'Независимое подтверждение'});
   const rdetail=store.roiDetail(manager.id,1,effect.id);

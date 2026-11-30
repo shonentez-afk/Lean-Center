@@ -128,3 +128,14 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc81-access-check.lc840-local-offline .lc840-local-compose .lc840-offline-label{display:block}
 
 .lc840-local-compose [hidden]{display:none!important}
+
+/* LC9 template editor: one level of groups; drag is optional. */
+.lc81-template-layout{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(210px,1fr);gap:12px;align-items:start}
+.lc81-menu-editor-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--border,#bbb);border-radius:8px;padding:8px;margin:6px 0;min-width:0}
+.lc81-menu-editor-row strong{flex:1 1 140px;overflow-wrap:anywhere}
+.lc81-menu-editor-row [draggable=true]{cursor:grab;font-size:1.4em;padding:5px}
+.lc81-menu-editor-row .field{flex:1 1 145px;min-width:0}
+.lc81-template-preview{border:1px solid var(--border,#bbb);border-radius:10px;padding:12px;overflow-wrap:anywhere}
+.lc81-template-preview h3{margin-top:12px;font-size:1em}
+.lc81-template-preview p{margin:4px 0;padding-left:9px}
+@media(max-width:900px){.lc81-template-layout{grid-template-columns:minmax(0,1fr)}}

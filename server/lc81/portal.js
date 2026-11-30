@@ -4,6 +4,7 @@ import {renderPushDevices,leavePushDevice,reconcilePushDevice} from './push-ui.j
 import {createTrainingUI} from '/training-ui.js';
 import {createOrganisationUI} from '/lc9-org-ui.js';
 import {createAccessRequestUI} from '/lc9-access-ui.js';
+import {createTemplateUI} from '/lc9-template-ui.js';
 import {createCenterUI} from '/center-ui.js';
 import {createAssistantUI} from '/assistant-ui.js';
 import {createMobileAuditUI} from '/mobile-audit-ui.js';
@@ -413,6 +414,7 @@ function adminPanel(d){
  }));
  const policyForms=d.roles.map(r=>{
   const p=d.policies.find(x=>x.role_id===r.id),preset=presetList.find(x=>x.role_id===r.id);
+  if(d.lc9_managed_roles?.includes(r.id)){const detail=el('details',undefined,'lc81-policy');detail.append(el('summary',r.name),el('p','Версионная копия: редактируйте права и меню в конструкторе шаблонов.'));return detail}
   if(d.protectedRoles.includes(r.id)){
    const detail=el('details');detail.className='lc81-policy';detail.append(el('summary',r.name),el('p','Защищённая системная политика.'));
    if(r.id===d.protectedRoles[1]&&p){detail.append(el('p','Разрешений: '+p.permissions.length+' из '+d.actions.length+' · версия '+p.revision));if(d.actions.some(a=>!p.permissions.includes(a)))detail.append(button('Принять новые возможности управляющего',async()=>{if(!confirm('Обновить рабочие полномочия управляющего? Прежние назначения доступа нужно будет подтвердить заново.'))return;await post('manager-policy',{revision:p.revision},'Права обновлены; подтвердите назначения заново.')}))}
@@ -521,6 +523,7 @@ function adminPanel(d){
 
 const organisationUI=createOrganisationUI({api,button,panel,table,el,input,select,form,value,note,discard,refresh:refreshIndicator});
 const accessRequestUI=createAccessRequestUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh:refreshIndicator,render,displayIssued,canIssueSecret:()=>$('issued').hidden,actionLabels});
+const templateUI=createTemplateUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh:refreshIndicator,render,actionLabels,labels:actions});
 function directoryPanel(info,items,pagination=null){
  const type=info.type,d=info.definition,section=panel(actions[page]),editor=el('div',undefined,'lc81-editor'),wrap=el('div'),search=el('input');
  search.type='search';search.placeholder='Поиск по справочнику';search.maxLength=120;search.setAttribute('aria-label','Поиск по справочнику');const row=el('div',undefined,'row');row.append(search);
@@ -743,20 +746,29 @@ function buildNav(){
  const nav=$('nav');if(navAccount===user.id){for(const group of nav.querySelectorAll('details[data-group]'))navOpen.set(group.dataset.group,group.open)}else{navAccount=user.id;navOpen.clear()}
  nav.replaceChildren();const available=new Set((user.workspace_actions||[]).filter(k=>k==='admin'&&user.admin||Object.hasOwn(actions,k)));
  const selected=[];
+ const layout=new Map((user.lc9_menu||[]).filter(x=>available.has(x.action)).map(x=>[x.action,x]));
  if(user.admin){
   const group=el('details',undefined,'nav-section');group.dataset.group='Администрирование';group.open=navOpen.get(group.dataset.group)??true;group.append(el('summary','Администрирование','navgroup'));
   for(const act of Object.keys(adminPages)){available.add(act);selected.push(act);group.append(navButton(act,available))}nav.append(group);
  }
- const groupFor=act=>isAdminPage(act)?'Администрирование':navGroups.find(([,keys])=>keys.some(k=>(pageActions[k]||[]).includes(act)))?.[0]||'Рабочие разделы';
- for(const [name,keys] of navGroups){
-  const list=keys.flatMap(k=>pageActions[k]||[]).filter(a=>available.has(a)&&!selected.includes(a));
+ const groupFor=act=>isAdminPage(act)?'Администрирование':layout.get(act)?.place==='more'?'Ещё':layout.get(act)?.group||navGroups.find(([,keys])=>keys.some(k=>(pageActions[k]||[]).includes(act)))?.[0]||'Рабочие разделы';
+ // Custom order and default sections share one group, not parallel menus.
+ const orderedGroups=[...new Set([...layout.values()].filter(x=>x.place==='main').map(x=>x.group).concat(navGroups.map(([name])=>name)))];
+ for(const name of orderedGroups){
+  const keys=navGroups.find(([n])=>n===name)?.[1]||[];
+  const custom=[...layout.values()].filter(x=>x.place==='main'&&x.group===name).map(x=>x.action);
+  const list=[...new Set([...custom,...keys.flatMap(k=>pageActions[k]||[]).filter(a=>!layout.has(a))])].filter(a=>available.has(a)&&!selected.includes(a));
   if(!list.length)continue;
   const group=el('details',undefined,'nav-section');group.dataset.group=name;group.open=navOpen.get(name)??(list.includes(page)||!user.admin&&['Ежедневная работа','Люди и компетенции','Управление центром'].includes(name));group.append(el('summary',name,'navgroup'));
   for(const act of list){selected.push(act);group.append(navButton(act,available))}
   nav.append(group);
  }
- for(const act of available)if(!selected.includes(act)){selected.push(act);nav.append(navButton(act,available))}
- if(!available.has(page))page=user.admin?'admin':available.has('person.read_directory')?'person.read_directory':available.has('sop.constructor')?'sop.constructor':selected[0]||'';
+ const more=[...layout.values()].filter(x=>x.place==='more'&&!selected.includes(x.action));
+ if(more.length){const group=el('details',undefined,'nav-section');group.dataset.group='Ещё';group.open=navOpen.get('Ещё')??more.some(x=>x.action===page);group.append(el('summary','Ещё','navgroup'));for(const x of more){selected.push(x.action);group.append(navButton(x.action,available))}nav.append(group)}
+ for(const act of available)if(!selected.includes(act)&&layout.get(act)?.place!=='hidden'){selected.push(act);nav.append(navButton(act,available))}
+ // Keep all authorized actions in available, even hidden ones: Back/Forward,
+ // plan links and notifications still reauthorize and open those sections.
+ if(!available.has(page))page=user.admin?'admin':selected.includes('person.read_directory')?'person.read_directory':selected.includes('sop.constructor')?'sop.constructor':selected[0]||'';
  const wait=el('p','Выполняется операция. Переходы временно недоступны.','lc81-nav-wait');wait.id='lc81-nav-wait';wait.hidden=true;nav.prepend(wait);
  const current=nav.querySelector('[data-action="'+page+'"]');if(current){current.classList.add('active');current.setAttribute('aria-current','page');if(current.closest('details'))current.closest('details').open=true}
  const head=$('page-heading'),left=el('div');left.append(el('div',groupFor(page),'eyebrow'),el('h1',titleFor(page)));const tools=el('div',undefined,'row');if(user.permissions.includes('assistant.read')&&assistantSections[page])tools.append(button('ИИ-помощник раздела',()=>assistantUI.section(assistantSections[page])));tools.append(el('span','Подтверждение сервером','pill'));head.replaceChildren(left,tools);refreshIndicator();
@@ -798,7 +810,7 @@ async function render(){
   user=fresh.user;recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
   buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
-  if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');if(serial===sequence)$('content').replaceChildren(...adminPanel(data));return}
+  if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');const templates=page==='admin.roles'?await templateUI.screen(data.people):null;if(serial===sequence)$('content').replaceChildren(...(templates?[templates]:[]),...adminPanel(data));return}
   if(!page){$('content').replaceChildren(panel('Личное рабочее пространство',el('p','Вам пока не назначены права на рабочие разделы. Обратитесь к администратору.')));return}
   if(['lc9.access.request','lc9.access.manage'].includes(page)){const n=await accessRequestUI.screen(page==='lc9.access.manage');if(serial===sequence)$('content').replaceChildren(n);return}
   if(page==='remarks.read'){await remarksUI.list($('content'));return;}

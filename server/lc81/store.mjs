@@ -2,6 +2,7 @@ import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
 import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKnownShift} from './lc9-org-links.mjs';
 import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingIntegrity} from './lc9-grant-binding.mjs';
 import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor} from './lc9-access-requests.mjs';
+import {managedTemplate,templateAllowsGrant,templateCatalog,createTemplate,saveTemplateDraft,templatePreview,publishTemplate,effectiveTemplateMenu,checkTemplateIntegrity} from './lc9-role-templates.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
 // Isolated QA server. One protected, atomically replaced SQLite checkpoint
 // containing the accepted v17 domain schema and private service tables.
@@ -118,12 +119,15 @@ function sessionView(db,a,withWorkspace=true){
  if(view.permissions.includes('sop.approval.twi'))types.push('mentor_credential','mentor_appointment');
  const epoch=types.length?one(db,'SELECT count(*) n FROM change_event WHERE entity_type IN ('+types.map(()=>'?').join(',')+')',types).n:0;
  const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
- const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment])).digest('hex');
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
  if(lc9_admin.request)work.push('lc9.access.request');
  if(lc9_admin.access)work.push('lc9.access.manage');
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
- return {...view,notifications_enabled:notificationsEnabled()&&!!approval.personId,workspace_actions:[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort(),access_stamp:stamp};
+ const workspace_actions=[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort();
+ const effectiveIds=new Set(effective.map(g=>g[0]));
+ const lc9_menu=effectiveTemplateMenu(db,sec.grants.filter(g=>effectiveIds.has(g.id)),sec.policies,workspace_actions);
+ const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu])).digest('hex');
+ return {...view,notifications_enabled:notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
 }
 function auditView(db){return rows(db,"SELECT a.id,a.actor_account_id,a.action,a.target_id,a.occurred_at,m.value reason FROM lc81_audit a LEFT JOIN lc81_meta m ON m.key='reason:'||a.target_id ORDER BY a.occurred_at DESC,a.id LIMIT 100")}
 // A synchronous read may perform hundreds of decisions for one account.
@@ -342,6 +346,7 @@ function grantRecord(db,actor,input,revision,delegated=false){
  const emp=employment(db,a.person_id,d)[0],p=one(db,'SELECT * FROM lc81_policy WHERE role_id=?',[assignment.role_id]),s=input.scope;
  must(p&&s&&((keys(s,['kind'])&&['self','assigned'].includes(s.kind))||(keys(s,['kind','unit_id'])&&s.kind==='unit_tree'&&rootUnit(db,s.unit_id)===rootUnit(db,emp.unit_id))),422,'Нет политики или неверная область');
  must(validAdministrativeScope(JSON.parse(p.permissions_json),s,config(db).site),422,'Недопустимая область административного профиля');
+ must(templateAllowsGrant(db,assignment.role_id,s),422,'Область не разрешена опубликованной версией шаблона');
  if(assignment.role_id===config(db).manager)must(s.kind==='unit_tree'&&s.unit_id===config(db).site,422,'Управляющий назначается на площадку');
  const end=input.valid_to;
  must(end===null||typeof end==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(end)&&Number.isFinite(Date.parse(end+'T00:00:00Z'))&&new Date(end+'T00:00:00Z').toISOString().slice(0,10)===end&&end>=d,422,'Неверный срок');
@@ -391,6 +396,7 @@ function checkPrivate(db){
  checkOrgLinksIntegrity(db);
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
+ checkTemplateIntegrity(db);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -657,7 +663,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     employment:rows(db,'SELECT id,person_id,unit_id,valid_from,valid_to,rev FROM person_assignment ORDER BY valid_from DESC,id'),
     policies:rows(db,'SELECT * FROM lc81_policy').map(p=>({role_id:p.role_id,revision:p.revision,permissions:JSON.parse(p.permissions_json)})),
     grants:rows(db,'SELECT id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at FROM lc81_grant ORDER BY issued_at DESC,id').map(g=>{const x={...g,scope:JSON.parse(g.scope_json)};const cfg=config(db),status=grantStatus(db,x,day(db),cfg.site);return {...x,status,...grantBindingView(db,x,cfg.site,[cfg.admin,cfg.manager],status)}}),
-    actions:PERMISSIONS,audit:auditView(db),site:config(db).site,protectedRoles:[config(db).admin,config(db).manager],rolePresets:rolePresetStatus(db,[config(db).admin,config(db).manager])};
+    actions:PERMISSIONS,lc9_managed_roles:rows(db,'SELECT id FROM business_role WHERE archived=0').filter(r=>managedTemplate(db,r.id)).map(r=>r.id),audit:auditView(db),site:config(db).site,protectedRoles:[config(db).admin,config(db).manager],rolePresets:rolePresetStatus(db,[config(db).admin,config(db).manager])};
   })},
   // Transitional QA entry. Final reference/access administrator profiles are
   // separate work; do not grant these commands to ordinary role assignments.
@@ -677,6 +683,23 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    must(c.bootstrap||['classify_branch','bind_shift'].includes(f?.command)||f?.command==='close'&&f.kind==='shift',403,'Требуется отдельное полномочие на кадровые связи');
    return changeOrgLinks(db,c,f);
   })},
+  lc9Templates(actor,revision){return read(db=>templateCatalog(db,lc9AdminContext(db,requireAdmin(db,actor,revision))))},
+  lc9CreateTemplate(actor,revision,f){return mutate(db=>createTemplate(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f,p=>domainCreate(db,'business_role',p)))},
+  lc9SaveTemplateDraft(actor,revision,f){return mutate(db=>saveTemplateDraft(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f))},
+  lc9TemplatePreview(actor,revision,f){return read(db=>templatePreview(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f))},
+  lc9PublishTemplate(actor,revision,f){return mutate(db=>publishTemplate(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f))},
+  lc9EffectiveAccess(actor,revision,person){
+   return read(db=>{
+    requireAdmin(db,actor,revision);must(isId(person)&&one(db,'SELECT id FROM person WHERE id=? AND archived=0',[person]),404,'Сотрудник недоступен');
+    const raw=one(db,'SELECT id,login,state,person_id FROM lc81_account WHERE person_id=? AND bootstrap=0',[person]),a=raw&&account(db,raw.id),d=day(db),cfg=config(db);
+    const v=a?sessionView(db,a,true):null;
+    const grants=raw?rows(db,'SELECT * FROM lc81_grant WHERE account_id=? ORDER BY issued_at,id',[raw.id]).map(g=>{
+     const x={...g,scope:JSON.parse(g.scope_json)},status=grantStatus(db,x,d,cfg.site),p=one(db,'SELECT revision,permissions_json FROM lc81_policy WHERE role_id=?',[g.role_id]);
+     return {id:g.id,role_id:g.role_id,role:one(db,'SELECT name FROM business_role WHERE id=?',[g.role_id])?.name??'Архивная роль',scope:x.scope,unit:x.scope.unit_id?one(db,'SELECT name FROM org_unit WHERE id=?',[x.scope.unit_id])?.name??null:null,valid_from:g.valid_from,valid_to:g.valid_to,policy_revision:g.policy_revision,status,permissions:a&&status==='effective'&&p?.revision===g.policy_revision?JSON.parse(p.permissions_json):[]};
+    }):[];
+    return {day:d,account:raw??null,permissions:v?.permissions??[],workspace_actions:v?.workspace_actions??[],menu:v?.lc9_menu??null,grants};
+   });
+  },
   lc9AccessRequests(actor,revision,manage=false){return read(db=>accessRequests(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),manage))},
   lc9RequestAccess(actor,revision,f){return mutate(db=>requestAccess(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
   lc9ChangeAccessRequest(actor,revision,f){return mutate(db=>{
@@ -784,7 +807,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return mutate(db=>{
     requireAdmin(db,actor,revision);must(keys(input,['role_id','revision','permissions']),400,'Неверные поля политики');
     const {role_id,revision:policyRevision,permissions}=input;
-    must(roleRow(db,role_id)&&role_id!==config(db).admin&&role_id!==config(db).manager,403,'Системная политика защищена');
+    must(roleRow(db,role_id)&&role_id!==config(db).admin&&role_id!==config(db).manager&&!managedTemplate(db,role_id),403,'Системная или версионная политика защищена');
     must(Array.isArray(permissions)&&permissions.length<=PERMISSIONS.length&&new Set(permissions).size===permissions.length&&permissions.every(p=>PERMISSIONS.includes(p)),422,'Неизвестное право');
     must(validAdministrativePolicy(permissions),422,'Административный профиль нельзя смешивать с рабочими, подписными и финансовыми полномочиями в одной политике');
     const old=one(db,'SELECT revision FROM lc81_policy WHERE role_id=?',[role_id]);must(policyRevision===(old?.revision||0),409,'Политика изменилась');
