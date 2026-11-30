@@ -94,7 +94,7 @@ function validated(db,a,f,submit){
  const {p,s}=access(db,a,f.id);must(canAnswer(db,a,p)&&s.state==='planned',403,'Самооценка не открыта для заполнения');
  must(p.rev===f.expected_revision,409,'Самооценка изменилась');
  const m=method(db);must(m&&m.id===p.method_id,409,'Методика изменилась');
- must(Array.isArray(f.responses)&&f.responses.length===16&&f.responses.every((r,i)=>exact(r,['criterion_id','value','note'])&&r.criterion_id===m.criteria[i].id&&validSelfValue(r.value,!submit)&&text(r.note,2000)),422,'Заполните все 16 вопросов допустимыми уровнями 1–3');
+ must(Array.isArray(f.responses)&&f.responses.length===16&&f.responses.every((r,i)=>exact(r,['criterion_id','value','note'])&&r.criterion_id===m.criteria[i].id&&validSelfValue(r.value,!submit)&&text(r.note,2000)),422,'Ответьте на все 16 вопросов: уровень 1–3 или «Пока не могу оценить»');
  return {p,s,m};
 }
 export function saveSelfDraft(db,a,f){

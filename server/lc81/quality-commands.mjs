@@ -88,7 +88,7 @@ export function createAudit(db,a,f){
 }
 export function createSelf(db,a,f){
  must(a.personId&&exact(f,['method_id','evaluated_on','place','responses','feedback'])&&isId(f.method_id)&&date(f.evaluated_on)&&f.evaluated_on<=a.day&&txt(f.place)&&string(f.feedback)&&Array.isArray(f.responses)&&f.responses.length<=100,400,'Неверная самооценка');
- must(workingSelfMethod(db,f.method_id)&&f.responses.length===16&&f.responses.every(x=>validSelfValue(x.value)),422,'Самооценка TWI: только уровни 1–3 и все 16 вопросов');
+ must(workingSelfMethod(db,f.method_id)&&f.responses.length===16&&f.responses.every(x=>validSelfValue(x.value)),422,'Самооценка TWI: все 16 ответов, уровень 1–3 или «Пока не могу оценить»');
  const r=selfResource(db,{person_id:a.personId,evaluated_on:f.evaluated_on},a.day);
  must(allowed(a,'self.create',a.personId,r)&&allowed(a,'self.read',a.personId,r),403,'Самооценка недоступна');
  return emit(db,a,'mentor_self_evaluation',uuid(),'create',0,{...f,person_id:a.personId},'self.create');
