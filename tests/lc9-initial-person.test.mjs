@@ -84,7 +84,11 @@ test('LC9 initial employee: real unit-head policy, scoped catalogue choices, his
   assert.deepEqual(s.lc9OrgLinks(admin,1),beforeMove);
   const moved=await s.transferEmployment(requester.id,1,move);
   const afterMove=s.lc9OrgLinks(admin,1),newE=afterMove.employment.find(r=>r.id===moved.id);
-  assert.equal(newE.person_id,created.id);assert.equal(newE.profession_id,prof.id);assert.equal(newE.position_id,pos.id);
+  assert.equal(newE.person_id,created.id);
+  // Organisation snapshot intentionally omits profession/position; check the
+  // actual protected employment projection rather than widening that snapshot.
+  const savedEmployment=s.employmentDetail(requester.id,1,moved.id);
+  assert.equal(savedEmployment.profession_id,prof.id);assert.equal(savedEmployment.position_id,pos.id);
   assert.equal(newE.shift_id,null);assert.equal(afterMove.regimes.find(r=>r.employment_id===moved.id).mode,'day_5_2');
   assert.equal(afterMove.employment.find(r=>r.id===created.employment_id).valid_to,new Date(Date.parse(x.day+'T00:00:00Z')-86400000).toISOString().slice(0,10));
   assert.deepEqual(afterMove.places.filter(r=>r.employment_id===moved.id).map(r=>r.workplace_id),[p.single]);

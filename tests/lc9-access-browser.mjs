@@ -113,7 +113,7 @@ try{
   await tf.locator('[name=reason]').fill('Локальный перевод в график 5/2');
   const moved=await requester.submit(tf,'Оформить новое назначение','employment/transfer');
   const updatedOrg=s.lc9OrgLinks(c.admin,1);
-  assert.equal(updatedOrg.employment.find(r=>r.id===moved.id).profession_id,profession.id);
+  assert.equal(s.employmentDetail(c.requester.id,1,moved.id).profession_id,profession.id);
   assert.equal(updatedOrg.regimes.find(r=>r.employment_id===moved.id).mode,'day_5_2');
   assert.deepEqual(updatedOrg.places.filter(r=>r.employment_id===moved.id).map(r=>r.workplace_id),[x.workplacePilot.single]);
   console.log('LC9_SCOPED_EMPLOYMENT_TRANSFER_MOBILE_OK');
