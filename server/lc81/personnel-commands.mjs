@@ -19,16 +19,19 @@ function canTransfer(db,a,x){
  const r=employmentResource(db,x,a.day);
  return !!a.read('employment.read',x.id)&&!!a.read('person.read_directory',x.person_id)&&scope(a,'employment.detail',x.id,r)&&scope(a,'employment.transfer',x.id,r);
 }
+export function canReleaseEmployment(db,a,x){
+ return !!x&&x.valid_from<=a.day&&canTransfer(db,a,x)&&a.transferAllowed(x.id,x.unit_id);
+}
 export function personnelView(db,a,action,x){
  const p=personName(a,x.person_id);
  const state=x.valid_from>a.day?'Запланировано':x.valid_to&&x.valid_to<a.day?'Завершено':'Действует';
  if(action==='role_assignment.read')return {...x,person_name:p,role:label(a,'role.read',x.role_id),state};
  const r=one(db,'SELECT * FROM person_assignment WHERE id=?',[x.id]);
- return {...x,person_name:p,unit:label(a,'org.read',x.unit_id),profession:label(a,'profession.read',x.profession_id),position:label(a,'position.read',x.position_id),shift:label(a,'shift.read',x.shift_id)??x.shift_code,state,can_transfer:r?.valid_from<=a.day&&canTransfer(db,a,r)};
+ return {...x,person_name:p,unit:label(a,'org.read',x.unit_id),profession:label(a,'profession.read',x.profession_id),position:label(a,'position.read',x.position_id),shift:label(a,'shift.read',x.shift_id)??x.shift_code,state,can_transfer:canReleaseEmployment(db,a,r)};
 }
 // No counts or titles from unreadable tasks/assignments. A transfer does
 // not silently cancel training, duplicate records or reassign a task owner.
-function transferReview(db,a,person){
+export function transferReview(db,a,person){
  const tasks=rows(db,"SELECT * FROM action_item WHERE owner_id=? AND state IN('open','in_progress','implemented','ineffective') ORDER BY due_on,id",[person]).flatMap(t=>{
   const v=a.read('task.read',t.id),r=v&&taskResource(db,t,a.day);
   return r&&scope(a,'task.detail',t.id,r)?[{id:t.id,title:v.data.title,due_on:t.due_on,state:t.state}]:[];
@@ -42,7 +45,7 @@ function transferReview(db,a,person){
 export function employmentDetail(db,a,id){
  const old=isId(id)&&one(db,'SELECT * FROM person_assignment WHERE id=?',[id]),r=employmentResource(db,old,a.day);
  must(old&&a.read('employment.read',id)&&scope(a,'employment.detail',id,r),404,'Назначение недоступно');
- const d=personnelView(db,a,'employment.read',old),can=old.valid_from<=a.day&&canTransfer(db,a,old);
+ const d=personnelView(db,a,'employment.read',old),can=canReleaseEmployment(db,a,old);
  const result={...d,day:a.day,earliest:old.valid_from>=a.day?new Date(Date.parse(old.valid_from+'T00:00:00Z')+86400000).toISOString().slice(0,10):a.day,can_transfer:can,units:[],references:{}};
  if(!can)return result;
  result.units=rows(db,'SELECT id FROM org_unit WHERE archived=0 ORDER BY name,id').flatMap(({id})=>{
@@ -103,6 +106,11 @@ export function transferEmployment(db,a,f,site){
   }
  }
  must(['unit_id','profession_id','position_id','shift_id'].some(k=>old[k]!==f[k])||old.shift_code,422,'Назначение не изменилось');
+ return commitAuthorizedEmploymentTransfer(db,a,old,f,site,extended);
+}
+// Internal shared write path, never exposed as a store or HTTP command.
+// Call only after all single-grant or two-party checks in the same mutation.
+export function commitAuthorizedEmploymentTransfer(db,a,old,f,site,extended){
  // All references are checked before either event. A failing second event
  // rolls back both through store.mutate; the old row is never deleted.
  const id=uuid(),close=uuid(),create=uuid();

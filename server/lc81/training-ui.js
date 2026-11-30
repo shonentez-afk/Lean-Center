@@ -957,11 +957,50 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }else n.append(el('p','Перемещение недоступно: закрытое, будущее или уже имеющее преемника назначение, либо недостаточно полномочий.'));
   setContent(host,n);
  }
- function personnelPanel(page,items){
+ async function transferRequestsPanel(host,refresh=false){
+  if(!refresh&&!discard())return;
+  const d=await api('employment/requests'),n=panel('Запросы на кадровый перевод',el('p','Принимающий руководитель указывает табельный номер и новое назначение. Прежний руководитель проверяет и подтверждает его. До перевода чужие ФИО, подразделение и кадровая карточка не раскрываются.'));
+  const unit=select('unit_id','Принимающее подразделение',opts(d.units)),prof=optional('profession_id','Профессия',[]),pos=optional('position_id','Должность',[]),start=dt('valid_from','Дата нового назначения',d.day),mode=select('mode','График',[['day_5_2','5/2 · без смены'],['shift','Сменный график']]),shift=optional('shift_id','Смена',[]),places=el('fieldset',undefined,'lc81-form');
+  const u=unit.querySelector('select'),dateField=start.querySelector('input'),m=mode.querySelector('select'),s=shift.querySelector('select');dateField.min=d.day;
+  const syncSelect=(field,list)=>{const c=field.querySelector('select'),old=c.value;c.replaceChildren(new Option('— Не выбрано —',''),...list.map(x=>new Option(x.name,x.id)));c.value=list.some(x=>x.id===old)?old:''};
+  const syncShift=()=>{
+   const list=d.shift_choices.filter(x=>x.unit_id===u.value&&x.valid_from<=dateField.value&&!x.valid_to).map(x=>({id:x.shift_id,name:x.local_code+' · '+(d.references.shift_id.find(r=>r.id===x.shift_id)?.name||'')}));
+   syncSelect(shift,list);shift.hidden=m.value!=='shift';s.disabled=shift.hidden;s.required=!shift.hidden;if(shift.hidden)s.value='';
+  };
+  const syncUnit=()=>{
+   for(const [key,field] of [['profession_id',prof],['position_id',pos]])syncSelect(field,d.reference_units[key].includes(u.value)?d.references[key]:[]);
+   places.replaceChildren(el('legend','Рабочие места (необязательно)'));
+   for(const w of d.workplace_choices.filter(w=>w.unit_id===u.value)){const l=el('label'),c=el('input');c.type='checkbox';c.name='transfer_place';c.value=w.id;l.append(c,el('span',w.code+' · '+w.name));places.append(l)}
+   if(places.childElementCount===1)places.append(el('p','Нет доступных рабочих мест','muted'));
+   syncShift();
+  };
+  u.addEventListener('change',syncUnit);dateField.addEventListener('change',syncShift);m.addEventListener('change',syncShift);syncUnit();
+  n.append(groups('Запросить перевод сотрудника',[input('employee_code','Табельный номер'),unit,prof,pos,start,mode,shift,places,input('reason','Основание')],'Отправить запрос на перевод',async f=>{
+   await api('employment/request',{employee_code:value(f,'employee_code'),unit_id:u.value,profession_id:value(f,'profession_id')||null,position_id:value(f,'position_id')||null,shift_id:m.value==='shift'?s.value||null:null,valid_from:dateField.value,mode:m.value,workplace_ids:[...places.querySelectorAll('input:checked')].map(x=>x.value),reason:value(f,'reason')});
+   f.lcResetForm?.();note('Запрос зарегистрирован. Наличие сотрудника не подтверждается этим ответом.');await transferRequestsPanel(host,true);
+  }));
+  const decisions=el('div'),labels={pending:'Ожидает решения',approved:'Согласован',rejected:'Отклонён',cancelled:'Отменён'};
+  const decide=(r,cmd,label)=>()=>{
+   const p=panel(label,el('p',(r.person_name||r.employee_code)+' → '+r.unit+' · '+r.valid_from),el('p',[r.profession,r.position,r.mode==='day_5_2'?'5/2':r.shift,...r.workplace_names].filter(Boolean).join(' · ')));
+   if(r.direction==='incoming')p.append(el('p','Поручения и обучение не отменяются и не переносятся автоматически. Проверьте записи в своей области.'),r.review.tasks.length||r.review.training.length?table(['Запись','Срок'],[...r.review.tasks,...r.review.training].map(x=>[x.title,x.due_on])):el('p','Нет доступных открытых записей','muted'));
+   p.append(form([input('note','Основание решения'),check('confirmed','Подтверждаю действие')],label,async f=>{
+    if(!checked(f,'confirmed'))throw Error('Подтвердите действие');
+    await api('employment/request/change',{id:r.id,expected_revision:r.rev,command:cmd,note:value(f,'note')});f.lcResetForm?.();note('Решение сохранено');await transferRequestsPanel(host,true);
+   }));setContent(decisions,p);
+  };
+  n.append(d.items.length?table(['Направление','Сотрудник / табельный номер','Новое подразделение','Начало','Состояние','Действие'],d.items.map(r=>{
+   const a=el('div',undefined,'row');if(r.can_cancel)a.append(button('Отменить запрос',decide(r,'cancel','Отменить запрос')));
+   if(r.can_decide){if(r.can_approve)a.append(button('Подтвердить перевод',decide(r,'approve','Подтвердить перевод')));a.append(button('Отклонить перевод',decide(r,'reject','Отклонить перевод')))}
+   return [r.direction==='outgoing'?'Исходящий':'Входящий',r.person_name||r.employee_code,r.unit,r.valid_from,labels[r.state],a.childElementCount?a:'—'];
+  })):empty(),decisions);
+  setContent(host,n);
+ }
+ function personnelPanel(page,items,user=null){
   const host=el('div'),role=page==='role_assignment.read',n=panel(role?'История назначений бизнес-ролей':'Кадровые назначения');
   n.append(el('p',role?'Бизнес-роли не равны правам приложения. Управление ролями и грантами остаётся отдельной административной операцией.':'История назначения сохраняется. При перемещении нужны единые полномочия на исходное и целевое подразделения.'));
   if(role)n.append(items.length?table(['Сотрудник','Роль','Начало','Окончание','Состояние'],items.map(r=>[r.person_name,r.role,r.valid_from,r.valid_to,r.state])):empty());
   else n.append(items.length?table(['Сотрудник','Подразделение','Профессия','Должность','Смена','Начало','Окончание','Состояние','Действия'],items.map(r=>[r.person_name,r.unit,r.profession,r.position,r.shift,r.valid_from,r.valid_to,r.state,r.can_transfer?button('Изменить назначение',()=>employmentEditor(host,r.id)):'—'])):empty());
+  if(!role&&user?.person_id&&user.permissions.includes('employment.transfer'))n.append(button('Запросы на кадровый перевод',()=>transferRequestsPanel(host)));
   n.append(host);return n;
  }
 
@@ -1056,5 +1095,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),workplaceAuditEditor:(host,place)=>qualityEditor(host,'audit',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),workplaceAuditEditor:(host,place)=>qualityEditor(host,'audit',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

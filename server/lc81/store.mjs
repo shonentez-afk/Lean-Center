@@ -26,7 +26,7 @@ import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
-import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
+import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,createProductionPlan,approveProductionPlan,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
@@ -59,6 +59,7 @@ import {approvalPlanItems,approvalList,approvalDetail,approvalBadge,prepareAppro
 import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
 import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-person.mjs';
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
+import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
 import {sopEvaluationWorkspace,sopEvaluationOptions,sopEvaluationDetail,createSopEvaluation,installSopMethod,sopEvaluationsForRevision} from './sop-evaluation-commands.mjs';
@@ -274,6 +275,7 @@ function trainingAccess(db,a,d){
  allows:(action,id,resource)=>a.bootstrap===1?DETAIL_ACTIONS.includes(action)&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
  audit:(action,target)=>audit(db,a.id,action,target),
  transferAllowed:(id,unit,extras=[])=>a.bootstrap!==1&&canUseScopedEmploymentTransfer(db,security(db,a.id),a.id,id,unit,d,extras),
+ receivingGrant:(unit,extras=[],grantId=null)=>a.bootstrap!==1?receivingEmploymentGrant(db,security(db,a.id),a.id,unit,d,extras,grantId):null,
  actorAccess:(id,revision)=>{const other=account(db,id);return other&&other.credential_revision===revision?trainingAccess(db,other,d):null}};
 }
 function assistantAccess(db,a,d){
@@ -405,6 +407,7 @@ function checkPrivate(db){
  checkOrgLinksIntegrity(db);
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
+ checkTransferRequestsIntegrity(db);
  checkTemplateIntegrity(db);
  checkConsoleIntegrity(db);
 }
@@ -1502,7 +1505,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
       return r?[{id,label:r.data.name,unit_id:r.data.unit_id??null,can_create:t==='org_unit'&&(!SITE_REFERENCE_TYPES.includes(type)||id===config(db).site)&&directoryAllowed(db,a,d.create,'org.read',id,date)}]:[];
      });
     }
-    return {type,definition:directorySchema(type),refs,can_create:refs.org_unit.some(x=>x.can_create),day:date,...(type==='person'&&refs.org_unit.some(x=>x.can_create)?{initial_personnel:initialPersonnelOptions(db,initialPersonnelAccess(db,a,date))}:{})};
+    return {type,definition:directorySchema(type),refs,can_create:refs.org_unit.some(x=>x.can_create),day:date,...(type==='person'?{can_transfer_requests:receivingUnits(db,trainingAccess(db,a,date)).length>0}:{}),...(type==='person'&&refs.org_unit.some(x=>x.can_create)?{initial_personnel:initialPersonnelOptions(db,initialPersonnelAccess(db,a,date))}:{})};
    });
   },
   journalWorkspace(actor,revision,f){return read(db=>journalWorkspace(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
@@ -1594,6 +1597,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   },
   employmentDetail(actor,revision,id){return read(db=>employmentDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   transferEmployment(actor,revision,input){return mutate(db=>transferEmployment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input,config(db).site))},
+  lc9TransferRequests(actor,revision){return read(db=>transferRequests(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
+  lc9RequestTransfer(actor,revision,input){return mutate(db=>requestEmploymentTransfer(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
+  lc9ChangeTransferRequest(actor,revision,input){return mutate(db=>changeEmploymentRequest(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input,{site:config(db).site,contextFor:id=>{const a=account(db,id);return a?trainingAccess(db,a,day(db)):null}}))},
   changeDirectory(actor,revision,input){
    return mutate(db=>{
     const a=account(db,actor);must(a&&a.credential_revision===revision,401,'Сеанс завершён');

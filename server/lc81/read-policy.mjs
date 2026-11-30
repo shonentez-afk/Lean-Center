@@ -520,6 +520,16 @@ export function canUseScopedEmploymentTransfer(db,security,accountId,id,unit,day
  });
  return !!decide(db,{...security,grants},accountId,'employment.transfer',id,day,'employment.transfer',{...r,units:[...new Set([...r.units,unit])]});
 }
+// A transfer request never grants read access to an employee in another unit.
+export function receivingEmploymentGrant(db,security,accountId,unit,day,extras=[],grantId=null){
+ if(!isId(unit)||!Array.isArray(extras)||extras.some(k=>!['profession.read','position.read','shift.read','workplace.read'].includes(k)))return null;
+ const required=['employment.transfer','employment.read','employment.detail','person.read_directory','org.read',...extras];
+ const grants=security.grants.filter(g=>{
+  const p=security.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
+  return g.scope?.kind==='unit_tree'&&(!grantId||grantId===g.id)&&p&&required.every(k=>p.permissions.includes(k));
+ });
+ return decide(db,{...security,grants},accountId,'employment.transfer',unit,day,'org.read')?.decision??null;
+}
 export function canChangeDirectory(db,security,accountId,action,anchorAction,id,day){
  return DIRECTORY_COMMANDS.includes(action)&&!!decide(db,security,accountId,action,id,day,anchorAction);
 }

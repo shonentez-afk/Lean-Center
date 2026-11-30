@@ -605,6 +605,7 @@ function directoryPanel(info,items,pagination=null){
   else section.append(el('p','Создание ролей и выдача прав выполняются администратором; управляющий использует подтверждённые роли.','muted'));
  }
  if(info.can_create)row.append(button('Добавить',()=>open(null),'primary'));
+ if(type==='person'&&info.can_transfer_requests)row.append(button('Запросы на кадровый перевод',()=>trainingUI.transferRequestsPanel(editor)));
  if((user.admin&&['org_unit','work_shift','workplace','person'].includes(type)||user.lc9_admin?.reference&&['org_unit','work_shift'].includes(type)))row.append(button('Организационные связи',()=>organisationUI.open(editor,{tab:({org_unit:'branches',work_shift:'shifts',workplace:'places',person:'regimes'})[type]})));
  const display=(k,field,r)=>{
   if(field.ref)return (info.refs[field.ref]||[]).find(x=>x.id===r[k])?.label??(r[k]?'Связанная запись':'—');
@@ -941,7 +942,7 @@ async function render(){
    if(page==='import.view'){const n=await importPanel();if(serial===sequence)$('content').replaceChildren(n);return}
    if(page==='forms.read'){const d=await api('forms');if(serial===sequence)$('content').replaceChildren(formsPanel(d));return}
   const data=await api('resources?action='+encodeURIComponent(page)+(page==='person.read_directory'?'&page=1&limit=50':''));if(serial!==sequence)return;
-  if(['employment.read','role_assignment.read'].includes(page)){$('content').replaceChildren(trainingUI.personnelPanel(page,data.items));return}
+  if(['employment.read','role_assignment.read'].includes(page)){$('content').replaceChildren(trainingUI.personnelPanel(page,data.items,user));return}
   if(page==='roi.read'){$('content').replaceChildren(centerUI.roiPanel(data.items,user));return}
   if(['development.read','audit.read','self.read','bank.read'].includes(page)||page==='task.read'&&(user.permissions.includes('task.detail')||user.permissions.includes('task.create'))){
    $('content').replaceChildren(trainingUI.qualityPanel(page,data.items,user));return;
