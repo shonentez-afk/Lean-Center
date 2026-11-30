@@ -1,5 +1,5 @@
-import {economicEventDay} from '../../core/business-clock.js';
-import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment} from './training-facts.js';
+import {economicEventDay,businessDay} from '../../core/business-clock.js';
+import {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks,sharedTrainingTask,preparationForEnrollment,preparationTrainingDone,within,beforeRevocation,latest,latestTaskAssignment,lessonSchedule} from './training-facts.js';
 export {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certificateValid,latestVerification,latestAssessment,enrollmentTasks} from './training-facts.js';
 import {REVISION_TITLE_SQL,documentTitle} from '../library/revision-title.js';
 // LC4: explicit facts, reviewed qualifications and separately recorded admission.
@@ -385,6 +385,19 @@ export function applyTrainingEvent(db,e,old){
    exact(p,['command','responsible_id','head_id','approved_on','note']);person(db,p.responsible_id);person(db,p.head_id);noFuture(p.approved_on,e);
    const r=effective(db,old.sop_revision_id);invariant(r.effective_at&&p.approved_on>=r.effective_at.slice(0,10)&&text(p.note)&&!old.approval_json,'План должен быть актуальным и ещё не согласован. Согласование допускается до планового начала обучения.');
    update(db,t,id,{approval_json:canonical({...p,names:names(db,{responsible:p.responsible_id,head:p.head_id})})});return
+  }
+  if(p.command==='schedule_lesson'){
+   exact(p,['command','scheduled_on','scheduled_time','reason','actor_id','business_offset_minutes']);
+   person(db,p.actor_id);
+   invariant(p.actor_id!==old.trainee_id&&old.approval_json&&isCurrentStandard(db,old.sop_revision_id)&&!progressFor(db,old).intro,'Дата занятия назначается для согласованного актуального незавершённого инструктажа');
+   const today=businessDay(new Date(e.occurred_at),p.business_offset_minutes),previous=lessonSchedule(db,old);
+   invariant(required(p.reason,500),'Укажите причину назначения или переноса занятия');
+   invariant(p.scheduled_on===null?p.scheduled_time===null&&!!previous:date(p.scheduled_on)&&p.scheduled_on>=today&&p.scheduled_on>=old.assigned_on&&p.scheduled_on<=old.due_on&&(p.scheduled_time===null||typeof p.scheduled_time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.scheduled_time)),'Дата занятия должна быть в пределах согласованного периода; время без даты недопустимо');
+   invariant(p.scheduled_on===null||activeEmployment(db,old.trainee_id,p.scheduled_on)&&activeEmployment(db,old.mentor_id,p.scheduled_on)&&authorizationValid(db,old.authorization_id,p.scheduled_on),'На дату занятия нужны действующие назначения сотрудников и право инструктора');
+   invariant(!previous||p.scheduled_on!==previous.date||p.scheduled_time!==previous.time,'Дата и время занятия не изменились');
+   // The event itself is the durable schedule; increment native revision
+   // for concurrency without changing approval, deadline, facts or grade.
+   update(db,t,id,{state:old.state});return
   }
   if(p.command==='reschedule'){
    exact(p,['command','due_on','reason']);invariant(date(p.due_on)&&p.due_on>=old.assigned_on&&required(p.reason),'Укажите новый срок и причину');

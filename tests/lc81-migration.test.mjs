@@ -1270,3 +1270,65 @@ test('LC9.3B: external instructor authority without certificate/order, explicit 
   console.log('LC93_EXTERNAL_INSTRUCTOR_NO_DOCUMENTS_DIRECT_ONBOARDING_REVOKE_OK');
  }finally{await store.close()}
 });
+
+test('LC9.3C1: native lesson schedule separate from deadline, scoped calendar, transfer, notices and history',async t=>{
+ const x=await synthetic(t,{twiR2:true}),pass=password();
+ await migratePilotCopy({source:x.source,target:x.target,siteId:x.site,adminRoleId:x.adminRole,managerRoleId:x.managerRole,password:pass});
+ let store=await openSecureQA({dataDir:x.target});
+ try{
+  const admin=store.authenticate('admin',pass),manager=await store.createAccount(admin.id,{person_id:x.f.actor,login:'lc93c-manager',password:password(),generate:false});
+  await store.grant(admin.id,{account_id:manager.id,assignment_id:x.managerAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
+  const day=store.adminData(admin.id).clock.day,plus=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10),due=plus(30);
+  const worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'lc93c-worker',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:['person.read_basic','training.read','training.detail','plan.read','calendar.read']});
+  await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
+  const data=store.adminData(admin.id),instructorRole=data.roles.find(r=>r.code==='INSTRUCTOR').id,instructorAssignment=data.assignments.find(r=>r.person_id===x.f.mentor&&r.role_id===instructorRole).id;
+  const instructor=await store.createAccount(admin.id,{person_id:x.f.mentor,login:'lc93c-instructor',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:instructorRole,revision:0,permissions:['training.read','training.detail','training.stage','person.read_basic','calendar.read','plan.read']});
+  await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'assigned'},valid_to:null});
+  await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'self'},valid_to:null});
+  const headRole=(await store.createReference(admin.id,'business_role',{code:'LC93C-HEAD',name:'QA руководитель'})).id,headAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.other,role_id:headRole,valid_from:'2020-01-01',valid_to:null})).id;
+  const head=await store.createAccount(admin.id,{person_id:x.f.other,login:'lc93c-head',password:password(),generate:false});
+  await store.setPolicy(admin.id,{role_id:headRole,revision:0,permissions:['training.read','training.detail','training.approve_head']});
+  await store.grant(admin.id,{account_id:head.id,assignment_id:headAssignment,scope:{kind:'unit_tree',unit_id:x.site},valid_to:null});
+  const req={operation_id:x.f.operation,trainee_id:x.f.trainee,authorization_id:x.f.auth,revision_id:x.revision.revision,skill_id:x.f.skill,scale_id:x.matrixScale,target_level:2,assigned_on:day,due_on:due,reason:'QA расписание TWI',variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development'};
+  const created=await store.createTraining(manager.id,1,req),id=created.id;
+  const detail=()=>store.trainingDetail(manager.id,1,id),cmd=(actor,command,fields,rev=detail().rev)=>store.changeTraining(actor.id,1,{id,expected_revision:rev,command,fields});
+  const fields={scheduled_on:plus(3),scheduled_time:'09:15',reason:'QA время занятия'};
+  await assert.rejects(cmd(manager,'schedule_lesson',fields),/согласованного/);
+  const plan=await store.createProductionPlan(manager.id,1,{title:'QA общий план',from:day,to:due,rows:[{id,rev:detail().rev}]});
+  await store.approveProductionPlan(manager.id,1,{id:plan.id,kind:'responsible',note:'QA'});
+  await store.approveProductionPlan(head.id,1,{id:plan.id,kind:'head',note:'QA'});
+  assert.equal(detail().lesson,null);
+  await assert.rejects(cmd(worker,'schedule_lesson',fields),/собственное/);
+  await assert.rejects(cmd(instructor,'schedule_lesson',fields),/полномочий/);
+  await assert.rejects(cmd(manager,'schedule_lesson',{...fields,scheduled_on:plus(31)}),/пределах/);
+  await assert.rejects(cmd(manager,'schedule_lesson',{...fields,scheduled_time:'25:00'}),/дату, время/);
+  const before=detail().rev;
+  await cmd(manager,'schedule_lesson',fields);
+  const initial=detail();
+  assert.equal(initial.rev,before+1);assert(initial.approved);assert.equal(initial.due_on,due);assert.equal(initial.lesson.date,plus(3));assert.equal(initial.lesson.time,'09:15');assert.equal(initial.facts.length,0);
+  assert.equal(store.productionPlans(manager.id,1).plans.find(p=>p.id===plan.id).status,'approved');
+  const calendar=(actor,from,to,mode='plan')=>store.calendarWorkspace(actor.id,1,{mode,from,to}).items.filter(q=>q.route?.id===id);
+  for(const actor of [worker,instructor]){
+   const items=calendar(actor,day,plus(4));assert.equal(items.length,1);assert.equal(items[0].key,'lesson:'+id);assert.equal(items[0].time,'09:15');
+   const full=calendar(actor,day,due);assert.equal(full.length,2);assert(full.some(q=>q.key==='training:'+id&&q.date===due));
+   const notice=store.notificationFeed(actor.id,1,{limit:50}).items.find(n=>n.kind==='training_changed'&&n.route.id===id);assert(notice?.pending);assert.equal(notice.due_on,plus(3));
+  }
+  await assert.rejects(cmd(manager,'schedule_lesson',{...fields,scheduled_on:plus(5)},before),/Назначение изменилось/);
+  await cmd(manager,'schedule_lesson',{...fields,scheduled_on:plus(5),scheduled_time:null,reason:'QA перенос'});
+  assert.equal(calendar(worker,plus(3),plus(3),'calendar').length,0);
+  assert.equal(calendar(worker,plus(5),plus(5),'calendar')[0].date,plus(5));
+  assert.equal(detail().lesson_history.length,2);
+  await store.close();store=await openSecureQA({dataDir:x.target});
+  assert.equal(detail().lesson.date,plus(5));
+  await cmd(manager,'schedule_lesson',{scheduled_on:null,scheduled_time:null,reason:'QA дата снята'});
+  assert.equal(detail().lesson,null);assert.equal(detail().due_on,due);assert(detail().approved);
+  assert.equal(calendar(worker,day,due).length,1);
+  await cmd(manager,'schedule_lesson',fields);
+  await cmd(manager,'reschedule',{due_on:plus(25),reason:'QA новый срок требует согласования'});
+  assert.equal(detail().lesson,null);assert.equal(detail().approved,false);assert.equal(detail().due_on,plus(25));
+  assert(detail().lesson_history.some(h=>h.command==='reschedule'));
+  console.log('LC93_LESSON_NATIVE_SCHEDULE_CALENDAR_NOTICE_HISTORY_OK');
+ }finally{await store.close()}
+});

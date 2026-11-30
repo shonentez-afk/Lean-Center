@@ -3,6 +3,7 @@
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,schedulePending,schedulePeople,plannedAuditFacts,plannedAssessmentFacts} from '../../src/modules/training/center-planning.js';
 import {standardCalendar} from '../../src/modules/training/standard-overview.js';
+import {lessonSchedule,lessonCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {actionRows,actionStatus} from '../../src/modules/training/audit-domain.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {matchesRoleKind} from '../../src/modules/master-data/role-matching.js';
@@ -165,16 +166,17 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   const view=scheduleView(db,a,v.data);
   add({anchor:s.id,key:'schedule:'+s.id,date:s.due_on,type:scheduleLabels[scheduleKind(s)],title:view.title,owner:view.owner??null,state:view.state,pending:schedulePending(db,s),route:view.can_detail?{type:'schedule',id:s.id}:null},r,[s.owner_id]);
  }
- const addRecord=(type,id,date,title,owner,people,state,pending,key=null)=>{
+ const addRecord=(type,id,date,title,owner,people,state,pending,key=null,extra={})=>{
   // Reject out-of-range and other-person rows before costly composite
   // authorization. The add() check remains unchanged as a second guard.
   if(!relevant(date,pending,people))return;
   const link=recordAccess(db,a,type,id);if(!link)return;
-  add({anchor:id,key:key||type+':'+id,date,type:({training:'Инструктаж TWI',enrollment:'Персональная программа',task:'Мероприятие',development:'Цель развития',preparation:'Подготовка'})[type],title:typeof title==='function'?title():title,owner:name(a,owner),state,pending,route:routeOf(link)},link.resource,people);
+  add({anchor:id,key:key||type+':'+id,date,type:({training:'Инструктаж TWI',enrollment:'Персональная программа',task:'Мероприятие',development:'Цель развития',preparation:'Подготовка'})[type],title:typeof title==='function'?title():title,owner:name(a,owner),state,pending,route:routeOf(link),...extra},link.resource,people);
  };
- for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' AND "+[...dateWhere('due_on'),...(wanted?['(trainee_id=? OR mentor_id=? OR supervisor_id=?)']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted,wanted,wanted]:[])])){
-  const p=['planned','in_progress'].includes(t.state);
-  addRecord('training',t.id,t.due_on,()=>a.read('operation.read',t.operation_id)?.data.name||'Назначение обучения',t.mentor_id,[t.trainee_id,t.mentor_id,t.supervisor_id],t.state,p);
+ for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' AND (("+dateWhere('due_on').join(' AND ')+") OR id IN ("+lessonCandidatesSql(includeOverdue)+"))"+(wanted?' AND (trainee_id=? OR mentor_id=? OR supervisor_id=?)':''),[...dateArgs(),...dateArgs(),...(wanted?[wanted,wanted,wanted]:[])])){
+  const p=['planned','in_progress'].includes(t.state),lesson=lessonSchedule(db,t),people=[t.trainee_id,t.mentor_id,t.supervisor_id],title=()=>a.read('operation.read',t.operation_id)?.data.name||'Назначение обучения';
+  addRecord('training',t.id,t.due_on,title,t.mentor_id,people,t.state,p,null,{type:'Срок обучения TWI',lesson_date:lesson?.date??null,lesson_time:lesson?.time??null});
+  if(lesson&&(lesson.pending||lesson.held))addRecord('training',t.id,lesson.date,title,t.mentor_id,people,lesson.held?'done':'planned',lesson.pending,'lesson:'+t.id,{type:'Занятие TWI',time:lesson.time,due_on:t.due_on});
  }
  for(const n of rows(db,"SELECT n.*,p.title FROM training_enrollment n JOIN training_program p ON p.id=n.program_id WHERE n.state<>'cancelled' AND "+[...dateWhere('n.due_on'),...(wanted?['(n.trainee_id=? OR n.mentor_id=? OR n.manager_id=?)']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted,wanted,wanted]:[])]))addRecord('enrollment',n.id,n.due_on,n.title,n.mentor_id,[n.trainee_id,n.mentor_id,n.manager_id],n.state,n.state==='active');
  for(const t of actionRows(db,null,{ownerId:wanted,dueThrough:to,dueFrom:includeOverdue?null:from})){

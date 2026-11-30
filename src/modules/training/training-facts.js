@@ -29,6 +29,27 @@ export function progressFor(db,a){
  let followupDue=null;if(supportOn){const [y,m,d]=supportOn.split('-').map(Number);const end=new Date(Date.UTC(y,m,Math.min(d,new Date(Date.UTC(y,m+1,0)).getUTCDate())));followupDue=end.toISOString().slice(0,10)}
  return {stages,facts,done,next,intro,followup,followupRequired:stages.filter(x=>x.phase==='followup').length,followupDue,complete:!next,completed:stages.filter(x=>done.has(x.code)).length}
 }
+// LC9.3C: planned lesson and final due date are separate attributes of the
+// existing assignment. Replay the native journal; never create a second
+// schedule row, alter due_on, or infer a lesson date from it.
+export function lessonSchedule(db,a){
+ if(!a?.source_sha256||!a.approval_json||a.state==='cancelled')return null;
+ const e=one(db,"SELECT id,payload_json,occurred_at FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND json_extract(payload_json,'$.command') IN('schedule_lesson','reschedule','cancel') ORDER BY rowid DESC LIMIT 1",[a.id]);
+ if(!e)return null;
+ const p=JSON.parse(e.payload_json);
+ if(p.command!=='schedule_lesson'||!p.scheduled_on||p.scheduled_on<a.assigned_on||p.scheduled_on>a.due_on)return null;
+ const held=progressFor(db,a).intro,current=isCurrentStandard(db,a.sop_revision_id);
+ return {date:p.scheduled_on,time:p.scheduled_time,reason:p.reason,event_id:e.id,changed_at:e.occurred_at,pending:current&&!held&&['planned','in_progress'].includes(a.state),held,current};
+}
+// This subquery is a candidate filter only. The current authorized source,
+// including newer moves/clears, must be resolved again before projection.
+export const lessonCandidatesSql=overdue=>"SELECT DISTINCT entity_id FROM change_event WHERE entity_type='training_assignment' AND operation='update' AND json_extract(payload_json,'$.command')='schedule_lesson' AND json_extract(payload_json,'$.scheduled_on')<=?"+(overdue?"":" AND json_extract(payload_json,'$.scheduled_on')>=?");
+export function lessonScheduleHistory(db,id){
+ return rows(db,"SELECT id,payload_json,occurred_at FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND operation='update' AND json_extract(payload_json,'$.command') IN('schedule_lesson','reschedule','cancel') ORDER BY rowid DESC LIMIT 30",[id]).flatMap(e=>{
+  const p=JSON.parse(e.payload_json);
+  return [{id:e.id,command:p.command,date:p.scheduled_on??null,time:p.scheduled_time??null,due_on:p.due_on??null,reason:p.reason,at:e.occurred_at}];
+ });
+}
 export function currentStandard(db,revisionId){
  const r=one(db,`SELECT r.*,d.operation_id,d.code,${REVISION_TITLE_SQL} title,d.archived FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.kind=?`,[revisionId,'sop']);
  if(!r)return null;return {...r,source:JSON.parse(r.payload_json).source}

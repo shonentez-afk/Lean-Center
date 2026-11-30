@@ -931,7 +931,7 @@ async function firstSetupPanel(){
 async function shiftWorkspacePanel(){
  const root=el('div'),query={grant_id:'',from:'',to:'',training_page:0,task_page:0,calendar_page:0,person_page:0,skill_page:0};
  const states={planned:'Запланировано',in_progress:'В работе',completed:'Завершено',cancelled:'Отменено',open:'Открыто',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',done:'Выполнено',needs_replan:'Требуется перепланирование'};
- const types={training:'Обучение',task:'Мероприятие',audit:'Аудит L1',practical:'Практическая оценка',self_eval:'Самооценка'};
+ const types={training:'Срок обучения',lesson:'Занятие TWI',task:'Мероприятие',audit:'Аудит L1',practical:'Практическая оценка',self_eval:'Самооценка'};
  const label=(x)=>states[x]||x;
  const get=()=>api('lc9/shift-workspace?'+new URLSearchParams(Object.entries(query).map(([k,v])=>[k,String(v)])));
  let d=await get();
@@ -957,9 +957,9 @@ async function shiftWorkspacePanel(){
    if(c.admission)n.append(el('p','Допуск: '+c.admission));return n;
   })]);
   root.replaceChildren(panel('Моя смена · '+d.scope.unit+' · '+d.scope.shift,el('p',(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')+' · '+(d.scope.valid_to?'до '+d.scope.valid_to:'без срока')+' · рабочая дата '+d.day),filter,el('p','Сводка по доступным данным этой смены. Сроки за выбранный период и более ранние незакрытые записи; компетенции на текущую дату. Не является разрешением на подпись или допуск.','muted'),cards),
-   panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':''),t.target??'—'])),
+   panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':''),t.target??'—'])),
    panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')])),
-   panel('Календарь смены',...list(d.calendar,'calendar_page',['Дата','Вид','Сотрудник','Событие','Состояние'],t=>[t.date,types[t.kind],t.person,t.title,label(t.state)+(t.overdue?' · просрочено':'')])),
+   panel('Календарь смены',...list(d.calendar,'calendar_page',['Дата','Вид','Сотрудник','Событие','Состояние'],t=>[t.date+(t.time?' '+t.time:''),types[t.kind],t.person,t.title,label(t.state)+(t.overdue?' · просрочено':'')])),
    panel('Матрица компетенций смены',el('p','В ячейке: подтверждённый факт / требуемый уровень. Пустая ячейка не равна нулю. Допуск показан отдельно при доступном действующем основании.','muted'),matrix.skills.total?table(['Сотрудник','Должность',...matrix.skills.items.map(s=>s.name)],rows,{wide:true}):el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page')));
  }
  draw();return root;

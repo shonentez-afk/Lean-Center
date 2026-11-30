@@ -61,7 +61,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('training/detail?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):'')),n=panel('Карточка обучения · '+d.trainee,
    el('p',d.operation+' · '+d.mentor+' · '+(state[d.state]||d.state)+' · '+d.method_version),
-   el('p','Срок '+d.due_on+' · '+d.completed+'/'+d.stages.length+' этапов · '+(d.approved?'Согласовано':'Требуется согласование')),
+   el('p','Срок обучения: '+d.due_on+' · '+d.completed+'/'+d.stages.length+' этапов · '+(d.approved?'Согласовано':'Требуется согласование')),
+   el('p',d.lesson?'Плановая дата занятия: '+d.lesson.date+(d.lesson.time?' · '+d.lesson.time:' · время не назначено')+(d.lesson.current?'':' · требуется пересмотр СОП'):d.instruction_held?'Инструктаж проведён; плановая дата не зарегистрирована':'Дата занятия не назначена'),
    table(['Этап','Состояние'],d.stages.map(s=>[s.label,s.done?'Выполнено':s.code===d.next?'Следующий':'Ожидается'])),
    table(['Фактический этап','Дата','Мин.','Результат','Примечание'],d.facts.map(f=>[d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code,f.held_at,f.duration_minutes,state[f.result]||f.result,f.notes])),
    table(['Проверка (по применимости)','Результат','Дата','Основание'],d.verification.map(v=>[v.kind==='safety'?'Безопасность':'Теория',v.current===false?'Требуется пересмотр':state[v.result]||'Нет',v.day,v.source?'Учтён исходный протокол'+(v.source_day?' от '+v.source_day:''):'Отдельная проверка'])),
@@ -98,6 +99,13 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     if(cap['approve_'+kind]&&!done)n.append(groups('Подтверждение: '+label,[input('note','Примечание','text',false)],'Подтвердить от своего имени',command('approve_'+kind,f=>({note:value(f,'note')}))));
    }
   }
+  if(cap.schedule_lesson){
+   const lessonDate=input('scheduled_on','Дата занятия','date',false),lessonTime=input('scheduled_time','Время занятия (необязательно)','time',false);
+   lessonDate.querySelector('input').value=d.lesson?.date||'';lessonDate.querySelector('input').min=d.day>d.assigned_on?d.day:d.assigned_on;lessonDate.querySelector('input').max=d.due_on;
+   lessonTime.querySelector('input').value=d.lesson?.time||'';
+   n.append(groups(d.lesson?'Перенести / снять дату занятия':'Назначить дату занятия',[el('p','Крайний срок не меняется. Чтобы снять назначенную дату, очистите дату и время и укажите причину.','muted'),lessonDate,lessonTime,input('reason','Причина')],'Сохранить расписание',command('schedule_lesson',f=>({scheduled_on:value(f,'scheduled_on')||null,scheduled_time:value(f,'scheduled_time')||null,reason:value(f,'reason')}))));
+  }
+  if(d.lesson_history?.length){const h=el('details');h.append(el('summary','История изменения расписания и сроков'),table(['Изменение','Дата занятия / срок','Время занятия','Причина','Записано'],d.lesson_history.map(x=>[x.command==='schedule_lesson'?(x.date?'Назначение / перенос':'Дата снята'):x.command==='reschedule'?'Срок изменён':'Отменено',x.date||x.due_on||'—',x.time||'—',x.reason,x.at])));n.append(h)}
   if(open&&cap.reschedule)n.append(groups('Изменить срок',[dt('due_on','Новый срок',d.due_on),input('reason','Причина')],'Сохранить срок',command('reschedule',f=>({due_on:value(f,'due_on'),reason:value(f,'reason')}))));
   if(open&&cap.cancel)n.append(groups('Отменить назначение',[input('reason','Причина')],'Отменить',command('cancel',f=>({reason:value(f,'reason')}))));
   const secondary=el('details');secondary.append(el('summary','Дополнительные действия · отдельные факты и оценки'));
@@ -181,7 +189,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    }));
   }
   for(const p of d.plans){
-   const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),table(['Сотрудник','Операция','Инструктор','Начало','Срок','Целевой уровень'],p.rows.map(t=>[t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,t.target_level])));
+   const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),table(['Сотрудник','Операция','Инструктор','Начало','Срок','Дата занятия','Целевой уровень','Действие'],p.rows.map(t=>[t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',t.target_level,button('Открыть назначение',()=>assignment(host,t.id))])));
    for(const kind of ['responsible','head']){
     const v=p.votes[kind],label=kind==='responsible'?'Непосредственный руководитель / ответственный':'Руководитель подразделения';
     box.append(el('p',label+': '+(v.done?'Подтверждено '+v.day:kind==='head'&&!p.votes.responsible.done?'После первого согласования':'Ожидается')));
