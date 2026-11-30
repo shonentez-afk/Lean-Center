@@ -182,7 +182,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('training/overview',filter),n=panel('Свод производственного обучения',button('← Планы обучения',()=>productionPlanPanel(host)),el('p','Одна строка на назначение, срок в выбранном периоде. Согласование и факт выполнения считаются отдельно; составы и история не увеличивают число назначений.','muted'));
   const unit=select('unit_id','Подразделение',[['','Все доступные'],...opts(d.units)]),group=select('group','Смена / график',[['all','Все графики'],...opts(d.groups)]);
-  unit.querySelector('select').value=d.filter.unit_id||'';
+  unit.querySelector('select').required=false;unit.querySelector('select').value=d.filter.unit_id||'';
   if(d.filter.group!=='all'&&!d.groups.some(g=>g.id===d.filter.group)){const o=el('option','Выбранный график — нет записей');o.value=d.filter.group;group.querySelector('select').append(o)}
   group.querySelector('select').value=d.filter.group;
   n.append(form([unit,group,dt('from','Срок обучения с',d.filter.from),dt('to','По',d.filter.to)],'Показать',async f=>{f.lcResetForm?.();await productionOverviewPanel(host,{unit_id:value(f,'unit_id')||null,group:value(f,'group'),from:value(f,'from'),to:value(f,'to'),page:0})}));
