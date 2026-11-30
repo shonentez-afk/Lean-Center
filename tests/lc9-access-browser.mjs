@@ -101,7 +101,14 @@ try{
  assert.equal(createdOrg.places.filter(r=>r.employment_id===employee.employment_id).length,1);
  console.log('LC9_INITIAL_EMPLOYEE_MOBILE_FILTERED_CHOICES_OK');
   await requester.go('employment.read');
-  const emp=requester.content.getByRole('row').filter({has:requester.page.getByRole('cell',{name:'Учебный LC9 новая карточка',exact:true})});
+  // Mobile action tables become block/card layouts, so locate their real DOM
+  // rows; retain a separate check of the protected data and transfer capability.
+  const projected=s.listResources(c.requester.id,'employment.read').find(r=>r.id===employee.employment_id);
+  assert(projected?.can_transfer,'protected registry must expose the new assignment with transfer capability');
+  assert.equal(projected.person_name,'Учебный LC9 новая карточка');
+  assert(s.employmentDetail(c.requester.id,1,employee.employment_id).can_transfer);
+  const emp=requester.content.locator('tbody tr').filter({has:requester.page.getByText(projected.person_name,{exact:true})});
+  await emp.waitFor();assert.equal(await emp.count(),1,'one actual mobile employment row');
   await emp.getByRole('button',{name:'Изменить назначение',exact:true}).click();
   const tf=requester.content.locator('form').filter({has:requester.page.getByRole('button',{name:'Оформить новое назначение',exact:true})});
   await tf.waitFor();
