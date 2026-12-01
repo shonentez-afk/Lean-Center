@@ -707,6 +707,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const started=await ok('tasks/change',lh.actual.cookie,{id:leadTask.id,expected_revision:leadTask.rev,command:'start',fields:{}});
   const hand={id:leadTask.id,expected_revision:started.rev,owner_id:other.id,owner_grant_id:lo.approved.grant_id,note:'Передача исполнения второй смене'};
   assert.equal((await attemptManage(lc,'handoff_task',hand)).status,403);
+  const sameOpen=await attemptManage(lp,'handoff_task',{...hand,owner_id:primary.id,owner_grant_id:lh.approved.grant_id});
+  assert.equal(sameOpen.status,400,await sameOpen.clone().text());assert.equal((await sameOpen.json()).error,'Выберите другого исполнителя');
+  const malformedOpen=await attemptManage(lp,'handoff_task',{...hand,owner_id:'not-an-id'});assert.equal(malformedOpen.status,400,await malformedOpen.clone().text());
   const transferred=await manage(lp,'handoff_task',hand);assert.equal(transferred.id,leadTask.id);assert.equal(transferred.rev,started.rev+1);
   assert.equal((await attemptManage(lp,'handoff_task',hand)).status,409);
   assert.equal((await planTask(lh,leadTask.id)).length,0);assert.equal((await taskNotices(lh,leadTask.id)).length,0);
@@ -720,7 +723,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const verified=await manage(lp,'verify_task',verifyFields);assert.equal(verified.state,'verified');assert.equal(sectionState(await leadView(lp),'leadership_tasks','verified'),1);
   const verifiedRow=(await mgmt(lp)).tasks.items.find(x=>x.id===leadTask.id);
   assert.equal(verifiedRow.owner_id,other.id);assert.equal(verifiedRow.history.length,1);assert.equal(verifiedRow.history[0].reason,hand.note);assert.equal(verifiedRow.verification.length,1);
-  assert.equal((await attemptManage(lp,'handoff_task',{...hand,expected_revision:verified.rev})).status,409);
+  const closedHand={...hand,expected_revision:verified.rev};
+  for(const recipient of [{owner_id:other.id,owner_grant_id:lo.approved.grant_id},{owner_id:primary.id,owner_grant_id:lh.approved.grant_id}]){
+   const closed=await attemptManage(lp,'handoff_task',{...closedHand,...recipient});
+   assert.equal(closed.status,409,await closed.clone().text());assert.equal((await closed.json()).error,'Передавать можно только открытое поручение');
+  }
+  assert.equal((await attemptManage(lc,'handoff_task',closedHand)).status,403);
+  const unchanged=(await mgmt(lp)).tasks.items.find(x=>x.id===leadTask.id);assert.equal(unchanged.rev,verified.rev);assert.equal(unchanged.state,'verified');assert.equal(unchanged.owner_id,other.id);assert.equal(unchanged.history.length,1);assert.equal(unchanged.verification.length,1);
   assert.equal((await attemptManage(lc,'close_direct',{id:attached.id,expected_revision:attached.rev,valid_to:saved.day,note:'Чужая связь'})).status,403);
   const attachClose={id:attached.id,expected_revision:attached.rev,valid_to:saved.day,note:'Последний день закрепления'};
   await manage(lp,'close_direct',attachClose);assert.equal((await attemptManage(lp,'close_direct',attachClose)).status,409);

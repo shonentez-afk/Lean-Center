@@ -204,8 +204,12 @@ export function changeLeadershipManagement(db,c,f){
  const {t,r}=v;must(t.rev===f.expected_revision,409,'Поручение изменилось');
  const status=actionStatus(db,t);
  if(f.command==='handoff_task'){
-  must(isId(f.owner_id)&&isId(f.owner_grant_id)&&f.owner_id!==t.owner_id,400,'Выберите другого исполнителя');
+  must(isId(f.owner_id)&&isId(f.owner_grant_id),400,'Укажите исполнителя и его точное полномочие');
+  // A well-formed command against a closed task is a state conflict, even
+  // if the requested recipient is already its owner. Authorization and CAS
+  // above remain mandatory; recipient validation for open tasks is unchanged.
   must(openStates.includes(status),409,'Передавать можно только открытое поручение');
+  must(f.owner_id!==t.owner_id,400,'Выберите другого исполнителя');
   const x=directByPerson(tree,f.owner_id),next=x?.grant.id===f.owner_grant_id&&prospectiveRecipient(db,c,tree,x,t.id,r);
   must(next,403,'Новый исполнитель вне цепочки или не имеет личного доступа');
   must(t.due_on<=reportLimit(db,c,tree,x.subject,x.grant,x.link),422,'Срок поручения выходит за период нового исполнителя');
