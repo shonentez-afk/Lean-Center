@@ -571,7 +571,18 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const practicalPacket=practicalPayload(readyPractical);
   const priorTraining=await liveDetail(author);assert.equal(priorTraining.practical,null);assert.equal(priorTraining.qualification,null);
   for(const u of [author,reviewer])assert.equal((await req('training/change',u.cookie,{id:liveTraining.id,expected_revision:priorTraining.rev,command:'practical',fields:practicalPacket.practical})).status,403);
-  assert.equal((await req('calendar/change',reviewer.cookie,{id:livePlan.id,expected_revision:livePlan.rev,command:'complete',fields:{fact_id:randomUUID()}})).status,403);
+  // Moving the same schedule twice advances its revision. Check the CAS
+  // conflict and the protected command denial independently, so a stale
+  // version cannot accidentally stand in for the authorization test.
+  const currentPracticalPlan=await planDetail(reviewer);
+  assert.equal(currentPracticalPlan.rev,readyPractical.plan.rev);
+  assert.equal(currentPracticalPlan.rev,livePlan.rev+2);
+  const directCompletion={id:livePlan.id,expected_revision:currentPracticalPlan.rev,command:'complete',fields:{fact_id:randomUUID()}};
+  assert.equal((await req('calendar/change',reviewer.cookie,{...directCompletion,expected_revision:livePlan.rev})).status,409);
+  assert.equal((await req('calendar/change',reviewer.cookie,directCompletion)).status,403);
+  const unchangedPracticalPlan=await planDetail(reviewer);
+  assert.equal(unchangedPracticalPlan.rev,currentPracticalPlan.rev);assert.equal(unchangedPracticalPlan.state,'planned');assert.equal(unchangedPracticalPlan.fact,null);
+  console.log('LC95_CLEAN6L_PRACTICAL_STALE_CAS_AND_DIRECT_COMPLETE_DENIAL_OK');
   for(const u of [reviewer,registrarLogin,learner])assert.equal((await req('quality/planned-practical/submit',u.cookie,practicalPacket)).status,403);
   assert.equal((await req('quality/planned-practical/submit',author.cookie,{...practicalPacket,practical:{...practicalPacket.practical,responses:practicalPacket.practical.responses.slice(1)}})).status,422);
   assert.equal((await planDetail(author)).state,'planned');assert.equal((await liveDetail(author)).rev,priorTraining.rev);
