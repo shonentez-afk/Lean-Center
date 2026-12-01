@@ -187,8 +187,8 @@ try{
  await newSkillForm.locator('input[name=name]').fill('Учебный общий навык');await button(m.p,'Создать навык').click();
  await m.p.getByRole('cell',{name:'Учебный общий навык',exact:true}).waitFor();
  // The protected calendar and report must boot using the new modules.
- const goSection=async action=>{
-  const p=m.p,nav=p.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
+ const goSection=async (action,p=m.p)=>{
+  const nav=p.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
   await p.bringToFront();
   // Wait for live access and the protected navigation state. On mobile,
   // successful navigation closes the sidebar, so the active button must
@@ -713,6 +713,102 @@ try{
  await fs.writeFile('artifacts/lc81-role-parity.json',JSON.stringify({kind:'synthetic role workspace regression',profiles:roleResults,notes:'16 non-shift configurable profiles including TWI portal head; the exact-shift and administrative profiles have their dedicated scenarios; bootstrap and site manager covered by existing scenarios. Entry and record checks are not complete business-operation parity.'},null,2)+'\n');
  console.log('LC8.1 role parity '+JSON.stringify({profiles:roleResults.length,opened:roleResults.reduce((n,r)=>n+r.opened.length,0),failed:roleResults.flatMap(r=>r.failures.map(f=>({role:r.role,...f})))}));
  assert.equal(roleResults.flatMap(r=>r.failures).length,0,'Role workspace regression: see lc81-role-parity.json');
+
+ // LC9.5D2 browser acceptance on the real protected server, from a newly
+ // created instructor without any old certificate/order/operation authority.
+ const annualDay=store.adminData(admin.id).clock.day,annualYear=annualDay.slice(0,4);
+ const annualPerson=await createPerson(b,'BROWSER-L1','Учебный инструктор L1');
+ await ref('role_assignment',{person_id:annualPerson,role_id:instructorRole,valid_from:annualDay,valid_to:null});
+ const annualFilter={year:annualYear,person_id:annualPerson,unit_id:b};
+ const annualBefore=store.instructorAnnual(manager.id,1,annualFilter).items[0];
+ assert.equal(annualBefore.required,null);assert.equal(annualBefore.actual,null);assert.equal(annualBefore.remaining,null);
+ const statusFields={command:'confirm',person_id:annualPerson,valid_from:annualDay,valid_to:null,basis:'QA внешнее подтверждение L1'};
+ const annualDesktop=await profile('manager',managerPassword,{width:1440,height:900}),ap=annualDesktop.p;
+ const annualOpen=async p=>{
+  await goSection('audit.read',p);
+  const response=p.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname==='/api/lc81/quality/annual');
+  await button(p,'Годовой контроль L1').click();
+  const res=await response;assert.equal(res.status(),200,await res.text());
+  await p.getByRole('heading',{name:'Годовой контроль L1',exact:true}).waitFor();await selfReady(p);
+  return res.json();
+ };
+ const initialAnnual=await annualOpen(ap);
+ assert(initialAnnual.items.some(q=>q.person_id===annualPerson&&q.required===null));
+ assert(!initialAnnual.people.some(q=>q.id===annualPerson));
+ assert.equal(await ap.getByText('Подтвердить внешний статус инструктора',{exact:true}).count(),0);
+ const refused=await ap.evaluate(async f=>{const r=await fetch('/api/lc81/quality/instructor-status',{method:'POST',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(f)});return r.status},statusFields);
+ assert.equal(refused,403);
+ await annualDesktop.ctx.close();
+ const annualStatusRole=await ref('business_role',{code:'QA-ANNUAL-STATUS',name:'QA внешние статусы'});
+ const annualStatusAssignment=await ref('role_assignment',{person_id:p1,role_id:annualStatusRole,valid_from:annualDay,valid_to:null});
+ await store.setPolicy(admin.id,{role_id:annualStatusRole,revision:0,permissions:['instructor.status.confirm','instructor.status.close']});
+ const annualStatusGrant=await store.grant(admin.id,{account_id:manager.id,assignment_id:annualStatusAssignment,scope:{kind:'unit_tree',unit_id:site},valid_to:null});
+ const annualEditor=await profile('manager',managerPassword,{width:1440,height:900}),ae=annualEditor.p;
+ const eligibleAnnual=await annualOpen(ae);
+ assert(eligibleAnnual.people.some(q=>q.id===annualPerson));
+ await ae.getByText('Подтвердить внешний статус инструктора',{exact:true}).click();
+ await ae.locator('#content select[name=person_id]').selectOption(annualPerson);
+ await ae.locator('#content input[name=basis]').fill(statusFields.basis);
+ const statusPost=ae.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/quality/instructor-status'));
+ await button(ae,'Подтвердить').click();
+ const statusRes=await statusPost;assert.equal(statusRes.status(),200,await statusRes.text());
+ const annualReceipt=await statusRes.json();await selfReady(ae);
+ const annualLabel='0 из 3 · осталось 3 · Осталось до конца года';
+ await ae.getByText(annualLabel,{exact:true}).waitFor();
+ const annualFact=store.instructorAnnual(manager.id,1,annualFilter).items[0];
+ assert.deepEqual([annualFact.required,annualFact.actual,annualFact.remaining],[3,0,3]);
+ assert.equal(annualFact.confirmations[0].id,annualReceipt.id);
+ assert.equal(annualFact.observations.length,0);
+ for(const k of ['credential.read','appointment.read','authorization.read'])assert(!store.listResources(manager.id,k).some(q=>q.person_id===annualPerson),k);
+ await ae.screenshot({path:'artifacts/lc95d-annual-desktop.png',fullPage:true});
+ // Open the same source through the operational dashboard.
+ await goSection('center.read',ae);
+ const annualSummaryButton=ae.locator('#content tbody tr').filter({has:ae.locator('td[data-label="Инструктор"] button').filter({hasText:/^Учебный инструктор L1$/})}).getByRole('button',{name:'Учебный инструктор L1',exact:true});
+ await annualSummaryButton.waitFor({state:'visible'});
+ const dashboardSource=ae.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/lc81/quality/annual'&&u.searchParams.get('person_id')===annualPerson});
+ await annualSummaryButton.click();const dashboardRes=await dashboardSource;assert.equal(dashboardRes.status(),200,await dashboardRes.text());
+ assert.equal((await dashboardRes.json()).items[0].confirmations[0].id,annualReceipt.id);
+ await ae.getByText(annualLabel,{exact:true}).waitFor();await selfReady(ae);
+ await annualEditor.ctx.close();
+ // Mobile calendar drilldown opens the same person/year, without relying
+ // on CSS-generated accessible cell labels (the QA2 regression).
+ const annualMobile=await profile('manager',managerPassword,{width:390,height:844}),amob=annualMobile.p;
+ const mobileAnnual=await annualOpen(amob);
+ assert(mobileAnnual.items.some(q=>q.person_id===annualPerson&&q.confirmations[0]?.id===annualReceipt.id));
+ await amob.getByText(annualLabel,{exact:true}).waitFor();
+ await goSection('calendar.read',amob);
+ await amob.locator('#content input[name=month]').fill(annualYear+'-12');
+ const calendarReply=amob.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/lc81/calendar/view'&&u.searchParams.get('mode')==='calendar'&&u.searchParams.get('from')===annualYear+'-12-01'});
+ await button(amob,'Обновить').click();
+ const cr=await calendarReply;assert.equal(cr.status(),200,await cr.text());
+ const calendarData=await cr.json(),annualEvent=calendarData.items.filter(q=>q.route?.type==='annual_l1'&&q.route.id===annualPerson);
+ assert.equal(annualEvent.length,1);assert.equal(annualEvent[0].date,annualYear+'-12-31');assert.equal(annualEvent[0].route.year,annualYear);
+ const annualCalendarRow=amob.locator('#content tbody tr').filter({has:amob.locator('td[data-label="Содержание"] > span').filter({hasText:/^Учебный инструктор L1$/})}).filter({has:amob.locator('td[data-label="Вид"] > span').filter({hasText:/^Годовой контроль L1$/})});
+ await annualCalendarRow.first().waitFor({state:'visible'});assert.equal(await annualCalendarRow.count(),1);
+ const calendarSource=amob.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/lc81/quality/annual'&&u.searchParams.get('person_id')===annualPerson});
+ await annualCalendarRow.getByRole('button',{name:'Годовой контроль L1',exact:true}).click();
+ const csr=await calendarSource;assert.equal(csr.status(),200,await csr.text());
+ assert.equal((await csr.json()).items[0].confirmations[0].id,annualReceipt.id);
+ await amob.getByText(annualLabel,{exact:true}).waitFor();await selfReady(amob);
+ const annualDownload=amob.waitForEvent('download');await button(amob,'Выгрузить годовой контроль XLSX').click();
+ const annualDoc=await annualDownload;assert.equal(annualDoc.suggestedFilename(),'TWI-03-L1-ANNUAL-'+annualYear+'.xlsx');
+ const annualBook=new X.Workbook();await annualBook.xlsx.load(await fs.readFile(await annualDoc.path()));
+ const annualSheet=annualBook.getWorksheet('Годовой контроль');assert.equal(annualSheet.rowCount,2);
+ assert.equal(annualSheet.getCell('C2').value,annualPerson);assert.deepEqual(annualSheet.getRow(2).values.slice(4,7),[3,0,3]);
+ assert.equal(annualBook.getWorksheet('Внешние подтверждения').getCell('C2').value,annualReceipt.id);
+ await amob.screenshot({path:'artifacts/lc95d-annual-mobile.png',fullPage:true});
+ await amob.getByText('Закрыть период текущей датой (включительно)',{exact:true}).click();
+ await amob.locator('#content input[name=reason]').fill('QA закрытие с телефона');
+ const statusClose=amob.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/quality/instructor-status'));
+ await button(amob,'Закрыть').click();
+ const closeResponse=await statusClose;assert.equal(closeResponse.status(),200,await closeResponse.text());await selfReady(amob);
+ await amob.getByText(/Закрыто: QA закрытие с телефона/).waitFor();
+ const closedAnnual=store.instructorAnnual(manager.id,1,annualFilter).items[0];
+ assert.equal(closedAnnual.confirmations[0].id,annualReceipt.id);assert.equal(closedAnnual.confirmations[0].rev,2);assert.equal(closedAnnual.confirmations[0].closure_reason,'QA закрытие с телефона');
+ assert.deepEqual([closedAnnual.required,closedAnnual.actual,closedAnnual.remaining],[3,0,3]);
+ assert.equal(await amob.getByText('Закрыть период текущей датой (включительно)',{exact:true}).count(),0);
+ await annualMobile.ctx.close();await store.revoke(admin.id,annualStatusGrant.id);
+ console.log('LC95D2_BROWSER_DESKTOP_MOBILE_STATUS_DASHBOARD_CALENDAR_XLSX_CLOSE_NO_LEGACY_DOCS_OK');
  assert.deepEqual(errors,[]);
  await fs.mkdir('artifacts',{recursive:true});
  await m.p.bringToFront();await m.p.locator('html:not(.lc81-access-check)').waitFor();
