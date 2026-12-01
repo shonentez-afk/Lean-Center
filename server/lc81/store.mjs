@@ -156,7 +156,8 @@ function sessionView(db,a,withWorkspace=true){
   if(pos<0&&roster)work.push('mentoring.view');
   if(choices.some(x=>x.leadership))work.push('lc9.leadership.read');
  }
- if(shiftWork&&shiftWorkspaceGrants(db,lc9AdminContext(db,a)).length)work.push('lc9.shift.read');
+ const shiftChoices=shiftWork?shiftWorkspaceGrants(db,lc9AdminContext(db,a)):[];
+ if(shiftChoices.length)work.push('lc9.shift.read');
  if(lc9_admin.request)work.push('lc9.access.request');
  if(lc9_admin.access)work.push('lc9.access.manage','lc9.admin.overview','lc9.admin.accounts','lc9.admin.integrations','lc9.admin.journal');
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
@@ -164,7 +165,7 @@ function sessionView(db,a,withWorkspace=true){
  const effectiveIds=new Set(effective.map(g=>g[0]));
  const liveGrants=sec.grants.filter(g=>effectiveIds.has(g.id));
  const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
- if(isCleanLc9(db))view.lc9_navigation=nativeNavigationPlan({grants:liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind})),available:workspace_actions,dashboardChoices:view.role_dashboards,admin:view.admin,menu:lc9_menu});
+ if(isCleanLc9(db))view.lc9_navigation=nativeNavigationPlan({grants:liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind})),available:workspace_actions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu});
  const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,...(view.lc9_navigation?[view.lc9_navigation]:[]),view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
  return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
 }

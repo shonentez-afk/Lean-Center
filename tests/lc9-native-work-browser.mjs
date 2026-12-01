@@ -345,5 +345,45 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
   }
  }
- return {origin,inspectNavigation,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+
+ async function inspectContextSwitch({login,password,a,b,revoke}){
+  for(const width of [1440,390]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:844}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);
+    await page.locator('#content [name="role_grant_id"]').waitFor();await ready(page);
+    const nav=page.locator('#nav'),picker=nav.locator('#lc9-workspace-choice'),open=nav.getByRole('button',{name:'Открыть пространство',exact:true}),content=page.locator('#content');
+    const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
+    const switchTo=async x=>{
+     await ready(page);await showNav();await picker.selectOption(x.grantId);
+     const view=wait(page,'center/role-view','GET',{grant_id:x.grantId});await open.click();const d=await checked(await view);
+     assert.equal(d.choice.grant_id,x.grantId);assert.equal(d.choice.unit_id,x.unit);assert.deepEqual(d.choice.units.map(u=>u.id),[x.unit]);
+     await content.locator('[name="role_grant_id"]').waitFor();await ready(page);
+     assert.equal(await content.locator('[name="role_grant_id"]').inputValue(),x.grantId);
+     assert.equal(await content.locator('[name="role_grant_id"] option').count(),1);
+     assert.equal(await content.getByRole('button',{name:'Открыть общие показатели',exact:true}).count(),0);
+     assert.deepEqual((await nav.locator('[data-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.action))).sort(),['center.read','mentoring.view'].sort());
+     assert.equal(await picker.inputValue(),x.grantId);
+    };
+    await switchTo(b);await switchTo(a);await switchTo(b);
+    if(width===390){
+     await revoke();
+     // Session polling must close the former scope, not replace it with A.
+     await content.getByRole('heading',{name:'Рабочее пространство недоступно',exact:true}).waitFor({timeout:30000});await ready(page);
+     assert.equal(await content.locator('[name="role_grant_id"]').count(),0);
+     assert.equal(await nav.locator('[data-action]').count(),0);
+     assert.equal(await picker.locator('option[value="'+b.grantId+'"]:disabled').count(),1);
+     await showNav();await picker.selectOption('');
+     const back=wait(page,'center/role-view','GET',{grant_id:a.grantId});await open.click();await checked(await back);await ready(page);
+     assert.equal(await picker.inputValue(),'');assert.equal(await picker.locator('option[value="'+b.grantId+'"]').count(),0);
+     assert(await nav.locator('[data-action="plan.read"]').count());
+    }
+    assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    console.log('LC95_CLEAN4D2B_NATIVE_CONTEXT_SWITCH_BROWSER_OK',width);
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,inspectNavigation,inspectContextSwitch,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

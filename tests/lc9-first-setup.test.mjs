@@ -939,8 +939,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual((await leadEvidence(sd,'production_leaders','fact')).items.map(a=>a.source.id),[shopDirectorLink.id]);
   const beforeProductionStamps=await Promise.all([sh,sd].map(async x=>(await ok('session',x.actual.cookie)).user.access_stamp));
   if(nativeBrowser)await nativeBrowser.inspectLeadership([sh,sd].map((x,i)=>({login:x.name,password:x.account.issued_password,grantId:x.approved.grant_id,title:i?'Дашборд директора производства':'Дашборд начальника цеха',bindingId:shopS1.binding,bindingIds:[shopS1.binding,shopS2.binding],trainingId:null,mobile:!!i,areaUnitIds:[shop.id,areaA.id,areaB.id],areaGrantIds:[expectedA.grant,expectedB.grant],masterId:master.id,filterArea:areaB.id,areaStaffIds:expectedB.people,activityCase:{id:'activity:area:'+areaB.id,metric:'actual_minutes',value:10,sourceId:localTraining.id}})));
-  const masterStamp=(await ok('session',masterLogin.actual.cookie)).user.access_stamp;
-  assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:extraGrant.grant_id,expected_policy_revision:preset('LINE_MANAGER').policy_revision,note:'Отзывается только вторая область',confirmed:true})).state,'revoked');
+  const beforeMaster=(await ok('session',masterLogin.actual.cookie)).user,masterStamp=beforeMaster.access_stamp;
+  const expectedContexts=[[masterLogin.approved.grant_id,areaA.id],[extraGrant.grant_id,areaB.id]].sort();
+  assert.deepEqual(beforeMaster.lc9_navigation.contexts.map(x=>[x.grant_id,x.unit_id]).sort(),expectedContexts);
+  for(const x of beforeMaster.lc9_navigation.contexts)assert.deepEqual(x.actions,['center.read','mentoring.view']);
+  const revokeArea=async()=>assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:extraGrant.grant_id,expected_policy_revision:preset('LINE_MANAGER').policy_revision,note:'Отзывается только вторая область',confirmed:true})).state,'revoked');
+  if(nativeBrowser)await nativeBrowser.inspectContextSwitch({login:masterLogin.name,password:masterLogin.account.issued_password,a:{grantId:masterLogin.approved.grant_id,unit:areaA.id},b:{grantId:extraGrant.grant_id,unit:areaB.id},revoke:revokeArea});
+  else await revokeArea();
+  assert.deepEqual((await ok('session',masterLogin.actual.cookie)).user.lc9_navigation.contexts.map(x=>[x.grant_id,x.unit_id]),[[masterLogin.approved.grant_id,areaA.id]]);
+  assert.equal((await req(roleQuery('view',{...leadScope(masterLogin),grant_id:extraGrant.grant_id}),masterLogin.actual.cookie)).status,404);
+  console.log('LC95_CLEAN4D2B_NATIVE_CONTEXT_EXACT_GRANT_AND_REVOKE_OK');
   assert.deepEqual((await areaChoices()).map(x=>x.unit_id),[areaA.id]);assert.equal((await readPerson(aWorker)).status,200);assert.equal((await readPerson(bWorker)).status,404);assert.equal((await readPerson(cWorker)).status,404);
   assert.notEqual((await ok('session',masterLogin.actual.cookie)).user.access_stamp,masterStamp);
   await checkProductionAreas([expectedA],[areaB.id,areaC.id,commercial.id,outsideArea.id]);

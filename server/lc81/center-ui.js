@@ -272,9 +272,9 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   taskPanel.append(paging);
   n.append(taskPanel,detail);hostSet(host,n);
  }
- async function roleDashboard(mode='dashboard'){
-  const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
-  if(!choices.length)return panel('Ролевой дашборд',empty('Нет действующего полномочия для этого рабочего пространства.'));
+ async function roleDashboard(mode='dashboard',fixedGrantId=null){
+  const d=await api('center/role-options'),choices=d.choices.filter(x=>(!fixedGrantId||x.grant_id===fixedGrantId)&&(mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors))),root=el('div'),out=el('div'),common=el('div');
+  if(!choices.length)return panel('Ролевой дашборд',empty(fixedGrantId?'Выбранное полномочие больше недоступно. Выберите другое рабочее пространство.':'Нет действующего полномочия для этого рабочего пространства.'));
   const role=select('role_grant_id','Рабочая роль и закреплённая область',choices.map(x=>[x.grant_id,x.role+' · '+x.unit]));
   const unit=select('role_unit_id','Подразделение',[['','Вся область выбранной роли']]);
   const from=date('role_from','С даты',d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
@@ -374,7 +374,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   for(const field of [unitField,from.querySelector('input'),to.querySelector('input')])field.addEventListener('change',changed);
   const controls=panel('Ролевая область и период',role,unit,from,to,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary'));
   root.append(controls,out);
-  if(mode==='dashboard'){
+  if(mode==='dashboard'&&!fixedGrantId){
    const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),
     button('Открыть общие показатели',async()=>{if(discard())common.replaceChildren(await report('center.read'))}),common);
    root.append(extra);

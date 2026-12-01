@@ -64,3 +64,23 @@ test('CLEAN-4D2A landing checks live dashboard grant, shift and visible routes',
  assert.equal(nativeNavigationPlan({grants:[grant('TWI_PORTAL_HEAD','unit_tree'),grant('TWI_EFFECT_PLANNER','unit_tree')],available:['plan.read','roi.read']}).start,'plan.read');
  assert.equal(nativeNavigationPlan({grants:[],available:['admin'],admin:true}).start,'admin');
 });
+
+test('CLEAN-4D2B exact contexts require a live matching grant and an existing protected view',()=>{
+ const a=grant('LINE_MANAGER','unit_tree','area-a'),b=grant('LINE_MANAGER','unit_tree','area-b'),s=grant('SHIFT_HEAD','shift','shift-a'),l=grant('PRODUCTION_HEAD','unit_tree','shop');
+ const choice=(g,unit_id,leadership=false)=>({grant_id:g.id,profile:g.code,title:'Дашборд',role:'Рабочая роль',unit:unit_id,unit_id,leadership,instructors:!leadership});
+ const ca=choice(a,'A'),cb=choice(b,'B'),cl=choice(l,'Shop',true),cs={grant_id:s.id,unit_id:'Shop',shift_id:'S1',unit:'Цех',shift:'Смена 1',basis:'substitute'};
+ const available=['center.read','mentoring.view','lc9.shift.read','lc9.leadership.read','analytics.read','person.read_directory','plan.read'];
+ const v=nativeNavigationPlan({grants:[a,b,s,l],available,dashboardChoices:[ca,cb,cl],shiftChoices:[cs]});
+ assert.equal(v.contexts.length,4);
+ assert.deepEqual(v.contexts.find(x=>x.grant_id===a.id).actions,['center.read','mentoring.view']);
+ assert.deepEqual(v.contexts.find(x=>x.grant_id===s.id).actions,['lc9.shift.read']);
+ assert.equal(v.contexts.find(x=>x.grant_id===s.id).shift_id,'S1');
+ assert.deepEqual(v.contexts.find(x=>x.grant_id===l.id).actions,['lc9.leadership.read']);
+ assert(v.contexts.every(x=>!x.actions.includes('analytics.read')&&!x.actions.includes('person.read_directory')&&!x.actions.includes('plan.read')));
+ const removed=nativeNavigationPlan({grants:[a,s,l],available,dashboardChoices:[ca,cb,cl],shiftChoices:[cs]});
+ assert(!removed.contexts.some(x=>x.grant_id===b.id));
+ assert.equal(nativeNavigationPlan({grants:[a],available,dashboardChoices:[{...ca,profile:l.code}]}).contexts.length,0);
+ assert.equal(nativeNavigationPlan({grants:[a],available,dashboardChoices:[ca,ca]}).contexts.length,0);
+ assert.equal(nativeNavigationPlan({grants:[s],available:available.filter(k=>k!=='lc9.shift.read'),shiftChoices:[cs]}).contexts.length,0);
+ assert.equal(nativeNavigationPlan({grants:[a],available,dashboardChoices:[ca],menu:[{action:'center.read',place:'hidden'}]}).contexts.length,0);
+});

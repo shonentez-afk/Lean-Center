@@ -76,7 +76,7 @@ const learnerHidden=['sop.read_steps','sop.read_history','sop.constructor','sop.
 // server-computed workspace list. Never use profile aliases or HR positions.
 // No per-grant action/scope union is constructed here. The exact dashboard
 // choice must exist for that grant before it becomes a proposed landing.
-export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],admin=false,menu=[]}={}){
+export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],shiftChoices=[],admin=false,menu=[]}={}){
  const actions=new Set(available),custom=new Map((menu||[]).map(x=>[x.action,x]));
  const known=grants.filter(g=>Object.hasOwn(LC9_NATIVE_PROFILES,g.code));
  const learnerOnly=!admin&&grants.length>0&&grants.some(g=>g.code==='LC81_TWI_TRAINEE')&&grants.every(g=>g.scope==='self'&&['LC81_TWI_TRAINEE','LC81_TWI_EMPLOYEE'].includes(g.code));
@@ -92,5 +92,24 @@ export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[]
   start=p.starts.find(a=>visible(a)&&(!(a==='center.read'&&nativeDashboardProfiles.has(g.code)||a==='lc9.leadership.read')||dashboardChoices.some(x=>x.grant_id===g.id&&x.profile===g.code&&!!x.leadership===(a==='lc9.leadership.read'))))??null;
  }
  if(!start)start=['plan.read','calendar.read','person.read_directory','person.read_basic','sop.read_effective',...available].find(visible)??null;
- return {profiles,start,learner_only:learnerOnly,menu:defaults};
+ // A selectable context is an independently authorized, exact read model.
+ // Do not infer a context from a generic action or expose account-wide
+ // registry reads as though they belonged to one grant. Common destinations
+ // remain in the explicitly named account-wide mode.
+ const live=new Map(known.map(g=>[g.id,g])),contexts=[];
+ for(const x of dashboardChoices){
+  const g=live.get(x.grant_id),route=x.leadership?'lc9.leadership.read':'center.read';
+  if(!g||g.code!==x.profile||g.scope!=='unit_tree'||!visible(route))continue;
+  if(x.leadership?!['LC81_TWI_PRODUCTION_HEAD','LC81_TWI_PRODUCTION_DIRECTOR','LC81_TWI_COMMERCIAL_DIRECTOR'].includes(g.code):!nativeDashboardProfiles.has(g.code))continue;
+  const actions=[route,...(!x.leadership&&x.instructors&&visible('mentoring.view')?['mentoring.view']:[])];
+  contexts.push({grant_id:g.id,profile:g.code,title:x.title,label:x.role+' · '+x.unit,start:route,actions,unit_id:x.unit_id});
+ }
+ for(const x of shiftChoices){
+  const g=live.get(x.grant_id);
+  if(!g||g.code!=='LC81_TWI_SHIFT_HEAD'||g.scope!=='shift'||!visible('lc9.shift.read'))continue;
+  contexts.push({grant_id:g.id,profile:g.code,title:'Моя смена',label:'Начальник смены · '+x.unit+' · '+x.shift+(x.basis==='substitute'?' · замещение':''),start:'lc9.shift.read',actions:['lc9.shift.read'],unit_id:x.unit_id,shift_id:x.shift_id});
+ }
+ const counts=new Map();
+ for(const x of contexts)counts.set(x.grant_id,(counts.get(x.grant_id)||0)+1);
+ return {profiles,start,learner_only:learnerOnly,menu:defaults,contexts:contexts.filter(x=>counts.get(x.grant_id)===1).sort((a,b)=>a.label.localeCompare(b.label,'ru')||a.grant_id.localeCompare(b.grant_id))};
 }
