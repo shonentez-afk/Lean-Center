@@ -259,7 +259,11 @@ try{
  assert(!retired.forms.batch_types.some(f=>['order','supplement'].includes(f.kind)));
  console.log('LC95_CLEAN2B_BROWSER_RETIRED_HTTP_AND_FORMS_OK');
  await goSection('instruction.view');await m.p.getByRole('heading',{name:'Реестр инструктажей TWI',exact:true}).waitFor();
- await goSection('internship.view');await m.p.getByRole('heading',{name:'Шаблоны стажировки',exact:true}).waitFor();
+ // CLEAN-2D removed internship navigation and its preparation endpoints.
+ // Recheck the live menu after the ordinary instruction workspace opens;
+ // the authenticated direct HTTP 404 checks above must also stay in place.
+ assert.equal(await m.p.locator('#nav [data-action="internship.view"]').count(),0,'Retired internship navigation returned');
+ assert.equal(await m.p.getByRole('heading',{name:'Шаблоны стажировки',exact:true}).count(),0,'Retired internship workspace returned');
  await goSection('mentoring.view');await m.p.getByRole('heading',{name:'Инструкторы и внутренние тренеры',exact:true}).waitFor();
  await goSection('journal.view');await m.p.getByRole('heading',{name:'Журнал заданий и проведённых инструктажей',exact:true}).waitFor();
  await goSection('retraining.view');await m.p.getByRole('heading',{name:'Единая очередь оснований для переобучения',exact:true}).waitFor();
