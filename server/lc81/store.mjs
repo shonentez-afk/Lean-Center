@@ -34,7 +34,7 @@ import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
-import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
+import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,canConductAssignedPractical,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
@@ -45,6 +45,7 @@ import {matrixCalendarView,changeMatrixCalendar,changeMatrixResponsible,ownMatri
 import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
 import {calendarWorkspace,calendarOptions,calendarDetail,createSchedule,changeSchedule,scheduleView,centerOptions,centerWorkspace,metricEvidence} from './center-commands.mjs';
+import {plannedPracticalOptions,submitPlannedPractical} from './lc9-practical-workflow.mjs';
 import {roiOptions,roiView,roiDetail,createRoi,changeRoi,roiMeasureContext,measureRoi,roiTwiOptions,previewRoiTwi} from './roi-commands.mjs';
 import {competencyOptions,competencyChange,competencyView,assessmentDetail} from './competency-commands.mjs';
 import {mentorOptions,changeMentor,mentorView} from './mentor-commands.mjs';
@@ -294,6 +295,7 @@ function trainingAccess(db,a,d){
  scope:(action,id,resource)=>a.bootstrap===1?(READ_ACTIONS.includes(action)||DETAIL_ACTIONS.includes(action))&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
  allows:(action,id,resource)=>a.bootstrap===1?DETAIL_ACTIONS.includes(action)&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
  audit:(action,target)=>audit(db,a.id,action,target),
+ assignedPractical:(id,on=d)=>a.bootstrap!==1&&canConductAssignedPractical(db,security(db,a.id),a.id,id,d,on),
  transferAllowed:(id,unit,extras=[])=>a.bootstrap!==1&&canUseScopedEmploymentTransfer(db,security(db,a.id),a.id,id,unit,d,extras),
  receivingGrant:(unit,extras=[],grantId=null)=>a.bootstrap!==1?receivingEmploymentGrant(db,security(db,a.id),a.id,unit,d,extras,grantId):null,
  handoffAllowed:(id,resource)=>a.bootstrap!==1&&canUseScopedTaskHandoff(db,security(db,a.id),a.id,id,d,resource),
@@ -1048,6 +1050,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   assistantOptions(actor,revision){return read(db=>assistantOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   assistantContext(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantContext(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
   assistantRequest(actor,revision,f){return read(db=>{const user=checkedAccount(db,actor,revision),d=day(db);return assistantRequest(db,assistantAccess(db,user,d),f,id=>cardAllowed(db,user,id,d))})},
+  plannedPracticalOptions(actor,revision,id){return read(db=>plannedPracticalOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  submitPlannedPractical(actor,revision,f){return mutate(db=>submitPlannedPractical(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   plannedAuditList(actor,revision){return read(db=>plannedAuditList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   plannedAuditOptions(actor,revision,id,place=null){return read(db=>{
    const user=checkedAccount(db,actor,revision),a=trainingAccess(db,user,day(db));

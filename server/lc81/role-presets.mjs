@@ -5,7 +5,7 @@ import {rows} from '../../src/core/db.js';
 import {SHIFT_SCOPE_ACTIONS} from './lc9-shift-grants.mjs';
 const unique=(...parts)=>Object.freeze([...new Set(parts.flat())].sort());
 const own=['person.read_basic','person.read_card','training.read','training.detail','training.read_sop','training.confirm_participation','assessment.read','assessment.detail','development.read','development.detail','task.read','task.detail','task.start','task.implement_own','calendar.read','calendar.detail','plan.read','assistant.read'];
-const teach=unique(own,['training.stage','authorization.read','audit.read','audit.detail','self.read','self.detail','self.create','assistant.cloud']);
+const teach=unique(own,['training.stage','training.practical','authorization.read','audit.read','audit.detail','self.read','self.detail','self.create','assistant.cloud']);
 const org=['org.read','person.read_basic','person.read_directory','person.read_card','operation.read','workplace.read','equipment.read','employment.read','employment.detail','role_assignment.read','profession.read','position.read','shift.read','role.read','category.read','scale.read'];
 const documents=['sop.read_effective','sop.read_history','sop.read_steps','sop.read_photo','sop.read_twi','sop.read_linked_frv','frv.read','frv.read_summary'];
 const plans=['matrix.read','matrix.detail','skill.read','requirement.read','coverage.read','bank.read','bank.detail','authorization.read','audit.read','audit.detail','self.read','self.detail'];

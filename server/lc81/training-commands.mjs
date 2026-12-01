@@ -441,7 +441,7 @@ export function recordAssessmentResult(db,a,f){
  const q=changeTraining(db,{id:f.id,expected_revision:p.rev,command:'qualify',fields:{...f.qualification,assessed_on:f.practical.assessed_on,practical_id:p.event_entity_id,feedback:f.practical.feedback}},a);
  return {...q,practical_id:p.event_entity_id,qualification_id:q.event_entity_id};
 }
-export function changeTraining(db,input,access){
+export function changeTraining(db,input,access,{practicalPlanId=null}={}){
  must(exact(input,['id','expected_revision','command','fields'])&&Object.hasOwn(kinds,input.command)&&Number.isSafeInteger(input.expected_revision)&&access.personId,400,'Неверная команда обучения');
  const a=visible(db,access,input.id),p=input.fields,command=input.command,action=kinds[command];
  must(a.rev===input.expected_revision,409,'Назначение изменилось. Откройте актуальную карточку');
@@ -457,7 +457,10 @@ export function changeTraining(db,input,access){
  const witness=command==='stage'?p?.witness_id:null;
  if(factDay!==null)must(date(factDay)&&factDay<=access.day,422,'Фактическая дата не может быть в будущем');
  if(witness)must(isId(witness)&&allowedPerson(db,access,witness),403,'Демонстратор недоступен');
- must(allowed(db,access,a,action,witness?[witness]:[],factDay),403,'Нет полномочий для этого назначения');
+ if(command==='practical'&&isCleanLc9(db)){
+  const plan=isId(practicalPlanId)&&one(db,"SELECT * FROM schedule_event WHERE id=? AND kind='assessment' AND source_type='practical_assignment' AND state='planned'",[practicalPlanId]);
+  must(plan&&plan.source_id===a.id&&plan.owner_id===access.personId&&access.assignedPractical?.(a.id,factDay),403,'Практическая оценка выполняется назначенным инструктором из открытого плана');
+ }else must(allowed(db,access,a,action,witness?[witness]:[],factDay),403,'Нет полномочий для этого назначения');
  if(command.startsWith('approve_')){
   must(exact(p,['note']),400,'Неверные поля согласования');
   must(!livePlan(db,a,access),409,'Назначение входит в общий план. Согласуйте план целиком.');
@@ -533,6 +536,8 @@ export function trainingDetail(db,access,id){
  });
  const practical=latestAssessment(db,a.id,'practical'),q=latestAssessment(db,a.id,'qualification'),item=q&&one(db,'SELECT level,observation_state,valid_until FROM assessment_item WHERE session_id=?',[q.id]);
  const rapid=rapidFor(db,practical?.id);
+ // Clean LC9 records practice only from the exact assigned schedule.
+ if(isCleanLc9(db))cap.practical=false;
  const method=practicalMethods(db).find(m=>m.state==='active');
  const admission=admissionStatus(db,a.trainee_id,a.operation_id,access.day);
  const methods=cap.practical&&method?[{id:method.id,criteria:practicalCriteria(db,method.id).map(x=>({id:x.id,question:x.question,section:x.section_code}))}]:[];

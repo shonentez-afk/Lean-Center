@@ -269,6 +269,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
      must(enabled('center'),403,'Внешний ИИ отключён');store.assistantRequest(a.id,a.credential_revision,request);reply(res,200,result);return;
     }finally{res.removeListener('close',cancel);cloudBusy--}
    }
+   if(req.method==='GET'&&p==='/api/lc81/quality/planned-practical'){reply(res,200,store.plannedPracticalOptions(a.id,a.credential_revision,url.searchParams.get('id')));return}
+   if(req.method==='POST'&&p==='/api/lc81/quality/planned-practical/submit'){reply(res,200,await store.submitPlannedPractical(a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='GET'&&p==='/api/lc81/quality/planned-audits'){reply(res,200,store.plannedAuditList(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/quality/planned-audit'){reply(res,200,store.plannedAuditOptions(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/planned-audit/draft'){reply(res,200,await store.savePlannedAuditDraft(a.id,a.credential_revision,await body(req,512*1024)));return}

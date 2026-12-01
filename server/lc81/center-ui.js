@@ -44,6 +44,34 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   });
   hostSet(host,panel('Запланировать аудит или оценку',el('p','Планирование не создаёт фактический результат. Завершение только по отдельной зарегистрированной записи.'),type,choose,out));
  }
+ async function practicalEditor(host,id){
+  if(!discard())return;
+  const d=await api(query('quality/planned-practical',{id})),n=panel('Назначенная практическая оценка',el('p',d.plan.title+' · '+d.plan.date),
+   button('← Назначение',()=>scheduleCard(host,id)),
+   el('p','Оценка подтверждает фактическую практику. Уровень компетенции и допуск оформляются отдельными решениями.','muted'));
+  if(!d.ready||!d.method){n.append(empty('Сначала завершите вводную часть инструктажа и практические пробы.'));hostSet(host,n);return}
+  const fields=[date('assessed_on','Дата фактической оценки',d.day),...d.method.criteria.flatMap((q,i)=>[pick('answer_'+i,(i+1)+'. '+q.section+' · '+q.question,[['1','Да'],['0','Нет']]),input('note_'+i,'Примечание','text',false)])];
+  if(d.rapid){
+   fields.push(el('h3','Контроль исполнения: 3–5 хронометражей'),el('p','Норматив СОП: '+(d.standard_seconds??'не задан')+' с.','muted'));
+   for(let i=0;i<5;i++){
+    const sec=num('seconds_'+i,'Замер '+(i+1)+' · секунд','','0.001',0.001);sec.querySelector('input').required=i<3;
+    fields.push(sec,pick('quality_'+i,'Качество '+(i+1),[['yes','Соответствует'],['no','Отклонение']],'',i<3),pick('time_'+i,'Время '+(i+1),[['yes','Соответствует'],['no','Отклонение']],'',i<3));
+   }
+   fields.push(input('rapid_note','Условия замеров и критерий соответствия СОП'));
+  }
+  let requestId=crypto.randomUUID();
+  n.append(form([...fields,pick('conclusion','Заключение',Object.entries(d.conclusions)),input('feedback','Обратная связь')],'Записать оценку и завершить назначение',async f=>{
+   const responses=d.method.criteria.map((q,i)=>{const v=value(f,'answer_'+i);if(!['0','1'].includes(v))throw Error('Ответьте на вопрос '+(i+1));return {criterion_id:q.id,value:Number(v),note:value(f,'note_'+i)}});
+   const practical={assessed_on:value(f,'assessed_on'),method_id:d.method.id,responses,conclusion:value(f,'conclusion'),feedback:value(f,'feedback')};
+   if(d.rapid)practical.rapid_control={samples:Array.from({length:5},(_,i)=>{
+    const s=value(f,'seconds_'+i),q=value(f,'quality_'+i),t=value(f,'time_'+i);if(!s&&!q&&!t&&i>=3)return null;
+    if(!s||!q||!t)throw Error('Заполните замер '+(i+1));return {seconds:Number(s),quality_ok:q==='yes',time_ok:t==='yes'};
+   }).filter(Boolean),note:value(f,'rapid_note')};
+   await api('quality/planned-practical/submit',{request_id:requestId,schedule_id:d.plan.id,expected_revision:d.plan.rev,assignment_rev:d.assignment.rev,practical});
+   f.lcResetForm?.();note('Оценка принята сервером; назначение завершено');await render();
+  }));
+  hostSet(host,n);
+ }
  async function scheduleCard(host,id,place=null){
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
   if(d.type==='self_eval')return selfPlanEditor(host,id,()=>selfPlansPanel(host));
@@ -58,6 +86,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    if(w.can_record&&d.cap.conduct_audit&&!d.candidates.length)n.append(button('Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:place.id,schedule_id:id,back:place.back}),'primary'));
   }
   if(!place&&d.cap.conduct_audit&&!d.candidates.length)n.append(button('Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:()=>scheduleCard(host,id)}),'primary'));
+  if(!place&&d.cap.conduct_practical)n.append(button('Провести назначенную практическую оценку',()=>practicalEditor(host,id),'primary'));
   if(d.source)n.append(route(sub,d.source,'Открыть источник планирования'));
   if(d.fact)n.append(route(sub,d.fact,'Открыть зарегистрированный факт'));
   if(d.cap.complete)n.append(d.candidates.length?section('Подтвердить выполнение',[pick('fact_id','Фактическая запись',opts(d.candidates,'label'))],'Связать факт и завершить',f=>cmd('complete',{fact_id:value(f,'fact_id')},f)):empty('Для завершения нужен зарегистрированный после планирования факт того же источника и ответственного.'));

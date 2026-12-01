@@ -10,6 +10,7 @@ import {selfPlan,selfAttempt,selfRole,selfUnit,selfCoordinatorRole} from '../../
 import {taskOwnershipEvents,validTaskOwnershipPayload} from '../../src/modules/training/task-ownership.js';
 import {one,rows,isId} from '../../src/core/primitives.js';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
+import {authorizationValid} from '../../src/modules/training/domain.js';
 
 import {READ_ACTIONS,PERMISSIONS,DIRECTORY_COMMANDS,LIBRARY_COMMANDS,TRAINING_COMMANDS,SOP_APPROVAL_COMMANDS} from './access-contract.mjs';
 import {documentTitle} from '../../src/modules/library/revision-title.js';
@@ -100,7 +101,7 @@ export function scheduleResource(db,s,day){
  // alone authorize its calendar metadata or cancellation.
  const plan=type==='self_eval'?selfPlan(db,s.id):null;
  if(plan&&!lineage(db,plan.unit_id))return null;
- return {data:{},self:s.owner_id,units:[...new Set([...owner.units,...r.units,...(extra?.units||[]),...(plan?[plan.unit_id]:[])])],assigned:type==='self_eval'?[s.owner_id]:[]};
+ return {data:{},self:s.owner_id,units:[...new Set([...owner.units,...r.units,...(extra?.units||[]),...(plan?[plan.unit_id]:[])])],assigned:type==='self_eval'||type==='practical'&&isCleanLc9(db)?[s.owner_id]:[]};
 }
 export function skillResource(db,s){
  if(!s||s.archived)return null;
@@ -578,6 +579,24 @@ export function canUseTrainingResource(db,security,accountId,action,id,day,resou
  }
  const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','authorization.read','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
  return !!resource&&allowed.includes(action)&&!!decide(db,security,accountId,action,id,day,action,resource);
+}
+// The instructor's practical right is usable only through an explicitly
+// assigned native assessment. One canonical live grant, not combined rights.
+export function canConductAssignedPractical(db,security,accountId,id,day,on=day){
+ if(!isCleanLc9(db)||!isId(id)||!validDay(on))return false;
+ const t=one(db,'SELECT * FROM training_assignment WHERE id=?',[id]),account=security?.accounts?.find(x=>x.id===accountId);
+ if(!t||!account||t.mentor_id!==account.person_id||t.trainee_id===account.person_id||t.state==='cancelled'||!t.approval_json||!t.source_sha256)return false;
+ const r=one(db,"SELECT r.state,d.archived,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=?",[t.sop_revision_id]);
+ if(!r||r.state!=='effective'||r.archived||r.operation_id!==t.operation_id||!authorizationValid(db,t.authorization_id,day)||!authorizationValid(db,t.authorization_id,on))return false;
+ const auth=one(db,'SELECT person_id,operation_id FROM mentor_authorization WHERE id=?',[t.authorization_id]);
+ if(!auth||auth.person_id!==account.person_id||auth.operation_id!==t.operation_id)return false;
+ const grants=(security.grants||[]).filter(g=>{
+  const role=one(db,'SELECT code FROM business_role WHERE id=? AND archived=0',[g.role_id]);
+  const policy=security.policies?.find(x=>x.role_id===g.role_id&&x.revision===g.policy_revision);
+  return role?.code==='LC81_TWI_INSTRUCTOR'&&g.scope?.kind==='assigned'&&['training.stage','training.practical','training.read','training.detail','calendar.read','calendar.detail'].every(k=>policy?.permissions.includes(k));
+ });
+ const exactSecurity={...security,grants},resource=trainingAssignmentResource(db,id,day,[],on);
+ return !!resource&&[day,on].every(d=>!!decide(db,exactSecurity,accountId,'training.stage',id,d,'training.read',resource));
 }
 export function bootstrapTrainingScope(db,site,resource){
  return !!resource&&scopeAllows(db,{kind:'unit_tree',unit_id:site},null,resource);
