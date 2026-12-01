@@ -1223,7 +1223,18 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
   const replacement={grant_id:directorGrant.grant_id,expected_policy_revision:directorGrant.policy_revision,person_id:registrarPerson.id,valid_to:plus(saved.day,30),reason:'Подтверждённая замена единственного подписанта',confirmed:true};
   await assert.rejects(async()=>s.lc9OwnerWorkReplace(replacement),reject(403));
-  assert.equal((await req('lc9/owner-work-replace',admin.cookie,replacement)).status,404);
+  // Server restart invalidates the previously issued HTTP cookie. Check
+  // authentication separately, then prove the owner-only command is absent
+  // even for a fresh, fully authorized access administrator.
+  assert.equal((await req('session',admin.cookie)).status,401,'pre-restart session must be invalid');
+  admin=await login('first-admin');
+  const replacementAdminSession=(await ok('session',admin.cookie)).user;
+  assert.equal(replacementAdminSession.id,aid.account_id);
+  assert(!replacementAdminSession.password_change_required);
+  assert.equal((await ok('lc9/native-menu',admin.cookie)).roles.length,22,'administrator has live authorized access');
+  const unavailableReplacement=await req('lc9/owner-work-replace',admin.cookie,replacement);
+  assert.equal(unavailableReplacement.status,404,await unavailableReplacement.clone().text());
+  assert.equal((await ok('session',admin.cookie)).user.id,aid.account_id,'session remains valid after denied route');
   await stop();await boot({ownerMaintenance:true});
   await assert.rejects(s.lc9OwnerWorkReplace({...replacement,expected_policy_revision:directorGrant.policy_revision+1}),reject(409));
   await assert.rejects(s.lc9OwnerWorkReplace({...replacement,person_id:aid.person_id}),reject(403));
