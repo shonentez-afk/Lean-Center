@@ -7,7 +7,7 @@ import {shiftBasisRecord,safeShiftPolicy} from './lc9-shift-grants.mjs';
 import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
 import {trainingAssignmentResource} from './read-policy.mjs';
-import {activityAssignments} from './training-activity.mjs';
+import {activityAssignments,trainingActivity} from './training-activity.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
 import {isRequestedWorkingGrant} from './lc9-access-requests.mjs';
 import {productionMasterLinks} from './lc9-production-areas.mjs';
@@ -92,6 +92,33 @@ export function leadershipTree(db,c,g,p,role){
 const section=(id,title,basis,items,states)=>({id,title,basis,items,states});
 const inPeriod=(d,f)=>typeof d==='string'&&d.slice(0,10)>=f.from&&d.slice(0,10)<=f.to;
 const allLocal=(r,unit)=>!!r&&r.units.length>0&&r.units.every(x=>x===unit)&&(!r.participantUnits||r.participantUnits.length>0&&r.participantUnits.every(x=>x===unit));
+// The existing TWI activity registry is the sole calculation engine. The
+// caller passes only assignments already proven to be in this cohort, never
+// a subordinate's security or an arbitrary unit_tree search.
+const activityMeasures=Object.freeze([
+ {key:'await_approval',label:'Ожидают согласования',basis:'Текущее состояние'},
+ {key:'training_late',label:'Просрочены сроки обучения',basis:'Текущее состояние'},
+ {key:'due_assigned',label:'Назначения со сроком в периоде',basis:'План по сроку'},
+ {key:'due_completed',label:'Из них завершены',basis:'План / факт'},
+ {key:'due_on_time',label:'Завершены в срок',basis:'План / факт'},
+ {key:'actual_instructions',label:'Инструктажей проведено',basis:'Факт за период'},
+ {key:'actual_attempts',label:'Этапы / попытки',basis:'Факт за период'},
+ {key:'actual_minutes',label:'Минут факта',basis:'Факт за период'},
+ {key:'observed_attempts',label:'Наблюдавшиеся попытки',basis:'Факт за период'},
+ {key:'conforming_attempts',label:'Из них по СОП',basis:'Факт за период'}
+].map(Object.freeze));
+function activitySlice(db,c,f,cohort,accepted,complete){
+ const base={id:'activity:'+cohort.kind+':'+cohort.id,title:cohort.label+' · план и факт TWI',basis:'Текущий подтверждённый состав. План по сроку назначения, факты по дате регистрации занятия. Разрезы самостоятельны; общая сумма между сменой и её областью не вычисляется.',cohort,measures:activityMeasures,states:[]};
+ if(!complete)return {...base,items:null};
+ const records=new Map(accepted.map(x=>[x.assignment.id,x.record]));
+ if(records.size!==accepted.length)return {...base,items:null};
+ const d=trainingActivity(db,{day:c.day,from:f.from,to:f.to,assignments:accepted.map(x=>x.assignment),describe:t=>records.has(t.id)?{label:records.get(t.id).label}:null,
+  // Every fact was checked with the current and dated employment and
+  // allLocal(trainingAssignmentResource(...)), in the loops below.
+  allowFact:()=>true,strict:true,showDifficulties:false});
+ if(!d)return {...base,items:null};
+ return {...base,items:d.items.map(x=>({...records.get(x.id),values:Object.fromEntries(activityMeasures.map(m=>[m.key,x.values[m.key]]))}))};
+}
 export function leadershipSections(db,c,tree,f){
  const units=new Map(tree.units.filter(x=>!f.unit_id||f.unit_id===x.id).map(x=>[x.id,x.name])),sections=[];
  const row=(x,sub)=>({key:x.link.id,label:x.subject.display_name,person:x.subject.display_name,person_id:x.subject.person_id,unit_id:x.subject.unit_id,unit:units.get(x.subject.unit_id),date:x.link.valid_to,status:x.grant?'fact':'no_fact',
@@ -109,8 +136,9 @@ export function leadershipSections(db,c,tree,f){
   for(const [unit_id,group] of tree.productionAreas){
    if(!units.has(unit_id))continue;
    const unit=units.get(unit_id),entry=group[0],x=entry.master,grant=entry.grant;
+   const cohort={kind:'area',id:unit_id,unit_id,label:unit,unit},accepted=[];let cohortComplete=true;
    if(group.length!==1){
-    areaRows.push({key:unit_id,label:unit,unit_id,unit,person:null,date:null,status:'no_fact',detail:'Неоднозначное назначение руководителей участка; детализация ограничена',source:null,route:null});complete=false;trainingComplete=false;continue;
+    areaRows.push({key:unit_id,label:unit,unit_id,unit,person:null,date:null,status:'no_fact',detail:'Неоднозначное назначение руководителей участка; детализация ограничена',source:null,route:null});complete=false;trainingComplete=false;sections.push(activitySlice(db,c,f,cohort,[],false));continue;
    }
    areaRows.push({key:unit_id,label:unit,unit_id,unit,person:x.subject.display_name,person_id:x.subject.person_id,date:grant.valid_to,status:'fact',detail:'Самостоятельная область · подтверждённое назначение мастера; не смена цеха',source:{type:'area_grant',id:grant.id},route:null});
    const member=(id,on)=>{
@@ -121,8 +149,8 @@ export function leadershipSections(db,c,tree,f){
    };
    const people=rows(db,"SELECT DISTINCT person_id FROM person_assignment WHERE unit_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[unit_id,c.day,c.day]);
    for(const r of people){
-    const p=current(db,r.person_id,c.day);if(!p||p.unit_id!==unit_id){complete=false;trainingComplete=false;continue}
-    const m=member(p.person_id,c.day);
+    const p=current(db,r.person_id,c.day);if(!p||p.unit_id!==unit_id){complete=false;trainingComplete=false;cohortComplete=false;continue}
+    const m=member(p.person_id,c.day);if(!m)cohortComplete=false;
     areaStaff.push({key:p.id,label:p.display_name,person:p.display_name,person_id:p.person_id,unit_id,unit,date:null,status:m?'fact':'no_fact',detail:m?.regime==='day_5_2'?'График 5/2 · без смены':m?.regime==='shift'?'Подтверждённая смена участка':'Режим работы не подтверждён',source:{type:'employment',id:p.id},route:null});
    }
    // Only effective revisions in this exact area. Drafts, approval notes,
@@ -133,12 +161,14 @@ export function leadershipSections(db,c,tree,f){
    for(const t of activityAssignments(db,'o.unit_id=?',[unit_id])){
     if(t.state==='cancelled'||t.state==='completed'&&!inPeriod(t.assigned_on,f)&&!inPeriod(t.due_on,f)&&!one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]))continue;
     const m=member(t.trainee_id,c.day),old=member(t.trainee_id,t.assigned_on);
-    if(!m||!old||t.shift_id&&t.shift_id!==old.p.shift_id){trainingComplete=false;continue}
+    if(!m||!old||t.shift_id&&t.shift_id!==old.p.shift_id){trainingComplete=false;cohortComplete=false;continue}
     const pr=progressFor(db,t),resource=trainingAssignmentResource(db,t.id,c.day),op=one(db,'SELECT code,name FROM operation WHERE id=? AND unit_id=? AND archived=0',[t.operation_id,unit_id]);
-    if(!op||!allLocal(resource,unit_id)||!pr.facts.every(q=>member(t.trainee_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),unit_id))){trainingComplete=false;continue}
+    if(!op||!allLocal(resource,unit_id)||!pr.facts.every(q=>member(t.trainee_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),unit_id))){trainingComplete=false;cohortComplete=false;continue}
     const lesson=lessonSchedule(db,t),due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on,status=t.state!=='completed'&&due<c.day?'overdue':pr.intro?'fact':'no_fact';
-    areaTraining.push({key:t.id,label:op.code+' · '+op.name,unit_id,unit,person:m.p.display_name,person_id:m.p.person_id,date:due,status,detail:'Отдельная область · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null});
+    const record={key:t.id,label:op.code+' · '+op.name,unit_id,unit,person:m.p.display_name,person_id:m.p.person_id,date:due,status,detail:'Отдельная область · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null};
+    areaTraining.push(record);accepted.push({assignment:t,record});
    }
+   sections.push(activitySlice(db,c,f,cohort,accepted,cohortComplete));
   }
   sections.push(section('production_masters','Подчинённые мастера','Каждый человек учитывается один раз, независимо от количества подтверждённых областей; фильтр действует по доступным областям.',masterRows,['fact']));
   sections.push(section('production_areas','Закреплённые производственные области','Только действующие независимые назначения мастера через подтверждённую кадровую цепочку; отзыв не переносит доступ на другие подразделения.',areaRows,['no_fact','fact']));
@@ -154,15 +184,16 @@ export function leadershipSections(db,c,tree,f){
   const shift=one(db,'SELECT id,name FROM work_shift WHERE id=? AND archived=0',[scope.shift_id]),binding=shiftUnitAt(db,scope.unit_id,scope.shift_id,c.day);
   if(!shift||!binding)continue;
   const unit=units.get(scope.unit_id),label=shift.name;
+  const cohort={kind:'shift',id:binding.id,unit_id:scope.unit_id,shift_id:scope.shift_id,label,unit},accepted=[];let cohortComplete=true;
   if(group.length!==1){
    shifts.push({key:binding.id,label,unit_id:scope.unit_id,unit,person:null,date:binding.valid_to,status:'no_fact',detail:'Несколько действующих штатных начальников в выбранной цепочке; сводка смены ограничена',source:{type:'shift',id:binding.id},route:null});
-   complete=false;continue;
+   complete=false;sections.push(activitySlice(db,c,f,cohort,[],false));continue;
   }
   const member=(id,on)=>{
    const p=current(db,id,on);
    return p&&p.unit_id===scope.unit_id&&p.shift_id===scope.shift_id&&confirmedRegime(db,p.id)==='shift'&&shiftUnitAt(db,p.unit_id,p.shift_id,on)?.id===binding.id&&leadershipUnitAllowed(db,tree.root,p.unit_id,tree.spec.branch,on)?p:null;
   };
-  const people=rows(db,'SELECT DISTINCT person_id FROM person_assignment WHERE unit_id=? AND shift_id=? AND valid_from<=? AND coalesce(valid_to,\'9999-12-31\')>=?',[scope.unit_id,scope.shift_id,c.day,c.day]).flatMap(x=>{const p=member(x.person_id,c.day);return p?[p]:[]});
+  const people=rows(db,'SELECT DISTINCT person_id FROM person_assignment WHERE unit_id=? AND shift_id=? AND valid_from<=? AND coalesce(valid_to,\'9999-12-31\')>=?',[scope.unit_id,scope.shift_id,c.day,c.day]).flatMap(x=>{const p=member(x.person_id,c.day);if(!p)cohortComplete=false;return p?[p]:[]});
   shifts.push({key:binding.id,label,unit_id:scope.unit_id,unit,person:group[0].subject.display_name,date:binding.valid_to,status:'fact',detail:'Подтверждённая смена · сотрудников: '+people.length,source:{type:'shift',id:binding.id},route:null});
   const candidate=activityAssignments(db,'o.unit_id=?',[scope.unit_id]);
   for(const p of people){
@@ -173,17 +204,19 @@ export function leadershipSections(db,c,tree,f){
     // this current shift cohort; never silently show their source data.
     if(!member(p.person_id,t.assigned_on)||t.shift_id&&t.shift_id!==scope.shift_id)continue;
     const pr=progressFor(db,t),resource=trainingAssignmentResource(db,t.id,c.day);
-    if(!allLocal(resource,scope.unit_id)||!pr.facts.every(q=>member(p.person_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),scope.unit_id))){complete=false;continue}
+    if(!allLocal(resource,scope.unit_id)||!pr.facts.every(q=>member(p.person_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),scope.unit_id))){complete=false;cohortComplete=false;continue}
     const op=one(db,'SELECT code,name FROM operation WHERE id=? AND unit_id=? AND archived=0',[t.operation_id,scope.unit_id]);
-    if(!op){complete=false;continue}
+    if(!op){complete=false;cohortComplete=false;continue}
     const lesson=lessonSchedule(db,t),due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on;
     const status=t.state!=='completed'&&due<c.day?'overdue':pr.intro?'fact':'no_fact';
-    included.push({key:t.id,label:op.code+' · '+op.name,unit_id:scope.unit_id,unit,person:p.display_name,person_id:p.person_id,date:due,status,detail:label+' · '+(pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null});
+    const record={key:t.id,label:op.code+' · '+op.name,unit_id:scope.unit_id,unit,person:p.display_name,person_id:p.person_id,date:due,status,detail:label+' · '+(pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null};
+    included.push(record);accepted.push({assignment:t,record});
    }
    training.push(...included);
    const state=!included.length?'no_assignment':included.some(x=>x.status==='overdue')?'overdue':included.some(x=>x.status==='no_fact')?'no_fact':'fact';
    members.push({key:p.id,label:p.display_name,person:p.display_name,person_id:p.person_id,unit_id:scope.unit_id,unit,date:null,status:state,detail:label+' · назначений в срезе: '+included.length,source:{type:'employment',id:p.id},route:null});
   }
+  sections.push(activitySlice(db,c,f,cohort,accepted,cohortComplete));
  }
  sections.push(section('managed_shifts','Закреплённые смены','Только штатные сменные гранты подтверждённых подчинённых, один источник на смену. Не все смены подразделения.',shifts,['no_fact','fact']));
  sections.push(section('shift_staff','Сотрудники закреплённых смен','Текущая и датированная принадлежность к той же смене; отсутствие назначения только в выбранном срезе, не отсутствие навыка.',complete?members:null,['no_assignment','no_fact','overdue','fact']));

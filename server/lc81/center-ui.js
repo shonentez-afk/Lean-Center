@@ -287,7 +287,8 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   const scope=()=>({grant_id:roleField.value,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
   let serial=0;
   async function draw(reopenLeadership=false){
-   const token=++serial,s=scope(),data=await api(query('center/role-view',s));if(token!==serial)return;
+   const token=++serial,s=scope();out.replaceChildren(empty('Проверка выбранной области и периода…'));
+   const data=await api(query('center/role-view',s));if(token!==serial)return;
    const source=el('div'),detail=el('div'),cards=el('div',undefined,'lc81-grid'),sections=data.sections.filter(x=>mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id));
    const by=new Map(sections.map(x=>[x.id,x]));
    const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):data.choice.title;
@@ -299,14 +300,24 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(!discard()||token!==serial)return;
     const seq=++sourceSerial,v=await api(query('center/role-evidence',{...s,section:id,status,person_id:personId,offset}));
     if(seq!==sourceSerial||token!==serial)return;
-    const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
+    const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',(Object.hasOwn(v,'value')?'Значение: '+fmt(v.value)+' · ':'')+v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
     n.dataset.lc9RoleEvidence=id;
     const showPerson=(target,p,label)=>by.get(target)?.availability==='available'?button(label,()=>show(target,'',p)):null;
     const records=v.items.map(r=>{
      const action=el('div',undefined,'row');
      const main=route(detail,r.route);
      if(main instanceof Node)action.append(main);
-     if(r.source&&!r.route)action.append(button('Исходная запись',()=>hostSet(detail,panel('Основание показателя',el('p',r.label),el('p',r.detail),el('p',({reporting:'Связь подчинённости',area_grant:'Отдельное полномочие области',sop:'Действующая редакция СОП',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[r.source.type]||'Запись')+' · '+r.source.id,'muted')))));
+     if(r.source&&!r.route)action.append(button('Исходная запись',async()=>{
+      if(!discard()||token!==serial||seq!==sourceSerial)return;
+      detail.replaceChildren(empty('Проверка доступа к источнику…'));
+      let latest;
+      try{latest=await api(query('center/role-evidence',{...s,section:id,status,person_id:personId,offset}))}
+      catch(e){if(token===serial&&seq===sourceSerial){source.replaceChildren(empty('Область или источники изменились. Обновите ролевой дашборд.'));detail.replaceChildren()}throw e}
+      if(token!==serial||seq!==sourceSerial)return;
+      const current=latest.items.find(x=>x.key===r.key&&x.source?.type===r.source.type&&x.source?.id===r.source.id&&!x.route);
+      if(!current){source.replaceChildren(empty('Запись или основание изменились. Обновите ролевой дашборд.'));detail.replaceChildren();return}
+      hostSet(detail,panel('Основание показателя',el('p',current.label),el('p',current.detail),...(Object.hasOwn(current,'contribution')?[el('p','Вклад в показатель: '+fmt(current.contribution))]:[]),el('p',({reporting:'Связь подчинённости',area_grant:'Отдельное полномочие области',sop:'Действующая редакция СОП',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[current.source.type]||'Запись')+' · '+current.source.id,'muted')));
+     }));
      if(r.plan_route&&r.plan_route.id!==r.route?.id)action.append(route(detail,r.plan_route,'Открыть назначение'));
      if(id==='instructors'){
       for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
@@ -340,7 +351,21 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     view.append(button('Управление подчинёнными и поручениями',async()=>{if(discard()&&token===serial){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh)}},'primary'),editor);
     view.lcOpenLeadership=async()=>{if(!openEditor){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh)}};
    }
-   view.append(cards,source,detail);out.replaceChildren(view);
+   if(mode==='leadership'&&data.activity?.length){
+    const analytics=panel('План и факт TWI по сменам и областям',el('p','Только подтверждённые смены и отдельные области. Текущие действия отделены от фактов выбранного периода; разрезы не суммируются между собой.','muted'));
+    analytics.dataset.lc9LeadershipActivity='1';
+    for(const a of data.activity){
+     const n=el('details');n.open=true;n.dataset.lc9RoleSection=a.id;
+     n.append(el('summary',a.cohort.label+' · '+(a.cohort.kind==='shift'?'Смена · '+a.cohort.unit:'Отдельная область')),el('p',a.basis,'muted'));
+     if(a.availability==='restricted')n.append(empty('Нет полной области чтения источников. Показатели недоступны.'));
+     else n.append(table(['Показатель','Значение','Основание'],a.metrics.map(m=>{
+      const b=button(fmt(m.value),()=>show(a.id,m.key),'lc81-number-link');b.dataset.lc9RoleStatus=m.key;b.setAttribute('aria-label',m.label+' · '+fmt(m.value));return [m.label,b,m.basis];
+     })));
+     analytics.append(n);
+    }
+    view.append(button('К плану и факту TWI',()=>analytics.scrollIntoView({block:'start'})),cards,analytics,source,detail);
+   }else view.append(cards,source,detail);
+   out.replaceChildren(view);
    if(reopenLeadership&&view.lcOpenLeadership)await view.lcOpenLeadership();
    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
   }

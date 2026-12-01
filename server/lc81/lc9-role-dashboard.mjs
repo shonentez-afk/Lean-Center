@@ -223,11 +223,17 @@ function build(db,c,f){
 }
 export function roleDashboardView(db,c,f){
  const b=build(db,c,f);
- return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.map(summarize)};
+ return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.filter(s=>!s.measures).map(summarize),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
 }
 export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0){
  must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверный фильтр источников');
  const b=build(db,c,f),s=b.sections.find(x=>x.id===section);
+ if(s?.measures){
+  const m=s.measures.find(x=>x.key===status);
+  must(s.items!==null&&m&&!personId,404,'Источники показателя недоступны');
+  const items=s.items.filter(x=>x.values[status]>0),value=items.reduce((n,x)=>n+x.values[status],0);
+  return {day:b.day,section:s.id,title:s.title+' · '+m.label,basis:m.basis+' · '+s.basis,status,person_id:'',total:items.length,value,offset,limit:50,items:items.slice(offset,offset+50).map(({values,...x})=>({...x,contribution:values[status],status_label:'Вклад: '+values[status]}))};
+ }
  must(s&&s.items!==null&&(status===''||s.states.includes(status)),404,'Источники показателя недоступны');
  if(personId)must(b.sections.find(x=>x.id==='instructors')?.items?.some(x=>x.person_id===personId),404,'Инструктор вне рабочей области');
  const items=s.items.filter(x=>(!status||x.status===status)&&(!personId||x.person_id===personId));

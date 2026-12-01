@@ -610,6 +610,19 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const leadScope=x=>({grant_id:x.approved.grant_id,unit_id:'',from:saved.day.slice(0,7)+'-01',to:saved.day});
   const leadView=(x,scope={})=>ok(roleQuery('view',{...leadScope(x),...scope}),x.actual.cookie);
   const leadEvidence=(x,section,status='',scope={})=>ok(roleQuery('evidence',{...leadScope(x),...scope},{section,status}),x.actual.cookie);
+  // CLEAN-4D1: every number must reconcile to its exact nonzero
+  // contributions; a count of rows is not a sum of minutes or attempts.
+  const checkActivity=async(x,id,metric,value,contributions=[],scope={})=>{
+   const slice=(await leadView(x,scope)).activity.find(a=>a.id===id);
+   assert(slice,id);assert.equal(slice.availability,'available',id);
+   const item=slice.metrics.find(m=>m.key===metric);assert(item,metric);
+   assert.equal(item.value,value,id+' '+metric);assert.equal(item.records,contributions.length);
+   const evidence=await leadEvidence(x,id,metric,scope);
+   assert.equal(evidence.value,value);assert.equal(evidence.total,contributions.length);
+   assert.deepEqual(evidence.items.map(r=>[r.source.id,r.contribution]).sort(),contributions.slice().sort());
+   assert(evidence.items.every(r=>r.source.type==='training'&&r.route===null&&!Object.hasOwn(r,'values')));
+   return slice;
+  };
   for(const x of [lp,ld,lc]){
    assert.deepEqual([...x.actual.user.permissions].sort(),['lc9.leadership.manage','lc9.leadership.read']);
    const session=(await ok('session',x.actual.cookie)).user;assert(session.workspace_actions.includes('lc9.leadership.read'));assert(!session.workspace_actions.includes('center.read'));
@@ -643,8 +656,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert(!all.includes(otherWorker.id)&&!all.includes(other.id)&&!all.includes(crossHead.id)&&!all.includes(traineePerson.id));
   }
   assert.equal((await leadEvidence(lc,'shift_training')).total,0);
+  for(const x of [lp,ld]){
+   const activityId='activity:shift:'+ps.binding;
+   const slice=await checkActivity(x,activityId,'await_approval',1,[[shiftTraining.id,1]]);
+   assert.equal(slice.cohort.shift_id,ps.id);assert.equal(slice.cohort.unit_id,saved.unit_id);
+   await checkActivity(x,activityId,'actual_minutes',0);
+   assert.equal((await req(roleQuery('evidence',leadScope(x),{section:'activity:shift:'+otherPs.binding,status:'await_approval'}),x.actual.cookie)).status,404);
+  }
+  await checkActivity(lc,'activity:shift:'+cs.binding,'await_approval',0);
   if(nativeBrowser)await nativeBrowser.inspectLeadership([
-   {login:ld.name,password:ld.account.issued_password,grantId:ld.approved.grant_id,title:'Дашборд директора производства',bindingId:ps.binding,trainingId:shiftTraining.id},
+   {login:ld.name,password:ld.account.issued_password,grantId:ld.approved.grant_id,title:'Дашборд директора производства',bindingId:ps.binding,trainingId:shiftTraining.id,activityCase:{id:'activity:shift:'+ps.binding,metric:'await_approval',value:1,sourceId:shiftTraining.id}},
    {login:lc.name,password:lc.account.issued_password,grantId:lc.approved.grant_id,title:'Дашборд коммерческого директора',bindingId:cs.binding,trainingId:null}
   ]);
   // CLEAN-4C2B: native managerial relationships and tasks. A separately
@@ -804,6 +825,66 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const x of [sh,sd])assert.deepEqual((await leadView(x)).choice.units.map(u=>u.id),[shop.id]);
   const masterLink=await ok('lc9/personnel-links',head.cookie,masterRelation);
   assert.equal((await req('lc9/personnel-links',head.cookie,masterRelation)).status,409);
+  // CLEAN-4D1: a positive SOP/TWI lifecycle in a separate synthetic area.
+  // All business facts below are created through the protected HTTP API.
+  const localTeacherPerson=await leadershipPeople('D1-INSTR','Учебный инструктор QA',areaB.id);
+  const localResponsiblePerson=await leadershipPeople('D1-RESP','Учебный ответственный QA',areaB.id);
+  const localTeacher=await issueLead(localTeacherPerson,'INSTRUCTOR',{kind:'assigned'},'d1-instructor');
+  const localResponsible=await issueLead(localResponsiblePerson,'LINE_MANAGER',unitScope(areaB.id),'d1-responsible');
+  const localLearner=await issueLead(bWorker,'TRAINEE',{kind:'self'},'d1-learner');
+  await leadLink(bWorker,localResponsiblePerson);
+  const localWork=await create(hid.account_id,'workplace',{unit_id:areaB.id,code:'D1-W',name:'Учебное место QA'});
+  const localOp=await ok('directory/change',reviewer.cookie,createOp({...opFields,unit_id:areaB.id,workplace_id:localWork.id,code:'D1-OP',name:'Учебная операция отдельной области QA'}));
+  const localAuthority=await ok('mentor/change',reviewer.cookie,{...authority,fields:{...authority.fields,person_id:localTeacherPerson.id,operation_id:localOp.id}});
+  const localCtx={...nativeCtx,operation_id:localOp.id};
+  const localSopTitle='Учебная инструкция отдельной области QA';
+  const localSource=await makeSop(localSopTitle);
+  const localOpen=await ok('library/open',localTeacher.actual.cookie,localCtx);
+  const localDraft=await ok('library/save',localTeacher.actual.cookie,{request_id:randomUUID(),context:localCtx,expected_revision:localOpen.expected_revision,title:localSopTitle,code:'D1-NATIVE-SOP',observed_at:null,text:localSource.text});
+  const localRevision=localDraft.revision_id;
+  // The unpublished revision is not a fact or a generic leader card.
+  for(const x of [sh,sd])assert.equal((await leadEvidence(x,'production_area_sop','effective',{unit_id:areaB.id})).total,0);
+  await ok('library/passport',localTeacher.actual.cookie,{id:localDraft.id,revision_id:localRevision,expected_revision:localDraft.rev,print_format:'portrait',changed_on:saved.day});
+  const localDetail=u=>ok('sop-approval/detail?id='+localRevision,u.cookie);
+  const localBefore=await localDetail(localTeacher.actual);
+  assert(localBefore.can_submit);assert.deepEqual(localBefore.blockers,[]);
+  await ok('sop-approval/submit',localTeacher.actual.cookie,{...nativeRoute,revision_id:localRevision,expected_revision:localBefore.document_rev,note:'Учебная публикация отдельной области'});
+  const localDecision=async(stage,command='approve')=>{const d=await localDetail(localTeacher.actual);return {revision_id:localRevision,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command,stage,note:'Учебная проверка '+stage}};
+  for(const stage of ['safety','engineering','twi','director'])await ok('sop-approval/change',routeActors[stage].cookie,await localDecision(stage));
+  const localApproved=await localDetail(reviewer);
+  assert(localApproved.impact.can_review);assert.deepEqual(localApproved.impact.scope,[]);
+  await ok('sop-approval/impact',reviewer.cookie,{...firstImpact,revision_id:localRevision,round_id:localApproved.round.id,expected_revision:localApproved.document_rev,expected_round_revision:localApproved.round.rev,reason:'Учебная первичная редакция'});
+  const localPublish=await localDecision('publish','publish');
+  for(const x of [sh,sd])assert([403,404].includes((await req('sop-approval/change',x.actual.cookie,localPublish)).status));
+  await ok('sop-approval/change',directorLogin.cookie,localPublish);
+  assert.equal((await localDetail(localTeacher.actual)).document_state,'effective');
+  const localSkill=(await ok('competency/change',reviewer.cookie,{command:'skill.from_sop',fields:{category_id:skillOptions.categories[0].id,revisions:[{id:localRevision,rev:(await ok('competency/options?kind=skill',reviewer.cookie)).sops.find(r=>r.id===localRevision).rev}]}})).items[0];
+  const localTraining=await ok('training/create',reviewer.cookie,{operation_id:localOp.id,trainee_id:bWorker.id,authorization_id:localAuthority.id,revision_id:localRevision,skill_id:localSkill.id,scale_id:trainOptions.scales[0].id,target_level:2,assigned_on:saved.day,due_on:saved.day,reason:'Учебное назначение по действующей инструкции',variant:'classic',method_config:liveConfig,plan_reviewed:true,scenario:'development'});
+  const localTrainingDetail=u=>ok('training/detail?id='+localTraining.id,u.cookie);
+  const localTrainingChange=async(u,command,fields)=>ok('training/change',u.cookie,{id:localTraining.id,expected_revision:(await localTrainingDetail(u)).rev,command,fields});
+  for(const x of [sh,sd]){
+   await checkActivity(x,'activity:area:'+areaB.id,'await_approval',1,[[localTraining.id,1]]);
+   await checkActivity(x,'activity:area:'+areaB.id,'due_assigned',1,[[localTraining.id,1]]);
+   await checkActivity(x,'activity:area:'+areaB.id,'actual_minutes',0);
+  }
+  await localTrainingChange(localResponsible.actual,'approve_responsible',{note:'Учебное согласование ответственного'});
+  await localTrainingChange(head,'approve_head',{note:'Учебное согласование руководителя'});
+  const localStage=liveStages[0];
+  await localTrainingChange(localTeacher.actual,'stage',{stage_code:localStage.code,held_at:saved.day+'T01:00',duration_minutes:10,result:'completed',notes:'Учебная регистрация этапа',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:localStage.phase==='practice'?'independent':localStage.phase==='support'?'assigned':localStage.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
+  const localPending=(await localTrainingDetail(localLearner.actual)).participation.pending;
+  assert.equal(localPending.length,1);
+  await localTrainingChange(localLearner.actual,'confirm_participation',{fact_ids:localPending,note:'Учебное подтверждение участия'});
+  const localTrainingState=(await localTrainingDetail(localLearner.actual)).state;
+  assert.equal(localTrainingState,'in_progress');
+  for(const x of [sh,sd]){
+   await checkActivity(x,'activity:area:'+areaB.id,'await_approval',0);
+   await checkActivity(x,'activity:area:'+areaB.id,'actual_attempts',1,[[localTraining.id,1]]);
+   await checkActivity(x,'activity:area:'+areaB.id,'actual_minutes',10,[[localTraining.id,10]]);
+   await checkActivity(x,'activity:area:'+areaB.id,'due_completed',0);
+   await checkActivity(x,'activity:area:'+areaA.id,'actual_minutes',0);
+   assert([403,404].includes((await req('training/detail?id='+localTraining.id,x.actual.cookie)).status));
+   assert([403,404].includes((await req('sop-approval/detail?id='+localRevision,x.actual.cookie)).status));
+  }
   const checkProductionAreas=async(expected,absent)=>{
    for(const x of [sh,sd]){
     const view=await leadView(x);
@@ -823,12 +904,17 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
      assert(rows.every(z=>z.detail==='График 5/2 · без смены'&&z.source.type==='employment'&&z.route===null));
      assert.equal((await leadEvidence(x,'production_masters','fact',{unit_id:a.unit})).total,1);
      assert.equal((await leadEvidence(x,'managed_shifts','',{unit_id:a.unit})).total,0);
-     assert.equal((await leadEvidence(x,'production_area_sop','effective',{unit_id:a.unit})).total,0,'A published SOP from another unit must not leak');
-     assert.equal((await leadEvidence(x,'production_area_training','',{unit_id:a.unit})).total,0,'A training assignment from another unit must not leak');
+     assert.deepEqual((await leadEvidence(x,'production_area_sop','effective',{unit_id:a.unit})).items.map(r=>r.source.id),a.sop?[a.sop]:[],'Effective SOP must be exact');
+     assert.deepEqual((await leadEvidence(x,'production_area_training','',{unit_id:a.unit})).items.map(r=>r.source.id),a.training?[a.training]:[],'Training source must be exact');
+     const expectedMinutes=a.training?10:0;
+     await checkActivity(x,'activity:area:'+a.unit,'actual_minutes',expectedMinutes,a.training?[[a.training,10]]:[],{unit_id:a.unit});
+     assert(!(await leadView(x,{unit_id:a.unit})).activity.some(z=>z.cohort.kind==='shift'));
+
     }
     for(const u of absent){
      assert.equal((await req(roleQuery('view',{...leadScope(x),unit_id:u}),x.actual.cookie)).status,403);
      assert.equal((await req(roleQuery('evidence',{...leadScope(x),unit_id:u},{section:'production_area_staff',status:'fact'}),x.actual.cookie)).status,403);
+     assert.equal((await req(roleQuery('evidence',leadScope(x),{section:'activity:area:'+u,status:'actual_minutes'}),x.actual.cookie)).status,404);
     }
     // Read projection cannot add generic person, training or signing access.
     assert.deepEqual((await ok('session',x.actual.cookie)).user.permissions.sort(),['lc9.leadership.manage','lc9.leadership.read']);
@@ -837,11 +923,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert([403,404].includes((await req('sop-approval/change',x.actual.cookie,{...publication,expected_revision:finalNative.document_rev,expected_round_revision:finalNative.round.rev})).status));
    }
   };
-  const expectedA={unit:areaA.id,grant:masterLogin.approved.grant_id,people:[master.id,aWorker.id]},expectedB={unit:areaB.id,grant:extraGrant.grant_id,people:[bWorker.id]};
+  const expectedA={unit:areaA.id,grant:masterLogin.approved.grant_id,people:[master.id,aWorker.id]},expectedB={unit:areaB.id,grant:extraGrant.grant_id,people:[bWorker.id,localTeacherPerson.id,localResponsiblePerson.id],sop:localRevision,training:localTraining.id};
   await checkProductionAreas([expectedA,expectedB],[areaC.id,commercial.id,outsideArea.id,saved.unit_id]);
   assert.deepEqual((await leadEvidence(sd,'production_leaders','fact')).items.map(a=>a.source.id),[shopDirectorLink.id]);
   const beforeProductionStamps=await Promise.all([sh,sd].map(async x=>(await ok('session',x.actual.cookie)).user.access_stamp));
-  if(nativeBrowser)await nativeBrowser.inspectLeadership([sh,sd].map((x,i)=>({login:x.name,password:x.account.issued_password,grantId:x.approved.grant_id,title:i?'Дашборд директора производства':'Дашборд начальника цеха',bindingId:shopS1.binding,bindingIds:[shopS1.binding,shopS2.binding],trainingId:null,mobile:!!i,areaUnitIds:[shop.id,areaA.id,areaB.id],areaGrantIds:[expectedA.grant,expectedB.grant],masterId:master.id,filterArea:areaB.id,areaStaffIds:[bWorker.id]})));
+  if(nativeBrowser)await nativeBrowser.inspectLeadership([sh,sd].map((x,i)=>({login:x.name,password:x.account.issued_password,grantId:x.approved.grant_id,title:i?'Дашборд директора производства':'Дашборд начальника цеха',bindingId:shopS1.binding,bindingIds:[shopS1.binding,shopS2.binding],trainingId:null,mobile:!!i,areaUnitIds:[shop.id,areaA.id,areaB.id],areaGrantIds:[expectedA.grant,expectedB.grant],masterId:master.id,filterArea:areaB.id,areaStaffIds:expectedB.people,activityCase:{id:'activity:area:'+areaB.id,metric:'actual_minutes',value:10,sourceId:localTraining.id}})));
   const masterStamp=(await ok('session',masterLogin.actual.cookie)).user.access_stamp;
   assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:extraGrant.grant_id,expected_policy_revision:preset('LINE_MANAGER').policy_revision,note:'Отзывается только вторая область',confirmed:true})).state,'revoked');
   assert.deepEqual((await areaChoices()).map(x=>x.unit_id),[areaA.id]);assert.equal((await readPerson(aWorker)).status,200);assert.equal((await readPerson(bWorker)).status,404);assert.equal((await readPerson(cWorker)).status,404);
@@ -871,7 +957,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual((await areaChoices()).map(a=>a.unit_id),[areaB.id]);
   await checkProductionAreas([expectedB2],[areaA.id,areaC.id,commercial.id,outsideArea.id]);
   for(const [i,x] of [sh,sd].entries())assert.notEqual((await ok('session',x.actual.cookie)).user.access_stamp,beforePrimaryStamps[i]);
-  if(nativeBrowser)await nativeBrowser.inspectLeadership([{login:sh.name,password:sh.account.issued_password,grantId:sh.approved.grant_id,title:'Дашборд начальника цеха',bindingId:shopS1.binding,bindingIds:[shopS1.binding,shopS2.binding],trainingId:null,mobile:true,areaUnitIds:[shop.id,areaB.id],areaGrantIds:[expectedB2.grant],masterId:master.id,filterArea:areaB.id,areaStaffIds:[bWorker.id]}]);
+  if(nativeBrowser)await nativeBrowser.inspectLeadership([{login:sh.name,password:sh.account.issued_password,grantId:sh.approved.grant_id,title:'Дашборд начальника цеха',bindingId:shopS1.binding,bindingIds:[shopS1.binding,shopS2.binding],trainingId:null,mobile:true,areaUnitIds:[shop.id,areaB.id],areaGrantIds:[expectedB2.grant],masterId:master.id,filterArea:areaB.id,areaStaffIds:expectedB.people,activityCase:{id:'activity:area:'+areaB.id,metric:'actual_minutes',value:10,sourceId:localTraining.id}}]);
   // Personal agenda rights are separate. A task to the workshop head cannot
   // be inherited by a master through a read-only reporting projection.
   const shopSelf=await ok('lc9/access-request',head.cookie,leadPacket(shopPerson,'EMPLOYEE',{kind:'self'}));
@@ -883,6 +969,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await taskNotices(masterLogin,shopTask.id)).length,0);
   assert([403,404].includes((await req('calendar/view?mode=plan&person_id='+master.id+'&'+period,sh.actual.cookie)).status));
   if(nativeBrowser)await nativeBrowser.inspectOwnTask({login:sh.name,password:sh.account.issued_password,id:shopTask.id,title:shopTaskTitle,day:saved.day});
+  console.log('LC95_CLEAN4D1_NATIVE_EXACT_AREA_PUBLISHED_SOP_TWI_FACT_CONTRIBUTIONS_AND_REVOKE_OK');
   console.log('LC95_CLEAN4C3P_NATIVE_PRODUCTION_MASTER_DEDUP_TWO_INDEPENDENT_AREA_REVOCATIONS_NO_SHIFT_OR_RIGHTS_UNION_OK');
   // Commercial director -> complex/warehouse manager -> shift head. An
   // independent line-manager grant is required at every intermediate node.
@@ -1040,7 +1127,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(scales.length,1);assert.equal(scales[0].name,CORPORATE_SCALE_NAME);
     assert.deepEqual(rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[scales[0].id]).map(r=>[r.value,r.label]),CORPORATE_SCALE_LEVELS);
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
-    assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'}].sort((a,b)=>a.id.localeCompare(b.id)));
+    assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'},{id:localTraining.id,state:'in_progress'}].sort((a,b)=>a.id.localeCompare(b.id)));
     assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_EFFECT_PLANNER'].map(k=>'LC81_TWI_'+k).sort());
     console.log('LC95_CLEAN4C4_NATIVE_PRESET_CATALOGUE_22_OK');
     assert.equal(one(db,'SELECT count(*) n FROM economic_effect WHERE id=? AND action_id=?',[effect.id,leadTask.id]).n,1);
@@ -1077,7 +1164,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT fact_id,disposition FROM lc9_self_attempt WHERE schedule_id=? ORDER BY attempt_no',[liveSelfPlan.id]),[{fact_id:recordedSelf.fact_id,disposition:'returned'},{fact_id:finalSelf.fact_id,disposition:'reviewed'}]);
     assert.equal(rows(db,'SELECT id FROM mentor_self_evaluation WHERE person_id=?',[instructor.person.id]).length,2);
     const auth=rows(db,'SELECT id,person_id,operation_id FROM mentor_authorization');
-    assert.deepEqual(auth,[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id}]);
+    assert.deepEqual(auth.sort((a,b)=>a.id.localeCompare(b.id)),[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id},{id:localAuthority.id,person_id:localTeacherPerson.id,operation_id:localOp.id}].sort((a,b)=>a.id.localeCompare(b.id)));
+    assert.equal(one(db,'SELECT state FROM document_revision WHERE id=?',[localRevision]).state,'effective');
+    assert.equal(one(db,'SELECT count(*) n FROM training_session WHERE assignment_id=?',[localTraining.id]).n,1);
+    assert.equal(one(db,'SELECT duration_minutes FROM training_session WHERE assignment_id=?',[localTraining.id]).duration_minutes,10);
+    console.log('LC95_CLEAN4D1_NATIVE_AREA_FACT_CHECKPOINT_OK');
     assert(isCleanLc9(db));checkCleanLc9Schema(db);
     for(const name of RETIRED_LC9_TABLES)assert.equal(rows(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[name]).length,0,name);
     db.run('PRAGMA foreign_keys=ON');

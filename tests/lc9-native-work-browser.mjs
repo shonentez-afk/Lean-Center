@@ -198,6 +198,18 @@ export async function createNativeWorkBrowser(root,getServer){
      assert(sr.items.every(r=>r.detail==='График 5/2 · без смены'&&!r.route));
      console.log('LC95_CLEAN4C3P_NATIVE_AREA_DASHBOARD_BROWSER_OK',page.viewportSize().width,x.areaGrantIds.length);
     }
+    if(x.activityCase){
+     const m=x.activityCase,section=content.locator('[data-lc9-role-section="'+m.id+'"]');
+     await section.waitFor();const evidence=wait(page,'center/role-evidence','GET',{section:m.id,status:m.metric});
+     await section.locator('[data-lc9-role-status="'+m.metric+'"]').click();
+     const v=await checked(await evidence);assert.equal(v.value,m.value);assert.equal(v.total,1);assert.deepEqual(v.items.map(r=>[r.source.id,r.contribution]),[[m.sourceId,m.value]]);
+     const row=content.locator('[data-lc9-role-evidence="'+m.id+'"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+m.sourceId+'"]')});
+     const refreshed=wait(page,'center/role-evidence','GET',{section:m.id,status:m.metric});
+     await row.getByRole('button',{name:'Исходная запись',exact:true}).click();await checked(await refreshed);
+     await content.getByRole('heading',{name:'Основание показателя',exact:true}).waitFor();
+     assert((await content.innerText()).includes('Вклад в показатель: '+m.value));assert((await content.innerText()).includes(m.sourceId));
+     console.log('LC95_CLEAN4D1_NATIVE_ACTIVITY_CONTRIBUTION_BROWSER_OK',page.viewportSize().width,m.metric);
+    }
     await ready(page);assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
     console.log('LC95_CLEAN4C2A_NATIVE_BROWSER_LEADERSHIP_OK',page.viewportSize().width,x.title);
    }finally{await ctx.close()}
