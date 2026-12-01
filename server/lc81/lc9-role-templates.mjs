@@ -5,6 +5,7 @@ import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {PERMISSIONS,READ_ACTIONS,SOP_APPROVAL_COMMANDS} from './access-contract.mjs';
 import {ROLE_PRESETS,matchesApprovalRole} from './role-presets.mjs';
+import {retiredTwiRole} from './retired-roles.mjs';
 import {grantStatus} from './admin-commands.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -53,7 +54,7 @@ export const managedTemplate=(db,id)=>!!row(db,id);
 const latest=(db,t,id)=>one(db,'SELECT * FROM '+t+' WHERE role_id=? ORDER BY version DESC LIMIT 1',[id]);
 const history=(db,t,id)=>rows(db,'SELECT * FROM '+t+' WHERE role_id=? ORDER BY version DESC',[id]).map(({data_json,...r})=>({...r,data:JSON.parse(data_json)}));
 const policy=(db,id)=>{const p=one(db,'SELECT revision,permissions_json FROM lc81_policy WHERE role_id=?',[id]);return p?{revision:p.revision,permissions:JSON.parse(p.permissions_json)}:null};
-const activeRole=(db,id)=>isId(id)&&one(db,'SELECT id,code,name FROM business_role WHERE id=? AND archived=0',[id]);
+const activeRole=(db,id)=>{const r=isId(id)&&one(db,'SELECT id,code,name FROM business_role WHERE id=? AND archived=0',[id]);return retiredTwiRole(r)?null:r};
 export function templateAllowsGrant(db,id,s){
  if(!managedTemplate(db,id))return true;
  const r=latest(db,rights,id);
@@ -67,7 +68,7 @@ function details(db,id){
 }
 export function templateCatalog(db,c){
  const sources=rows(db,'SELECT id,code,name FROM business_role WHERE archived=0 ORDER BY name,id').flatMap(r=>{
-  if(c.protectedRoles.includes(r.id))return [];
+  if(c.protectedRoles.includes(r.id)||retiredTwiRole(r))return [];
   const p=policy(db,r.id);
   if(!p||!p.permissions.some(k=>COPY_PERMISSIONS.includes(k)))return [];
   return [{...r,policy_revision:p.revision,excluded:p.permissions.filter(k=>!COPY_PERMISSIONS.includes(k))}];
@@ -80,7 +81,7 @@ export function createTemplate(db,c,f,createRole){
  must(source&&p&&!c.protectedRoles.includes(source.id),403,'Источник недоступен');
  must(p.revision===f.expected_policy_revision,409,'Исходная политика изменилась');
  const code='LC9_COPY_'+uuid().replaceAll('-','');
- must(!ROLE_PRESETS.some(x=>matchesApprovalRole(x.key,{name,code}))&&!rows(db,'SELECT name FROM business_role WHERE archived=0').some(r=>r.name.normalize('NFKC').trim().toLocaleLowerCase('ru-RU')===name.normalize('NFKC').toLocaleLowerCase('ru-RU')),422,'Выберите уникальное название копии, не название штатной роли');
+ must(!retiredTwiRole({name,code})&&!ROLE_PRESETS.some(x=>matchesApprovalRole(x.key,{name,code}))&&!rows(db,'SELECT name FROM business_role WHERE archived=0').some(r=>r.name.normalize('NFKC').trim().toLocaleLowerCase('ru-RU')===name.normalize('NFKC').toLocaleLowerCase('ru-RU')),422,'Выберите уникальное название копии, не название штатной роли');
  const permissions=p.permissions.filter(k=>COPY_PERMISSIONS.includes(k));
  const sourceTemplate=managedTemplate(db,source.id)?latest(db,rights,source.id):null;
  const preset=ROLE_PRESETS.find(x=>matchesApprovalRole(x.key,source));

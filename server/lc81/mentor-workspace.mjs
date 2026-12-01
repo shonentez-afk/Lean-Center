@@ -3,17 +3,18 @@
 import {rows} from '../../src/core/db.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {matchesRoleKind} from '../../src/modules/master-data/role-matching.js';
+import {retiredTwiRole} from './retired-roles.mjs';
 import {recordAccess} from './center-commands.mjs';
 import {authorizationValid} from '../../src/modules/training/domain.js';
 import {PilotError} from '../lc74-store.mjs';
 const who=(a,id)=>a.read('person.read_directory',id)||a.read('person.read_basic',id);
 export function mentorWorkspace(db,a,canCard){
- if(!a.permissions.some(k=>['authorization.read','role_assignment.read'].includes(k)))throw new PilotError(403,'Реестр наставников недоступен');
+ if(!a.permissions.some(k=>['authorization.read','role_assignment.read'].includes(k)))throw new PilotError(403,'Реестр инструкторов недоступен');
  const items=[];
  for(const p of directoryPeople(db,a.day)){
   const person=who(a,p.id);if(!person)continue;
   const assignments=rows(db,"SELECT r.id,b.code,b.name FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE r.person_id=? AND b.archived=0 AND r.valid_from<=? AND (r.valid_to IS NULL OR r.valid_to>=?)",[p.id,a.day,a.day])
-   .filter(x=>a.read('role_assignment.read',x.id)&&['mentor','instructor','internal_trainer'].some(k=>matchesRoleKind({...x,kind:p.roles.find(z=>z.id===x.id)?.kind},k)||p.roles.some(z=>z.code===x.code&&matchesRoleKind(z,k))));
+   .filter(x=>!retiredTwiRole(x)&&a.read('role_assignment.read',x.id)&&['instructor','internal_trainer'].some(k=>matchesRoleKind({...x,kind:p.roles.find(z=>z.id===x.id)?.kind},k)||p.roles.some(z=>z.code===x.code&&matchesRoleKind(z,k))));
   const authorizations=rows(db,"SELECT id FROM mentor_authorization WHERE person_id=?",[p.id]).flatMap(x=>{
    const v=a.read('authorization.read',x.id);return v?[{...v.data,operation:a.read('operation.read',v.data.operation_id)?.data.name??null,valid:!!authorizationValid(db,x.id,a.day)}]:[];
   });

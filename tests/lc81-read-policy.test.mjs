@@ -5,6 +5,7 @@ import {createDb,uuid,rows} from '../src/core/db.js';
 import {trainingFactOrderSql,participationFor,instructionMeta} from '../src/modules/training/instruction-records.js';
 import {progressFor} from '../src/modules/training/training-facts.js';
 import {readAuthorized,READ_ACTIONS,canReadPersonCard,canUseTrainingResource} from '../server/lc81/read-policy.mjs';
+import {retiredTwiRole} from '../server/lc81/retired-roles.mjs';
 const {SQL,schema,migration}=await pilotSql();
 const day='2026-11-27';
 function fixture(t){
@@ -57,6 +58,22 @@ test('archive, revocation, expiry, policy revision and identity are checked on e
  db.run('UPDATE person SET archived=1 WHERE id=?',[i.personA]);denied();
  db.run('UPDATE person SET archived=0 WHERE id=?',[i.personA]);allowed();
  db.run('UPDATE org_unit SET archived=1 WHERE id=?',[i.site]);denied();
+});
+test('LC95 CLEAN-2D.1 retired mentor role grants are denied even with a matching stored policy and scope',t=>{
+ const {db,i,security,read}=fixture(t);
+ assert(read('person.read_basic',i.personA));
+ for(const [code,name] of [['MENTOR','QA'],['LC81_TWI_MENTOR','QA'],['QA','Наставник'],['INTERNSHIP-MENTOR','QA'],['LC81_TWI_INTERNSHIP_MENTOR','QA'],['QA','Наставник стажировки'],['QA','Наставник программы стажировки']]){
+  assert(retiredTwiRole({code,name}));
+  db.run('UPDATE business_role SET code=?,name=? WHERE id=?',[code,name,i.roleA]);
+  assert.equal(read('person.read_basic',i.personA),null,code+' '+name);
+  assert(read('task.read',i.taskA),'independent valid grant survives');
+ }
+ db.run('UPDATE business_role SET code=?,name=? WHERE id=?',['INSTRUCTOR','Инструктор',i.roleA]);
+ assert(!retiredTwiRole({code:'INSTRUCTOR',name:'Инструктор'}));
+ assert(read('person.read_basic',i.personA));
+ assert(!retiredTwiRole({code:'INTERNAL_TRAINER',name:'Внутренний тренер'}));
+ assert(!retiredTwiRole({code:'TRAINING_SUPPORT',name:'Поддержка обучения'}));
+ console.log('LC95_CLEAN2D1_RETIRED_GRANTS_DENIED_INDEPENDENT_GRANT_OK');
 });
 test('limited projections, own vs assigned work, no unpublished SOP or raw data',t=>{
  const {db,i,security,read}=fixture(t);

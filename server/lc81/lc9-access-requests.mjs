@@ -6,6 +6,7 @@ import {grantStatus} from './admin-commands.mjs';
 import {templateAllowsGrant} from './lc9-role-templates.mjs';
 import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
+import {retiredTwiRole} from './retired-roles.mjs';
 import {safeShiftPolicy,chooseShiftBasis,shiftChoicesFor} from './lc9-shift-grants.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -77,7 +78,7 @@ const personal=['person.read_basic','person.read_card','training.read','training
 const directory=['person.read_basic','person.read_directory','person.read_card','employment.read','employment.detail','org.read','profession.read','position.read','shift.read','operation.read','workplace.read','equipment.read'];
 function roleOptions(db,c){
  return rows(db,'SELECT id,code,name FROM business_role WHERE archived=0 ORDER BY name,id').flatMap(r=>{
-  if(c.protectedRoles.includes(r.id))return [];
+  if(c.protectedRoles.includes(r.id)||retiredTwiRole(r))return [];
   const p=readPolicy(db,r.id);if(!p)return [];
   const scopes=[];
   if(safeShiftPolicy(db,r.id,p.permissions))scopes.push('shift');

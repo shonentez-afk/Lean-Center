@@ -4,6 +4,7 @@ import {one,rows,isId,uuid,applyEvent,recordPayload} from '../../src/core/db.js'
 import {normalizeLogin,validPassword,hashPassword,generatePassword,verifyPassword} from './credentials.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {isIndependent,bindingRecord} from './lc9-grant-binding.mjs';
+import {retiredTwiRole} from './retired-roles.mjs';
 import {shiftRoleCode,safeShiftPolicy,shiftGrantEffective} from './lc9-shift-grants.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -46,8 +47,8 @@ export function grantStatus(db,g,day,site){
  if(g.valid_to&&g.valid_to<day)return 'expired';
  const a=one(db,'SELECT id,person_id,state FROM lc81_account WHERE id=?',[g.account_id]);
  if(!a||a.state!=='active')return 'blocked';
- const role=one(db,'SELECT id FROM business_role WHERE id=? AND archived=0',[g.role_id]),r=one(db,'SELECT * FROM role_assignment WHERE id=?',[g.assignment_id]);
- if(!role||!r||r.person_id!==a.person_id||r.role_id!==role.id||!period(r,day))return 'role_ended';
+ const role=one(db,'SELECT id,code,name FROM business_role WHERE id=? AND archived=0',[g.role_id]),r=one(db,'SELECT * FROM role_assignment WHERE id=?',[g.assignment_id]);
+ if(!role||retiredTwiRole(role)||!r||r.person_id!==a.person_id||r.role_id!==role.id||!period(r,day))return 'role_ended';
  const p=one(db,'SELECT revision FROM lc81_policy WHERE role_id=?',[g.role_id]);
  if(!p||p.revision!==g.policy_revision)return 'policy_changed';
  const active=rows(db,'SELECT * FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[a.person_id,day,day]);

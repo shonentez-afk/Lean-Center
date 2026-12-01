@@ -22,6 +22,7 @@ import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,r
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
+import {retiredTwiRole} from './retired-roles.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
@@ -96,7 +97,7 @@ const audit=(db,actor,action,target)=>db.run('INSERT INTO lc81_audit VALUES(?,?,
 function domainCreate(db,type,payload,id=uuid()){
  applyEvent(db,{id:uuid(),entity_type:type,entity_id:id,operation:'create',expected_revision:0,payload,occurred_at:at()});return id;
 }
-const roleRow=(db,id)=>memoRead(db,'store.role',[id],()=>one(db,'SELECT id,code,name FROM business_role WHERE id=? AND archived=0',[id]));
+const roleRow=(db,id)=>memoRead(db,'store.role',[id],()=>{const r=one(db,'SELECT id,code,name FROM business_role WHERE id=? AND archived=0',[id]);return retiredTwiRole(r)?null:r});
 const activePerson=(db,id)=>memoRead(db,'store.person',[id],()=>one(db,'SELECT id,display_name FROM person WHERE id=? AND archived=0',[id]));
 const rootUnit=(db,id)=>memoRead(db,'store.root',[id],()=>{
  const seen=new Set();
@@ -170,6 +171,7 @@ function loadSecurity(db,accountId){
  const policies=rows(db,'SELECT * FROM lc81_policy').map(({role_id,revision,permissions_json})=>({role_id,revision,permissions:JSON.parse(permissions_json)}));
  const grants=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND state='active'",[a.id]).flatMap(raw=>{
   const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
+  if(!roleRow(db,g.role_id))return [];
   if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
   if(s.kind==='shift'||shiftRoleCode(db,g.role_id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
@@ -841,8 +843,14 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     must(payload&&typeof payload==='object'&&!Array.isArray(payload),400,'Неверные поля');
     // Only QA references; no generic writes, imports or business events.
     if(type==='org_unit')must(payload.parent_id&&rootUnit(db,payload.parent_id)===config(db).site&&payload.kind!=='Предприятие',400,'Подразделение вне учебной площадки');
-    if(type==='business_role')must(typeof payload.code==='string'&&!payload.code.toUpperCase().startsWith('LC81_'),400,'Системный код защищён');
-    if(type==='role_assignment')must(payload.role_id!==config(db).admin,403,'Системный администратор защищён');
+    if(type==='business_role'){
+     must(!retiredTwiRole(payload),422,'Роль наставника выведена из эксплуатации');
+     must(typeof payload.code==='string'&&!payload.code.toUpperCase().startsWith('LC81_'),400,'Системный код защищён');
+    }
+    if(type==='role_assignment'){
+     must(payload.role_id!==config(db).admin,403,'Системный администратор защищён');
+     must(roleRow(db,payload.role_id),422,'Роль неактивна или выведена из эксплуатации');
+    }
     if(type==='person_assignment'){must(rootUnit(db,payload.unit_id)===config(db).site,400,'Подразделение вне учебной площадки');checkKnownShift(db,payload.unit_id,payload.shift_id,payload.valid_from,payload.valid_to??null)}
     let id;try{id=domainCreate(db,type,payload)}catch{throw new PilotError(422,'Запись не прошла доменную проверку')}
     audit(db,actor,'directory.create.'+type,id);return {id};

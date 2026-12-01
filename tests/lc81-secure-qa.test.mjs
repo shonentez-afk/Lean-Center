@@ -486,7 +486,15 @@ test('Stage43 AI: explicit separate opt-in, exact confirmation, fixed destinatio
 test('preconfigured role profiles: no automatic grants, personal scope, administrator-only installation and no overwrite',async t=>{
  const h=await harness(t),admin=await h.login('admin',h.adminPassword),ac=admin.cookie,d=await h.admin(ac);
  const presets=d.rolePresets,by=key=>presets.find(p=>p.key===key);
- assert.equal(presets.length,19);assert(presets.every(p=>p.status==='ready'));
+ assert.equal(presets.length,17);assert(presets.every(p=>p.status==='ready'));
+ assert(!by('mentor'));assert(!by('internship_mentor'));
+ assert(!d.roles.some(r=>['LC81_TWI_MENTOR','LC81_TWI_INTERNSHIP_MENTOR'].includes(r.code)));
+ for(const [code,name] of [['MENTOR','Учебная роль'],['QA-RETIRED-ROLE','Наставник'],['INTERNSHIP_MENTOR','Учебная роль'],['QA-RETIRED-ROLE','Наставник стажировки'],['LC81_TWI_MENTOR','Учебная роль'],['LC81_TWI_INTERNSHIP_MENTOR','Учебная роль']]){
+  const rejected=await h.request('/api/lc81/admin/reference',{cookie:ac,body:{type:'business_role',payload:{code,name}}});
+  assert.equal(rejected.status,422,JSON.stringify(rejected.data));
+ }
+ assert(!(await h.admin(ac)).roles.some(r=>['MENTOR','INTERNSHIP_MENTOR','QA-RETIRED-ROLE','LC81_TWI_MENTOR','LC81_TWI_INTERNSHIP_MENTOR'].includes(r.code)));
+ console.log('LC95_CLEAN2D1_CLEAN_DATABASE_PRESETS_AND_ROLE_CREATION_OK');
  assert(by('reference_admin').permissions.includes('lc9.reference.admin'));assert(!by('reference_admin').permissions.includes('lc9.access.admin'));
  assert.deepEqual(by('access_admin').permissions,['lc9.access.admin']);
  assert.equal(d.accounts.length,1);assert.equal(d.grants.length,0);assert.equal(d.people.length,0);

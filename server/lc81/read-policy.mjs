@@ -1,4 +1,5 @@
 import {memoRead} from './read-memo.mjs';
+import {retiredTwiRole} from './retired-roles.mjs';
 import {shiftDirectoryAllows} from './lc9-shift-boundary.mjs';
 import {projectSopReviewRow} from '../../src/modules/library/sop-review.js';
 // LC8.1 QA: server-only policy/projection foundation. Used by the isolated HTTP service.
@@ -465,9 +466,9 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
   // Reject grants that cannot authorize this action before reading role rows.
   const policy=unique(security.policies,x=>x?.role_id===grant.role_id);
   if(!policy||!Number.isSafeInteger(policy.revision)||policy.revision<1||grant.policy_revision!==policy.revision||!Array.isArray(policy.permissions)||!policy.permissions.includes(action))continue;
-  const role=memoRead(db,'policy.role',[grant.role_id],()=>one(db,'SELECT id FROM business_role WHERE id=? AND archived=0',[grant.role_id]));
+  const role=memoRead(db,'policy.role',[grant.role_id],()=>one(db,'SELECT id,code,name FROM business_role WHERE id=? AND archived=0',[grant.role_id]));
   const assignment=memoRead(db,'policy.assignment',[grant.assignment_id],()=>one(db,'SELECT person_id,role_id,valid_from,valid_to FROM role_assignment WHERE id=?',[grant.assignment_id]));
-  if(!role||assignment?.person_id!==account.person_id||assignment.role_id!==role.id||!activePeriod(assignment,day))continue;
+  if(!role||retiredTwiRole(role)||assignment?.person_id!==account.person_id||assignment.role_id!==role.id||!activePeriod(assignment,day))continue;
   // Shift reads are specific projections, never generic unit/aggregate access.
   if(grant.scope?.kind==='shift'){
    const allowed=action===resourceAction&&shiftDirectoryAllows(db,grant.scope,action,resourceId,day);
