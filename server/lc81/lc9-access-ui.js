@@ -48,14 +48,14 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
    p.value=d.people.some(x=>x.id===personId)?personId:'';day.min=d.day;
    const sync=()=>{
     const x=d.people.find(x=>x.id===p.value),y=d.roles.find(x=>x.id===r.value);
-    const old=s.value,allowed=(y?.scopes||[]).filter(k=>k!=='shift'||x?.shift_choices?.length);fill(s,allowed.map(k=>[k,k==='unit_tree'?scopeLabels[k]+' · '+(x?.unit||'выберите сотрудника'):scopeLabels[k]]),old);
+    const old=s.value,allowed=(y?.scopes||[]).filter(k=>(k!=='shift'||x?.shift_choices?.length)&&(!y?.leadership_branch||x?.branch===y.leadership_branch));fill(s,allowed.map(k=>[k,k==='unit_tree'?scopeLabels[k]+' · '+(x?.unit||'выберите сотрудника'):scopeLabels[k]]),old);
     if(!s.value&&allowed.length===1)s.value=allowed[0];
     const choices=s.value==='shift'?x?.shift_choices||[]:[];shift.hidden=s.value!=='shift';sh.disabled=shift.hidden;sh.required=!shift.hidden;
     fill(sh,choices.map(c=>[c.shift_id,c.local_code+' · '+c.name+(c.kind==='substitute'?' · замещение':' · своя смена')]),sh.value);
     if(!sh.value&&choices.length===1)sh.value=choices[0].shift_id;
     const selected=choices.find(c=>c.shift_id===sh.value);
     day.max=selected?.valid_to||x?.valid_to||'';
-    summary.textContent=x&&y?x.display_name+' · '+x.unit+' · '+(x.shift||'без указанной смены')+' · '+y.name+' · '+(scopeLabels[s.value]||'выберите область')+(selected?' · '+selected.name+' · '+(selected.kind==='substitute'?'замещение':'своя смена'):'')+' · '+y.permissions.map(k=>actionLabels[k]||k).join('; '):'Выберите сотрудника и роль для просмотра полномочий.';
+    summary.textContent=x&&y&&y.leadership_branch&&x.branch!==y.leadership_branch?'Для этой роли требуется явно классифицированная '+(y.leadership_branch==='production'?'производственная':'коммерческая')+' ветка сотрудника.':x&&y?x.display_name+' · '+x.unit+' · '+(x.shift||'без указанной смены')+' · '+y.name+' · '+(scopeLabels[s.value]||'выберите область')+(selected?' · '+selected.name+' · '+(selected.kind==='substitute'?'замещение':'своя смена'):'')+' · '+y.permissions.map(k=>actionLabels[k]||k).join('; '):'Выберите сотрудника и роль для просмотра полномочий.';
    };
    for(const n of [p,r,s,sh])n.addEventListener('change',sync);sync();
    const f=form([person,role,scope,shift,until,reason(),summary,check('confirmed','Подтверждаю сотрудника, роль, область и срок')],'Отправить запрос',async f=>{

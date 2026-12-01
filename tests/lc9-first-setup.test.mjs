@@ -557,6 +557,107 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(!((await ok('session',learner.cookie)).user.workspace_actions.includes('center.read')));
   if(nativeBrowser)await nativeBrowser.inspectDashboard({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,instructorId:instructor.person.id,trainingId:liveTraining.id,revisionId:nativeRevision,day:saved.day});
   console.log('LC95_CLEAN4C1_NATIVE_ROLE_DASHBOARD_EXACT_FACTS_AND_DRILLDOWN_OK');
+  // CLEAN-4C2A: actual separately approved leadership roles in the new
+  // checkpoint. Production and commercial branches may even be nested in
+  // the directory; explicit branch classification and direct reporting,
+  // not a broad unit-tree grant, govern the leadership dashboard.
+  const commercial=await create(aid.account_id,'org_unit',{code:'C2A-COM',name:'Коммерческий контур QA',kind:'Служба',parent_id:saved.unit_id});
+  const pendingBranch=await create(aid.account_id,'org_unit',{code:'C2A-PENDING',name:'Контур с изменяемой классификацией',kind:'Участок',parent_id:saved.unit_id});
+  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:commercial.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Явная коммерческая ветка'});
+  const createShift=async(code,name,unit_id)=>{
+   const sh=await create(aid.account_id,'work_shift',{code,name});
+   const binding=await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'bind_shift',shift_id:sh.id,unit_id,local_code:code,valid_from:saved.day,valid_to:null,note:'Точное закрепление смены'});
+   return {id:sh.id,binding:binding.id,unit_id};
+  };
+  const ps=await createShift('C2A-P1','Производственная смена 1',saved.unit_id),otherPs=await createShift('C2A-P2','Производственная смена 2',saved.unit_id),cs=await createShift('C2A-C1','Коммерческая смена 1',commercial.id),crossCs=await createShift('C2A-C2','Коммерческая смена 2',commercial.id);
+  const leadershipPeople=async(code,display_name,unit_id,shift=null)=>ok('directory/change',head.cookie,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'C2A-'+code,display_name,unit_id,profession_id:prof.id,position_id:null,shift_id:shift?.id??null},initial:{valid_from:saved.day,mode:shift?'shift':'day_5_2',workplace_ids:unit_id===saved.unit_id?[work.id]:[],reason:'Реальное кадровое основание руководящего контура'}});
+  const pd=await leadershipPeople('PD','Директор производства QA',saved.unit_id),ph=await leadershipPeople('PH','Начальник производства QA',saved.unit_id),cd=await leadershipPeople('CD','Коммерческий директор QA',commercial.id);
+  const primary=await leadershipPeople('PS1','Начальник первой производственной смены QA',saved.unit_id,ps),other=await leadershipPeople('PS2','Начальник второй производственной смены QA',saved.unit_id,otherPs),commercialHead=await leadershipPeople('CS1','Начальник коммерческой смены QA',commercial.id,cs),crossHead=await leadershipPeople('CS2','Начальник чужой ветки QA',commercial.id,crossCs);
+  const shiftWorker=await leadershipPeople('PW','Работник первой производственной смены QA',saved.unit_id,ps),otherWorker=await leadershipPeople('OW','Работник другой смены QA',saved.unit_id,otherPs);
+  const stalePerson=await leadershipPeople('STALE','Проверка изменения ветки QA',pendingBranch.id);
+  const lcOptions=await ok('lc9/access-requests?mode=mine',head.cookie);
+  const preset=key=>lcOptions.roles.find(x=>x.code==='LC81_TWI_'+key);
+  for(const key of ['PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR']){
+   const p=preset(key);assert(p,key);assert.deepEqual(p.permissions,['lc9.leadership.read']);assert.deepEqual(p.scopes,['unit_tree']);
+   assert.equal(p.leadership_branch,key==='COMMERCIAL_DIRECTOR'?'commercial':'production');
+  }
+  assert.equal(lcOptions.people.find(x=>x.id===cd.id).branch,'commercial');assert.equal(lcOptions.people.find(x=>x.id===ph.id).branch,'production');
+  const leadPacket=(p,key,scope)=>({person_id:p.id,employment_id:p.employment_id,role_id:preset(key).id,expected_policy_revision:preset(key).policy_revision,scope,valid_to:plus(saved.day,30),reason:'Независимый штатный доступ к точному контуру'});
+  const unitScope=unit_id=>({kind:'unit_tree',unit_id}),shiftScope=x=>({kind:'shift',unit_id:x.unit_id,shift_id:x.id});
+  for(const packet of [leadPacket(ph,'COMMERCIAL_DIRECTOR',unitScope(saved.unit_id)),leadPacket(cd,'PRODUCTION_DIRECTOR',unitScope(commercial.id)),leadPacket(ph,'PRODUCTION_HEAD',unitScope(saved.site)),leadPacket(ph,'PRODUCTION_HEAD',{kind:'self'})]){
+   assert.equal((await req('lc9/access-request',head.cookie,packet)).status,422);
+  }
+  const stale=await ok('lc9/access-request',head.cookie,leadPacket(stalePerson,'PRODUCTION_HEAD',unitScope(pendingBranch.id)));
+  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:pendingBranch.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Изменение унаследованной ветки перед решением'});
+  assert.equal((await req('lc9/access-request/change',admin.cookie,{id:stale.id,expected_revision:stale.rev,command:'create_account',login:'c2a-stale',note:'Устаревшее основание'})).status,409);
+  await ok('lc9/access-request/change',head.cookie,{id:stale.id,expected_revision:stale.rev,command:'cancel',note:'Требуется новый запрос'});
+  async function issueLead(p,key,scope,name){
+   const request=await ok('lc9/access-request',head.cookie,leadPacket(p,key,scope));
+   assert.equal((await req('lc9/access-request/change',head.cookie,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'})).status,403);
+   const account=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:request.rev,command:'create_account',login:name,note:'Отдельная учётная запись'});
+   assert.deepEqual(s.session(account.id,1).permissions,[]);
+   const approved=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:account.rev,command:'approve',note:'Независимое подтверждение точного контура'});
+   const actual=await login(name,account.issued_password);
+   return {p,key,scope,name,account,approved,actual};
+  }
+  const lp=await issueLead(ph,'PRODUCTION_HEAD',unitScope(saved.unit_id),'c2a-production-head'),ld=await issueLead(pd,'PRODUCTION_DIRECTOR',unitScope(saved.unit_id),'c2a-production-director'),lc=await issueLead(cd,'COMMERCIAL_DIRECTOR',unitScope(commercial.id),'c2a-commercial-director');
+  const lh=await issueLead(primary,'SHIFT_HEAD',shiftScope(ps),'c2a-shift-primary'),lo=await issueLead(other,'SHIFT_HEAD',shiftScope(otherPs),'c2a-shift-other'),lch=await issueLead(commercialHead,'SHIFT_HEAD',shiftScope(cs),'c2a-shift-commercial'),lx=await issueLead(crossHead,'SHIFT_HEAD',shiftScope(crossCs),'c2a-shift-cross');
+  const leadLink=(subject,manager)=>ok('lc9/personnel-links',head.cookie,{command:'assign_reporting',subject_employment_id:subject.employment_id,manager_employment_id:manager.employment_id,kind:'direct',valid_from:saved.day,valid_to:null,note:'Штатная цепочка руководителей'});
+  const productionLink=await leadLink(ph,pd),shiftLink=await leadLink(primary,ph),commercialLink=await leadLink(commercialHead,cd);
+  // A raw organizational link crossing an explicit nested branch is not
+  // a leadership grant. The unrelated second production shift is excluded.
+  await leadLink(crossHead,ph);
+  const leadScope=x=>({grant_id:x.approved.grant_id,unit_id:'',from:saved.day.slice(0,7)+'-01',to:saved.day});
+  const leadView=(x,scope={})=>ok(roleQuery('view',{...leadScope(x),...scope}),x.actual.cookie);
+  const leadEvidence=(x,section,status='',scope={})=>ok(roleQuery('evidence',{...leadScope(x),...scope},{section,status}),x.actual.cookie);
+  for(const x of [lp,ld,lc]){
+   assert.deepEqual(x.actual.user.permissions,['lc9.leadership.read']);
+   const session=(await ok('session',x.actual.cookie)).user;assert(session.workspace_actions.includes('lc9.leadership.read'));assert(!session.workspace_actions.includes('center.read'));
+   assert(!session.permissions.some(k=>k.startsWith('sop.approval.')||['training.admit','training.qualify','training.stage','person.read_directory','training.detail','lc9.org.manage'].includes(k)));
+   assert([403,404].includes((await req('resources?action=person.read_directory',x.actual.cookie)).status));
+   assert([403,404].includes((await req('training/detail?id='+liveTraining.id,x.actual.cookie)).status));
+   assert.equal((await req('center/view?kind=center.read&unit_id='+saved.unit_id+'&'+period,x.actual.cookie)).status,403);
+   const choices=(await ok('center/role-options',x.actual.cookie)).choices;assert.equal(choices.length,1);assert.equal(choices[0].grant_id,x.approved.grant_id);assert(choices[0].leadership);
+  }
+  assert.equal((await req(roleQuery('view',{...leadScope(lp),unit_id:commercial.id}),lp.actual.cookie)).status,403);
+  assert.equal((await req(roleQuery('view',{...leadScope(lc),unit_id:saved.unit_id}),lc.actual.cookie)).status,403);
+  assert.equal((await req(roleQuery('view',leadScope(ld)),lp.actual.cookie)).status,404);
+  assert.equal((await req(roleQuery('view',leadScope(lp)),learner.cookie)).status,403);
+  assert.deepEqual((await leadEvidence(ld,'production_leaders','fact')).items.map(x=>x.source),[{type:'reporting',id:productionLink.id}]);
+  for(const x of [lp,ld]){
+   assert.deepEqual((await leadEvidence(x,'shift_leaders','fact')).items.map(r=>r.source),[{type:'reporting',id:shiftLink.id}]);
+   assert.deepEqual((await leadEvidence(x,'managed_shifts','fact')).items.map(r=>r.source),[{type:'shift',id:ps.binding}]);
+   assert.deepEqual((await leadEvidence(x,'shift_staff','no_assignment')).items.map(r=>r.person_id).sort(),[primary.id,shiftWorker.id].sort());
+   assert.equal((await leadEvidence(x,'shift_training')).total,0);
+  }
+  assert.deepEqual((await leadEvidence(lc,'shift_leaders','fact')).items.map(r=>r.source),[{type:'reporting',id:commercialLink.id}]);
+  assert.deepEqual((await leadEvidence(lc,'managed_shifts','fact')).items.map(r=>r.source),[{type:'shift',id:cs.binding}]);
+  assert.equal((await leadEvidence(lc,'shift_training')).total,0);
+  const shiftTraining=await ok('training/create',reviewer.cookie,{operation_id:nativeOperation.id,trainee_id:shiftWorker.id,authorization_id:nativeAuthority.id,revision_id:nativeRevision,skill_id:nativeSkill.id,scale_id:trainOptions.scales[0].id,target_level:2,assigned_on:saved.day,due_on:plus(saved.day,30),reason:'Отдельное обучение работника закреплённой смены',variant:'classic',method_config:liveConfig,plan_reviewed:true,scenario:'development'});
+  for(const x of [lp,ld]){
+   assert.equal(sectionState(await leadView(x),'shift_training','no_fact'),1);
+   assert.deepEqual((await leadEvidence(x,'shift_training','no_fact')).items.map(r=>r.source),[{type:'training',id:shiftTraining.id}]);
+   assert.deepEqual((await leadEvidence(x,'shift_staff','no_fact')).items.map(r=>r.person_id),[shiftWorker.id]);
+   assert.equal((await leadEvidence(x,'shift_training','no_fact',{unit_id:saved.unit_id})).total,1);
+   const all=JSON.stringify(await leadEvidence(x,'shift_staff'));
+   assert(!all.includes(otherWorker.id)&&!all.includes(other.id)&&!all.includes(crossHead.id)&&!all.includes(traineePerson.id));
+  }
+  assert.equal((await leadEvidence(lc,'shift_training')).total,0);
+  if(nativeBrowser)await nativeBrowser.inspectLeadership([
+   {login:ld.name,password:ld.account.issued_password,grantId:ld.approved.grant_id,title:'Дашборд директора производства',bindingId:ps.binding,trainingId:shiftTraining.id},
+   {login:lc.name,password:lc.account.issued_password,grantId:lc.approved.grant_id,title:'Дашборд коммерческого директора',bindingId:cs.binding,trainingId:null}
+  ]);
+  const revokeLead=x=>ok('lc9/admin-revoke',admin.cookie,{grant_id:x.approved.grant_id,expected_policy_revision:preset(x.key).policy_revision,note:'Проверка немедленного отзыва точного контура',confirmed:true});
+  const beforeLeadStamp=(await ok('session',ld.actual.cookie)).user.access_stamp;
+  assert.equal((await revokeLead(lh)).state,'revoked');
+  assert.equal((await leadEvidence(ld,'managed_shifts')).total,0);assert.equal((await leadEvidence(ld,'shift_leaders','no_fact')).total,1);
+  assert.notEqual((await ok('session',ld.actual.cookie)).user.access_stamp,beforeLeadStamp);
+  assert.equal((await revokeLead(lp)).state,'revoked');
+  assert.equal((await leadEvidence(ld,'production_leaders','no_fact')).total,1);assert.equal((await leadEvidence(ld,'shift_leaders')).total,0);
+  assert.equal((await req(roleQuery('view',leadScope(lp)),lp.actual.cookie)).status,403);
+  assert.equal((await leadEvidence(lc,'managed_shifts','fact')).total,1);
+  console.log('LC95_CLEAN4C2A_NATIVE_LEADERSHIP_3_PROFILES_EXACT_BRANCH_REPORTING_SHIFT_FACTS_REVOKE_OK');
+
 
 
   await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
@@ -608,7 +709,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(scales.length,1);assert.equal(scales[0].name,CORPORATE_SCALE_NAME);
     assert.deepEqual(rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[scales[0].id]).map(r=>[r.value,r.label]),CORPORATE_SCALE_LEVELS);
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
-    assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment'),[{id:liveTraining.id,state:'completed'}]);
+    assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'}].sort((a,b)=>a.id.localeCompare(b.id)));
+    assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].map(k=>'LC81_TWI_'+k).sort());
+    console.log('LC95_CLEAN4C2A_NATIVE_PRESET_CATALOGUE_21_OK');
     assert.equal(rows(db,'SELECT id FROM training_session WHERE assignment_id=?',[liveTraining.id]).length,liveStages.length);
     assert.deepEqual(one(db,'SELECT state,completed_assessment_id FROM schedule_event WHERE id=?',[livePlan.id]),{state:'done',completed_assessment_id:recordedPractical.practical_id});
     assert.equal(rows(db,"SELECT id FROM assessment_session WHERE assignment_id=? AND assessment_kind='practical' AND state='confirmed'",[liveTraining.id]).length,1);

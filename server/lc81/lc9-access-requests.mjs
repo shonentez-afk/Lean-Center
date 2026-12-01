@@ -5,7 +5,9 @@ import {PilotError} from '../lc74-store.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {templateAllowsGrant} from './lc9-role-templates.mjs';
 import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
-import {ROLE_PRESETS,rolePresetStatus} from './role-presets.mjs';
+import {ROLE_PRESETS,LC9_LEADERSHIP_PRESETS,rolePresetStatus} from './role-presets.mjs';
+import {leadershipSpec,leadershipBasis,recordLeadershipRequest,leadershipRequestRecord,sameLeadershipBasis} from './lc9-leadership-boundary.mjs';
+import {branchAt} from './lc9-org-links.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {safeShiftPolicy,chooseShiftBasis,shiftChoicesFor} from './lc9-shift-grants.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
@@ -74,8 +76,8 @@ export function safePersonalPreset(db,roleId,permissions){
 // Ordinary TWI roles may be requested after the setup operator is closed.
 // Only exact, ready canonical policies are eligible; custom permissions,
 // signing roles for the director and protected administration are not.
-const workingKeys=['instructor','internal_trainer','line_manager'];
-const workingPresetByCode=code=>ROLE_PRESETS.find(r=>workingKeys.includes(r.key)&&r.code===code);
+const workingKeys=['instructor','internal_trainer','line_manager',...LC9_LEADERSHIP_PRESETS.map(x=>x.key)];
+const workingPresetByCode=code=>[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS].find(r=>workingKeys.includes(r.key)&&r.code===code);
 function workingPresetOptions(db,protectedRoles){
  return rolePresetStatus(db,protectedRoles).filter(r=>workingKeys.includes(r.key)&&r.status==='ready');
 }
@@ -99,7 +101,7 @@ function roleOptions(db,c){
   if(preset){
    const ready=working.find(x=>x.role_id===r.id&&x.key===preset.key);
    const scope=preset.scope==='assigned'?{kind:'assigned'}:{kind:'unit_tree'};
-   return ready&&templateAllowsGrant(db,r.id,scope)?[{...r,policy_revision:p.revision,scopes:[preset.scope],permissions:p.permissions}]:[];
+   return ready&&templateAllowsGrant(db,r.id,scope)?[{...r,policy_revision:p.revision,scopes:[preset.scope],permissions:p.permissions,...(leadershipSpec(r.code)?{leadership_branch:leadershipSpec(r.code).branch}:{})}]:[];
   }
   const scopes=[];
   if(safeShiftPolicy(db,r.id,p.permissions))scopes.push('shift');
@@ -109,6 +111,7 @@ function roleOptions(db,c){
  });
 }
 function requestScope(db,s,role,e,d,until){
+ if(leadershipSpec(role.code))return role.scopes.includes('unit_tree')&&!!leadershipBasis(db,role.code,s,e,d);
  if(s?.kind==='shift')return role.scopes.includes('shift')&&!!chooseShiftBasis(db,e.id,s,d,until,role.id);
  if(s?.kind==='self'||s?.kind==='assigned')return exact(s,['kind'])&&role.scopes.includes(s.kind);
  return exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&s.unit_id===e.unit_id&&role.scopes.includes('unit_tree');
@@ -129,6 +132,7 @@ export function requestAccess(db,c,f){
  db.run("INSERT INTO "+table+"(id,person_id,employment_id,role_id,policy_revision,scope_json,requested_on,valid_to,reason,requester_account_id,requester_grant_id,created_at,state,rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',1)",[id,f.person_id,f.employment_id,f.role_id,role.policy_revision,JSON.stringify(f.scope),c.day,f.valid_to,f.reason.trim(),c.accountId,g.grant.id,c.at]);
  db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['reason:'+id,f.reason.trim()]);
  if(f.scope.kind==='shift')db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',['lc9.shift.request:'+id,JSON.stringify(chooseShiftBasis(db,g.employment.id,f.scope,c.day,f.valid_to,role.id))]);
+ if(leadershipSpec(role.code))recordLeadershipRequest(db,id,leadershipBasis(db,role.code,f.scope,g.employment,c.day));
  c.audit('lc9.access.request',id);return {id,rev:1};
 }
 function requestView(db,c,r,manage){
@@ -148,7 +152,7 @@ export function accessRequests(db,c,manage){
   const g=requestGrant(db,c,p.id);
   if(!g)return [];
   const e=g.employment,u=one(db,'SELECT name FROM org_unit WHERE id=?',[e.unit_id]),shift=e.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=?',[e.shift_id]);
-  return [{...p,employment_id:e.id,unit_id:e.unit_id,unit:u?.name??null,shift:shift?.name??null,valid_to:e.valid_to,shift_choices:shiftChoicesFor(db,e,c.day)}];
+  return [{...p,employment_id:e.id,unit_id:e.unit_id,unit:u?.name??null,shift:shift?.name??null,valid_to:e.valid_to,branch:branchAt(db,e.unit_id,c.day)?.kind??null,shift_choices:shiftChoicesFor(db,e,c.day)}];
  });
  return {day:c.day,manage,people,roles:manage?[]:roleOptions(db,c),items};
 }
@@ -157,6 +161,7 @@ function liveRequest(db,c,r,contextFor){
  must(g&&role&&role.policy_revision===r.policy_revision&&requestScope(db,JSON.parse(r.scope_json),role,g.employment,c.day,r.valid_to)&&r.valid_to>=c.day&&(!g.employment.valid_to||r.valid_to<=g.employment.valid_to)&&rolePeriod(db,r.person_id,r.role_id,c.day,r.valid_to),409,'Основание запроса, назначение или версия роли изменились. Требуется новый запрос.');
  const scope=JSON.parse(r.scope_json);
  if(scope.kind==='shift')must(JSON.stringify(shiftRequestBasis(db,r.id))===JSON.stringify(chooseShiftBasis(db,g.employment.id,scope,c.day,r.valid_to,role.id)),409,'Основание смены или замещения изменилось. Требуется новый запрос.');
+ if(leadershipSpec(role.code))must(sameLeadershipBasis(leadershipRequestRecord(db,r.id),leadershipBasis(db,role.code,scope,g.employment,c.day)),409,'Классификация руководящей ветки изменилась. Требуется новый запрос.');
  return g;
 }
 export function changeAccessRequest(db,c,f,{contextFor,createAccount,assignAccess}){

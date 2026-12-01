@@ -1,0 +1,100 @@
+// Dedicated read-only scope for production and commercial leaders.
+// Never impersonate a subordinate or use their grant to open a generic card.
+import {one,rows} from '../../src/core/primitives.js';
+import {grantStatus} from './admin-commands.mjs';
+import {LEADERSHIP_PERMISSION,leadershipSpec,leadershipPolicy,leadershipUnitAllowed} from './lc9-leadership-boundary.mjs';
+import {shiftBasisRecord,safeShiftPolicy} from './lc9-shift-grants.mjs';
+import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
+import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
+import {trainingAssignmentResource} from './read-policy.mjs';
+import {activityAssignments} from './training-activity.mjs';
+const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[t]);
+const current=(db,id,day)=>{
+ const e=rows(db,"SELECT a.*,p.display_name FROM person_assignment a JOIN person p ON p.id=a.person_id WHERE p.archived=0 AND p.id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=?",[id,day,day]);
+ return e.length===1?e[0]:null;
+};
+const live=(db,c,e,code)=>{
+ const gs=rows(db,"SELECT g.*,p.permissions_json FROM lc81_grant g JOIN business_role b ON b.id=g.role_id JOIN lc81_policy p ON p.role_id=g.role_id JOIN lc81_account a ON a.id=g.account_id WHERE a.person_id=? AND b.code=? AND b.archived=0 AND g.employment_id=? AND g.state='active'",[e.person_id,code,e.id]);
+ return gs.map(g=>({...g,scope:JSON.parse(g.scope_json),permissions:JSON.parse(g.permissions_json)})).filter(g=>grantStatus(db,g,c.day,c.site)==='effective');
+};
+function direct(db,c,e,expected,root,branch){
+ if(!exists(db,'lc9_reporting_line'))return [];
+ const out=[];
+ for(const link of rows(db,"SELECT l.*,a.person_id FROM lc9_reporting_line l JOIN person_assignment a ON a.id=l.subject_employment_id WHERE l.manager_employment_id=? AND l.kind='direct' AND l.valid_from<=? AND coalesce(l.valid_to,'9999-12-31')>=? ORDER BY l.id",[e.id,c.day,c.day])){
+  const subject=current(db,link.person_id,c.day);
+  if(!subject||subject.id!==link.subject_employment_id||!leadershipUnitAllowed(db,root,subject.unit_id,branch,c.day))continue;
+  if(!one(db,"SELECT r.id FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE r.person_id=? AND b.code=? AND b.archived=0 AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[subject.person_id,expected,c.day,c.day]))continue;
+  const grants=live(db,c,subject,expected).filter(g=>expected==='LC81_TWI_SHIFT_HEAD'?
+   g.scope.kind==='shift'&&g.scope.unit_id===subject.unit_id&&g.scope.shift_id===subject.shift_id&&safeShiftPolicy(db,g.role_id,g.permissions)&&g.permissions.includes('lc9.shift.read')&&shiftBasisRecord(db,g.id)?.kind==='own':
+   g.scope.kind==='unit_tree'&&g.scope.unit_id===subject.unit_id&&leadershipPolicy(g.permissions));
+  out.push({link,subject,grant:grants.length===1?grants[0]:null,expected});
+ }
+ return out;
+}
+export function leadershipTree(db,c,g,p,role){
+ const spec=leadershipSpec(role.code),e=current(db,c.personId,c.day);
+ if(!spec||!e||g.employment_id!==e.id||!leadershipPolicy(p.permissions)||!p.permissions.includes(LEADERSHIP_PERMISSION)||grantStatus(db,g,c.day,c.site)!=='effective')return null;
+ const root=g.scope.unit_id;
+ const first=direct(db,c,e,spec.report,root,spec.branch);
+ const subordinateHeads=spec.report==='LC81_TWI_PRODUCTION_HEAD'?first:[],shiftHeads=spec.report==='LC81_TWI_SHIFT_HEAD'?first:first.flatMap(x=>x.grant?direct(db,c,x.subject,'LC81_TWI_SHIFT_HEAD',x.grant.scope.unit_id,spec.branch):[]);
+ const validShifts=new Map();
+ for(const x of shiftHeads){
+  const s=x.grant?.scope;if(!s||!leadershipUnitAllowed(db,root,s.unit_id,spec.branch,c.day))continue;
+  const key=s.unit_id+':'+s.shift_id,items=validShifts.get(key)||[];
+  items.push(x);validShifts.set(key,items);
+ }
+ const units=new Set([root,...first.map(x=>x.subject.unit_id),...shiftHeads.map(x=>x.subject.unit_id)]);
+ return {spec,root,subordinateHeads,shiftHeads,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
+}
+const section=(id,title,basis,items,states)=>({id,title,basis,items,states});
+const inPeriod=(d,f)=>typeof d==='string'&&d.slice(0,10)>=f.from&&d.slice(0,10)<=f.to;
+const allLocal=(r,unit)=>!!r&&r.units.length>0&&r.units.every(x=>x===unit)&&(!r.participantUnits||r.participantUnits.length>0&&r.participantUnits.every(x=>x===unit));
+export function leadershipSections(db,c,tree,f){
+ const units=new Map(tree.units.filter(x=>!f.unit_id||f.unit_id===x.id).map(x=>[x.id,x.name])),sections=[];
+ const row=(x,sub)=>({key:x.link.id,label:x.subject.display_name,person:x.subject.display_name,person_id:x.subject.person_id,unit_id:x.subject.unit_id,unit:units.get(x.subject.unit_id),date:x.link.valid_to,status:x.grant?'fact':'no_fact',
+  detail:(sub?'Начальник производства':'Начальник смены')+' · '+(x.grant?'Подчинённость и рабочий доступ подтверждены':'Подчинённость есть; нет единственного действующего рабочего доступа'),source:{type:'reporting',id:x.link.id},route:null});
+ if(tree.spec.report==='LC81_TWI_PRODUCTION_HEAD')sections.push(section('production_leaders','Мои начальники производства','Действующие прямые кадровые связи и штатный профиль. Только подтверждённый доступ открывает нижестоящие смены.',tree.subordinateHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,true)),['no_fact','fact']));
+ sections.push(section('shift_leaders','Мои начальники смен','Действующие прямые связи; для директора производства — через подтверждённого начальника производства. Замещение не подменяет штатное назначение.',tree.shiftHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
+ const shifts=[],training=[],members=[];let complete=true;
+ for(const group of tree.shifts){
+  const scope=group[0].grant.scope;
+  if(!units.has(scope.unit_id))continue;
+  const shift=one(db,'SELECT id,name FROM work_shift WHERE id=? AND archived=0',[scope.shift_id]),binding=shiftUnitAt(db,scope.unit_id,scope.shift_id,c.day);
+  if(!shift||!binding)continue;
+  const unit=units.get(scope.unit_id),label=shift.name;
+  if(group.length!==1){
+   shifts.push({key:binding.id,label,unit_id:scope.unit_id,unit,person:null,date:binding.valid_to,status:'no_fact',detail:'Несколько действующих штатных начальников в выбранной цепочке; сводка смены ограничена',source:{type:'shift',id:binding.id},route:null});
+   complete=false;continue;
+  }
+  const member=(id,on)=>{
+   const p=current(db,id,on);
+   return p&&p.unit_id===scope.unit_id&&p.shift_id===scope.shift_id&&confirmedRegime(db,p.id)==='shift'&&shiftUnitAt(db,p.unit_id,p.shift_id,on)?.id===binding.id&&leadershipUnitAllowed(db,tree.root,p.unit_id,tree.spec.branch,on)?p:null;
+  };
+  const people=rows(db,'SELECT DISTINCT person_id FROM person_assignment WHERE unit_id=? AND shift_id=? AND valid_from<=? AND coalesce(valid_to,\'9999-12-31\')>=?',[scope.unit_id,scope.shift_id,c.day,c.day]).flatMap(x=>{const p=member(x.person_id,c.day);return p?[p]:[]});
+  shifts.push({key:binding.id,label,unit_id:scope.unit_id,unit,person:group[0].subject.display_name,date:binding.valid_to,status:'fact',detail:'Подтверждённая смена · сотрудников: '+people.length,source:{type:'shift',id:binding.id},route:null});
+  const candidate=activityAssignments(db,'o.unit_id=?',[scope.unit_id]);
+  for(const p of people){
+   const records=candidate.filter(t=>t.trainee_id===p.person_id&&t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to])));
+   const included=[];
+   for(const t of records){
+    // Historical records in another shift or classification are not part of
+    // this current shift cohort; never silently show their source data.
+    if(!member(p.person_id,t.assigned_on)||t.shift_id&&t.shift_id!==scope.shift_id)continue;
+    const pr=progressFor(db,t),resource=trainingAssignmentResource(db,t.id,c.day);
+    if(!allLocal(resource,scope.unit_id)||!pr.facts.every(q=>member(p.person_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),scope.unit_id))){complete=false;continue}
+    const op=one(db,'SELECT code,name FROM operation WHERE id=? AND unit_id=? AND archived=0',[t.operation_id,scope.unit_id]);
+    if(!op){complete=false;continue}
+    const lesson=lessonSchedule(db,t),due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on;
+    const status=t.state!=='completed'&&due<c.day?'overdue':pr.intro?'fact':'no_fact';
+    included.push({key:t.id,label:op.code+' · '+op.name,unit_id:scope.unit_id,unit,person:p.display_name,person_id:p.person_id,date:due,status,detail:label+' · '+(pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null});
+   }
+   training.push(...included);
+   const state=!included.length?'no_assignment':included.some(x=>x.status==='overdue')?'overdue':included.some(x=>x.status==='no_fact')?'no_fact':'fact';
+   members.push({key:p.id,label:p.display_name,person:p.display_name,person_id:p.person_id,unit_id:scope.unit_id,unit,date:null,status:state,detail:label+' · назначений в срезе: '+included.length,source:{type:'employment',id:p.id},route:null});
+  }
+ }
+ sections.push(section('managed_shifts','Закреплённые смены','Только штатные сменные гранты подтверждённых подчинённых, один источник на смену. Не все смены подразделения.',shifts,['no_fact','fact']));
+ sections.push(section('shift_staff','Сотрудники закреплённых смен','Текущая и датированная принадлежность к той же смене; отсутствие назначения только в выбранном срезе, не отсутствие навыка.',complete?members:null,['no_assignment','no_fact','overdue','fact']));
+ sections.push(section('shift_training','Обучение по СОП в закреплённых сменах','Текущие открытые назначения и завершённые с основанием в периоде. Только точные источники, без личных оценок, заметок, подписей и чужих смен.',complete?training:null,['no_fact','overdue','fact']));
+ return sections;
+}

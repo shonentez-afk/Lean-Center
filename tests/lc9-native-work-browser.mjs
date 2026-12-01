@@ -153,5 +153,34 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
   }
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,async close(){await browser.close();await close(proxy)}};
+ async function inspectLeadership(cases){
+  for(const [i,x] of cases.entries()){
+   const mobile=i===1,ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(x.password);
+    const logged=wait(page,'login','POST'),opened=wait(page,'center/role-view','GET',{grant_id:x.grantId});
+    await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);
+    const view=await checked(await opened);assert.equal(view.choice.grant_id,x.grantId);assert(view.choice.leadership);
+    await ready(page);const content=page.locator('#content');
+    await content.getByRole('heading',{name:x.title,exact:true}).waitFor();
+    assert.equal(await page.locator('#nav [data-action="center.read"]').count(),0);
+    assert.equal(await page.locator('#nav [data-action="lc9.leadership.read"]').count(),1);
+    const evidence=wait(page,'center/role-evidence','GET',{section:'managed_shifts',status:'fact'});
+    await content.locator('[data-lc9-role-section="managed_shifts"] [data-lc9-role-status="fact"]').click();
+    const e=await checked(await evidence);assert.deepEqual(e.items.map(r=>r.source),[{type:'shift',id:x.bindingId}]);
+    const row=content.locator('[data-lc9-role-evidence="managed_shifts"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+x.bindingId+'"]')});
+    await row.getByRole('button',{name:'Исходная запись',exact:true}).click();
+    await content.getByRole('heading',{name:'Основание показателя',exact:true}).waitFor();
+    assert((await content.innerText()).includes(x.bindingId));
+    const q=wait(page,'center/role-evidence','GET',{section:'shift_training',status:'no_fact'});
+    await content.locator('[data-lc9-role-section="shift_training"] [data-lc9-role-status="no_fact"]').click();
+    const training=await checked(await q);assert.deepEqual(training.items.map(r=>r.source),x.trainingId?[{type:'training',id:x.trainingId}]:[]);
+    await content.getByRole('heading',{name:'Обучение по СОП в закреплённых сменах · исходные записи',exact:true}).waitFor();
+    await ready(page);assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    console.log('LC95_CLEAN4C2A_NATIVE_BROWSER_LEADERSHIP_OK',page.viewportSize().width,x.title);
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,async close(){await browser.close();await close(proxy)}};
 }

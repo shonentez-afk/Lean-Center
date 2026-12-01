@@ -3,6 +3,8 @@
 import {PERMISSIONS,LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
 import {rows} from '../../src/core/db.js';
 import {SHIFT_SCOPE_ACTIONS} from './lc9-shift-grants.mjs';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
+import {LEADERSHIP_PERMISSION,LEADERSHIP_SPECS} from './lc9-leadership-boundary.mjs';
 const unique=(...parts)=>Object.freeze([...new Set(parts.flat())].sort());
 const own=['person.read_basic','person.read_card','training.read','training.detail','training.read_sop','training.confirm_participation','assessment.read','assessment.detail','development.read','development.detail','task.read','task.detail','task.start','task.implement_own','calendar.read','calendar.detail','plan.read','assistant.read'];
 const teach=unique(own,['training.stage','training.practical','authorization.read','audit.read','audit.detail','self.read','self.detail','self.create','assistant.cloud']);
@@ -33,13 +35,15 @@ export const ROLE_PRESETS=Object.freeze([
  profile('reference_admin','Администратор справочников','unit_tree','Структура, ветки, профессии, должности и смены предприятия; без управления доступом, результатами и подписями.',LC9_REFERENCE_PERMISSIONS),
  profile('access_admin','Администратор доступа и настроек','unit_tree','Отдельная очередь запросов доступа и учётные записи по подтверждённым запросам. Остальные административные функции пока у защищённого администратора.',LC9_ACCESS_PERMISSIONS)
 ]);
-for(const p of ROLE_PRESETS)if(p.permissions.some(x=>!PERMISSIONS.includes(x)))throw Error('Unknown preset permission: '+p.key);
+export const LC9_LEADERSHIP_PRESETS=Object.freeze(LEADERSHIP_SPECS.map(x=>profile(x.key,x.name,'unit_tree','Чтение подтверждённой цепочки подчинённости и смен своей классифицированной ветки; без общих прав на персональные оценки, подпись, допуск или кадровые изменения.',[LEADERSHIP_PERMISSION])));
+export const rolePresetsFor=db=>isCleanLc9(db)?[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS]:ROLE_PRESETS;
+for(const p of [...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS])if(p.permissions.some(x=>!PERMISSIONS.includes(x)))throw Error('Unknown preset permission: '+p.key);
 const normalize=v=>String(v??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');
 const matches=(p,r)=>[r.name,r.code].some(v=>[p.code,p.name,...p.aliases].some(k=>normalize(k)===normalize(v)));
 export function matchesApprovalRole(key,role){const p=ROLE_PRESETS.find(x=>x.key===key);return !!p&&matches(p,role)}
 export function rolePresetStatus(db,protectedRoles=[]){
  const roles=rows(db,'SELECT id,code,name,archived FROM business_role'),policies=rows(db,'SELECT role_id,revision,permissions_json FROM lc81_policy');
- return ROLE_PRESETS.map(p=>{
+ return rolePresetsFor(db).map(p=>{
   const found=roles.filter(r=>matches(p,r));
   const r=found.length===1&&!found[0].archived&&!protectedRoles.includes(found[0].id)?found[0]:null;
   const policy=r&&policies.find(x=>x.role_id===r.id);

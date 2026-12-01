@@ -23,6 +23,7 @@ import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/cor
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
+import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
@@ -148,6 +149,7 @@ function sessionView(db,a,withWorkspace=true){
   const pos=work.indexOf('mentoring.view'),roster=choices.some(x=>x.instructors);
   if(pos>=0&&!roster)work.splice(pos,1);
   if(pos<0&&roster)work.push('mentoring.view');
+  if(choices.some(x=>x.leadership))work.push('lc9.leadership.read');
  }
  if(shiftWork&&shiftWorkspaceGrants(db,lc9AdminContext(db,a)).length)work.push('lc9.shift.read');
  if(lc9_admin.request)work.push('lc9.access.request');
@@ -156,7 +158,7 @@ function sessionView(db,a,withWorkspace=true){
  const workspace_actions=[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort();
  const effectiveIds=new Set(effective.map(g=>g[0]));
  const lc9_menu=effectiveTemplateMenu(db,sec.grants.filter(g=>effectiveIds.has(g.id)),sec.policies,workspace_actions);
- const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,view.first_setup??null])).digest('hex');
+ const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
  return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
 }
 function auditView(db){return rows(db,"SELECT a.id,a.actor_account_id,a.action,a.target_id,a.occurred_at,m.value reason FROM lc81_audit a LEFT JOIN lc81_meta m ON m.key='reason:'||a.target_id ORDER BY a.occurred_at DESC,a.id LIMIT 100")}
@@ -182,7 +184,7 @@ function loadSecurity(db,accountId){
   const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
   if(!roleRow(db,g.role_id))return [];
   if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
-  if(s.kind==='shift'||shiftRoleCode(db,g.role_id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
+  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   return g.employment_id===emp.id?[g]:[];
  });
@@ -398,12 +400,15 @@ function grantRecord(db,actor,input,revision,delegated=false){
  if(assignment.role_id===config(db).manager)must(s.kind==='unit_tree'&&s.unit_id===config(db).site,422,'Управляющий назначается на площадку');
  const end=input.valid_to;
  must(end===null||typeof end==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(end)&&Number.isFinite(Date.parse(end+'T00:00:00Z'))&&new Date(end+'T00:00:00Z').toISOString().slice(0,10)===end&&end>=d,422,'Неверный срок');
+ const leader=leadershipSpec(roleRow(db,assignment.role_id).code),leaderBasis=leader?leadershipBasis(db,leader.code,s,emp,d):null;
+ if(leader)must(delegated&&leaderBasis&&leadershipPolicy(JSON.parse(p.permissions_json))&&end!==null&&(!emp.valid_to||end<=emp.valid_to)&&(!assignment.valid_to||end<=assignment.valid_to),422,'Руководящий доступ требует независимого запроса, точной ветки и конечного срока');
  const basis=shift?chooseShiftBasis(db,emp.id,s,d,end,assignment.role_id):null;
  if(shift)must(basis&&(!assignment.valid_to||end!==null&&end<=assignment.valid_to),422,'Нет действующего основания смены или срок выходит за его границы');
  const prior=rows(db,"SELECT * FROM lc81_grant WHERE account_id=? AND assignment_id=? AND policy_revision=? AND state='active'",[a.id,assignment.id,p.revision]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).find(g=>grantStatus(db,g,d,config(db).site)==='effective'&&g.scope.kind===s.kind&&(s.kind!=='unit_tree'||g.scope.unit_id===s.unit_id)&&(s.kind!=='shift'||g.scope.unit_id===s.unit_id&&g.scope.shift_id===s.shift_id));
  must(!prior,409,'Такой доступ уже действует; отзовите прежнее назначение перед изменением срока');
  const id=uuid();db.run("INSERT INTO lc81_grant(id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at,issued_by,issued_at) VALUES(?,?,?,?,?,?,?,'active',?,?,NULL,?,?)",[id,a.id,assignment.role_id,assignment.id,emp.id,JSON.stringify(s),p.revision,d,end,actor,at()]);
  if(shift)recordShiftBasis(db,id,basis);
+ if(leader)recordLeadershipGrant(db,id,leaderBasis);
  audit(db,actor,'grant.create',id);return {id};
 }
 function assignAccessRecord(db,actor,input,revision,delegated=false){
@@ -461,6 +466,7 @@ function checkPrivate(db){
  checkMatrixCycleIntegrity(db);
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
+ checkLeadershipIntegrity(db);
  checkTransferRequestsIntegrity(db);
  checkTemplateIntegrity(db);
  checkConsoleIntegrity(db);

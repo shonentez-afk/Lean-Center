@@ -16,6 +16,9 @@ import {annualCohort,annualReadable,annualRow} from './lc9-annual-coverage.mjs';
 import {currentSopReviewRows,sopReviewOwner} from './sop-review-owner.mjs';
 import {approvalPlanItems} from './sop-approval.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {createHash} from 'node:crypto';
+import {leadershipSpec} from './lc9-leadership-boundary.mjs';
+import {leadershipTree,leadershipSections} from './lc9-leadership-dashboard.mjs';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -48,6 +51,13 @@ function liveChoices(db,c){
  for(const g of c.security?.grants||[]){
   const r=one(db,'SELECT code,name FROM business_role WHERE id=? AND archived=0',[g.role_id]),cfg=r&&Object.hasOwn(PROFILES,r.code)?PROFILES[r.code]:null;
   const p=c.security.policies.find(x=>x.role_id===g.role_id&&x.revision===g.policy_revision);
+  const leader=r&&p&&leadershipSpec(r.code)?leadershipTree(db,c,g,p,r):null;
+  if(leader){
+   const {spec,root,units,subordinateHeads,shiftHeads}=leader,rootName=units.find(x=>x.id===root)?.name;
+   if(!rootName)continue;
+   const scope_revision=createHash('sha256').update(JSON.stringify([units,...[...subordinateHeads,...shiftHeads].map(x=>[x.link.id,x.link.rev,x.subject.id,x.grant?.id??null])])).digest('hex');
+   all.push({choice:{grant_id:g.id,profile:r.code,role:r.name,title:spec.title,unit_id:root,unit:rootName,units,instructors:false,leadership:true,branch:spec.branch,scope_revision},leader,g});continue;
+  }
   if(!cfg||g.scope?.kind!=='unit_tree'||!p||!['center.read','org.read'].every(k=>p.permissions.includes(k))||grantStatus(db,g,c.day,c.site)!=='effective')continue;
   const security={...c.security,grants:[g]},a={
    day:c.day,personId:c.personId,accountId:c.accountId,permissions:p.permissions,
@@ -75,6 +85,7 @@ function build(db,c,f){
  must(found,404,'Рабочая роль недоступна');
  const {choice,cfg,a,g}=found;
  must(!f.unit_id||choice.units.some(x=>x.id===f.unit_id),403,'Подразделение вне выбранной рабочей роли');
+ if(found.leader)return {day:c.day,choice,scope:f,sections:leadershipSections(db,c,found.leader,f)};
  const units=new Map(choice.units.filter(x=>!f.unit_id||x.id===f.unit_id).map(x=>[x.id,x.name])),unit=id=>units.get(id)??null;
  const rights=(...ks)=>ks.every(k=>a.permissions.includes(k)&&[...units.keys()].every(id=>a.scope(k,id,unitResource(id))));
  const person=id=>a.read('person.read_directory',id)?.data||a.read('person.read_basic',id)?.data||null;
