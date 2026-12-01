@@ -32,9 +32,9 @@ export function createFinalUI({api,button,panel,table,el,input,select,note,disca
    if(!discard())return;const q=queryReport(),r=await api('analytics/report',q);if(JSON.stringify(q)!==JSON.stringify(queryReport()))return;links.replaceChildren();renderTables(r,out,links);
   },'primary'),out,links);return root;
  }
- async function analytics(shared){
-  const o=await api('analytics/subjects'),root=panel('Расширенные отчёты LC7',el('p','Исходные расчёты, версии методик, фильтры и первичные факты. Полный отчёт доступен только при наличии прав на все необходимые регистры предприятия. Отдельные показатели ограниченной области остаются в общем обзоре.'));
-  if(!o.reports.length){root.append(el('p','Нет разрешённых полных отчётов.'));return root}
+ async function analytics(shared,onlyKind=null){
+  const o=await api('analytics/subjects'),reports=o.reports.filter(r=>!onlyKind||r.id===onlyKind),root=panel(onlyKind==='effect'?'Подробный отчёт ROI':'Расширенные отчёты LC7',el('p','Исходные расчёты, версии методик, фильтры и первичные факты. Полный отчёт доступен только при наличии прав на все необходимые регистры предприятия. Отдельные показатели ограниченной области остаются в общем обзоре.'));
+  if(!reports.length){root.append(el('p','Нет разрешённых полных отчётов.'));return root}
   const controls=el('div'),out=el('div'),links=el('div'),tabs=el('div',undefined,'row');
   let generation=0;
   if(!shared||typeof shared.read!=='function')throw Error('Не настроен общий период аналитики');
@@ -62,7 +62,7 @@ export function createFinalUI({api,button,panel,table,el,input,select,note,disca
    }
    controls.replaceChildren(panel(d.reports.find(x=>x.id===kind).label,...Object.values(f),button('Сформировать подробный отчёт',draw,'primary')));out.replaceChildren();links.replaceChildren();
   }
-  for(const r of o.reports)tabs.append(button(r.label,()=>{if(discard())return choose(r.id)}));root.append(el('p','Период и подразделение берутся из общей панели выше.','muted'),tabs,controls,out,links);return root;
+  if(!onlyKind)for(const r of reports)tabs.append(button(r.label,()=>{if(discard())return choose(r.id)}));root.append(el('p','Период и подразделение берутся из общей панели выше.','muted'),tabs,controls,out,links);if(onlyKind)await choose(onlyKind);return root;
  }
  async function historyDetail(host,id){
   if(!discard())return;const d=await api(query('history/detail',{id})),n=panel('Исторический аудит RC1',el('p',d.date+' · '+d.version+' · исходный ID '+d.source_id+' · ревизия '+d.source_revision),el('p','Инструктор: '+d.names.mentor+' · ВТ: '+d.names.auditor+' · Обучаемый: '+(d.names.trainee||'—')),el('p','Работа: '+d.job),el('p','Исторические ответы не подтверждают допуск или действующую норму L1.'),table(['№','Раздел','Критерий','Исходная оценка','Комментарий'],d.questions.map(q=>[q.position,q.section,q.question,q.value,q.note])),el('p',d.feedback));

@@ -17,7 +17,8 @@ import {centerAttention,scopedAttention} from '../../src/modules/training/center
 import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modules/training/metric-catalog.js';
 import {annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
 import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
-import {effectOverview,effectFacts,factNet,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
+import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
+import {draftCurrencyTotals} from '../../src/modules/effect/reporting.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
 import {evaluationAccess} from './sop-evaluation-commands.mjs';
 import {programResource,personWorkResource,scheduleResource,trainingAssignmentResource,assessmentResource,auditResource,selfResource,developmentResource,taskResource} from './read-policy.mjs';
@@ -373,18 +374,7 @@ export function centerWorkspace(db,a,k,scope){
   const economics=effectOverview(db,{day:a.day,from:scope.from,to:scope.to,unitId:scope.unit_id});
   if(economics.effects.every(e=>recordAccess(db,a,'roi',e.id))){
    out.currencies=p.currencies;
-   // Pending amounts are not confirmed savings. Respect the same financial
-   // boundary and complete-period filter; keep currencies separate.
-   const pending=new Map();
-   for(const f of economics.draftRows.filter(x=>x.period_from>=scope.from&&x.period_to<=scope.to)){
-    const c=f.effect.currency,v=pending.get(c)||{currency:c,count:0,gross:0,recurring:0,investment:0,net:0};
-    v.count++;
-    for(const [k,n] of [['gross',f.gross_minor],['recurring',f.recurring_minor],['investment',f.investment_minor],['net',factNet(f)]]){
-     const total=v[k]+n;must(Number.isSafeInteger(total),422,'Денежный итог превышает точный диапазон');v[k]=total;
-    }
-    pending.set(c,v);
-   }
-   out.draft_currencies=[...pending.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
+   try{out.draft_currencies=draftCurrencyTotals(economics,scope)}catch(e){throw new PilotError(422,String(e.message))}
   }
  }
  if(can(['authorization.read','audit.read','audit.detail','person.read_basic'])){

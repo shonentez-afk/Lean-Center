@@ -16,6 +16,7 @@ import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {makeSop} from './lc4-fixture.mjs';
 import {assertNativeMatrixWorkbook} from './lc9-matrix-export-check.mjs';
+import {assertNativeEffectWorkbook} from './lc9-effect-export-check.mjs';
 import {BUILTIN_SOP} from '../src/modules/training/builtin-forms.js';
 import {sopTwiSignature} from '../src/modules/library/linked-materials.js';
 
@@ -222,9 +223,12 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const reviewed=await ok('quality/self-plan?id='+selfPlan.id,instructor);assert.equal(reviewed.state,'reviewed');assert.equal(reviewed.result.id,self.fact_id);
    // Native planning capability, never monetary registration/confirmation.
    const planEffect={annualGross:1000,investment:200,annualCost:100};
-   const roi=await ok('roi/create',portal,{study_id:null,action_id:standalone.id,owner_id:p.id,unit_id:unit,currency:'RUB',method:'direct',title:'Учебный расчёт '+month,plan:planEffect,plan_basis:'Обезличенное предположение, не денежный факт',review_due:plus(on,20)});
+   const roi=await ok('roi/create',portal,{study_id:null,action_id:standalone.id,owner_id:p.id,unit_id:unit,currency:i===2?'EUR':'RUB',method:'direct',title:'Учебный расчёт '+month,plan:planEffect,plan_basis:'Обезличенное предположение, не денежный факт',review_due:plus(on,20)});
    if(i%2===0)await ok('roi/measure',portal,{id:roi.id,expected_revision:roi.rev,inputs:planEffect,evidence:'Проверенное самостоятельное мероприятие',action_ids:[standalone.id]});
    const effect=await ok('roi/detail?id='+roi.id,portal);assert.deepEqual(effect.facts,[]);assert(!effect.cap.fact);
+   // Targets are recorded while their actual period is still open; later
+   // financial confirmations use only closed periods and live accounts.
+   if(i===0||i===2)await ok('roi/change',portal,{id:roi.id,expected_revision:effect.rev,command:'target',fields:{from:on,to:monthEnd(month),target_minor:i===0?100000:0,basis:'Учебная денежная цель, зафиксирована до закрытия периода'}});
    const periodQuery='matrix/periods?'+qs({unit_id:unit,month});
    const prepared=await ok('matrix/period/prepare',trainer,{unit_id:unit,month,scale_id:i===0?scale:null});
    const initial=await ok(periodQuery,trainer);
@@ -335,7 +339,69 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   console.log('LC95_CLEAN6D_NATIVE_YEAR_WRITE_MS',Math.round(performance.now()-started));
   advance('2026-01-01');await refresh();
   for(const x of items)await login(x.learner);
+  // Separate, explicitly granted financial work on the same clean yearly
+  // history. No clock rewind or SQL insert of a monetary fact.
+  await stop();store=await openSecureQA({dataDir,ownerMaintenance:true});
+  const moneyRegistrar=await appoint('twi_fact_registrar',portalPerson,site),moneyVerifier=await appoint('twi_fact_verifier',manager.person.id,site);
+  await store.close();store=null;await boot();await refresh();
+  for(const x of items)await login(x.learner);
+  const jan=items[0],mar=items[2],moneyDetail=(id,u=portal)=>ok('roi/detail?id='+id,u);
+  const changeMoney=async(u,id,command,fields)=>ok('roi/change',u,{id,expected_revision:(await moneyDetail(id,u)).rev,command,fields});
+  const addMoney=(x,start,end,gross,cost,evidence)=>changeMoney(portal,x.roi,'fact.create',{period_from:start,period_to:end,gross_minor:gross,recurring_minor:cost,investment_minor:0,evidence});
+  const confirmMoney=(x,m)=>changeMoney(manager,x.roi,'fact.confirm',{fact_id:m.id,fact_rev:m.rev,note:'Независимая сверка учебных первичных документов'});
   const reportQuery='center/view?'+qs({kind:'analytics.read',unit_id:unit,from,to});
+  const moneyRequest={kind:'effect',from,to,unit_id:unit,person_id:'',shift_id:'',operation_id:'',revision_id:'',program_id:'',method_id:'',self_id:'',role:'all',state:'all',sop_kind:'sop_evaluation'};
+  const moneyReport=()=>ok('analytics/report',portal,moneyRequest);
+  const targetOf=async x=>(await moneyDetail(x.roi)).targets[0];
+  const split=plus(jan.on,10);
+  const firstMoney=await addMoney(jan,jan.on,split,40000,10000,'Учебный первичный документ JAN-1');
+  const secondMoney=await addMoney(jan,plus(split,1),monthEnd(jan.month),60000,10000,'Учебный первичный документ JAN-2');
+  const zeroMoney=await addMoney(mar,mar.on,monthEnd(mar.month),10000,10000,'Учебный первичный документ MAR-0');
+  const draftView=await ok(reportQuery,portal);
+  assert.deepEqual(draftView.currencies,[]);assert.deepEqual(draftView.draft_currencies.map(x=>[x.currency,x.count,x.net]),[['EUR',1,0],['RUB',2,80000]]);
+  assert.equal((await ok('roi/fact-queue?mode=mine&offset=0',portal)).total,3);assert.equal((await ok('roi/fact-queue?mode=review&offset=0',manager)).total,3);
+  assert.equal((await targetOf(jan)).actual_minor,null);
+  await confirmMoney(jan,firstMoney);
+  const incomplete=await targetOf(jan);assert(!incomplete.complete);assert.equal(incomplete.actual_minor,null);assert.equal(incomplete.partial_minor,30000);assert.equal(incomplete.delta_minor,null);
+  const confirmedSecond=await confirmMoney(jan,secondMoney);await confirmMoney(mar,zeroMoney);
+  const full=await targetOf(jan);assert(full.complete);assert.equal(full.actual_minor,80000);assert.equal(full.delta_minor,-20000);assert(full.cap.review);
+  const knownZero=await targetOf(mar);assert(knownZero.complete);assert.equal(knownZero.actual_minor,0);assert.equal(knownZero.delta_minor,0);
+  await changeMoney(portal,jan.roi,'target.review',{target_id:full.id,signature:full.signature,cause:'volume',note:'Учебное отклонение объёма',action_id:jan.standalone});
+  assert((await targetOf(jan)).review.current);
+  await changeMoney(manager,jan.roi,'fact.void',{fact_id:secondMoney.id,fact_rev:confirmedSecond.rev,reason:'Исправлен первичный документ'});
+  const invalid=await targetOf(jan);assert(!invalid.complete);assert.equal(invalid.actual_minor,null);assert.equal(invalid.delta_minor,null);assert(!invalid.review.current);
+  const replacement=await addMoney(jan,plus(split,1),monthEnd(jan.month),60000,10000,'Учебный первичный документ JAN-2R');
+  await confirmMoney(jan,replacement);
+  const freshTarget=await targetOf(jan);assert(freshTarget.complete);assert.equal(freshTarget.actual_minor,80000);assert(!freshTarget.review.current);assert.notEqual(freshTarget.signature,full.signature);
+  await deny('roi/change',portal,409,{id:jan.roi,expected_revision:(await moneyDetail(jan.roi)).rev,command:'target.review',fields:{target_id:full.id,signature:full.signature,cause:'volume',note:'Устаревший разбор',action_id:jan.standalone}});
+  await changeMoney(portal,jan.roi,'target.review',{target_id:freshTarget.id,signature:freshTarget.signature,cause:'volume',note:'Повторная сверка после исправления факта',action_id:jan.standalone});
+  assert((await targetOf(jan)).review.current);
+  const moneyShape=d=>d.facts.map(x=>({id:x.id,state:x.state,rev:x.rev,net_minor:x.net_minor})).sort((a,b)=>a.id.localeCompare(b.id));
+  jan.moneyFacts=moneyShape(await moneyDetail(jan.roi));mar.moneyFacts=moneyShape(await moneyDetail(mar.roi));
+  assert.deepEqual(jan.moneyFacts.map(x=>x.state).sort(),['confirmed','confirmed','void']);assert.deepEqual(mar.moneyFacts.map(x=>[x.state,x.net_minor]),[['confirmed',0]]);
+  await stop();store=await openSecureQA({dataDir,ownerMaintenance:true});
+  for(const g of [moneyRegistrar,moneyVerifier])await store.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение независимой годовой финансовой проверки',confirmed:true});
+  await store.close();store=null;await boot();await refresh();
+  for(const x of items)await login(x.learner);
+  async function verifyMoneyYear(){
+   assert.equal((await req('roi/fact-queue?mode=mine&offset=0',portal)).status,403);
+   assert.equal((await req('roi/fact-queue?mode=review&offset=0',manager)).status,403);
+   const overview=await ok(reportQuery,portal);
+   assert.deepEqual(overview.currencies.map(v=>[v.currency,v.count,v.net]),[['EUR',1,0],['RUB',2,80000]]);assert.deepEqual(overview.draft_currencies,[]);
+   const d=await moneyReport();assert(d.can_export);
+   const tab=title=>d.tables.find(v=>v.title===title);
+   assert.deepEqual(tab('Деньги по валютам').items.map(v=>v.cells),[['EUR',1,100,100,0,0],['RUB',2,1000,200,0,800]]);
+   assert.equal(tab('История денежных фактов').items.length,4);assert.equal(tab('История денежных фактов').items.filter(v=>v.cells[6]==='Аннулирован').length,1);
+   assert.deepEqual(tab('Динамика').items.map(v=>v.cells.slice(0,5)),[['EUR','2025-03',1,0,0],['RUB','2025-01',2,800,800]]);
+   assert.equal(tab('Цели периода').items.find(v=>v.cells[0]==='Учебный расчёт 2025-01').cells[5],-200);
+   assert.equal(tab('Цели периода').items.find(v=>v.cells[0]==='Учебный расчёт 2025-03').cells[4],0);
+   assert.deepEqual(tab('Причины').items.map(v=>v.cells),[['RUB','Объём / загрузка',1,200]]);
+   await assertNativeEffectWorkbook(await req('analytics/export',portal,moneyRequest),d);
+   for(const u of [admin,observer,manager]){const r=await req('analytics/export',u,moneyRequest);assert([400,403].includes(r.status),u.name);}
+   console.log('LC95_CLEAN6K2_NATIVE_YEAR_MONEY_GOALS_DEVIATION_EXPORT_OK');
+   return {currencies:overview.currencies,tables:d.tables};
+  }
+  const beforeMoney=await verifyMoneyYear();
   const periodQuery='matrix/periods?'+qs({unit_id:unit,month:months.at(-1)});
   const stats=p=>p.metrics.map(m=>[m.id,m.value,m.denominator,m.availability]);
   async function verifyYear(){
@@ -376,7 +442,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     assert.equal(evaluation.revision_id,x.revision);assert.equal(evaluation.total,20);assert.equal(evaluation.score,0.9);
     for(const t of x.sopTasks){const task=await ok('tasks/detail?id='+t.id,trainer);assert.equal(task.state,t.expected);assert.equal(task.verification.length,1);assert(evaluation.tasks.some(v=>v.id===t.id))}
     if(x.repeatEvaluation)assert.equal((await ok('sop-evaluation/detail?kind=sop_evaluation&id='+x.repeatEvaluation,trainer)).score,0.95);
-    const roi=await ok('roi/detail?id='+x.roi,portal);assert.deepEqual(roi.facts,[]);assert(!roi.cap.fact);
+    const roi=await ok('roi/detail?id='+x.roi,portal);assert.deepEqual(moneyShape(roi),x.moneyFacts||[]);assert(!roi.cap.fact);
     const matrix=await ok('matrix/detail?id='+x.matrix,trainer);
     assert.deepEqual(matrix.roster.map(q=>q.person_id),x.roster);assert.deepEqual(matrix.columns.map(q=>q.skill_id),x.columns);assert.deepEqual(matrix.cells,x.cells);
     if(i===0||i===11)await assertNativeMatrixWorkbook(await req('forms/export',trainer,{kind:'matrix',id:x.matrix,appendix:null}),matrix);
@@ -423,7 +489,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   try{
    assert(isCleanLc9(db));checkCleanLc9Schema(db);
    assert.equal(one(db,"SELECT value FROM lc81_meta WHERE key='migrated_snapshot_sha256'"),null);
-   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['training_assignment',"state='in_progress'",2],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",14],['audit_response','1=1',280],['mentor_self_evaluation','1=1',12],['action_item','1=1',26],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',0]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
+   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['training_assignment',"state='in_progress'",2],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",14],['audit_response','1=1',280],['mentor_self_evaluation','1=1',12],['action_item','1=1',26],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',4],['economic_fact',"state='confirmed'",3],['economic_fact',"state='void'",1]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
    for(const [type,count] of [['training_assignment',1],['audit_session',1],['assessment_session',2],['action_item',2],['sop_evaluation',1],['competency_matrix',1],['frv_study',1],['document',1],['mentor_self_evaluation',1],['economic_effect',1]]){
     const dated=rows(db,"SELECT substr(occurred_at,1,7) month,count(*) n FROM change_event WHERE entity_type=? AND operation='create' GROUP BY month ORDER BY month",[type]);
     assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every((x,i)=>x.n===count+(i===0?(type==='action_item'?2:type==='sop_evaluation'?1:0):0)+((i===0||i===2)&&['training_assignment','audit_session'].includes(type)?1:0)),type+': '+JSON.stringify(dated));
@@ -437,7 +503,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   }finally{db.close()}
   store=await openSecureQA({dataDir:copy});await openServer();await refresh();
   for(const x of items)await login(x.learner);
-  assert.deepEqual(await verifyYear(),before);
+  assert.deepEqual(await verifyYear(),before);assert.deepEqual(await verifyMoneyYear(),beforeMoney);
   await deny('login',null,401,{login:owner.name,password});
   console.log('LC95_CLEAN6D_NATIVE_YEAR_CHECKPOINT_REOPEN_OK',JSON.stringify({months:months.length,employees:people.length+3,shifts:shifts.length,bytes:bytes.length,sha256:backup.sha256,copy_reopen_verify_ms:Math.round(performance.now()-backupStarted)}));
  }finally{

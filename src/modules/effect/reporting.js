@@ -24,6 +24,17 @@ export function economicReport(overview,{grain='month'}={}){
  const totals=[...matched.values()].sort(byCurrencyKey);
  return {grain,series,ranks,causes:[...causes.values()].sort((a,b)=>a.currency.localeCompare(b.currency)||b.shortfall-a.shortfall||a.cause.localeCompare(b.cause)),matched:totals,facts,targets,complete:targets.filter(x=>x.complete).length,incomplete:targets.filter(x=>x.closed&&!x.complete).length,open:targets.filter(x=>!x.closed).length,late:targets.filter(x=>x.late).length,unreviewed:targets.filter(x=>x.shortfall&&!x.currentReview).length};
 }
+// Shared by the protected overview and detailed report/export. Current
+// draft rows are distinct from eligible confirmed facts, with the same
+// whole-period rule and no currency conversion.
+export function draftCurrencyTotals(overview,{from='',to}){
+ const groups=new Map();
+ for(const f of overview.draftRows.filter(v=>v.period_from>=from&&v.period_to<=to)){
+  const c=f.effect.currency,v=groups.get(c)||{currency:c,count:0,gross:0,recurring:0,investment:0,net:0};
+  addFact(v,f);groups.set(c,v);
+ }
+ return [...groups.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
+}
 // All export sheets consume exactly the displayed projections and retain IDs.
 export function economicReportSheets(report,overview,scope,name){
  const money=n=>n===null?null:n/100,pct=x=>x.targets?attainment(x.actual,x.planned):null;

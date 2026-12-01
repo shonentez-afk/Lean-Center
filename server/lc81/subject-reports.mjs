@@ -9,7 +9,8 @@ import {selfLevels,SELF_UNASSESSED} from '../../src/modules/training/self-plan.j
 import {twiOverview} from '../../src/modules/training/twi-effectiveness.js';
 import {corporateEvaluations,corporateAnswers,weightedHistory} from '../../src/modules/library/sop-assessment-review.js';
 import {frvRegistry,frvLosses} from '../../src/modules/library/frv-effect.js';
-import {effectOverview,effectStatus} from '../../src/modules/effect/domain.js';
+import {effectOverview,effectStatus,factNet,factCurrent,calculateEffect} from '../../src/modules/effect/domain.js';
+import {economicReport,economicReportSheets,draftCurrencyTotals} from '../../src/modules/effect/reporting.js';
 import {actionRows,actionStatus,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
 import {matrixData,coverageData} from '../../src/modules/training/domain.js';
 import {personUnit,centerProjection} from '../../src/modules/training/center-overview.js';
@@ -70,7 +71,7 @@ function checked(db,a,f){
  return o;
 }
 function build(db,a,f){
- const opts=checked(db,a,f),out={title:specs[f.kind].label,scope:f,day:a.day,notes:[],facts:[],tables:[],charts:[],can_export:!!a.personId&&site(db,a,'forms.export')};
+ const opts=checked(db,a,f),out={title:specs[f.kind].label,scope:f,day:a.day,notes:[],facts:[],tables:[],charts:[],can_export:!!a.personId&&(site(db,a,'forms.export')||(a.lc9===true&&f.kind==='effect'&&has(db,a,'effect')))};
  const note=x=>out.notes.push(x),fact=(label,value)=>out.facts.push({label,value}),tab=(title,headers,items)=>out.tables.push({title,headers,items});
  const row=(cells,route=null)=>({cells,route});
  const link=(type,id)=>{const x=recordAccess(db,a,type,id);must(x,403,'Не все исходные записи отчёта доступны');return {type:x.type,id:x.id}};
@@ -161,6 +162,30 @@ function build(db,a,f){
   tab('Карточки эффекта',['Название','Ответственный','Срок','Валюта','Состояние'],x.effects.map(y=>row([y.title,requiredName(y.owner_id),y.review_due,y.currency,effectStatus(db,y)],{type:'roi',id:y.id})));
   tab('Денежные факты',['Период с','Период по','Валюта','Валовой','Затраты','Инвестиции','Чистый','Учитывается'],x.facts.map(y=>row([y.period_from,y.period_to,y.effect.currency,y.gross_minor/100,y.recurring_minor/100,y.investment_minor/100,(y.gross_minor-y.recurring_minor-y.investment_minor)/100,y.eligible?'Да':'Нет'],{type:'roi',id:y.effect.id})));
   tab('Цели периода',['Карточка','С','По','Цель','Факт при полноте','Отклонение','Состояние'],x.targets.map(y=>row([y.record.title,y.from,y.to,y.target/100,y.complete?y.actual/100:null,y.delta===null?null:y.delta/100,y.status],{type:'roi',id:y.record.id})));
+  if(a.lc9===true){
+   const r=economicReport(x),pending=draftCurrencyTotals(x,scope),drafts=x.draftRows.filter(v=>v.period_from>=scope.from&&v.period_to<=scope.to);
+   note('Суммы на проверке не входят в подтверждённые деньги. Полный факт цели — только при непрерывном покрытии закрытого периода. Аннулирование или изменение основания пересчитывает отклонение. Динамика группируется по окончанию периода; валюты не объединяются.');
+   fact('Целей с полным фактом',r.complete);fact('Закрытых целей без полного факта',r.incomplete);fact('Неразобранных отклонений',r.unreviewed);
+   tab('Деньги на проверке',['Валюта','Черновиков','Валовой эффект','Затраты','Инвестиции','Чистый эффект'],pending.map(v=>row([v.currency,v.count,v.gross/100,v.recurring/100,v.investment/100,v.net/100])));
+   tab('Факты на проверке',['Карточка','ID факта','С','По','Валюта','Чистый эффект','Регистратор','Основание','Актуальность'],drafts.map(v=>row([v.effect.title,v.id,v.period_from,v.period_to,v.effect.currency,factNet(v)/100,requiredName(v.registered_by),v.evidence,factCurrent(db,v.effect,v)&&v.actual_event_id===v.effect.actual_event_id?'Актуально':'Требуется проверка основания'],{type:'roi',id:v.effect_id,fact_id:v.id})));
+   const names=(kind,id)=>!id?null:kind==='person'?requiredName(id):labelRef('org.read',id);
+   for(const sheet of economicReportSheets(r,x,scope,names).filter(v=>['Динамика','Подразделения','Цели и отклонения','Причины','Денежные факты'].includes(v.name))){
+    const title=sheet.name==='Денежные факты'?'Основания подтверждённых фактов':sheet.name;
+    tab(title,sheet.headers,sheet.rows.map(cells=>row(cells,sheet.name==='Денежные факты'?{type:'roi',id:cells[1],fact_id:cells[2]}:sheet.name==='Цели и отклонения'?{type:'roi',id:cells[1]}:null)));
+   }
+   tab('Годовые сценарии',['Карточка','Валюта','Плановый валовый','Плановый чистый','Проверенный валовый','Проверенный чистый','Основание плана','Основание проверки','Актуальность проверки'],x.effects.map(v=>{
+    const p=calculateEffect(v.method,JSON.parse(v.plan_json)),actual=JSON.parse(v.actual_json||'null'),q=actual?calculateEffect(v.method,actual.inputs):null;
+    return row([v.title,v.currency,p.annualBenefit,p.annualNet,q?.annualBenefit??null,q?.annualNet??null,v.plan_basis,actual?.evidence??null,actual?effectStatus(db,v):null],{type:'roi',id:v.id});
+   }));
+   // In the detailed report the fact's register, verifier and source
+   // document are visible independently of the money aggregation.
+   tab('История денежных фактов',['Карточка','ID факта','С','По','Валюта','Чистый эффект','Состояние','Регистратор','Проверяющий','Первичный документ','Подтверждение','Причина аннулирования'],x.effects.flatMap(v=>rows(db,'SELECT * FROM economic_fact WHERE effect_id=? AND period_from>=? AND period_to<=? ORDER BY period_from,id',[v.id,scope.from,scope.to]).map(q=>row([v.title,q.id,q.period_from,q.period_to,v.currency,factNet(q)/100,({draft:'На проверке',confirmed:'Подтверждён',void:'Аннулирован'})[q.state],requiredName(q.registered_by),requiredName(q.verifier_id),q.evidence,q.confirmation_note??null,q.void_reason??null],{type:'roi',id:v.id,fact_id:q.id}))));
+   for(const c of [...new Set(r.series.map(v=>v.currency))]){
+    const facts=r.series.filter(v=>v.currency===c&&v.count),targets=r.series.filter(v=>v.currency===c&&v.targets);
+    chart('Подтверждённый эффект · '+c,facts.map(v=>v.key),[{name:'За месяц',data:facts.map(v=>v.net/100)},{name:'Накоплено',type:'line',data:facts.map(v=>v.cumulative/100)}]);
+    chart('Цель и полный факт · '+c,targets.map(v=>v.key),[{name:'Цель',data:targets.map(v=>v.planned/100)},{name:'Факт',data:targets.map(v=>v.actual/100)}]);
+   }
+  }
  }else if(f.kind==='actions'){
   const x=actionRows(db).filter(y=>(!f.person_id||y.owner_id===f.person_id||y.subject_id===f.person_id)&&(!f.unit_id||personUnit(db,y.owner_id,a.day)===f.unit_id)).map(y=>({...y,display:actionStatus(db,y)}));
   const active=new Set(['open','in_progress','implemented','ineffective']),group=x.filter(y=>f.state==='all'?active.has(y.display)||between(y.due_on):f.state==='open'?active.has(y.display):f.state==='overdue'?active.has(y.display)&&y.due_on<a.day:y.display===f.state);

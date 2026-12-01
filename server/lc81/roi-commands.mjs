@@ -55,6 +55,27 @@ function independentFact(db,a,r,x){
 const canConfirm=(db,a,r,x)=>x.state==='draft'&&cap(db,a,'roi.fact.confirm')&&independentFact(db,a,r,x)&&(!a.lc9||x.period_to<a.day&&x.actual_event_id===r.actual_event_id&&effectCurrent(db,r));
 const canVoid=(db,a,r,x)=>x.state!=='void'&&cap(db,a,'roi.fact.void')&&(!a.lc9?(x.state!=='confirmed'||independentFact(db,a,r,x)):(x.state==='draft'&&x.registered_by===a.personId&&cap(db,a,'roi.fact.save')||cap(db,a,'roi.fact.confirm')&&independentFact(db,a,r,x)));
 const summary=(db,a,r,x)=>({id:x.id,rev:x.rev,period_from:x.period_from,period_to:x.period_to,gross_minor:x.gross_minor,recurring_minor:x.recurring_minor,investment_minor:x.investment_minor,net_minor:factNet(x),state:x.state,current:factCurrent(db,r,x),registered_by:name(a,x.registered_by),verifier:name(a,x.verifier_id),evidence:x.evidence,note:x.confirmation_note||x.void_reason||null,cap:{save:x.state==='draft'&&x.registered_by===a.personId&&cap(db,a,'roi.fact.save'),confirm:canConfirm(db,a,r,x),void:canVoid(db,a,r,x)}});
+// Account-wide financial work queues, not a notification claiming a
+// particular employee was assigned as the only possible verifier.
+// Each row has an exact current fact/card version; hidden cards and
+// self-confirmation conflicts never contribute even to the queue count.
+export function roiFactQueue(db,a,mode,offset){
+ must(['mine','review'].includes(mode)&&Number.isSafeInteger(offset)&&offset>=0&&offset%50===0,400,'Неверная очередь или страница');
+ must(a.lc9===true&&cap(db,a,mode==='mine'?'roi.fact.save':'roi.fact.confirm'),403,'Очередь денежных фактов недоступна');
+ const cards=new Map(),items=[];
+ for(const x of rows(db,"SELECT * FROM economic_fact WHERE state='draft' ORDER BY period_to DESC,period_from DESC,id")){
+  if(mode==='mine'&&x.registered_by!==a.personId)continue;
+  if(!cards.has(x.effect_id)){
+   const r=find(db,'economic_effect',x.effect_id);
+   cards.set(x.effect_id,r?.state==='active'&&financialRecordAllowed(db,a,r.id)?r:null);
+  }
+  const r=cards.get(x.effect_id);if(!r)continue;
+  if(mode==='review'&&!canConfirm(db,a,r,x))continue;
+  const ready=x.period_to<a.day&&x.actual_event_id===r.actual_event_id&&effectCurrent(db,r);
+  items.push({id:x.id,rev:x.rev,effect_id:r.id,effect_rev:r.rev,title:r.title,currency:r.currency,period_from:x.period_from,period_to:x.period_to,net_minor:factNet(x),registered_by:name(a,x.registered_by),status:ready?'Ожидает независимого подтверждения':'Основания требуют повторной проверки'});
+ }
+ return {mode,total:items.length,offset,items:items.slice(offset,offset+50)};
+}
 export function roiOptions(db,a){
  must(cap(db,a,'roi.create'),403,'Создание карточки эффекта недоступно');
  const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id));

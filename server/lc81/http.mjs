@@ -325,6 +325,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/center/options'){reply(res,200,store.centerOptions(a.id,a.credential_revision,url.searchParams.get('kind')));return}
    if(req.method==='GET'&&p==='/api/lc81/center/view'){reply(res,200,store.centerWorkspace(a.id,a.credential_revision,url.searchParams.get('kind'),Object.fromEntries(['unit_id','from','to'].map(k=>[k,url.searchParams.get(k)]))));return}
    if(req.method==='GET'&&p==='/api/lc81/center/evidence'){reply(res,200,store.metricEvidence(a.id,a.credential_revision,url.searchParams.get('kind'),Object.fromEntries(['unit_id','from','to'].map(k=>[k,url.searchParams.get(k)])),url.searchParams.get('id'),Number(url.searchParams.get('offset')||0)));return}
+   if(req.method==='GET'&&p==='/api/lc81/roi/fact-queue'){reply(res,200,store.roiFactQueue(a.id,a.credential_revision,url.searchParams.get('mode'),Number(url.searchParams.get('offset')??0)));return}
    if(req.method==='GET'&&p==='/api/lc81/roi/options'){reply(res,200,store.roiOptions(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/roi/detail'){reply(res,200,store.roiDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='GET'&&p==='/api/lc81/roi/twi-options'){reply(res,200,store.roiTwiOptions(a.id,a.credential_revision,url.searchParams.get('id')));return}

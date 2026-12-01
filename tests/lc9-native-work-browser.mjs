@@ -8,6 +8,7 @@ import https from 'node:https';
 import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
 import {assertNativeMatrixWorkbook,matrixCellText} from './lc9-matrix-export-check.mjs';
+import {assertNativeEffectWorkbook} from './lc9-effect-export-check.mjs';
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const specs={
  practical:{label:'Практическая оценка',heading:'Назначенная практическая оценка',trigger:'Провести назначенную практическую оценку',options:'quality/planned-practical',submit:'quality/planned-practical/submit'},
@@ -327,7 +328,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal(await content.getByRole('button',{name:'Зарегистрировать денежный факт',exact:true}).count(),0);
     const reported=wait(page,'center/view','GET',{kind:'analytics.read'});await content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).click();const report=await checked(await reported);assert.deepEqual(report.currencies,[]);
     await content.getByRole('heading',{name:'Отчёт по экономическому эффекту',exact:true}).waitFor();await ready(page);
+    await content.getByRole('heading',{name:'Подробный отчёт ROI',exact:true}).waitFor();
+    const [full]=await Promise.all([wait(page,'analytics/report','POST'),content.getByRole('button',{name:'Сформировать подробный отчёт',exact:true}).click()]);
+    const detailReport=await checked(full);assert(detailReport.can_export);assert(detailReport.tables.some(x=>x.title==='Годовые сценарии'&&x.items.some(y=>y.cells[0]===title)));
+    const [exported,download]=await Promise.all([wait(page,'analytics/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:'Скачать полный отчёт XLSX',exact:true}).click()]);
+    assert.equal(exported.status(),200);assert.equal(download.suggestedFilename(),'TWI-03-REPORT-effect.xlsx');await assertNativeEffectWorkbook(await download.path(),detailReport);
     assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    console.log('LC95_CLEAN6K2_NATIVE_EFFECT_REPORT_XLSX_BROWSER_OK',page.viewportSize().width);
     console.log('LC95_CLEAN4C4_NATIVE_EFFECT_REPORT_BROWSER_OK',page.viewportSize().width);
    }finally{await ctx.close()}
   }
@@ -344,8 +351,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
    if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
    await nav.click();const content=page.locator('#content');await content.getByRole('heading',{name:'Экономический эффект',exact:true}).waitFor();
-   const row=content.locator('tbody tr').filter({has:page.getByText(title,{exact:true})});await row.waitFor();assert.equal(await row.count(),1);
-   const [opened]=await Promise.all([wait(page,'roi/detail','GET',{id}),row.getByRole('button',{name:'Открыть эффект',exact:true}).click()]);
+   let opened;
+   if(command==='fact.confirm'){
+    const [q]=await Promise.all([wait(page,'roi/fact-queue','GET',{mode:'review'}),content.getByRole('button',{name:'На моей проверке',exact:true}).click()]);
+    const queue=await checked(q);assert(queue.items.some(x=>x.id===fields.fact_id&&x.rev===fields.fact_rev&&x.effect_id===id));
+    const selected=content.locator('[data-fact-id="'+fields.fact_id+'"]');await selected.waitFor();
+    [opened]=await Promise.all([wait(page,'roi/detail','GET',{id}),selected.click()]);
+    await content.getByRole('button',{name:'Вернуться к очереди',exact:true}).waitFor();
+    console.log('LC95_CLEAN6K2_NATIVE_EXACT_FACT_QUEUE_BROWSER_OK',width);
+   }else{
+    const row=content.locator('tbody tr').filter({has:page.getByText(title,{exact:true})});await row.waitFor();assert.equal(await row.count(),1);
+    [opened]=await Promise.all([wait(page,'roi/detail','GET',{id}),row.getByRole('button',{name:'Открыть эффект',exact:true}).click()]);
+   }
    const d=await checked(opened);assert.equal(d.id,id);
    await content.getByRole('heading',{name:title,exact:true}).waitFor();
    let form,caption;

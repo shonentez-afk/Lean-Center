@@ -1284,6 +1284,12 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(roiUser.user.permissions.includes('roi.fact.create')&&roiUser.user.permissions.includes('roi.fact.confirm'));
   assert(cashReviewer.user.permissions.includes('roi.fact.confirm')&&!cashReviewer.user.permissions.includes('roi.fact.create'));
   assert(!cashReviewer.user.permissions.some(k=>['roi.create','roi.plan','roi.measure','sop.approval.director','lc9.access.admin'].includes(k)));
+  const queueUrl=mode=>'roi/fact-queue?mode='+mode+'&offset=0';
+  assert.equal((await req(queueUrl('mine'),cashReviewer.cookie)).status,403);
+  assert.equal((await req(queueUrl('review'),admin.cookie)).status,403);
+  assert.equal((await req('roi/fact-queue?mode=review&offset=1',cashReviewer.cookie)).status,400);
+  assert.deepEqual((await ok(queueUrl('mine'),roiUser.cookie)).items,[]);
+  assert.deepEqual((await ok(queueUrl('review'),cashReviewer.cookie)).items,[]);
   const cashDay=plus(saved.day,-1),cashReportUrl='center/view?kind=analytics.read&unit_id='+saved.unit_id+'&from='+plus(saved.day,-30)+'&to='+saved.day;
   const factFields={period_from:cashDay,period_to:cashDay,gross_minor:120000,recurring_minor:10000,investment_minor:20000,evidence:'Учебный первичный документ QA-ROI-01'};
   const factCommand=(command,fields)=>({id:effect.id,expected_revision:target.rev,command,fields});
@@ -1291,6 +1297,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',{...factFields,period_from:saved.day,period_to:saved.day}))).status,422);
   const moneyDraft=nativeBrowser?await nativeBrowser.submitMoneyFact({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title,fields:factFields,command:'fact.create',width:1440}):await ok('roi/change',roiUser.cookie,factCommand('fact.create',factFields));
   const draftDetail=await effectDetail();assert.equal(draftDetail.facts[0].state,'draft');assert(!draftDetail.facts[0].cap.confirm);
+  const ownQueue=await ok(queueUrl('mine'),roiUser.cookie),independentQueue=await ok(queueUrl('review'),cashReviewer.cookie);
+  assert.equal(ownQueue.total,1);assert.equal(independentQueue.total,1);
+  assert.deepEqual(ownQueue.items,independentQueue.items);assert.equal(ownQueue.items[0].id,moneyDraft.id);assert.equal(ownQueue.items[0].effect_id,effect.id);assert.equal(ownQueue.items[0].rev,moneyDraft.rev);assert.equal(ownQueue.items[0].net_minor,90000);
+  assert.deepEqual((await ok(queueUrl('review'),roiUser.cookie)).items,[]);
+  const nextQueue=await ok('roi/fact-queue?mode=review&offset=50',cashReviewer.cookie);assert.equal(nextQueue.total,1);assert.deepEqual(nextQueue.items,[]);
   const draftReport=await ok(cashReportUrl,roiUser.cookie);
   assert.deepEqual(draftReport.currencies,[]);assert.deepEqual(draftReport.draft_currencies,[{currency:'RUB',count:1,gross:120000,recurring:10000,investment:20000,net:90000}]);
   assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',factFields))).status,422);
@@ -1299,6 +1310,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('roi/change',cashReviewer.cookie,factCommand('fact.confirm',{fact_id:moneyDraft.id,fact_rev:moneyDraft.rev,note:'Устаревший черновик'}))).status,409);
   const confirmFields={fact_id:moneyDraft.id,fact_rev:revisedMoney.rev,note:'Учебная независимая сверка первичного документа'};
   const verifiedMoney=nativeBrowser?await nativeBrowser.submitMoneyFact({login:'status-only',password:registrarAccount.issued_password,id:effect.id,title:roiPacket.title,fields:confirmFields,command:'fact.confirm',width:390}):await ok('roi/change',cashReviewer.cookie,factCommand('fact.confirm',confirmFields));
+  assert.deepEqual((await ok(queueUrl('mine'),roiUser.cookie)).items,[]);
+  assert.deepEqual((await ok(queueUrl('review'),cashReviewer.cookie)).items,[]);
   const moneyReport=await ok(cashReportUrl,roiUser.cookie);
   assert.deepEqual(moneyReport.currencies,[{currency:'RUB',count:1,gross:130000,recurring:10000,investment:20000,net:100000}]);assert.deepEqual(moneyReport.draft_currencies,[]);
   assert.equal(moneyReport.metrics.find(m=>m.id==='effect_facts').value,1);
@@ -1313,6 +1326,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   roiUser=await login('first-twi',newer);cashReviewer=await login('status-only',registrarAccount.issued_password);
   const otherMoneyDraft=await ok('roi/change',cashReviewer.cookie,factCommand('fact.create',{...factFields,period_from:plus(saved.day,-2),period_to:plus(saved.day,-2),evidence:'Учебный документ другого регистратора'}));
   assert(!(await effectDetail()).facts.find(f=>f.id===otherMoneyDraft.id).cap.confirm);
+  assert.deepEqual((await ok(queueUrl('review'),roiUser.cookie)).items,[]);
+  assert.deepEqual((await ok(queueUrl('review'),cashReviewer.cookie)).items,[]);
+  assert.equal((await ok(queueUrl('mine'),cashReviewer.cookie)).items[0].id,otherMoneyDraft.id);
   assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.confirm',{fact_id:otherMoneyDraft.id,fact_rev:otherMoneyDraft.rev,note:'Проверка собственного расчёта другим регистратором'}))).status,403);
   await ok('roi/change',cashReviewer.cookie,factCommand('fact.void',{fact_id:otherMoneyDraft.id,fact_rev:otherMoneyDraft.rev,reason:'Отзыв собственного черновика'}));
   const restoredMoney=await effectDetail();assert.equal(restoredMoney.facts.find(f=>f.id===moneyReplacement.id).state,'confirmed');
@@ -1323,6 +1339,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   roiUser=await login('first-twi',newer);cashReviewer=await login('status-only',registrarAccount.issued_password);
   assert(!roiUser.user.permissions.some(k=>k.startsWith('roi.fact.')));assert.equal((await req('roi/detail?id='+effect.id,cashReviewer.cookie)).status,404);
   assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',factFields))).status,403);
+  assert.equal((await req(queueUrl('mine'),roiUser.cookie)).status,403);
+  assert.equal((await req(queueUrl('review'),cashReviewer.cookie)).status,403);
+  console.log('LC95_CLEAN6K2_NATIVE_QUEUES_LIVE_ACCESS_CONFLICTS_REVISIONS_OK');
   console.log('LC95_CLEAN6K_NATIVE_MONEY_REGISTRATION_INDEPENDENT_CONFIRM_VOID_REPORT_REOPEN_REVOKE_OK');
   const stampWithRoi=(await ok('session',roiUser.cookie)).user.access_stamp;
   await stop();await boot({ownerMaintenance:true});

@@ -54,7 +54,7 @@ import {personCard} from './person-card.mjs';
 import {familiarizationList,prepareFamiliarizationAck,confirmFamiliarization,setFamiliarizationDeadline,checkFamiliarizationIntegrity,familiarizationMetrics,familiarizationMetricId,familiarizationScopeOptions,changeFamiliarizationScope,linkFamiliarizationTraining,familiarizationCalendar,hasOwnFamiliarization} from './sop-familiarization.mjs';
 import {calendarWorkspace,calendarOptions,calendarDetail,createSchedule,changeSchedule,scheduleView,centerOptions,centerWorkspace,metricEvidence} from './center-commands.mjs';
 import {plannedPracticalOptions,submitPlannedPractical} from './lc9-practical-workflow.mjs';
-import {roiOptions,roiView,roiDetail,createRoi,changeRoi,roiMeasureContext,measureRoi,roiTwiOptions,previewRoiTwi} from './roi-commands.mjs';
+import {roiOptions,roiView,roiDetail,roiFactQueue,createRoi,changeRoi,roiMeasureContext,measureRoi,roiTwiOptions,previewRoiTwi} from './roi-commands.mjs';
 import {competencyOptions,competencyChange,competencyView,assessmentDetail} from './competency-commands.mjs';
 import {mentorOptions,changeMentor,mentorView} from './mentor-commands.mjs';
 import {instructorAnnualView,changeInstructorStatus,checkInstructorStatusIntegrity,annualWorkbook} from './lc9-annual-status.mjs';
@@ -1248,6 +1248,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    must(m,404,'Показатель недоступен');
    const {evidence,...view}=m;return {...view,total:evidence.length,offset,items:evidence.slice(offset,offset+50)};
   })},
+  roiFactQueue(actor,revision,mode,offset){return read(db=>roiFactQueue(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),mode,offset))},
   roiOptions(actor,revision){return read(db=>roiOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   roiDetail(actor,revision,id){return read(db=>roiDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   createRoi(actor,revision,input){return mutate(db=>createRoi(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},

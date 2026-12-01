@@ -810,7 +810,7 @@ async function importPanel(){
 assistantUI=createAssistantUI({api,button,panel,table,el,input,select,note,openLinked,permitted:()=>!!user?.permissions.includes('assistant.read')});
 finalUI=createFinalUI({api,button,panel,table,el,input,select,note,discard,openLinked});
 trainingUI=createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),personCalendar:(mode,id)=>centerUI.calendar(mode,id),twiReport:context=>finalUI.twiReport(context),openFamiliarization,recovery});
-centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),selfPlanEditor:(host,id,back)=>trainingUI.selfPlanEditor(host,id,back),selfAssign:(host,person)=>trainingUI.selfAssign(host,person),selfPlansPanel:(host,person)=>trainingUI.selfPlansPanel(host,person),nativeLinks:()=>!!user?.lc9_navigation,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
+centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),selfPlanEditor:(host,id,back)=>trainingUI.selfPlanEditor(host,id,back),selfAssign:(host,person)=>trainingUI.selfAssign(host,person),selfPlansPanel:(host,person)=>trainingUI.selfPlansPanel(host,person),nativeLinks:()=>!!user?.lc9_navigation,roiDetailedReport:shared=>finalUI.analytics(shared,'effect'),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
  if(!user?.workspace_actions.includes('metrics.read'))return fallback();
  if(!discard())return;centerUI.focusMetric(id,scope);page='metrics.read';await render();
 }});
@@ -837,7 +837,7 @@ async function openLinkedRecord(host,r){
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);
  if(r.type==='frv_report')return finalUI.frvDetail(host,r.id);
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);
- if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id);
+ if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id,r.type==='roi'&&r.fact_id?{fact_id:r.fact_id}:null);
  if(r.type==='sop')return libraryUI.card(host,r.id);
  if(r.type==='operation'){
   const {data}=await api('resources?action=operation.read&id='+encodeURIComponent(r.id));

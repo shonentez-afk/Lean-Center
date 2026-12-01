@@ -6,7 +6,7 @@ import {localChart} from '/shared/center-report.js';
 function sameEvidenceRoute(a,b){
  return !!a&&!!b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&a[k]===b[k]);
 }
-export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel,nativeLinks=()=>false}){
+export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel,nativeLinks=()=>false,roiDetailedReport=null}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
@@ -646,8 +646,13 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   });
   hostSet(host,panel('Основание TWI · два непересекающихся периода',kind,choose,sub,result));
  }
- async function roiCard(host,id){
-  if(!discard())return;const d=await api(query('roi/detail',{id})),sub=el('div'),n=panel(d.title,el('p',d.status+' · '+d.currency+' · '+(d.owner||'—')+' · контроль '+d.review_due),route(sub,d.source,'Открыть исходный документ / мероприятие'));
+ async function roiCard(host,id,focus=null,back=null){
+  if(!discard())return;const d=await api(query('roi/detail',{id}));
+  const chosen=focus?.fact_id?d.facts.find(x=>x.id===focus.fact_id):null;
+  if(focus?.fact_id&&(!chosen||focus.fact_rev!==undefined&&chosen.rev!==focus.fact_rev||focus.effect_rev!==undefined&&d.rev!==focus.effect_rev||focus.mode==='review'&&!chosen.cap.confirm||focus.mode==='mine'&&chosen.state!=='draft'))throw Error('Денежный факт изменился. Обновите очередь или отчёт.');
+  const sub=el('div'),n=panel(d.title,el('p',d.status+' · '+d.currency+' · '+(d.owner||'—')+' · контроль '+d.review_due),route(sub,d.source,'Открыть исходный документ / мероприятие'));
+  if(back)n.append(button('Вернуться к очереди',back));
+  const factLinks=new Map();
   const command=(command,fields)=>save('roi/change',{id:d.id,expected_revision:d.rev,command,fields},'Карточка / факт обновлены');
   n.append(panel('Исходный годовой сценарий',el('p',d.plan.basis),resultTable(d.plan.result,d.currency)));
   if(d.actual)n.append(panel(d.actual.current?'Проверенный годовой сценарий':'Прежняя проверка · основания утратили актуальность',el('p',(d.actual.reviewer||'—')+' · '+d.actual.evidence),resultTable(d.actual.result,d.currency),...(d.actual.measurement?[el('p','ФРВ: до '+fmt(d.actual.measurement.before)+' с · после '+fmt(d.actual.measurement.after)+' с · полных циклов '+d.actual.measurement.baselineCount+' / '+d.actual.measurement.improvedCount)]:[])));
@@ -664,7 +669,9 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   if(d.cap.fact)facts.append(button('Зарегистрировать денежный факт',()=>{if(discard())factEditor(sub,d,null,command)},'primary'));
   facts.append(d.facts.length?table(['Период','Валовый','Затраты','Инвестиции','Чистый','Статус','Действия'],d.facts.map(x=>{
    const a=el('div');
-   a.append(button('Основание',()=>hostSet(sub,panel('Факт '+x.period_from+' — '+x.period_to,el('p',x.evidence),el('p','Регистратор: '+(x.registered_by||'—')+' · проверяющий: '+(x.verifier||'—')),el('p',x.note||'')))));
+   const basis=()=>hostSet(sub,panel('Факт '+x.period_from+' — '+x.period_to,el('p',x.evidence),el('p','Регистратор: '+(x.registered_by||'—')+' · проверяющий: '+(x.verifier||'—')),el('p',x.note||'')));
+   a.dataset.moneyFact=x.id;factLinks.set(x.id,{a,basis});
+   a.append(button('Основание',basis));
    if(x.cap.save)a.append(button('Изменить черновик',()=>{if(discard())factEditor(sub,d,x,command)}));
    if(x.cap.confirm)a.append(button('Подтвердить факт',()=>{if(discard())hostSet(sub,panel('Независимое подтверждение',form([input('note','Основание подтверждения')],'Подтвердить',f=>command('fact.confirm',{fact_id:x.id,fact_rev:x.rev,note:value(f,'note')}))))}));
    if(x.cap.void)a.append(button('Аннулировать факт',()=>{if(discard())hostSet(sub,panel('Аннулирование денежного факта',form([input('reason','Основание')],'Аннулировать',f=>command('fact.void',{fact_id:x.id,fact_rev:x.rev,reason:value(f,'reason')}))))}));
@@ -680,13 +687,41 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    return [t.from+' — '+t.to,money(t.target_minor,d.currency),money(t.actual_minor,d.currency),money(t.delta_minor,d.currency),t.status,a];
   })):empty());
   n.append(facts,targets,assistant({type:'roi',id}),sub);hostSet(host,n);
+  if(chosen){const selected=factLinks.get(chosen.id);selected?.basis();selected?.a.scrollIntoView({block:'nearest'});}
+ }
+ async function moneyQueue(host,mode,offset=0){
+  if(!discard())return;
+  const endpoint=query('roi/fact-queue',{mode,offset}),d=await api(endpoint);
+  const title=mode==='mine'?'Жду проверки':'На моей проверке';
+  const open=async x=>{
+   if(!discard())return;
+   const now=await api(endpoint);
+   if(!now.items.some(y=>y.id===x.id&&y.rev===x.rev&&y.effect_id===x.effect_id&&y.effect_rev===x.effect_rev))throw Error('Факт изменился. Обновите очередь.');
+   await roiCard(host,x.effect_id,{fact_id:x.id,fact_rev:x.rev,effect_rev:x.effect_rev,mode},()=>moneyQueue(host,mode,offset));
+  };
+  const n=panel(title,el('p','Записей: '+d.total),el('p',mode==='review'?'Только доступные вам факты с актуальным основанием и независимым подтверждением.':'Ваши незакрытые денежные факты. Отсутствие проверяющего не означает подтверждение.','muted'));
+  n.append(d.items.length?table(['Карточка','Период','Чистый факт','Регистратор','Состояние','Действия'],d.items.map(x=>{
+   const b=button('Открыть денежный факт',()=>open(x));b.dataset.factId=x.id;
+   return [x.title,x.period_from+' — '+x.period_to,money(x.net_minor,x.currency),x.registered_by,x.status,b];
+  })):empty('В этой очереди нет доступных записей'));
+  if(offset)n.append(button('Предыдущие 50',()=>moneyQueue(host,mode,Math.max(0,offset-50))));
+  if(offset+50<d.total)n.append(button('Следующие 50',()=>moneyQueue(host,mode,offset+50)));
+  n.append(button('Обновить очередь',()=>moneyQueue(host,mode,offset)));
+  hostSet(host,n);
  }
  function roiPanel(items,user){
   const host=el('div'),n=panel('Экономический эффект',el('p','Годовые сценарии, факты за закрытые периоды и денежные цели — разные сущности. Финансовые детали требуют отдельных полномочий уровня предприятия.'));
   if(user.person_id&&user.permissions.includes('roi.create'))n.append(button('Создать карточку эффекта',()=>roiEditor(host),'primary'));
-  if(user.lc9&&user.permissions.includes('roi.detail')&&user.permissions.includes('analytics.read'))n.append(button('Отчёт по экономическому эффекту',async()=>{if(discard())hostSet(host,await report('analytics.read','roi'))}));
+  if(user.lc9&&user.permissions.includes('roi.fact.save'))n.append(button('Жду проверки',()=>moneyQueue(host,'mine')));
+  if(user.lc9&&user.permissions.includes('roi.fact.confirm'))n.append(button('На моей проверке',()=>moneyQueue(host,'review')));
+  if(user.lc9&&user.permissions.includes('roi.detail')&&user.permissions.includes('analytics.read'))n.append(button('Отчёт по экономическому эффекту',async()=>{
+   if(!discard())return;
+   const r=await report('analytics.read','roi');
+   if(roiDetailedReport)r.firstElementChild.after(await roiDetailedReport(r.lc81ReportScope));
+   hostSet(host,r);
+  }));
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }
- return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
+ return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id,focus=null)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id,focus)};
 }
