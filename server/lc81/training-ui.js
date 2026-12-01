@@ -673,7 +673,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const legacy=items.filter(r=>!r.code.startsWith('LC9M:'));
   n.append(panel('Матрицы вне месячного цикла',legacy.length?table(['Код','Название','Версия','Срез','Цель','Сотрудников','Навыков','Состояние','Действия'],legacy.map(r=>[r.code,r.title,r.version_no,r.base_on,r.target_on,r.people,r.skills,state[r.state]||r.state,r.can_detail?button('Открыть матрицу',()=>matrix(host,r.id)):'Только чтение'])):empty()),host);return n;
  }
- async function card(host,id){
+ async function card(host,id,initialTab='overview'){
   if(!discard())return;
   const d=await api('person/card?id='+encodeURIComponent(id)),n=panel('Карточка сотрудника · '+d.person.display_name,el('p',[d.person.employee_code,d.person.unit,d.person.position,d.person.shift?'Смена: '+d.person.shift:null,...(d.person.roles||[])].filter(Boolean).join(' · ')));
   const tabs=el('div',undefined,'lc81-card-tabs row'),body=el('div'),search=input('person_records_search','Поиск связанных записей','search',false),quick=el('div',undefined,'row'),quickHost=el('div');
@@ -699,7 +699,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   ];
   const sectionFor=g=>d.sections.filter(s=>g[2].includes(s.action));
   const enabled=g=>g[0]==='overview'||g[0]==='matrix'&&Array.isArray(d.own_competences)||g[0]==='effect'&&d.can_twi_report||sectionFor(g).length>0;
-  let active='overview';
+  let active=groups.some(g=>g[0]===initialTab&&enabled(g))?initialTab:'overview';
   const reg=el('div');
   if(d.can_journal)quick.append(button('Журнал инструктажей сотрудника',async()=>{if(discard())quickHost.replaceChildren(await registerPanel('journal',id))}));
   if(d.familiarization_total)quick.append(button('Все ознакомления сотрудника · '+d.familiarization_total,()=>openFamiliarization(quickHost,{kind:'visible',person_id:id})));

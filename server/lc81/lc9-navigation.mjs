@@ -70,8 +70,53 @@ export const LC9_NATIVE_PROFILES=Object.freeze(Object.fromEntries(Object.entries
  TWI_EFFECT_PLANNER:native('economic_capability',90,[])
 }).map(([code,p])=>['LC81_TWI_'+code,p])));
 const nativeDashboardProfiles=new Set(['INTERNAL_TRAINER','LINE_MANAGER','UNIT_HEAD','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','TWI_PORTAL_HEAD'].map(k=>'LC81_TWI_'+k));
-const learnerPrimary=['plan.read','person.read_basic','calendar.read','sop.read_effective','remarks.read'];
-const learnerHidden=['sop.read_steps','sop.read_history','sop.constructor','sop.read_linked_frv','sop.approvals','frv.read','instruction.view'];
+// CLEAN-4D2C1: main-menu order uses existing live route IDs, not imaginary
+// modules. These are account-mode presentation defaults, not permissions.
+// The exact grant contexts below still have their own narrower action list.
+const agenda=['plan.read','calendar.read'],sop=['sop.read_effective'];
+const authorRoutes=['sop.constructor','frv.read'];
+const managerRoutes=['center.read',...agenda,'person.read_directory','org.read','training.read','matrix.read',...sop,'remarks.read','task.read','analytics.read'];
+const leadershipRoutes=['lc9.leadership.read',...agenda,'task.read'];
+const adminRoutes=['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal'];
+export const LC9_NATIVE_MENUS=Object.freeze(Object.fromEntries(Object.entries({
+ EMPLOYEE:[...agenda,...sop,'person.read_basic','task.read','remarks.read'],
+ TRAINEE:[...agenda,...sop],
+ INSTRUCTOR:[...agenda,'person.read_basic',...sop,...authorRoutes,'instruction.view','task.read'],
+ INTERNAL_TRAINER:['center.read',...agenda,'mentoring.view','person.read_directory','org.read','training.read','matrix.read','audit.read',...sop,'remarks.read','task.read','analytics.read',...authorRoutes],
+ LINE_MANAGER:[...managerRoutes,'mentoring.view'],
+ SHIFT_HEAD:['lc9.shift.read',...agenda,'person.read_directory','org.read','workplace.read','training.read','matrix.read',...sop,'task.read'],
+ UNIT_HEAD:[...managerRoutes,'lc9.access.request','workplace.read'],
+ HR:['person.read_directory','org.read','employment.read','profession.read','position.read','shift.read'],
+ CHANGE_AGENT:['analytics.read','center.read','task.read','matrix.read','audit.read','sop.evaluation.read'],
+ SAFETY_HEAD:['center.read',...agenda,...sop,'workplace.read','task.read','analytics.read','sop.approvals'],
+ CHIEF_ENGINEER:['center.read',...agenda,...sop,'org.read','workplace.read','task.read','analytics.read','sop.approvals'],
+ DIRECTOR:['center.read',...agenda,'org.read',...sop,'task.read','analytics.read','sop.approvals'],
+ SOP_AUTHOR:['sop.constructor',...agenda,...sop,'sop.read_history','sop.approvals','frv.read','task.read'],
+ OBSERVER:['center.read','analytics.read','org.read'],
+ INSTRUCTOR_STATUS_REGISTRAR:['authorization.read','person.read_directory','org.read','audit.read'],
+ TWI_PORTAL_HEAD:['center.read','roi.read','task.read','analytics.read','org.read',...agenda],
+ REFERENCE_ADMIN:['org.read','profession.read','position.read','shift.read','import.view'],
+ ACCESS_ADMIN:adminRoutes,
+ PRODUCTION_HEAD:leadershipRoutes,
+ PRODUCTION_DIRECTOR:leadershipRoutes,
+ COMMERCIAL_DIRECTOR:leadershipRoutes,
+ TWI_EFFECT_PLANNER:['roi.read']
+}).map(([code,items])=>['LC81_TWI_'+code,Object.freeze([...items])])));
+// Only use the native compact layout when all live grants are known. A
+// configured copy or unknown role retains the previous layout and may
+// still override presentation via its separately published menu.
+function nativeDefaultMenu(known,grants,available,admin,learnerOnly){
+ if(admin||!known.length||known.length!==grants.length)return [];
+ const codes=new Set(known.map(g=>g.code)),ordered=[...codes].sort((a,b)=>LC9_NATIVE_PROFILES[a].priority-LC9_NATIVE_PROFILES[b].priority||a.localeCompare(b));
+ const primary=learnerOnly?LC9_NATIVE_MENUS.LC81_TWI_TRAINEE:[...new Set(ordered.flatMap(code=>LC9_NATIVE_MENUS[code].filter(action=>action!=='roi.read'||codes.has('LC81_TWI_TWI_EFFECT_PLANNER'))))];
+ const strict=learnerOnly||ordered.every(code=>['LC81_TWI_REFERENCE_ADMIN','LC81_TWI_ACCESS_ADMIN'].includes(code));
+ const allowed=new Set(available),main=primary.filter(action=>allowed.has(action)),seen=new Set(main);
+ // All remaining authorized tools are still reachable in "More" pending
+ // exact in-card transitions. Personal and purely administrative profiles
+ // have deliberately compact navigation; no endpoint is changed here.
+ return [...main.map(action=>({action,group:learnerOnly?'Ежедневная работа':'Рабочие разделы',place:'main'})),
+ ...available.filter(action=>!seen.has(action)).map(action=>({action,group:'Дополнительные инструменты',place:strict?'hidden':'more'}))];
+}
 // Inputs are produced by sessionView from live grants and the actual
 // server-computed workspace list. Never use profile aliases or HR positions.
 // No per-grant action/scope union is constructed here. The exact dashboard
@@ -80,7 +125,7 @@ export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[]
  const actions=new Set(available),custom=new Map((menu||[]).map(x=>[x.action,x]));
  const known=grants.filter(g=>Object.hasOwn(LC9_NATIVE_PROFILES,g.code));
  const learnerOnly=!admin&&grants.length>0&&grants.some(g=>g.code==='LC81_TWI_TRAINEE')&&grants.every(g=>g.scope==='self'&&['LC81_TWI_TRAINEE','LC81_TWI_EMPLOYEE'].includes(g.code));
- const defaults=learnerOnly?[...learnerPrimary.filter(a=>actions.has(a)).map(action=>({action,group:action==='person.read_basic'?'Люди и компетенции':'Ежедневная работа',place:'main'})),...learnerHidden.filter(a=>actions.has(a)).map(action=>({action,group:'СОП и улучшения',place:'hidden'}))]:[];
+ const defaults=nativeDefaultMenu(known,grants,available,admin,learnerOnly);
  const hidden=new Set([...defaults,...(menu||[])].filter(x=>x.place==='hidden'&&(custom.get(x.action)?.place??x.place)==='hidden').map(x=>x.action));
  const visible=a=>actions.has(a)&&!hidden.has(a);
  const choices=[...known].sort((a,b)=>LC9_NATIVE_PROFILES[a.code].priority-LC9_NATIVE_PROFILES[b.code].priority||a.code.localeCompare(b.code)||a.id.localeCompare(b.id));

@@ -334,8 +334,22 @@ export async function createNativeWorkBrowser(root,getServer){
     assert(!((await nav.textContent()).includes('Наставники и ВТ')));
     if(person.learner){
      for(const a of ['sop.constructor','sop.read_history','frv.read','instruction.view'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),0,a);
-     assert.equal(await nav.locator('[data-action="person.read_basic"]').textContent(),'Моя карточка и компетенции');
-     for(const a of ['calendar.read','sop.read_effective','remarks.read'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),1,a);
+     assert.deepEqual(keys,['plan.read','calendar.read','sop.read_effective']);
+     const content=page.locator('#content');
+     const ownCard=async(label,heading)=>{
+      const response=wait(page,'person/card','GET',{id:session.person_id});
+      await content.getByRole('button',{name:label,exact:true}).click();
+      const d=await checked(await response);assert.equal(d.person.id,session.person_id);
+      await content.getByRole('heading',{name:heading,exact:true}).waitFor();await ready(page);
+     };
+     await ownCard('Мои компетенции','Мои компетенции');
+     await ownCard('Мои рабочие места','Рабочие назначения');
+     const catalog=nav.locator('[data-action="sop.read_effective"]'),group=catalog.locator('xpath=ancestor::details');
+     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+     if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+     await catalog.click();await content.getByRole('button',{name:'Мои замечания',exact:true}).waitFor();await ready(page);
+     assert.equal(await nav.locator('[data-action="remarks.read"]').count(),0);
+     console.log('LC95_CLEAN4D2C1_NATIVE_LEARNER_PERSONAL_PLAN_AND_CATALOG_BROWSER_OK',width);
     }else{
      assert.equal(await nav.locator('[data-action="instruction.view"]').count(),1);
      assert.equal(await nav.locator('[data-action="sop.constructor"]').count(),1);

@@ -33,7 +33,7 @@ const adminPages=Object.freeze({admin:'Начало работы','admin.enterpr
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const titleFor=key=>{
  if(user?.lc9){
-  if(user.lc9_navigation?.learner_only&&key==='person.read_basic')return 'Моя карточка и компетенции';
+  if(user.lc9_navigation?.learner_only&&key==='person.read_basic')return 'Мои компетенции и рабочие места';
   if(user.lc9_navigation&&key==='remarks.read')return 'Замечания по СОП';
   if(key==='audit.read')return 'Аудит первого уровня';
   if(key==='authorization.read')return 'Полномочия инструкторов';
@@ -1117,7 +1117,19 @@ async function render(){
    if(serial===sequence)$('content').replaceChildren(content);return;
   }
   if(['calendar.read','plan.read'].includes(page)){
-   const content=await centerUI.calendar(page==='plan.read'?'plan':'calendar');if(serial===sequence)$('content').replaceChildren(content);return;
+   const content=await centerUI.calendar(page==='plan.read'?'plan':'calendar');if(serial!==sequence)return;
+   if(page==='plan.read'&&user.lc9_navigation?.learner_only&&user.person_id){
+    const links=el('div',undefined,'row'),host=el('div'),id=user.person_id;
+    if(user.workspace_actions.includes('person.read_basic')&&user.permissions.includes('person.read_card')){
+     links.append(button('История и результаты',()=>trainingUI.card(host,id,'training')),
+      button('Мои компетенции',()=>trainingUI.card(host,id,'matrix')),
+      button('Мои рабочие места',()=>trainingUI.card(host,id,'overview')));
+     if(['person.read_basic','assessment.read','development.read'].every(k=>user.permissions.includes(k)))links.append(button('Мои месячные матрицы',()=>trainingUI.scopedMatrixPanel(host)));
+    }
+    if(user.workspace_actions.includes('task.read'))links.append(button('Мои поручения',async()=>{if(discard()){page='task.read';await render()}}));
+    if(links.childElementCount)content.prepend(panel('Мои записи',links,host));
+   }
+   $('content').replaceChildren(content);return;
   }
   if(['journal.view','retraining.view'].includes(page)){const n=await trainingUI.registerPanel(page==='journal.view'?'journal':'retraining');if(serial===sequence)$('content').replaceChildren(n);return}
    if(page==='sop.evaluation.read'){const n=await trainingUI.sopEvaluationPanel();if(serial===sequence)$('content').replaceChildren(n);return}
@@ -1144,7 +1156,11 @@ async function render(){
    if(user.person_id&&(user.permissions.includes('matrix.read')||['person.read_basic','assessment.read','development.read'].every(k=>user.permissions.includes(k))))content.prepend(button('Мои месячные матрицы',()=>trainingUI.scopedMatrixPanel(host),'primary'));
    $('content').replaceChildren(content);return;
   }
-  if(page==='sop.read_effective'){$('content').replaceChildren(libraryUI.effective(data.items));return;}
+  if(page==='sop.read_effective'){
+   const content=libraryUI.effective(data.items);
+   if(user.lc9_navigation?.learner_only&&user.workspace_actions.includes('remarks.read'))content.prepend(button('Мои замечания',async()=>{if(discard()){page='remarks.read';await render()}}));
+   $('content').replaceChildren(content);return;
+  }
    if(page==='sop.read_history'||page==='frv.read'){
    const kind=page==='sop.read_history'?'sop':'frv',info=await api('library/info?kind='+kind);
    if(serial!==sequence)return;

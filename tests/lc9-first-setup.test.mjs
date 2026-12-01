@@ -365,6 +365,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(learner.user.lc9_navigation.start,'plan.read');assert(learner.user.lc9_navigation.learner_only);
   assert.deepEqual(learner.user.lc9_navigation.profiles,[{code:'LC81_TWI_TRAINEE',workspace:'learner'}]);
   assert(learner.user.lc9_navigation.menu.some(x=>x.action==='sop.constructor'&&x.place==='hidden'));
+  assert.deepEqual(learner.user.lc9_navigation.menu.filter(x=>x.place==='main').map(x=>x.action),['plan.read','calendar.read','sop.read_effective']);
   // Presentation is not a new security boundary; keep the existing author floor until a separate authorization change.
   assert(learner.user.workspace_actions.includes('sop.constructor'));
   assert(!learner.user.workspace_actions.includes('center.read'));
@@ -401,7 +402,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const ownPractical=()=>ok('quality/planned-practical?id='+livePlan.id,author.cookie);
   const instructorSession=(await ok('session',author.cookie)).user;
   assert.equal(instructorSession.lc9_navigation.start,'plan.read');assert(!instructorSession.lc9_navigation.learner_only);
-  assert.equal((await ok('session',reviewer.cookie)).user.lc9_navigation.start,'center.read');
+  const reviewerSession=(await ok('session',reviewer.cookie)).user;
+  assert.equal(reviewerSession.lc9_navigation.start,'center.read');
+  const mainActions=u=>u.lc9_navigation.menu.filter(x=>x.place==='main').map(x=>x.action);
+  assert.deepEqual(mainActions(instructorSession).slice(0,4),['plan.read','calendar.read','person.read_basic','sop.read_effective']);
+  assert(mainActions(instructorSession).includes('instruction.view'));assert(!mainActions(instructorSession).includes('center.read'));
+  assert.deepEqual(mainActions(reviewerSession).slice(0,4),['center.read','plan.read','calendar.read','mentoring.view']);
+  const adminSession=(await ok('session',admin.cookie)).user;
+  assert.deepEqual(mainActions(adminSession).slice(0,5),['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal']);
+  assert(!mainActions(adminSession).includes('sop.constructor'));
+  console.log('LC95_CLEAN4D2C1_NATIVE_ROLE_MAIN_MENU_ORDER_OK');
   if(nativeBrowser)await nativeBrowser.inspectNavigation([{login:'native-learner',password:learnerAccount.issued_password,learner:true},{login:'ordinary-twi-0',password:instructor.account.issued_password,learner:false}]);
   console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_START_EXACT_ROLE_CROSSWALK_OK');
   assert(instructorSession.workspace_actions.includes('plan.read'),'Native assigned instructor must have a personal plan workspace');

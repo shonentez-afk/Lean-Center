@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,nativeNavigationPlan} from '../server/lc81/lc9-navigation.mjs';
+import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeNavigationPlan} from '../server/lc81/lc9-navigation.mjs';
 test('LC9 target profiles have distinct starts, no duplicated sections and no legacy workflow',()=>{
  assert.equal(Object.keys(LC9_PROFILES).length,14);
  for(const p of Object.values(LC9_PROFILES)){
@@ -42,11 +42,12 @@ test('CLEAN-4D2A learner menu and personal start only for exact self grants',()=
  const available=['person.read_basic','plan.read','calendar.read','sop.read_effective','remarks.read','sop.constructor','sop.read_history','frv.read','instruction.view'];
  const g=grant('TRAINEE'),v=nativeNavigationPlan({grants:[g],available});
  assert.equal(v.start,'plan.read');assert(v.learner_only);
- assert.deepEqual(v.menu.filter(x=>x.place==='hidden').map(x=>x.action),['sop.read_history','sop.constructor','frv.read','instruction.view']);
+ assert.deepEqual(v.menu.filter(x=>x.place==='main').map(x=>x.action),['plan.read','calendar.read','sop.read_effective']);
+ assert.deepEqual(v.menu.filter(x=>x.place==='hidden').map(x=>x.action),['person.read_basic','remarks.read','sop.constructor','sop.read_history','frv.read','instruction.view']);
  assert(v.menu.every(x=>available.includes(x.action)));
  assert(!nativeNavigationPlan({grants:[g,grant('INSTRUCTOR','assigned')],available}).learner_only);
  assert(!nativeNavigationPlan({grants:[g,{id:'custom',code:'custom',scope:'self'}],available}).learner_only);
- assert.equal(nativeNavigationPlan({grants:[g],available,menu:[{action:'plan.read',place:'hidden'}]}).start,'person.read_basic');
+ assert.equal(nativeNavigationPlan({grants:[g],available,menu:[{action:'plan.read',place:'hidden'}]}).start,'calendar.read');
  assert.equal(nativeNavigationPlan({grants:[grant('INSTRUCTOR','assigned')],available}).start,'plan.read');
 });
 test('CLEAN-4D2A landing checks live dashboard grant, shift and visible routes',()=>{
@@ -83,4 +84,31 @@ test('CLEAN-4D2B exact contexts require a live matching grant and an existing pr
  assert.equal(nativeNavigationPlan({grants:[a],available,dashboardChoices:[ca,ca]}).contexts.length,0);
  assert.equal(nativeNavigationPlan({grants:[s],available:available.filter(k=>k!=='lc9.shift.read'),shiftChoices:[cs]}).contexts.length,0);
  assert.equal(nativeNavigationPlan({grants:[a],available,dashboardChoices:[ca],menu:[{action:'center.read',place:'hidden'}]}).contexts.length,0);
+});
+
+test('CLEAN-4D2C1 all native menus have unique known destinations and use only available actions',()=>{
+ assert.deepEqual(Object.keys(LC9_NATIVE_MENUS).sort(),Object.keys(LC9_NATIVE_PROFILES).sort());
+ for(const [code,primary] of Object.entries(LC9_NATIVE_MENUS)){
+  assert(primary.length,code);assert.equal(new Set(primary).size,primary.length,code);
+  const preset=[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET].find(p=>p.code===code),g=grant(preset.key.toUpperCase(),preset.scope);
+  const available=[...primary.filter((_,i)=>i%2===0),'assistant.read'].filter((a,i,x)=>x.indexOf(a)===i);
+  const v=nativeNavigationPlan({grants:[g],available});
+  assert.equal(new Set(v.menu.map(x=>x.action)).size,v.menu.length,code);
+  assert.deepEqual(v.menu.map(x=>x.action).sort(),available.sort(),code);
+  assert(v.menu.every(x=>['main','more','hidden'].includes(x.place)),code);
+ }
+ const available=['plan.read','calendar.read','person.read_basic','sop.read_effective','sop.constructor','frv.read','instruction.view','center.read','roi.read','analytics.read','org.read','task.read','matrix.read','sop.approvals','lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal','profession.read','position.read','shift.read','import.view'];
+ const v=keys=>nativeNavigationPlan({grants:keys.map(k=>grant(k,k==='TRAINEE'||k==='EMPLOYEE'?'self':k==='INSTRUCTOR'?'assigned':'unit_tree')),available});
+ const main=x=>x.menu.filter(y=>y.place==='main').map(y=>y.action);
+ assert.deepEqual(main(v(['TRAINEE','EMPLOYEE'])),['plan.read','calendar.read','sop.read_effective']);
+ assert(main(v(['TRAINEE','INSTRUCTOR'])).includes('sop.constructor'));
+ assert.equal(main(v(['TRAINEE','INSTRUCTOR'])).filter(a=>a==='plan.read').length,1);
+ assert.deepEqual(main(v(['ACCESS_ADMIN'])),['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal']);
+ assert(v(['ACCESS_ADMIN']).menu.filter(x=>!main(v(['ACCESS_ADMIN'])).includes(x.action)).every(x=>x.place==='hidden'));
+ assert.deepEqual(main(v(['REFERENCE_ADMIN'])),['org.read','profession.read','position.read','shift.read','import.view']);
+ assert.deepEqual(main(v(['TWI_PORTAL_HEAD'])),['center.read','task.read','analytics.read','org.read','plan.read','calendar.read']);
+ assert.deepEqual(main(v(['TWI_PORTAL_HEAD','TWI_EFFECT_PLANNER'])),['center.read','roi.read','task.read','analytics.read','org.read','plan.read','calendar.read']);
+ assert(!main(v(['INSTRUCTOR'])).includes('center.read'));
+ assert.deepEqual(nativeNavigationPlan({grants:[grant('TRAINEE'),{id:'copy',code:'CUSTOM',scope:'self'}],available}).menu,[]);
+ assert.equal(nativeNavigationPlan({grants:[grant('TRAINEE')],available,menu:[{action:'plan.read',place:'hidden'}]}).start,'calendar.read');
 });
