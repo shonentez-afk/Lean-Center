@@ -8,6 +8,7 @@ import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contrac
 import {ROLE_PRESETS,LC9_LEADERSHIP_PRESETS,rolePresetStatus} from './role-presets.mjs';
 import {leadershipSpec,leadershipBasis,recordLeadershipRequest,leadershipRequestRecord,sameLeadershipBasis} from './lc9-leadership-boundary.mjs';
 import {branchAt} from './lc9-org-links.mjs';
+import {additionalManagerAreaAllowed} from './lc9-manager-area.mjs';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {safeShiftPolicy,chooseShiftBasis,shiftChoicesFor} from './lc9-shift-grants.mjs';
@@ -65,14 +66,7 @@ function requestGrant(db,c,person,employmentId=null,grantId=null,scopeUnitId=nul
  return found?{employment:e,grant:found.g}:null;
 }
 export function canRequestAccessFor(db,c,person){return !!requestGrant(db,c,person)}
-// Additional managerial areas are explicit, disjoint unit trees, not a second
-// employment or a wider common ancestor. Only the exact native line-manager
-// profile may use this route. One requester grant must cover both units.
-export function additionalManagerAreaAllowed(db,e,unit,day){
- if(!isCleanLc9(db)||!e||!isId(unit)||unit===e.unit_id)return false;
- const a=lineage(db,e.unit_id),b=lineage(db,unit),branch=branchAt(db,e.unit_id,day);
- return !!a&&!!b&&a.root===b.root&&!a.ids.has(unit)&&!b.ids.has(e.unit_id)&&!!branch&&branchAt(db,unit,day)?.kind===branch.kind;
-}
+// One requester grant must cover both the employee and the proposed area.
 const isAreaRole=code=>code==='LC81_TWI_LINE_MANAGER';
 function requestVisible(db,c,r){
  const s=JSON.parse(r.scope_json),role=one(db,'SELECT code FROM business_role WHERE id=?',[r.role_id]);
@@ -141,10 +135,15 @@ export function requestAccess(db,c,f){
  const own=requestGrant(db,c,f.person_id,f.employment_id);
  must(own,403,'Запрос для сотрудника вне доступной области');
  const role=roleOptions(db,c).find(r=>r.id===f.role_id);
- const extra=role?.additional_unit_scope&&f.scope?.kind==='unit_tree'&&isId(f.scope.unit_id)&&f.scope.unit_id!==own.employment.unit_id;
+ // First require the requester to cover the employee (above), then validate
+ // the exact role and the admissible scope. Only a genuinely admissible
+ // additional area can reach the separate cross-area authorization check.
+ // Preserve the established 422 for a malformed/invalid scope and 403
+ // for a valid scope that the requester is not entitled to request.
+ must(role&&role.policy_revision===f.expected_policy_revision&&requestScope(db,f.scope,role,own.employment,c.day,f.valid_to),422,'Роль, версия или область недоступна для запроса');
+ const extra=role.additional_unit_scope&&f.scope.kind==='unit_tree'&&f.scope.unit_id!==own.employment.unit_id;
  const g=extra?requestGrant(db,c,f.person_id,f.employment_id,null,f.scope.unit_id):own;
  must(g,403,'Дополнительная область вне полномочия заявителя');
- must(role&&role.policy_revision===f.expected_policy_revision&&requestScope(db,f.scope,role,g.employment,c.day,f.valid_to),422,'Роль, версия или область недоступна для запроса');
  must((!g.employment.valid_to||f.valid_to<=g.employment.valid_to)&&rolePeriod(db,f.person_id,f.role_id,c.day,f.valid_to),422,'Срок выходит за границы кадрового или ролевого назначения');
  must(!all(db).some(r=>r.state==='pending'&&r.person_id===f.person_id&&r.role_id===f.role_id&&JSON.parse(r.scope_json).kind===f.scope.kind&&JSON.parse(r.scope_json).unit_id===f.scope.unit_id&&JSON.parse(r.scope_json).shift_id===f.scope.shift_id),409,'Такой запрос уже рассматривается');
  const id=uuid();db.run(schema);

@@ -125,7 +125,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert.deepEqual(profile.scopes,[t.scope.kind]);
    const person=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'TWI'+i,display_name:'Штатная роль '+t.key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Штатный сотрудник TWI'}});
    const payload={person_id:person.id,employment_id:person.employment_id,role_id:profile.id,expected_policy_revision:profile.policy_revision,scope:t.scope,valid_to:plus(saved.day,365),reason:'Рабочая роль TWI'};
-   assert.equal((await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'unit_tree',unit_id:foreign.id}})).status,422);
+   const invalidScope=await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'unit_tree',unit_id:foreign.id}});assert.equal(invalidScope.status,422,t.key+': '+await invalidScope.clone().text());assert.equal((await invalidScope.json()).error,'Роль, версия или область недоступна для запроса');
    assert.equal((await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'self'}})).status,422);
    const request=await ok('lc9/access-request',head.cookie,payload);
    assert.equal((await req('lc9/access-request/change',head.cookie,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'})).status,403);
@@ -755,6 +755,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const areaA=await create(aid.account_id,'org_unit',{code:'C3-A',name:'Участок переработки QA',kind:'Участок',parent_id:saved.unit_id});
   const areaB=await create(aid.account_id,'org_unit',{code:'C3-B',name:'Участок изоляции QA',kind:'Участок',parent_id:saved.unit_id});
   const areaC=await create(aid.account_id,'org_unit',{code:'C3-C',name:'Чужой производственный участок QA',kind:'Участок',parent_id:saved.unit_id});
+  const outsideArea=await create(aid.account_id,'org_unit',{code:'C3-OUTSIDE',name:'Производственная область вне прав заявителя QA',kind:'Участок',parent_id:saved.site});
+  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:outsideArea.id,kind:'production',effective_from:saved.day,expected_revision:0,note:'Допустимая классификация за границей гранта заявителя'});
   const master=await leadershipPeople('MASTER','Мастер двух участков QA',areaA.id);
   const aWorker=await leadershipPeople('A-WORKER','Работник переработки QA',areaA.id);
   const bWorker=await leadershipPeople('B-WORKER','Работник изоляции QA',areaB.id);
@@ -762,9 +764,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const masterLogin=await issueLead(master,'LINE_MANAGER',unitScope(areaA.id),'c3-master');
   const areaPacket=leadPacket(master,'LINE_MANAGER',unitScope(areaB.id));
   const personAreaOptions=(await ok('lc9/access-requests?mode=mine',head.cookie)).people.find(p=>p.id===master.id);
-  assert(personAreaOptions.area_choices.some(x=>x.id===areaB.id));assert(!personAreaOptions.area_choices.some(x=>x.id===saved.unit_id||x.id===commercial.id||x.id===foreign.id));
-  for(const area of [saved.unit_id,commercial.id])assert.equal((await req('lc9/access-request',head.cookie,leadPacket(master,'LINE_MANAGER',unitScope(area)))).status,422);
-  assert.equal((await req('lc9/access-request',head.cookie,leadPacket(master,'LINE_MANAGER',unitScope(foreign.id)))).status,403);
+  assert(personAreaOptions.area_choices.some(x=>x.id===areaB.id));assert(!personAreaOptions.area_choices.some(x=>[saved.unit_id,commercial.id,foreign.id,outsideArea.id].includes(x.id)));
+  for(const area of [saved.unit_id,commercial.id,foreign.id]){
+   const invalid=await req('lc9/access-request',head.cookie,leadPacket(master,'LINE_MANAGER',unitScope(area)));
+   assert.equal(invalid.status,422,await invalid.clone().text());assert.equal((await invalid.json()).error,'Роль, версия или область недоступна для запроса');
+  }
+  const forbiddenArea=await req('lc9/access-request',head.cookie,leadPacket(master,'LINE_MANAGER',unitScope(outsideArea.id)));
+  assert.equal(forbiddenArea.status,403,await forbiddenArea.clone().text());assert.equal((await forbiddenArea.json()).error,'Дополнительная область вне полномочия заявителя');
   const extraRequest=nativeBrowser?await nativeBrowser.requestArea({login:'first-head',password,personId:master.id,roleId:preset('LINE_MANAGER').id,areaId:areaB.id,validTo:areaPacket.valid_to,reason:areaPacket.reason}):await ok('lc9/access-request',head.cookie,areaPacket);
   assert.equal((await req('lc9/access-request',head.cookie,areaPacket)).status,409);
   const requestInfo=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(x=>x.id===extraRequest.id);
@@ -781,6 +787,19 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:extraGrant.grant_id,expected_policy_revision:preset('LINE_MANAGER').policy_revision,note:'Отзывается только вторая область',confirmed:true})).state,'revoked');
   assert.deepEqual((await areaChoices()).map(x=>x.unit_id),[areaA.id]);assert.equal((await readPerson(aWorker)).status,200);assert.equal((await readPerson(bWorker)).status,404);assert.equal((await readPerson(cWorker)).status,404);
   assert.notEqual((await ok('session',masterLogin.actual.cookie)).user.access_stamp,masterStamp);
+  // A new disjoint area can be independently approved after the first
+  // extra grant was revoked; reclassification must stop it on every read.
+  const changedAreaRequest=await ok('lc9/access-request',head.cookie,leadPacket(master,'LINE_MANAGER',unitScope(areaC.id)));
+  const changedAreaGrant=await ok('lc9/access-request/change',admin.cookie,{id:changedAreaRequest.id,expected_revision:changedAreaRequest.rev,command:'approve',note:'Отдельная область для проверки изменения ветки'});
+  assert.equal((await readPerson(cWorker)).status,200);
+  assert.deepEqual((await areaChoices()).map(x=>x.unit_id).sort(),[areaA.id,areaC.id].sort());
+  const beforeBranchChange=(await ok('session',masterLogin.actual.cookie)).user.access_stamp;
+  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:areaC.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Изменение унаследованной ветки после подтверждения области'});
+  assert.equal((await readPerson(cWorker)).status,404);assert.equal((await readPerson(aWorker)).status,200);
+  assert.deepEqual((await areaChoices()).map(x=>x.unit_id),[areaA.id]);
+  assert.notEqual((await ok('session',masterLogin.actual.cookie)).user.access_stamp,beforeBranchChange);
+  assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:changedAreaGrant.grant_id,expected_policy_revision:preset('LINE_MANAGER').policy_revision,note:'Закрыть утратившую основание область',confirmed:true})).state,'revoked');
+  console.log('LC95_CLEAN4C3_QA1_NATIVE_INVALID_SCOPE_FORBIDDEN_AREA_AND_CHANGED_BRANCH_OK');
   // Commercial director -> complex/warehouse manager -> shift head. An
   // independent line-manager grant is required at every intermediate node.
   const complex=await create(aid.account_id,'org_unit',{code:'C3-COMPLEX',name:'Коммерческий комплекс QA',kind:'Комплекс',parent_id:commercial.id});
@@ -952,7 +971,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(one(db,'SELECT count(*) n FROM person_assignment WHERE person_id=?',[master.id]).n,1);
     assert.equal(one(db,'SELECT count(*) n FROM lc81_account WHERE person_id=?',[master.id]).n,1);
     assert.equal(one(db,'SELECT count(*) n FROM role_assignment WHERE person_id=?',[master.id]).n,1);
-    const areaGrants=rows(db,'SELECT state,scope_json,assignment_id FROM lc81_grant WHERE account_id=?',[masterLogin.account.id]);assert.equal(areaGrants.length,2);assert.equal(new Set(areaGrants.map(x=>x.assignment_id)).size,1);assert.deepEqual(areaGrants.map(x=>[JSON.parse(x.scope_json).unit_id,x.state]).sort(),[[areaA.id,'active'],[areaB.id,'revoked']].sort());
+    const areaGrants=rows(db,'SELECT state,scope_json,assignment_id FROM lc81_grant WHERE account_id=?',[masterLogin.account.id]);assert.equal(areaGrants.length,3);assert.equal(new Set(areaGrants.map(x=>x.assignment_id)).size,1);assert.deepEqual(areaGrants.map(x=>[JSON.parse(x.scope_json).unit_id,x.state]).sort(),[[areaA.id,'active'],[areaB.id,'revoked'],[areaC.id,'revoked']].sort());
     console.log('LC95_CLEAN4C3_NATIVE_TWO_AREAS_AND_COMMERCIAL_TASK_CHECKPOINT_OK');
     console.log('LC95_CLEAN4C2B_NATIVE_TASK_AND_REPORTING_CHECKPOINT_OK');
     assert.equal(rows(db,'SELECT id FROM training_session WHERE assignment_id=?',[liveTraining.id]).length,liveStages.length);

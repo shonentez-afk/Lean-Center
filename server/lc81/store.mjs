@@ -1,7 +1,8 @@
 import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
 import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKnownShift} from './lc9-org-links.mjs';
 import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingIntegrity} from './lc9-grant-binding.mjs';
-import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor,additionalManagerAreaAllowed} from './lc9-access-requests.mjs';
+import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor} from './lc9-access-requests.mjs';
+import {additionalManagerAreaAllowed,nativeManagerAreaRole} from './lc9-manager-area.mjs';
 import {managedTemplate,templateAllowsGrant,templateCatalog,createTemplate,saveTemplateDraft,templatePreview,publishTemplate,effectiveTemplateMenu,checkTemplateIntegrity} from './lc9-role-templates.mjs';
 import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,consoleJournal,aiSettings,changeAiSetting,checkConsoleIntegrity,canCreateConsoleLogin,recordIntegrationChange} from './lc9-admin-console.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
@@ -197,7 +198,7 @@ function loadSecurity(db,accountId){
   const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
   if(!roleRow(db,g.role_id))return [];
   if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
-  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code)||roleRow(db,g.role_id).code===PORTAL_EFFECT_CODE)return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
+  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code)||roleRow(db,g.role_id).code===PORTAL_EFFECT_CODE||nativeManagerAreaRole(db,roleRow(db,g.role_id).code))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   return g.employment_id===emp.id?[g]:[];
  });
