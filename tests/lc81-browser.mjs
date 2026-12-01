@@ -676,7 +676,18 @@ try{
  // portal. Unit-tree roles get one local unit; p2 in the other unit is a
  // negative control. Existing scenarios cover the two system roles.
  const allPresets=store.adminData(admin.id).rolePresets;
- assert.equal(allPresets.length,17);assert(allPresets.every(x=>x.status==='ready'));
+ const expectedPresetKeys=['employee','trainee','instructor','internal_trainer','line_manager','shift_head','unit_head','hr','change_agent','safety_head','chief_engineer','director','sop_author','observer','instructor_status_registrar','twi_portal_head','reference_admin','access_admin'];
+ const registrarPermissions=['org.read','person.read_basic','person.read_directory','operation.read','authorization.read','audit.read','audit.detail','instructor.status.confirm','instructor.status.close'].sort();
+ assert.deepEqual(allPresets.map(x=>x.key).sort(),expectedPresetKeys.sort());
+ assert(allPresets.every(x=>x.status==='ready'));
+ const registrarPreset=allPresets.find(x=>x.key==='instructor_status_registrar');
+ assert.equal(registrarPreset.scope,'unit_tree');
+ assert.deepEqual([...registrarPreset.permissions].sort(),registrarPermissions);
+ for(const p of allPresets){
+  if(p.key!=='instructor_status_registrar')assert(!p.permissions.includes('instructor.status.confirm')&&!p.permissions.includes('instructor.status.close'),p.key);
+  if(p.key!=='director')assert(!['sop.approval.director','sop.approval.publish','sop.approval.withdraw'].some(k=>p.permissions.includes(k)),p.key);
+ }
+ console.log('LC95_CLEAN4A_BROWSER_EXACT_PRESET_CATALOGUE_18_OK');
  assert(!allPresets.some(x=>['mentor','internship_mentor'].includes(x.key)));
  console.log('LC95_CLEAN2D1_BROWSER_NO_RETIRED_ROLE_PRESETS_OK');
  assert.deepEqual(allPresets.filter(x=>['reference_admin','access_admin'].includes(x.key)).map(x=>x.key).sort(),['access_admin','reference_admin']);
@@ -686,7 +697,7 @@ try{
  // The exact-shift role has its own real browser fixture with two same-name
  // shifts and a replacement, not a fictional unit-tree grant in this loop.
  const rolePresets=allPresets.filter(x=>!['reference_admin','access_admin','shift_head'].includes(x.key));
- assert.equal(rolePresets.length,14);assert(rolePresets.every(x=>x.status==='ready'));
+ assert.equal(rolePresets.length,15);assert(rolePresets.every(x=>x.status==='ready'));
  const roleResults=[];
  for(const preset of rolePresets){
   const result={role:preset.key,scope:preset.scope,opened:[],failures:[],checks:[]};
@@ -702,6 +713,11 @@ try{
    const session=await p.evaluate(async()=>{const r=await fetch('/api/lc81/session',{cache:'no-store'});return {status:r.status,...await r.json()}});
    assert.equal(session.status,200);assert.equal(session.user.person_id,saved.person_id);assert.equal(session.user.admin,false);
    const actions=session.user.workspace_actions,permissions=session.user.permissions;
+   if(preset.key==='instructor_status_registrar'){
+    assert.deepEqual([...permissions].sort(),registrarPermissions,'Registrar effective permissions');
+    result.checks.push('exact registrar permissions; no training, assessment, admission or SOP signature grant');
+   }else assert(!permissions.includes('instructor.status.confirm')&&!permissions.includes('instructor.status.close'),preset.key);
+   if(preset.key!=='director')assert(!['sop.approval.director','sop.approval.publish','sop.approval.withdraw'].some(k=>permissions.includes(k)),preset.key);
    const navActions=await p.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action));
    assert.equal(new Set(navActions).size,navActions.length,'Duplicate menu destinations');
    assert.deepEqual([...navActions].sort(),[...actions].sort(),'Menu differs from authorized workspaces');
@@ -737,7 +753,7 @@ try{
   }}
  }
  await fs.mkdir('artifacts',{recursive:true});
- await fs.writeFile('artifacts/lc81-role-parity.json',JSON.stringify({kind:'synthetic role workspace regression',profiles:roleResults,notes:'14 non-shift configurable profiles including TWI portal head; the exact-shift and administrative profiles have their dedicated scenarios; bootstrap and site manager covered by existing scenarios. Entry and record checks are not complete business-operation parity.'},null,2)+'\n');
+ await fs.writeFile('artifacts/lc81-role-parity.json',JSON.stringify({kind:'synthetic role workspace regression',profiles:roleResults,notes:'15 non-shift configurable profiles including TWI portal head and external status registrar; the exact-shift and administrative profiles have their dedicated scenarios; bootstrap and site manager covered by existing scenarios. Entry and record checks are not complete business-operation parity.'},null,2)+'\n');
  console.log('LC8.1 role parity '+JSON.stringify({profiles:roleResults.length,opened:roleResults.reduce((n,r)=>n+r.opened.length,0),failed:roleResults.flatMap(r=>r.failures.map(f=>({role:r.role,...f})))}));
  assert.equal(roleResults.flatMap(r=>r.failures).length,0,'Role workspace regression: see lc81-role-parity.json');
 
