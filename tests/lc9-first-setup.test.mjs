@@ -794,9 +794,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const shopDirectorLink=await leadLink(shopPerson,shopDirector);
   await leadLink(shopP1,shopPerson);await leadLink(shopP2,shopPerson);
   const masterRelation={command:'assign_reporting',subject_employment_id:master.employment_id,manager_employment_id:shopPerson.employment_id,kind:'direct',valid_from:saved.day,valid_to:null,note:'Учебная подтверждённая связь отдельных областей'};
-  const pairs=(await ok('lc9/personnel-links',head.cookie)).production_report_pairs;
-  assert(pairs.some(x=>x.subject_employment_id===master.employment_id&&x.manager_employment_id===shopPerson.employment_id));
-  assert(!pairs.some(x=>x.subject_employment_id===cWorker.employment_id&&x.manager_employment_id===shopPerson.employment_id));
+  const c3pReportPairs=(await ok('lc9/personnel-links',head.cookie)).production_report_pairs;
+  assert(c3pReportPairs.some(x=>x.subject_employment_id===master.employment_id&&x.manager_employment_id===shopPerson.employment_id));
+  assert(!c3pReportPairs.some(x=>x.subject_employment_id===cWorker.employment_id&&x.manager_employment_id===shopPerson.employment_id));
   assert.equal((await req('lc9/personnel-links',head.cookie,{...masterRelation,subject_employment_id:cWorker.employment_id})).status,422);
   assert.equal((await req('lc9/personnel-links',sh.actual.cookie,masterRelation)).status,403);
   assert.equal((await req('lc9/personnel-links',head.cookie,{...masterRelation,manager_employment_id:cd.employment_id})).status,422);
