@@ -42,7 +42,7 @@ export async function seedAnnualModules(f,months){
   await save('document',{command:'passport',revision_id:revision,print_format:'portrait',changed_on:day},documentId);
   for(const command of ['submit','approve','effect'])await save('document',{command,revision_id:revision,actor_id:f.actor,note:''},documentId);
   const evaluation=(await save('sop_evaluation',{revision_id:revision,method_id:sopMethod,actor_id:f.actor,evaluated_on:day,place:'Учебный участок',source_sha256:source.source.sha256,responses:answers(sopMethod,n=>n===0&&i%2===0?0:1)})).entity_id;
-  const authorization=(await save('mentor_authorization',{person_id:f.mentor,operation_id:operation,approved_by:f.actor,valid_from:day,valid_to:null,credential_id:f.certificate,appointment_id:f.appointment})).entity_id;
+  const authorization=(await save('mentor_authorization',{person_id:f.mentor,operation_id:operation,approved_by:f.actor,valid_from:day,valid_to:null,...f.authorityBasis})).entity_id;
   await save('role_requirement',{profession_id:f.profession,skill_id:skill,scale_id:scale,required_level:i%2===0?2:3,criticality:'normal',valid_from:day,valid_to:null});
   const assignment=await f.addAssignment({revision_id:revision,source:source.source,authorization_id:authorization,skill_id:skill,scale_id:scale,assigned_on:day,due_on:due,method_version:'JI-2',method_config:{followups:3,segments:[],realShow:null,realTry:null,hazardous:false}});
   await save('training_assignment',{command:'approve',responsible_id:f.actor,head_id:f.actor,approved_on:day,note:'Учебное согласование'},assignment);

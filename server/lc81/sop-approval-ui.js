@@ -154,7 +154,7 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
    });
    const p=panel('Настройка маршрута',el('p','Все три согласования обязательны. Директор и согласующие — разные сотрудники. Ввод может выполнить директор с отдельным правом или другой назначенный сотрудник. Автор и редакторы не согласуют собственный СОП.','muted'));
    if(d.blockers.length)p.append(el('p','Перед отправкой исправьте: '+d.blockers.join('; '),'status error'));
-   if(missing.length)p.append(el('p','Нет действующих участников: '+missing.map(x=>x.label).join(', ')+'. Администратору необходимо проверить роли, выданные права и область, для ВТ — сертификат и приказ.','status error'));
+   if(missing.length)p.append(el('p','Нет действующих участников: '+missing.map(x=>x.label).join(', ')+'. Администратору необходимо проверить роли, выданные права и область, для ВТ — явное назначение роли внутреннего тренера.','status error'));
    f.querySelector('button[type=submit],button.primary').disabled=!!(d.blockers.length||missing.length);p.append(f);n.append(p);
   }
   if(d.impact&&r){

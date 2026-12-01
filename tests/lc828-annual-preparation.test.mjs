@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import {SQL,assertNoLegacyTwi} from './lc4-fixture.mjs';
+import {openDb} from '../src/core/db.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {uuid} from '../src/core/db.js';
 import {setupApproval} from './lc83-approval-fixture.mjs';
@@ -9,57 +12,58 @@ import {copySecureCheckpoint} from '../server/lc81/maintenance.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 const denied=/недоступ|полномоч|область|доступ/i;
 const prev=day=>new Date(Date.parse(day)-86400000).toISOString().slice(0,10);
-test('LC828 D4.2 twelve-month preparations, planned audits, personnel and concurrent writes',async t=>{
+test('LC828 D4.2 twelve-month ordinary TWI without legacy documents, planned audits, personnel and concurrent writes',async t=>{
  const x=await setupApproval({annualPreparation:true});t.after(x.cleanup);
  const {store,users,admin,preparations:p,day}=x,manager=users.manager.id,leader=users.leader.id,outside=users.outsideLeader.id;
  assert.equal(p.items.length,12);assert.equal(p.items.filter(q=>q.former).length,6);
  const scope={unit_id:x.unit,from:p.from,to:p.to};
- const checkPreparation=(s,actor,row)=>{
-  const d=s.preparationDetail(actor,1,row.id);assert.equal(d.status,row.status);assert.equal(d.category,row.category);assert.equal(d.documents.length,3);assert.equal(d.planned_shifts.length,2);
-  assert.equal(d.completed_shifts,row.status==='Комплект завершён'?2:1);
-  assert.equal(d.commission_current,row.status==='Комплект завершён');
-  assert(d.questions_issued);assert(d.safety_current);
-  for(const [kind,id] of [['adaptation',row.adaptation],['safety',row.safety],['internship',row.internship]]){
-   const doc=s.enrollmentDetail(actor,1,id);assert.equal(doc.standard_kind,kind);
-   assert.equal(doc.state,kind==='safety'||row.intern?'completed':'active');
-   if(doc.state==='completed')assert(doc.tasks.every(q=>q.done));
-   if(kind==='adaptation'){const shared=doc.tasks.find(q=>q.shared);assert(shared);assert.equal(shared.assignment_id,row.intern)}
-  }
-  if(row.intern){for(const id of [row.intern,row.mainAssignment]){const tr=s.trainingDetail(actor,1,id);assert.equal(tr.state,'completed');assert.equal(tr.qualification.level,2);assert.equal(tr.practical.negative.length,0);assert.match(tr.admission,/Нет решения|нет текущего решения/i)}}
-  const card=s.personCard(actor,1,row.trainee);assert(card.sections.some(v=>v.action==='preparation.read'&&v.items.some(q=>q.id===row.id)));
+ const checkTwi=(s,actor,row)=>{
+  const facts=[row.primaryAssignment,row.mainAssignment].filter(Boolean).map(id=>{
+   const tr=s.trainingDetail(actor,1,id);assert.equal(tr.state,'completed');assert.equal(tr.qualification.level,2);assert.equal(tr.practical.negative.length,0);assert.match(tr.admission,/Нет решения|нет текущего решения/i);
+   return {id,state:tr.state,practical:tr.practical.id,level:tr.qualification.level};
+  });
+  const card=s.personCard(actor,1,row.trainee);
+  const training=card.sections.find(v=>v.action==='training.read')?.items||[];
+  assert.deepEqual(training.map(q=>q.id).sort(),facts.map(q=>q.id).sort());
+  assert(!card.sections.some(v=>['training.enrollment.read','preparation.read'].includes(v.action)&&v.items.length));
   const employment=card.sections.find(v=>v.action==='employment.read').items;
   assert(employment.some(q=>q.id===row.employmentId));
   if(row.former)assert(employment.some(q=>q.id===row.former&&q.valid_to===prev(row.day)&&q.unit_id===x.unitB));
-  return {id:d.id,status:d.status,commission:d.commission_current,shifts:d.completed_shifts,docs:d.documents};
+  return facts;
  };
- const prepSnapshot=p.items.map(row=>checkPreparation(store,manager,row));
+ const verifyCheckpoint=async target=>{
+  const checkpoint=await fs.readFile(path.join(target,'secure.lc81')),db=openDb(SQL,new Uint8Array(checkpoint.subarray('LC81QA1\n'.length+65)),{upgrade:false});
+  try{assertNoLegacyTwi(db)}finally{db.close()}
+ };
+ const twiSnapshot=p.items.map(row=>checkTwi(store,manager,row));
+ await verifyCheckpoint(x.target);
  const before=store.centerWorkspace(manager,1,'analytics.read',scope);
  const metrics=Object.fromEntries(before.metrics.map(q=>[q.id,q.value]));
  // The shared LC83 fixture has one additional, uncompleted assignment
  // for its original trainee in the first month. Do not mask it or alter
  // production KPI definitions. Prove the exact IDs in both projections.
- const completedIds=p.items.flatMap(q=>[q.intern,q.mainAssignment].filter(Boolean)).sort();
+ const completedIds=p.items.flatMap(q=>[q.primaryAssignment,q.mainAssignment].filter(Boolean)).sort();
  assert.equal(completedIds.length,20);
  assert(!completedIds.includes(x.assignment));
  assert.equal(store.trainingDetail(manager,1,x.assignment).state,'planned');
- for(const [id,count] of Object.entries({prep_started:12,prep_completed:8,prep_review:2,training_assigned:21,training_completed:20,practice_count:20})){
+ for(const [id,count] of Object.entries({training_assigned:21,training_completed:20,practice_count:20})){
   assert.equal(metrics[id],count,id);const evidence=store.metricEvidence(manager,1,'metrics.read',scope,id,0);assert.equal(evidence.value,count,id);assert.equal(evidence.items.filter(q=>q.included).length,count,id);
   if(id==='training_assigned'||id==='training_completed'){
    assert.deepEqual(evidence.items.filter(q=>q.included).map(q=>q.route?.id).sort(),id==='training_assigned'?[...completedIds,x.assignment].sort():completedIds);
    if(id==='training_completed')assert.equal(evidence.denominator,21);
   }
  }
- assert.throws(()=>store.preparationDetail(outside,1,p.items[0].id),denied);
- assert.throws(()=>store.enrollmentDetail(outside,1,p.items[0].adaptation),denied);
- console.log('LC828_D42_PREPARATION_YEAR_OK',JSON.stringify({months:p.months,employees:12,programs:36,completed:8,review:2,incomplete:2,completed_training:20,assigned_total:21,additional_base_assignment:x.assignment,prior_transfers:6,metrics}));
+ assert.throws(()=>store.trainingDetail(outside,1,p.items[0].primaryAssignment),denied);
+ assert(before.metrics.filter(q=>q.id.startsWith('prep_')).every(q=>q.value===0||q.value===null),'No fabricated preparation totals');
+ console.log('LC95_D42_ORDINARY_TWI_YEAR_NO_LEGACY_OK',JSON.stringify({months:p.months,employees:12,completed_training:20,assigned_total:21,additional_base_assignment:x.assignment,prior_transfers:6,metrics}));
  // The synthetic year has actual native plans created in each month.
  // Register the exact observation on each of them via the current
  // protected route, without a second transport or hand-entered DB mapping.
  const count=store.listResources(manager,'audit.read').length,accepted=[];
- for(const row of p.items.filter(q=>q.intern)){
+ for(const row of p.items.filter(q=>q.primaryAssignment)){
   assert(row.auditSchedule);
   const opt=store.plannedAuditOptions(manager,1,row.auditSchedule),a=opt.assignment,m=opt.method;
-  assert.equal(a.id,row.intern);assert.equal(m.id,p.auditMethod);assert.equal(m.criteria.length,20);
+  assert.equal(a.id,row.primaryAssignment);assert.equal(m.id,p.auditMethod);assert.equal(m.criteria.length,20);
   assert.throws(()=>store.plannedAuditOptions(outside,1,row.auditSchedule),denied);
   const session=a.sessions.find(s=>s.held_at.slice(0,10)<=row.day);assert(session);
   const request={schedule_id:row.auditSchedule,expected_revision:opt.plan.rev,workplace_id:null,expected_draft_revision:0,request_id:uuid(),audit:{assignment_id:a.id,assignment_rev:a.rev,method_id:m.id,session_id:session.id,observed_on:row.day,responses:m.criteria.map(q=>({criterion_id:q.id,value:1,note:''})),feedback:'Учебный назначенный аудит '+row.month}};
@@ -155,7 +159,7 @@ test('LC828 D4.2 twelve-month preparations, planned audits, personnel and concur
   assert.equal(store.readResource(manager,'employment.read',moved[i].id).unit_id,x.unitB);
   assert.equal(store.readResource(leader,'person.read_basic',row.trainee),null);
   assert(store.readResource(outside,'person.read_basic',row.trainee));
-  assert.throws(()=>store.trainingDetail(outside,1,row.intern),denied,'New unit cannot read historic training outside its scope');
+  assert.throws(()=>store.trainingDetail(outside,1,row.primaryAssignment),denied,'New unit cannot read historic training outside its scope');
   await assert.rejects(store.transferEmployment(manager,1,moves[i]),denied);
   // Grants and notices are bound to an employment assignment, not just
   // the account/person. The old grant cannot silently follow the transfer.
@@ -173,8 +177,9 @@ test('LC828 D4.2 twelve-month preparations, planned audits, personnel and concur
  const restored=await openSecureQA({dataDir:target});try{
   const actor=restored.authenticate('manager',x.password),out=restored.authenticate('outsideLeader',x.password),old=restored.authenticate('leader',x.password);assert(actor&&out&&old);
   assert.deepEqual(restored.centerWorkspace(actor.id,1,'analytics.read',scope).metrics.map(q=>[q.id,q.value,q.denominator,q.availability]),restoredMetrics);
-  // All historical bundles retain their status even after the four transfers.
-  for(const [i,row] of p.items.entries())assert.deepEqual(checkPreparation(restored,actor.id,row),prepSnapshot[i]);
+  // All ordinary TWI facts remain immutable after four transfers.
+  await verifyCheckpoint(target);
+  for(const [i,row] of p.items.entries())assert.deepEqual(checkTwi(restored,actor.id,row),twiSnapshot[i]);
   for(const {request,result} of accepted){
    const fact=restored.qualityDetail(actor.id,1,'audit',result.audit_id);assert.equal(fact.stats.yes,20);
    assert.equal(restored.calendarDetail(actor.id,1,request.schedule_id).fact.id,result.audit_id);
@@ -184,7 +189,7 @@ test('LC828 D4.2 twelve-month preparations, planned audits, personnel and concur
    assert.equal(restored.readResource(actor.id,'employment.read',moved[i].id).unit_id,x.unitB);
    assert.equal(restored.readResource(old.id,'person.read_basic',row.trainee),null);
    assert(restored.readResource(out.id,'person.read_basic',row.trainee));
-   assert.throws(()=>restored.trainingDetail(out.id,1,row.intern),denied);
+   assert.throws(()=>restored.trainingDetail(out.id,1,row.primaryAssignment),denied);
   }
   for(const q of created){assert.equal(restored.taskDetail(actor.id,1,q.id).state,'implemented');const w=restored.authenticate(q.w.login,x.password);assert.equal(restored.taskDetail(w.id,1,q.id).result,'Учебный результат '+q.title);assert(!restored.notificationFeed(w.id,1,{limit:50}).items.some(n=>n.route?.id===q.id))}
  }finally{await restored.close()}

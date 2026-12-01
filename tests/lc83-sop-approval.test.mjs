@@ -23,7 +23,7 @@ import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 const status=code=>e=>e?.status===code||e?.statusCode===code;
 test('LC83 mandatory independent votes, frozen round history, publication and restored checkpoint',async t=>{
- const x=await setupApproval();t.after(x.cleanup);
+ const x=await setupApproval({cleanTwi:true});t.after(x.cleanup);
  const {store,users,detail,old}=x;
  let d=await x.draft('Первая учебная редакция'),id=d.revision_id;
  assert(x.effective().includes(old));assert(!x.effective().includes(id));
@@ -32,9 +32,11 @@ test('LC83 mandatory independent votes, frozen round history, publication and re
  const options=detail('author',id).options;
  for(const [stage,name] of [['safety','safety'],['engineering','engineering'],['twi','twi'],['director','director'],['publish','director']])assert(options[stage].some(p=>p.account_id===users[name].id),stage);
  assert(!options.safety.some(p=>p.account_id===users.outside.id||p.account_id===users.author.id));
- assert(!options.twi.some(p=>p.account_id===users.uncertified.id));
+ assert(!options.twi.some(p=>p.account_id===users.wrongTwiRole.id||p.account_id===users.outsideTwi.id));
  assert(!options.director.some(p=>p.account_id===users.manager.id));
- await assert.rejects(x.submit(id,'parallel',{twi:'uncertified'}),/Недопустимый участник/);
+ await assert.rejects(x.submit(id,'parallel',{twi:'wrongTwiRole'}),/Недопустимый участник/);
+ await assert.rejects(x.submit(id,'parallel',{twi:'outsideTwi'}),/Недопустимый участник/);
+ console.log('LC95_CLEAN_TWI_APPROVAL_NO_CERTIFICATE_ROLE_AND_SCOPE_OK');
  await assert.rejects(x.submit(id,'parallel',{safety:'outside'}),/Недопустимый участник/);
  await assert.rejects(x.submit(id,'parallel',{director:'author'}),/Недопустимый участник/);
  const first=await x.submit(id,'sequential');

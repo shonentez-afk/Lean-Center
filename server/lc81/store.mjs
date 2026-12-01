@@ -58,7 +58,6 @@ import {requestDigest,getReceipt,addReceipt} from './library-receipts.mjs';
 import {resolveLibraryContext,contextStamp,checkedLibrarySource,sourceForEditor,inspectLibraryText,saveLibrary,passportLibrary,finalizeLibrary,detailDescriptor,projectLibraryDetail,libraryReadAction,unboundLibraryContext} from './library-commands.mjs';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {photoDescriptor,extractPhoto} from './sop-photo.mjs';
-import {internalTrainerAppointment} from '../../src/modules/training/domain.js';
 import {notificationsEnabled,notificationFeed,resolveNotification,readNotification,readAllNotifications,checkNotificationIntegrity} from './notifications.mjs';
 import {domainEventWatermark,captureDomainNotices,checkDomainNoticeIntegrity} from './domain-notices.mjs';
 import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity} from './sop-review-owner.mjs';
@@ -136,7 +135,7 @@ function sessionView(db,a,withWorkspace=true){
  const shiftWork=effective.some(g=>g[4].kind==='shift')&&view.permissions.includes('lc9.shift.read');
  const types=restricted?['org_unit','person_assignment','person','operation','role_assignment',...(assigned?['training_assignment','training_enrollment','action_item','schedule_event']:[])]:a.person_id?['org_unit','operation']:[];
  if(shiftWork)types.push('training_assignment','training_enrollment','training_session','training_verification','action_item','action_verification','schedule_event','assessment_session','admission_decision','role_requirement','skill','document','competency_matrix');
- if(view.permissions.includes('sop.approval.twi'))types.push('mentor_credential','mentor_appointment');
+ if(view.permissions.includes('sop.approval.twi'))types.push('role_assignment','person_assignment','business_role');
  const epoch=types.length?one(db,'SELECT count(*) n FROM change_event WHERE entity_type IN ('+types.map(()=>'?').join(',')+')',types).n:0;
  const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
@@ -241,8 +240,9 @@ function approvalAccess(db,a,d){
   const sec=security(db,id),cfg=config(db);
   const scoped={...sec,grants:sec.grants.filter(g=>g.role_id!==cfg.manager&&g.role_id!==cfg.admin&&(!roleKey||matchesApprovalRole(roleKey,roleRow(db,g.role_id)||{})))};
   const permission='sop.approval.'+stage,grant=sopApprovalGrant(db,scoped,id,permission,operation,d);if(!grant)return null;
-  const appointment=stage==='twi'?internalTrainerAppointment(db,other.person_id,d):null;if(stage==='twi'&&!appointment)return null;
-  return {account_id:id,person_id:other.person_id,name:activePerson(db,other.person_id).display_name,role:roleRow(db,grant.roleId).name,grant_id:grant.grantId,role_id:grant.roleId,policy_revision:grant.policyRevision,credential_id:appointment?.credential_id??null,appointment_id:appointment?.id??null};
+  // The explicit live role and scoped grant above authorize SOP review.
+  // Legacy instructor/trainer documents do not confer or revoke that right.
+  return {account_id:id,person_id:other.person_id,name:activePerson(db,other.person_id).display_name,role:roleRow(db,grant.roleId).name,grant_id:grant.grantId,role_id:grant.roleId,policy_revision:grant.policyRevision,credential_id:null,appointment_id:null};
  };
  return {accountId:a.id,personId:local(a)?a.person_id:null,name:a.person_id?activePerson(db,a.person_id)?.display_name:'',credentialRevision:a.credential_revision,day:clock.day,at:clock.at,zone:clock.zone,clockConfigured:clock.configured,
   siteRead,history:id=>siteRead(id)&&!!readFor(db,a,'sop.read_history',id,d),

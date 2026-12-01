@@ -51,7 +51,10 @@ test('LC834 exact old step, workplace-only feedback, unit review, native task, r
   const permissions=['task.create','task.read','task.detail','person.read_basic','org.read','operation.read','workplace.read'];
   await store.setPolicy(aid,{role_id:assignment.role_id,revision:1,permissions});
   for(const name of ['leader','outsideLeader'])await store.grant(aid,{account_id:users[name].id,assignment_id:x.people[name].assignment,scope:{kind:'unit_tree',unit_id:x.people[name].unit},valid_to:null});
-  const owner=store.adminData(aid).assignments.find(a=>a.person_id===users.observer.person_id);
+  const directory=store.adminData(aid),ownerRole=directory.roles.find(r=>r.code==='QA-OBSERVER');
+  assert(ownerRole,'Independent ordinary employee, not a retired mentor');
+  const owner=directory.assignments.find(a=>a.person_id===users.observer.person_id&&a.role_id===ownerRole.id);
+  assert(owner);
   await store.setPolicy(aid,{role_id:owner.role_id,revision:0,permissions:['task.read','task.detail','task.implement_own','task.start','plan.read']});
   await store.grant(aid,{account_id:other,assignment_id:owner.id,scope:{kind:'self'},valid_to:null});
   const original={id:randomUUID(),kind:'step',revision_id:x.old,step:1,workplace_id:p.multi};

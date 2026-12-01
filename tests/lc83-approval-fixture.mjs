@@ -2,9 +2,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {fixture,SQL,makeSop} from './lc4-fixture.mjs';
+import {fixture,SQL,makeSop,assertNoLegacyTwi} from './lc4-fixture.mjs';
 import {completedMonths,seedAnnualModules} from './lc826-annual-modules-fixture.mjs';
-import {seedAnnualPreparations} from './lc828-annual-preparation-fixture.mjs';
+import {seedAnnualTwi} from './lc828-annual-preparation-fixture.mjs';
 import {prepareSnapshot,uuid} from '../src/core/db.js';
 import {copyPilotCheckpoint} from '../server/lc74-store.mjs';
 import {migratePilotCopy} from '../server/lc81/maintenance.mjs';
@@ -14,21 +14,22 @@ import {currentStandard} from '../src/modules/training/training-facts.js';
 import {jiStages} from '../src/modules/training/domain.js';
 export const context=(command,operation_id,id=null,revision_id=null)=>({kind:'sop',command,id,revision_id,operation_id,origin_id:null,origin_revision:null});
 export const request=(context,expected_revision,title,text)=>({request_id:uuid(),context,expected_revision,title,code:null,observed_at:null,text});
-export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,workplaceQr=false,workplaceWork=false,lc9Org=false,lc9ShiftWork=false}={}){
+export async function setupApproval({pushConfig=null,pushSender=undefined,emailConfig=null,emailSender=undefined,annualHistory=false,annualModules=false,annualPreparation=false,cleanTwi=false,workplaceQr=false,workplaceWork=false,lc9Org=false,lc9ShiftWork=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc83-approval-'));
  let f,store;
  try{
   const months=annualModules||annualPreparation?completedMonths():null;
-  f=await fixture(months?{startOn:months[0]}:{});const w=f.w,site=w.edit('org_unit',null,{code:'LC83-SITE',name:'Учебный завод',kind:'Предприятие',parent_id:null});
+  const clean=cleanTwi||annualModules||annualPreparation;
+  f=await fixture({...(months?{startOn:months[0]}:{}),externalAuthority:clean,retainedObserverRole:true});const w=f.w,site=w.edit('org_unit',null,{code:'LC83-SITE',name:'Учебный завод',kind:'Предприятие',parent_id:null});
   w.edit('org_unit',f.unit,{code:'QA',name:'Учебный участок',kind:'Участок',parent_id:site});
   const unitB=w.edit('org_unit',null,{code:'LC83-B',name:'Другой участок',kind:'Участок',parent_id:site});
   const adminRole=w.edit('business_role',null,{code:'LC83-ADMIN',name:'Администратор'}),managerRole=w.edit('business_role',null,{code:'LC83-MANAGER',name:'Управляющий центром TWI'});
   const assign=(person_id,role_id)=>w.edit('role_assignment',null,{person_id,role_id,valid_from:'2020-01-01',valid_to:null});
   const managerAssignment=assign(f.actor,managerRole);
-  const defs={safety:['SAFETY_HEAD','Руководитель ОТ',['safety']],engineering:['CHIEF_ENGINEER','Главный инженер',['engineering']],twi:['INTERNAL_TRAINER','Внутренний тренер',['twi']],director:['DIRECTOR','Директор предприятия',['director','publish','withdraw']],leader:['UNIT_HEAD','Руководитель участка',[]]};
+  const defs={safety:['SAFETY_HEAD','Руководитель ОТ',['safety']],engineering:['CHIEF_ENGINEER','Главный инженер',['engineering']],twi:['INTERNAL_TRAINER','Внутренний тренер',['twi']],wrongTwi:['QA-TWI-WRONG-ROLE','Учебная роль без назначения ВТ',['twi']],director:['DIRECTOR','Директор предприятия',['director','publish','withdraw']],leader:['UNIT_HEAD','Руководитель участка',[]]};
   const roles={},people={};
   for(const [k,[code,name]] of Object.entries(defs))roles[k]=w.edit('business_role',null,{code,name});
-  for(const [name,role,unit] of [['safety','safety',f.unit],['safety2','safety',f.unit],['outside','safety',unitB],['engineering','engineering',f.unit],['twi','twi',f.unit],['uncertified','twi',f.unit],['director','director',site],['leader','leader',f.unit],['outsideLeader','leader',unitB]]){
+  for(const [name,role,unit] of [['safety','safety',f.unit],['safety2','safety',f.unit],['outside','safety',unitB],['engineering','engineering',f.unit],['twi','twi',f.unit],['wrongTwiRole','wrongTwi',f.unit],['outsideTwi','twi',unitB],['director','director',site],['leader','leader',f.unit],['outsideLeader','leader',unitB]]){
    const person=w.edit('person',null,{employee_code:'LC83-'+name,display_name:'Учебный '+name});
    w.edit('person_assignment',null,{person_id:person,unit_id:unit,profession_id:null,position_id:null,shift_id:null,shift_code:null,valid_from:'2020-01-01',valid_to:null});
    people[name]={person,assignment:assign(person,roles[role]),unit};
@@ -48,8 +49,6 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
    }
    orgPilot={shiftA,shiftB,members};
   }
-  const cert=(await f.save('mentor_credential',{person_id:people.twi.person,kind:'certificate',role:'internal_trainer',number:'LC83-VT',issuer:'Учебный центр',issued_on:'2020-01-01',valid_until:null,evidence:'Учебный сертификат',registered_by:f.actor})).entity_id;
-  await f.save('mentor_appointment',{person_id:people.twi.person,credential_id:cert,role:'internal_trainer',order_number:'LC83-ORDER',order_on:'2020-01-01',approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,acknowledged_on:'2020-01-01',evidence:'Учебный приказ'});
   const assignment=await f.addAssignment();
   if(lc9ShiftWork&&orgPilot){
    const {members,shiftA}=orgPilot,due_on=new Date().toISOString().slice(0,10);
@@ -67,7 +66,7 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
   let history=null,modules=null,preparations=null;
   if(annualModules||annualPreparation)assign(f.actor,roles.twi);
   if(annualModules)modules=await seedAnnualModules(f,months);
-  if(annualPreparation)preparations=await seedAnnualPreparations(f,months,{unitB,trainer:people.twi.person});
+  if(annualPreparation)preparations=await seedAnnualTwi(f,months,{unitB});
   if(annualHistory){
    // Twelve completed calendar months of valid native task events, not
    // directly inserted fake SQL rows. No notification journal exists yet.
@@ -86,6 +85,7 @@ export async function setupApproval({pushConfig=null,pushSender=undefined,emailC
    await w.applyContentEvents(events,f.readContent);
    history={months,tasks:600,events:events.length,perAuthor:events.filter(e=>e.operation==='create'&&e.payload.owner_id===f.trainee).length};
   }
+  if(clean)assertNoLegacyTwi(w.working);
   await w.acceptOwn(f.readContent);
   const source=path.join(root,'legacy'),target=path.join(root,'secure');
   await copyPilotCheckpoint({SQL,snapshot:await prepareSnapshot(w),readSource:f.readContent,target:source});
@@ -149,7 +149,7 @@ async function seedWorkplaceWork(f,assignment,p,auditor){
  const audit=await plan(assignment,'2026-01-21'),secondAudit=await plan(assignment,'2026-01-22');
  const session=(await f.stage(assignment,'prepare')).entity_id;
  const category=f.w.edit('skill_category',null,{name:'QA навыки одиночного поста'}),skill=f.w.edit('skill',null,{category_id:category,operation_id:p.singleOp,name:'QA навык одиночного поста'});
- const authorization=(await f.save('mentor_authorization',{person_id:f.mentor,operation_id:p.singleOp,approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,credential_id:f.certificate,appointment_id:f.appointment})).entity_id;
+ const authorization=(await f.save('mentor_authorization',{person_id:f.mentor,operation_id:p.singleOp,approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,...f.authorityBasis})).entity_id;
  const revision=p.docs[2].revision_id,source=currentStandard(f.w.working,revision).source;
  const singleAssignment=await f.addAssignment({revision_id:revision,source,authorization_id:authorization,skill_id:skill});
  await f.approve(singleAssignment);
