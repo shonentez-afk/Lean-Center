@@ -486,7 +486,15 @@ test('Stage43 AI: explicit separate opt-in, exact confirmation, fixed destinatio
 test('preconfigured role profiles: no automatic grants, personal scope, administrator-only installation and no overwrite',async t=>{
  const h=await harness(t),admin=await h.login('admin',h.adminPassword),ac=admin.cookie,d=await h.admin(ac);
  const presets=d.rolePresets,by=key=>presets.find(p=>p.key===key);
- assert.equal(presets.length,17);assert(presets.every(p=>p.status==='ready'));
+ const expectedKeys=['employee','trainee','instructor','internal_trainer','line_manager','shift_head','unit_head','hr','change_agent','safety_head','chief_engineer','director','sop_author','observer','instructor_status_registrar','twi_portal_head','reference_admin','access_admin'];
+ assert.deepEqual(presets.map(p=>p.key).sort(),expectedKeys.sort());
+ assert(presets.every(p=>p.status==='ready'));
+ const registrar=by('instructor_status_registrar');
+ assert.equal(registrar.scope,'unit_tree');
+ assert.deepEqual([...registrar.permissions].sort(),['org.read','person.read_basic','person.read_directory','operation.read','authorization.read','audit.read','audit.detail','instructor.status.confirm','instructor.status.close'].sort());
+ assert(presets.filter(p=>p.key!==registrar.key).every(p=>!p.permissions.includes('instructor.status.confirm')&&!p.permissions.includes('instructor.status.close')));
+ for(const p of presets.filter(p=>p.key!=='director'))assert(!p.permissions.includes('sop.approval.director')&&!p.permissions.includes('sop.approval.publish')&&!p.permissions.includes('sop.approval.withdraw'));
+ console.log('LC95_CLEAN4A_EXACT_PRESET_CATALOGUE_18_OK');
  assert(!by('mentor'));assert(!by('internship_mentor'));
  assert(!d.roles.some(r=>['LC81_TWI_MENTOR','LC81_TWI_INTERNSHIP_MENTOR'].includes(r.code)));
  for(const [code,name] of [['MENTOR','Учебная роль'],['QA-RETIRED-ROLE','Наставник'],['INTERNSHIP_MENTOR','Учебная роль'],['QA-RETIRED-ROLE','Наставник стажировки'],['LC81_TWI_MENTOR','Учебная роль'],['LC81_TWI_INTERNSHIP_MENTOR','Учебная роль']]){
