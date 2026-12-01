@@ -63,6 +63,19 @@ function currentStage(db,r){
 }
 const eligible=(a,r,stage,id)=>a.eligible(stage,id,r.operation_id);
 const sameGrant=(x,y)=>!!y&&['account_id','person_id','grant_id','role_id','policy_revision','credential_id','appointment_id'].every(k=>x[k]===y[k]);
+// The frozen route is never rewritten by succession. An exact replaced
+// grant permanently blocks its unfinished round, even if the same person
+// later receives another grant. Completed signatures stay in history.
+const replacementPrefix='lc9.owner_work.replacement:';
+function replacementStages(db,rr){
+ if(!rr||!['review','approved'].includes(rr.state))return [];
+ return route(rr).participants.filter(x=>!!one(db,'SELECT key FROM lc81_meta WHERE substr(key,1,?)=? AND value=?',[replacementPrefix.length,replacementPrefix,x.grant_id])).map(x=>x.stage);
+}
+function replacementNoticeBasis(db,rr,eventKey){
+ const old=one(db,'SELECT value FROM lc81_meta WHERE key=?',[replacementPrefix+eventKey])?.value;
+ return old&&rr&&route(rr).participants.some(x=>x.grant_id===old);
+}
+const replacementReason='Подписант заменён. Верните СОП на доработку и создайте новый раунд. Прежние решения не переносятся.';
 function assigned(a,r,rr){
  return !!rr&&route(rr).participants.some(x=>x.account_id===a.accountId&&sameGrant(x,eligible(a,frozen(rr),x.stage,a.accountId)));
 }
@@ -71,6 +84,7 @@ function canSee(db,a,r,rr){
  return a.coordinate(r.id)||a.history(r.id)||!!rr&&(a.legacySubmittedAccess!==false&&rr.submitted_account_id===a.accountId||assigned(a,r,rr));
 }
 function availableFor(db,a,r,rr){
+ if(replacementStages(db,rr).length)return [];
  return currentStage(db,rr).filter(stage=>{
   const slot=route(rr).participants.find(x=>x.stage===stage);
   return slot?.account_id===a.accountId&&sameGrant(slot,eligible(a,r,stage,a.accountId));
@@ -78,6 +92,7 @@ function availableFor(db,a,r,rr){
 }
 function status(db,r,rr){
  if(!rr)return r.state==='approved'?'Прежнее согласование — не утверждение LC8.3':r.state==='review'?'Прежний маршрут — требуется новый раунд':({draft:'Черновик',effective:'Действует',superseded:'Заменён',withdrawn:'Выведен'})[r.state]||r.state;
+ if(replacementStages(db,rr).length)return 'Маршрут заблокирован · заменён подписант';
  if(rr.state==='review')return currentStage(db,rr).includes('director')?'Согласован · ожидает утверждения':'На согласовании';
  if(rr.state==='approved'){
   const job=latestPublication(db,rr);
@@ -90,8 +105,8 @@ function status(db,r,rr){
  return 'Выведен из действия';
 }
 function summary(db,a,r,rr){
- const next=currentStage(db,rr),rt=route(rr),b=frozen(rr),mine=availableFor(db,a,r,rr),job=pendingPublication(db,rr);
- return {id:rr.id,revision_id:r.id,round_no:rr.round_no,version_no:b.version_no,code:b.code,title:b.title,state:rr.state,status:status(db,r,rr),submitted_at:rr.submitted_at,submitted_name:rr.submitted_name,submitted_by_me:rr.submitted_account_id===a.accountId,assigned_to_me:assigned(a,r,rr),pending:mine.length>0&&!job,overdue:job?job.due_on<a.day:rt.participants.some(x=>next.includes(x.stage)&&x.due_on<a.day),my_due:job?(mine.includes('publish')?job.due_on:null):rt.participants.find(x=>mine.includes(x.stage))?.due_on??null,approved:decisions(db,rr).filter(x=>x.command==='approve'&&REVIEWS.includes(x.stage)).length};
+ const next=currentStage(db,rr),rt=route(rr),b=frozen(rr),mine=availableFor(db,a,r,rr),job=pendingPublication(db,rr),blocked=replacementStages(db,rr).length>0;
+ return {id:rr.id,revision_id:r.id,round_no:rr.round_no,version_no:b.version_no,code:b.code,title:b.title,state:rr.state,status:status(db,r,rr),submitted_at:rr.submitted_at,submitted_name:rr.submitted_name,submitted_by_me:rr.submitted_account_id===a.accountId,assigned_to_me:assigned(a,r,rr),pending:blocked?coordinate(a,r,rr):mine.length>0&&!job,overdue:blocked?false:job?job.due_on<a.day:rt.participants.some(x=>next.includes(x.stage)&&x.due_on<a.day),my_due:blocked?null:job?(mine.includes('publish')?job.due_on:null):rt.participants.find(x=>mine.includes(x.stage))?.due_on??null,approved:decisions(db,rr).filter(x=>x.command==='approve'&&REVIEWS.includes(x.stage)).length};
 }
 export function approvalList(db,a,{kind='all',offset=0}={}){
  must(a.personId&&['all','mine','sent'].includes(kind)&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверный фильтр согласований');
@@ -123,6 +138,10 @@ export function approvalPlanItems(db,a,{mode,from,to,person_id=null}){
    if(rr.submitted_account_id===a.accountId&&r.state==='draft'&&coordinate(a,r,rr))add('rework',null,'Возвращён на доработку');
    continue;
   }
+  if(replacementStages(db,rr).length){
+   if(coordinate(a,r,rr))add('rework',null,'Маршрут заблокирован · требуется возврат и новый раунд');
+   continue;
+  }
   for(const stage of availableFor(db,a,r,rr)){
    const slot=rt.participants.find(x=>x.stage===stage);
    if(stage==='publish'&&job){add(stage,job.due_on,'Запланирован серверный ввод',false);continue}
@@ -138,6 +157,7 @@ export function approvalPlanItems(db,a,{mode,from,to,person_id=null}){
 export function approvalReminderTargets(db,until){
  if(!exists(db))return [];
  return rows(db,"SELECT * FROM lc83_sop_round WHERE state IN('review','approved') ORDER BY id").flatMap(rr=>{
+  if(replacementStages(db,rr).length)return [];
   const active=currentStage(db,rr),job=pendingPublication(db,rr);
   return route(rr).participants.filter(x=>active.includes(x.stage)&&x.due_on<=until&&!(x.stage==='publish'&&job)).map(x=>({kind:'approval_due',target_id:rr.id,stage:x.stage,person_id:x.person_id,account_id:x.account_id,basis:x.due_on}));
  });
@@ -165,6 +185,11 @@ export function approvalNoticeView(db,a,n){
   label=stage==='director'?'СОП назначен на утверждение':stage==='publish'?'Требуется ввод СОП':'СОП назначен на согласование';
   reason='Ваш этап: '+LABELS[stage];
   pending=last&&mine.includes(stage)&&!(stage==='publish'&&job);
+ }else if(n.kind==='route_invalidated'){
+  if(!author||!replacementNoticeBasis(db,rr,n.event_key))return null;
+  pending=last&&replacementStages(db,rr).length>0&&coordinate(a,r,rr);
+  label='Маршрут СОП заблокирован: заменён подписант';reason=replacementReason;
+  if(pending)stage='rework';
  }else if(n.kind==='returned'){
   if(!author&&!live&&!a.history(r.id))return null;
   label='СОП возвращён на доработку';reason=author?'Вы отправили этот раунд':'Вы участвовали в маршруте';
@@ -182,8 +207,8 @@ export function approvalNoticeView(db,a,n){
  }else return null;
  // Email is time-sensitive: no delayed mail about a superseded round,
  // an obsolete publication schedule or an already superseded revision.
- const email_current=n.kind==='action_required'?pending:n.kind==='returned'?last&&rr.state==='returned':n.kind==='effective'?last&&r.state==='effective':n.kind==='withdrawn'?last&&rr.state==='withdrawn':n.kind==='publication_scheduled'?last&&job?.id===n.event_key:last&&rr.state==='approved'&&!job;
- return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state:pending?'Требуется действие':status(db,r,rr),email_current,route:{type:'sop_approval',id:r.id,round_id:rr.id,...(stage?{stage}:{})}};
+ const email_current=['action_required','route_invalidated'].includes(n.kind)?pending:n.kind==='returned'?last&&rr.state==='returned':n.kind==='effective'?last&&r.state==='effective':n.kind==='withdrawn'?last&&rr.state==='withdrawn':n.kind==='publication_scheduled'?last&&job?.id===n.event_key:last&&rr.state==='approved'&&!job;
+ return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state:pending?'Требуется действие':status(db,r,rr),email_current,...(n.kind==='route_invalidated'&&pending?{action_receipt:'approval-restart:'+rr.id}:{}),route:{type:'sop_approval',id:r.id,round_id:rr.id,...(stage?{stage}:{})}};
 }
 export function approvalBadge(db,a,id){
  const r=revision(db,id),rr=r&&latest(db,id);
@@ -204,15 +229,15 @@ export function approvalDetail(db,a,id,roundId=null){
    return e&&!excluded.has(e.person_id)?[{account_id:e.account_id,name:e.name,role:e.role}]:[];
   });
  }
- const b=rr?frozen(rr):binding(db,r),next=rr&&isLatest?currentStage(db,rr):[],vs=decisions(db,rr),rt=rr?route(rr):null;
+ const b=rr?frozen(rr):binding(db,r),next=rr&&isLatest?currentStage(db,rr):[],vs=decisions(db,rr),rt=rr?route(rr):null,replaced=replacementStages(db,rr);
  const participants=rt?.participants.map(x=>{
   const decision=vs.find(v=>v.stage===x.stage),live=sameGrant(x,eligible(a,frozen(rr),x.stage,x.account_id));
-  return {stage:x.stage,label:LABELS[x.stage],name:x.name,role:x.role,due_on:x.due_on,state:decision?(decision.command==='approve'?'Согласовано / утверждено':decision.command==='publish'?'Введено':'Возвращено'):['returned','withdrawn','effective'].includes(rr.state)?'Раунд закрыт':next.includes(x.stage)?'Ожидает решения':'Ожидает этапа',active:live,note:decision?.note??'',decided_at:decision?.occurred_at??null};
+  return {stage:x.stage,label:LABELS[x.stage],name:x.name,role:x.role,due_on:x.due_on,state:decision?(decision.command==='approve'?'Согласовано / утверждено':decision.command==='publish'?'Введено':'Возвращено'):['returned','withdrawn','effective'].includes(rr.state)?'Раунд закрыт':replaced.length?'Маршрут заблокирован':next.includes(x.stage)?'Ожидает решения':'Ожидает этапа',active:live,note:decision?.note??'',decided_at:decision?.occurred_at??null};
  })??[];
  const impact=rr?impactView(db,a,r,rr,isLatest):null,publication=rr?publicationView(db,a,r,rr,isLatest,canManage):null;
  const canCancel=!!rr&&isLatest&&['review','approved'].includes(rr.state)&&canManage;
  const canWithdraw=!!rr&&isLatest&&rr.state==='effective'&&r.state==='effective'&&rt.participants.some(x=>['director','publish'].includes(x.stage)&&x.account_id===a.accountId)&&!!eligible(a,r,'withdraw',a.accountId);
- return {revision_id:r.id,document_id:r.document_id,document_rev:r.document_rev,version_no:r.version_no,baseline_known:!rr||Object.hasOwn(route(rr),'previous'),previous_version:(rr?previousFor(db,r,rr):previousBinding(db,r))?.version_no??null,actual_effective_at:rr?(vs.find(v=>v.command==='publish')?.occurred_at??null):(r.state==='effective'?r.effective_at??null:null),code:r.code,title:roundId&&rr?b.title:documentTitle(db,r.document_id,r.id),document_state:r.state,day:a.day,status:status(db,r,rr),impact,publication,round:rr?{id:rr.id,rev:rr.rev,no:rr.round_no,state:rr.state,mode:rt.mode,submitted_at:rr.submitted_at,submitted_name:rr.submitted_name,note:rr.submit_note,binding_sha256:rr.binding_sha256,source_sha256:b.source.sha256,participants,decisions:vs.map(v=>({stage:LABELS[v.stage]||v.stage,command:v.command,actor:v.actor_name,note:v.note,at:v.occurred_at}))}:null,can_submit:canSubmit,can_restart_legacy:isLatest&&!last&&['review','approved'].includes(r.state)&&canManage,can_cancel:canCancel,can_withdraw:canWithdraw,can_decide:isLatest?availableFor(db,a,r,rr):[],options,stages:STAGES.map(stage=>({stage,label:LABELS[stage]})),blockers:canSubmit?blockers(db,r,a):[],preview_round_id:roundId||(!canSubmit&&rr?rr.id:null),can_preview:!!(roundId||!canSubmit&&rr||a.coordinate(id)),history:exists(db)?rows(db,'SELECT * FROM lc83_sop_round WHERE revision_id=? ORDER BY round_no DESC',[id]).filter(x=>canSee(db,a,r,x)).map(x=>summary(db,a,r,x)):[]};
+ return {revision_id:r.id,document_id:r.document_id,document_rev:r.document_rev,version_no:r.version_no,baseline_known:!rr||Object.hasOwn(route(rr),'previous'),previous_version:(rr?previousFor(db,r,rr):previousBinding(db,r))?.version_no??null,actual_effective_at:rr?(vs.find(v=>v.command==='publish')?.occurred_at??null):(r.state==='effective'?r.effective_at??null:null),code:r.code,title:roundId&&rr?b.title:documentTitle(db,r.document_id,r.id),document_state:r.state,day:a.day,status:status(db,r,rr),impact,publication,round:rr?{id:rr.id,rev:rr.rev,no:rr.round_no,state:rr.state,mode:rt.mode,submitted_at:rr.submitted_at,submitted_name:rr.submitted_name,note:rr.submit_note,binding_sha256:rr.binding_sha256,source_sha256:b.source.sha256,participants,...(replaced.length?{blocked_stages:replaced,blocked_reason:replacementReason}:{}),decisions:vs.map(v=>({stage:LABELS[v.stage]||v.stage,command:v.command,actor:v.actor_name,note:v.note,at:v.occurred_at}))}:null,can_submit:canSubmit,can_restart_legacy:isLatest&&!last&&['review','approved'].includes(r.state)&&canManage,can_cancel:canCancel,can_withdraw:canWithdraw,can_decide:isLatest?availableFor(db,a,r,rr):[],options,stages:STAGES.map(stage=>({stage,label:LABELS[stage]})),blockers:canSubmit?blockers(db,r,a):[],preview_round_id:roundId||(!canSubmit&&rr?rr.id:null),can_preview:!!(roundId||!canSubmit&&rr||a.coordinate(id)),history:exists(db)?rows(db,'SELECT * FROM lc83_sop_round WHERE revision_id=? ORDER BY round_no DESC',[id]).filter(x=>canSee(db,a,r,x)).map(x=>summary(db,a,r,x)):[]};
 }
 function event(db,a,r,command,note){
  const id=uuid();
@@ -221,6 +246,20 @@ function event(db,a,r,command,note){
 }
 function notify(db,rr,eventId,accountIds,kind,a){
  for(const id of new Set(accountIds))db.run('INSERT INTO lc83_sop_notice VALUES(?,?,?,?,?,?)',[uuid(),rr.id,eventId,id,kind,a.at]);
+}
+// Called only inside the same owner-maintenance transaction as the
+// protected revoke/appointment. The owner is NOT a signatory of any SOP.
+// Record a notice for the submitting coordinator and immediately stop
+// any scheduled publication bound to a now-replaced grant.
+export function notifySignerReplacement(db,replacement,ownerAccount,c){
+ if(!exists(db))return;
+ for(const rr of rows(db,"SELECT * FROM lc83_sop_round WHERE state IN('review','approved') ORDER BY id")){
+  if(!route(rr).participants.some(x=>x.grant_id===replacement.old_grant_id))continue;
+  must(replacementNoticeBasis(db,rr,replacement.grant_id),503,'Нет основания замены подписанта для раунда');
+  const job=pendingPublication(db,rr);
+  if(job)finishPublication(db,job,'blocked','authorization_or_conditions',replacementReason,c.at,ownerAccount,c.audit);
+  notify(db,rr,replacement.grant_id,[rr.submitted_account_id],'route_invalidated',c);
+ }
 }
 function inputRoute(db,a,r,f){
  must(['parallel','sequential'].includes(f.mode)&&Array.isArray(f.participants)&&f.participants.length===5,422,'Нужны три согласующих, директор и ответственный за ввод');
@@ -402,6 +441,7 @@ const impactExists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='tabl
 const impactPlan=(db,rr)=>rr&&impactExists(db)?one(db,'SELECT * FROM lc83_sop_impact_plan WHERE round_id=? ORDER BY rev DESC LIMIT 1',[rr.id]):null;
 const scopeDigest=scope=>digest(scope.map(x=>({person_id:x.person_id,employment_id:x.employment_id,unit_id:x.unit_id,skill_id:x.skill_id,basis:x.basis})));
 function impactContext(db,a,r,rr){
+ must(!replacementStages(db,rr).length,409,'Маршрут заблокирован; требуется новый раунд');
  must(rr&&rr.state==='approved'&&r.state==='approved'&&latest(db,r.id)?.id===rr.id&&Object.hasOwn(route(rr),'previous'),409,'Нужен утверждённый актуальный раунд с зафиксированной предыдущей редакцией');
  const old=previousFor(db,r,rr),current=previousBinding(db,r);
  must(canonical(old)===canonical(current)&&digest(binding(db,r))===rr.binding_sha256,409,'Состав редакций изменился; требуется новый раунд');
@@ -541,6 +581,10 @@ export function checkApprovalIntegrity(db){
   if(rr.state==='returned')must(vs.some(x=>['return','cancel'].includes(x.command)),503,'Нет причины закрытия раунда');
   if(rt.previous)must(rt.previous.document_id===b.document_id&&rt.previous.revision_id!==b.revision_id&&rt.previous.version_no<b.version_no,503,'Неверная предыдущая редакция раунда');
   if(Object.hasOwn(rt,'previous')&&['effective','withdrawn'].includes(rr.state))must(impactPlan(db,rr)?.activated_at,503,'Нет активированной оценки влияния');
+ }
+ for(const n of rows(db,"SELECT * FROM lc83_sop_notice WHERE kind='route_invalidated'")){
+  const rr=byRound(db,n.round_id);
+  must(rr&&n.recipient_account_id===rr.submitted_account_id&&isId(n.event_key)&&replacementNoticeBasis(db,rr,n.event_key),503,'Нет подтверждённого основания уведомления о замене подписанта');
  }
  if(impactExists(db))for(const p of rows(db,'SELECT * FROM lc83_sop_impact_plan')){
   const rr=byRound(db,p.round_id),old=rr&&route(rr).previous,source=rr&&frozen(rr),scope=JSON.parse(p.scope_json);

@@ -135,6 +135,7 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
    if(d.can_submit&&d.preview_round_id)n.append(button('Открыть текущий черновик для нового раунда',()=>detail(host,id,null,back)));
   }
   if(r){
+   if(r.blocked_reason)n.append(panel('Требуется новый раунд согласования',el('p',r.blocked_reason,'lc81-notice'),el('p','Этапы с заменённым полномочием: '+r.blocked_stages.map(k=>d.stages.find(x=>x.stage===k)?.label||k).join(', ')+'. Действующая редакция не меняется.','muted')));
    n.append(panel('Зафиксированный маршрут · раунд '+r.no,el('p',(r.mode==='parallel'?'Три параллельных согласования':'Последовательно: ОТ → главный инженер → ВТ')+' · отправил '+r.submitted_name+' · '+r.submitted_at.slice(0,10)),el('p','Контрольная сумма редакции: '+r.binding_sha256,'lc83-hash'),table(['Этап','Участник','Срок','Состояние','Комментарий / дата'],r.participants.map(x=>[x.label,x.name+' · '+x.role,x.due_on,x.state+(x.active?'':' · полномочие изменилось'),[x.note,x.decided_at?.slice(0,16)].filter(Boolean).join(' · ')]))));
    if(r.decisions.length)n.append(panel('История решений раунда',table(['Этап','Решение','Сотрудник','Дата и время','Комментарий'],r.decisions.map(x=>[x.stage,commandLabel[x.command]||x.command,x.actor,x.at.replace('T',' ').slice(0,19),x.note]))));
   }

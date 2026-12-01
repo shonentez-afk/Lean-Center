@@ -1303,6 +1303,48 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const unavailableReplacement=await req('lc9/owner-work-replace',admin.cookie,replacement);
   assert.equal(unavailableReplacement.status,404,await unavailableReplacement.clone().text());
   assert.equal((await ok('session',admin.cookie)).user.id,aid.account_id,'session remains valid after denied route');
+  // Prepare two actual second revisions BEFORE succession. One reaches
+  // director approval; another has a historical signature and future
+  // planned publication. The two effective original SOPs stay in use.
+  const signerLogins={
+   safety:await login('ordinary-twi-2',manager.account.issued_password),
+   engineering:await login('first-head'),
+   twi:await login('ordinary-twi-1',trainer.account.issued_password),
+   director:await login('ordinary',employee.issued_password)
+  };
+  signerLogins.publish=signerLogins.director;
+  const openAuthor=await login('ordinary-twi-0',instructor.account.issued_password),openLocalAuthor=await login(localTeacher.name,localTeacher.account.issued_password);
+  const approvals=async(u,id,round=null)=>ok('sop-approval/detail?id='+id+(round?'&round_id='+round:''),u.cookie);
+  const signerPacket=(d,stage,command='approve')=>({revision_id:d.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command,stage,note:'Учебное решение о маршруте'});
+  const roundPacket=(d,mode,actors)=>({revision_id:d.revision_id,expected_revision:d.document_rev,mode,participants:['safety','engineering','twi','director','publish'].map(stage=>({stage,account_id:actors[stage].user.id,due_on:saved.day})),note:'Новый учебный раунд'});
+  async function prepareSignerCase(u,ctx,document,previous,title,mode,scheduled){
+   const context={...ctx,command:'revise',id:document,revision_id:previous};
+   const opened=await ok('library/open',u.cookie,context);
+   const v=await ok('library/save',u.cookie,{request_id:randomUUID(),context,expected_revision:opened.expected_revision,title,code:null,observed_at:null,text:opened.text});
+   await ok('library/passport',u.cookie,{id:document,revision_id:v.revision_id,expected_revision:v.rev,print_format:'portrait',changed_on:saved.day});
+   await ok('sop-approval/submit',u.cookie,roundPacket(await approvals(u,v.revision_id),mode,signerLogins));
+   for(const stage of ['safety','engineering','twi',...(scheduled?['director']:[])]){
+    const d=await approvals(signerLogins[stage],v.revision_id);assert(d.can_decide.includes(stage));
+    await ok('sop-approval/change',signerLogins[stage].cookie,signerPacket(d,stage));
+   }
+   if(scheduled){
+    const d=await approvals(signerLogins.twi,v.revision_id);assert(d.impact.can_review);
+    await ok('sop-approval/impact',signerLogins.twi.cookie,{revision_id:v.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,expected_impact_revision:0,decision:'editorial',reason:'Тот же проверенный исходник без изменения рабочих полей'});
+    const approved=await approvals(signerLogins.director,v.revision_id);
+    const plan=await ok('sop-approval/schedule',signerLogins.director.cookie,{revision_id:v.revision_id,round_id:approved.round.id,expected_revision:approved.document_rev,expected_round_revision:approved.round.rev,due_on:plus(saved.day,1),note:'Учебный будущий ввод'});
+    assert.equal(plan.state,'pending');
+   }
+   const d=await approvals(u,v.revision_id);assert.equal(d.previous_version,1);assert.equal(d.round.state,scheduled?'approved':'review');
+   assert.equal((await ok('library/current-card?document_id='+document,u.cookie)).revision.revision_id,previous);
+   return {id:v.revision_id,document,previous,mode,scheduled,round:d.round.id,decisions:d.round.decisions,oldPacket:signerPacket(d,scheduled?'publish':'director',scheduled?'publish':'approve')};
+  }
+  const sequentialCase=await prepareSignerCase(openAuthor,nativeCtx,nativeDraft.id,nativeRevision,'Первая инструкция LC9','sequential',false);
+  const plannedCase=await prepareSignerCase(openLocalAuthor,localCtx,localDraft.id,localRevision,localSopTitle,'parallel',true);
+  assert.deepEqual((await approvals(signerLogins.director,sequentialCase.id)).can_decide,['director']);
+  const directorPlan=await ok('calendar/view?mode=plan&'+period,signerLogins.director.cookie);
+  assert(directorPlan.items.some(x=>x.route?.round_id===sequentialCase.round&&x.route.stage==='director'));
+  const directorNotices=await ok('notifications?limit=50',signerLogins.director.cookie);
+  assert(directorNotices.items.some(x=>x.route?.round_id===sequentialCase.round&&x.pending));
   await stop();await boot({ownerMaintenance:true});
   await assert.rejects(s.lc9OwnerWorkReplace({...replacement,expected_policy_revision:directorGrant.policy_revision+1}),reject(409));
   await assert.rejects(s.lc9OwnerWorkReplace({...replacement,person_id:aid.person_id}),reject(403));
@@ -1320,6 +1362,56 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(!oldDirector.user.permissions.includes('sop.approval.director'));
   assert.equal((await ok('library/current-card?document_id='+nativeDraft.id,newDirector.cookie)).revision.revision_id,nativeRevision);
   console.log('LC95_CLEAN5_ATOMIC_SIGNER_REPLACEMENT_ROLLBACK_REOPEN_OK');
+  const currentAuthor=await login('ordinary-twi-0',instructor.account.issued_password),currentLocalAuthor=await login(localTeacher.name,localTeacher.account.issued_password);
+  const currentActors={safety:await login('ordinary-twi-2',manager.account.issued_password),engineering:await login('first-head'),twi:await login('ordinary-twi-1',trainer.account.issued_password),director:newDirector,publish:newDirector};
+  for(const [x,u] of [[sequentialCase,currentAuthor],[plannedCase,currentLocalAuthor]]){
+   const blocked=await approvals(u,x.id);
+   assert.equal(blocked.round.id,x.round);assert.deepEqual(blocked.round.decisions,x.decisions);
+   assert.deepEqual(blocked.round.blocked_stages,['director','publish']);assert(blocked.round.blocked_reason);assert(blocked.can_cancel);assert.deepEqual(blocked.can_decide,[]);
+   if(x.scheduled){assert.equal(blocked.publication.record.state,'blocked');assert.equal(blocked.publication.record.outcome,'authorization_or_conditions');assert(!blocked.publication.can_schedule&&!blocked.impact.can_review);assert.equal(blocked.impact.record.activated_at,null)}
+   assert.equal((await ok('library/current-card?document_id='+x.document,u.cookie)).revision.revision_id,x.previous);
+   for(const signer of [oldDirector,newDirector]){
+    await libraryDenied(signer,'sop-approval/change',x.oldPacket);
+    const planResponse=await req('calendar/view?mode=plan&'+period,signer.cookie);
+    if(planResponse.status===200)assert(!(await planResponse.json()).items.some(z=>z.route?.round_id===x.round&&z.pending));else assert.equal(planResponse.status,403);
+    const noticesResponse=await req('notifications?limit=50',signer.cookie);
+    if(noticesResponse.status===200)assert(!(await noticesResponse.json()).items.some(z=>z.route?.round_id===x.round&&z.pending));else assert([403,404].includes(noticesResponse.status));
+   }
+   const plan=await ok('calendar/view?mode=plan&'+period,u.cookie),action=plan.items.filter(z=>z.route?.round_id===x.round&&z.pending);
+   assert.equal(action.length,1);assert.equal(action[0].route.stage,'rework');assert(action[0].state.includes('Маршрут заблокирован'));
+   const inbox=await ok('notifications?filter=actions&limit=50',u.cookie),notice=inbox.items.filter(z=>z.kind==='route_invalidated'&&z.route?.round_id===x.round&&z.pending);
+   assert.equal(notice.length,1);assert.equal(notice[0].route.id,x.id);assert.equal(notice[0].route.stage,'rework');
+   await ok('sop-approval/change',u.cookie,signerPacket(blocked,null,'cancel'));
+   const closed=await approvals(u,x.id);assert.equal(closed.document_state,'draft');assert.equal(closed.round.state,'returned');assert.deepEqual(closed.round.decisions.slice(0,-1),x.decisions);assert.equal(closed.round.decisions.at(-1).command,'cancel');assert(closed.can_submit);
+   assert.deepEqual(closed.options.director.map(v=>v.account_id),[newDirector.user.id]);assert.deepEqual(closed.options.publish.map(v=>v.account_id),[newDirector.user.id]);
+   const after=await ok('notifications?filter=actions&limit=50',u.cookie);assert(!after.items.some(z=>z.kind==='route_invalidated'&&z.route?.round_id===x.round&&z.pending));
+   assert.equal((await ok('library/current-card?document_id='+x.document,u.cookie)).revision.revision_id,x.previous);
+  }
+  // New route has no inherited approvals. The new director personally
+  // returns the sequential revision, then approves a fully fresh round.
+  const resubmit=async(x,u)=>{
+   const d=await approvals(u,x.id);
+   await ok('sop-approval/submit',u.cookie,roundPacket(d,x.mode,currentActors));
+   const fresh=await approvals(u,x.id);assert.notEqual(fresh.round.id,x.round);assert.equal(fresh.round.decisions.length,0);
+   for(const stage of ['safety','engineering','twi'])await ok('sop-approval/change',currentActors[stage].cookie,signerPacket(await approvals(currentActors[stage],x.id),stage));
+   const director=await approvals(newDirector,x.id);assert.deepEqual(director.can_decide,['director']);
+   const plan=await ok('calendar/view?mode=plan&'+period,newDirector.cookie);assert(plan.items.some(z=>z.route?.round_id===director.round.id&&z.route.stage==='director'&&z.pending));
+   const inbox=await ok('notifications?filter=actions&limit=50',newDirector.cookie);assert(inbox.items.some(z=>z.route?.round_id===director.round.id&&z.route.stage==='director'&&z.pending));
+   await libraryDenied(oldDirector,'sop-approval/change',signerPacket(director,'director'));
+   return director;
+  };
+  const returning=await resubmit(sequentialCase,currentAuthor);
+  await ok('sop-approval/change',newDirector.cookie,signerPacket(returning,'director','return'));
+  const returned=await approvals(currentAuthor,sequentialCase.id);assert.equal(returned.round.state,'returned');assert.equal(returned.round.decisions.at(-1).command,'return');
+  const signing=await resubmit(sequentialCase,currentAuthor);
+  await ok('sop-approval/change',newDirector.cookie,signerPacket(signing,'director'));
+  const newlyApproved=await approvals(currentAuthor,sequentialCase.id);assert.equal(newlyApproved.round.state,'approved');assert.equal(newlyApproved.round.decisions.filter(z=>z.command==='approve').length,4);
+  assert.equal(newlyApproved.round.decisions.find(z=>z.stage==='Директор · утверждение').actor,signing.round.participants.find(z=>z.stage==='director').name);
+  assert.equal((await ok('library/current-card?document_id='+sequentialCase.document,currentAuthor.cookie)).revision.revision_id,sequentialCase.previous);
+  // Do not publish a second version here: later regression scenarios
+  // are intentionally attached to the original effective SOP.
+  await ok('sop-approval/change',currentAuthor.cookie,signerPacket(newlyApproved,null,'cancel'));
+  console.log('LC95_CLEAN6J_NATIVE_OPEN_AND_APPROVED_ROUNDS_SIGNER_REPLACEMENT_BLOCK_RETURN_RESTART_OK');
   for(const g of [...protectedGrants.filter(g=>g.grant_id!==directorGrant.grant_id),replacedDirector])assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');
   await stop();await boot({});
   admin=await login('first-admin');head=await login('first-head');

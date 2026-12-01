@@ -21,6 +21,7 @@ const rules=Object.freeze({
  remark_rejected:rule('remarks','remark','info','Решение и обоснование доступны в карточке замечания.','Открыть замечание'),
  remark_task:rule('remarks','remark','info','По вашему замечанию зарегистрировано мероприятие.','Открыть замечание'),
  action_required:rule('approval','sop_approval','action','Откройте СОП, проверьте редакцию и выполните свой этап маршрута.','Открыть согласование СОП'),
+ route_invalidated:rule('approval','sop_approval','action','Подписант заменён. Верните СОП на доработку и направьте по новому маршруту.','Открыть заблокированный раунд'),
  approval_due:rule('approval','sop_approval','reminder','Проверьте срок и выполните назначенный этап маршрута.','Открыть согласование СОП'),
  returned:rule('approval','sop_approval','conditional','Откройте раунд и ознакомьтесь с решением.','Открыть карточку СОП'),
  effective:rule('information','sop_approval','info','Ознакомьтесь со статусом и действующей редакцией в портале.','Открыть карточку СОП'),
