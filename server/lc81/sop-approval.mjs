@@ -68,7 +68,7 @@ function assigned(a,r,rr){
 }
 function canSee(db,a,r,rr){
  if(!r||!a.personId||!a.siteRead(r.id))return false;
- return a.coordinate(r.id)||a.history(r.id)||!!rr&&(rr.submitted_account_id===a.accountId||assigned(a,r,rr));
+ return a.coordinate(r.id)||a.history(r.id)||!!rr&&(a.legacySubmittedAccess!==false&&rr.submitted_account_id===a.accountId||assigned(a,r,rr));
 }
 function availableFor(db,a,r,rr){
  return currentStage(db,rr).filter(stage=>{
@@ -189,7 +189,7 @@ export function approvalBadge(db,a,id){
  const r=revision(db,id),rr=r&&latest(db,id);
  return r&&canSee(db,a,r,rr)?{status:status(db,r,rr),round_id:rr?.id??null}:null;
 }
-const coordinate=(a,r,rr)=>a.coordinate(r.id)||rr?.submitted_account_id===a.accountId&&a.siteRead(r.id);
+const coordinate=(a,r,rr)=>a.coordinate(r.id)||a.legacySubmittedAccess!==false&&rr?.submitted_account_id===a.accountId&&a.siteRead(r.id);
 export function approvalDetail(db,a,id,roundId=null){
  const r=revision(db,id),rr=roundId?byRound(db,roundId):r&&latest(db,id);
  must(r&&(!roundId||rr?.revision_id===id)&&canSee(db,a,r,rr),404,'Согласование недоступно');

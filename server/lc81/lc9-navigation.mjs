@@ -58,7 +58,7 @@ export const LC9_NATIVE_PROFILES=Object.freeze(Object.fromEntries(Object.entries
  SAFETY_HEAD:native('safety_head',20,['center.read','plan.read','sop.approvals']),
  CHIEF_ENGINEER:native('chief_engineer',20,['center.read','plan.read','sop.approvals']),
  DIRECTOR:native('director',20,['center.read','plan.read','sop.approvals']),
- SOP_AUTHOR:native('sop_author',50,['sop.constructor','plan.read']),
+ SOP_AUTHOR:native('sop_author',75,['sop.constructor','plan.read']),
  OBSERVER:native('observer',45,['center.read','analytics.read']),
  INSTRUCTOR_STATUS_REGISTRAR:native('instructor_status_registrar',45,['authorization.read','person.read_directory']),
  TWI_PORTAL_HEAD:native('twi_portal_head',20,['center.read','plan.read']),

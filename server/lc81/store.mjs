@@ -28,9 +28,9 @@ import {nativeNavigationPlan} from './lc9-navigation.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
 import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity} from './lc9-leadership-management.mjs';
-import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
+import {ROLE_PRESETS,rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
-import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
+import {sharedLibrary,SHARED_LIBRARY_READS} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
 import {workplaceWork,requireWorkplaceWork} from './workplace-work.mjs';
@@ -161,7 +161,9 @@ function sessionView(db,a,withWorkspace=true){
  if(lc9_admin.request)work.push('lc9.access.request');
  if(lc9_admin.access)work.push('lc9.access.manage','lc9.admin.overview','lc9.admin.accounts','lc9.admin.integrations','lc9.admin.journal');
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
- const workspace_actions=[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort();
+ const shared=accountLibrary(db,a,d);
+ const approvalWorkspace=shared.authoring||work.includes('sop.read_history')||view.permissions.some(k=>k.startsWith('sop.approval.'));
+ const workspace_actions=[...new Set([...work,...shared.workspaces,...(a.person_id?['remarks.read',...(!isCleanLc9(db)||approvalWorkspace?['sop.approvals']:[])]:[])])].sort();
  const effectiveIds=new Set(effective.map(g=>g[0]));
  const liveGrants=sec.grants.filter(g=>effectiveIds.has(g.id));
  const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
@@ -254,15 +256,34 @@ function remarkAdminAccess(db,a){
  const clock=siteClock(db),site=config(db).site;
  return {accountId:a.id,at:clock.at,day:clock.day,siteRead:(action,id)=>readManagerProjection(db,site,action,id,clock.day),accessFor:id=>remarkReviewerAccess(db,id,clock.day),audit:(action,target)=>audit(db,a.id,action,target)};
 }
+// CLEAN-4D2C2: publication reading is the account floor, authoring is
+// not. Native shared authoring requires the exact, live SOP_AUTHOR preset
+// and its self grant. Scoped library commands remain independently checked
+// by read-policy, without merging actions and scope from different grants.
+const nativeAuthorPreset=ROLE_PRESETS.find(p=>p.key==='sop_author');
+function nativeLibraryRights(db,a,d){
+ return memoRead(db,'store.nativeLibraryRights',[a.id,d],()=>{
+  const sec=security(db,a.id),live=sec.grants.flatMap(g=>{
+   const p=sec.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
+   return p&&grantStatus(db,g,d,config(db).site)==='effective'?[{g,p}]:[];
+  });
+  const authoring=live.some(({g,p})=>g.scope.kind==='self'&&roleRow(db,g.role_id)?.code===nativeAuthorPreset.code&&p.permissions.length===nativeAuthorPreset.permissions.length&&nativeAuthorPreset.permissions.every(k=>p.permissions.includes(k)));
+  const prepare=kind=>authoring||live.some(({p})=>[libraryReadAction(kind),'operation.read',kind+'.create'].every(k=>p.permissions.includes(k)));
+  return {authoring,sop:prepare('sop'),frv:prepare('frv')};
+ });
+}
+function accountLibrary(db,a,d){
+ return sharedLibrary(db,a,config(db).site,d,{authoring:!isCleanLc9(db)||nativeLibraryRights(db,a,d).authoring});
+}
 function libraryAccess(db,a,d){
- const shared=sharedLibrary(db,a,config(db).site,d);
+ const shared=accountLibrary(db,a,d);
  const fullAllows=(action,anchor,id)=>(LIBRARY_COMMANDS.includes(action)||DETAIL_ACTIONS.includes(action))&&!!readFor(db,a,anchor,id,d)&&(a.bootstrap===1?action!=='frv.finalize':canUseLibrary(db,security(db,a.id),a.id,action,anchor,id,d));
  const read=(action,id)=>readFor(db,a,action,id,d)||shared.read(action,id);
- return {read,fullAllows,allows:(action,anchor,id)=>action==='sop.read_public'?anchor==='sop.read_effective'&&!!read(anchor,id):fullAllows(action,anchor,id)||shared.allows(action,anchor,id),readScope:(kind,id)=>shared.readScope(kind,id)||(a.bootstrap===1?!!readManagerProjection(db,config(db).site,'operation.read',id,d):canReadLibraryAtOperation(db,security(db,a.id),a.id,kind,id,d)),permissions:[...new Set([...permissionsFor(db,a),...(shared.enabled?SHARED_LIBRARY_READS:[])])]};
+ return {read,fullAllows,allows:(action,anchor,id)=>action==='sop.read_public'?anchor==='sop.read_effective'&&!!read(anchor,id):fullAllows(action,anchor,id)||shared.allows(action,anchor,id),readScope:(kind,id)=>shared.readScope(kind,id)||(a.bootstrap===1?!!readManagerProjection(db,config(db).site,'operation.read',id,d):canReadLibraryAtOperation(db,security(db,a.id),a.id,kind,id,d)),permissions:[...new Set([...permissionsFor(db,a),...shared.reads])]};
 }
 function approvalAccess(db,a,d){
  const v=libraryAccess(db,a,d),site=config(db).site,clock=siteClock(db);
- const shared=sharedLibrary(db,a,site,d);
+ const shared=accountLibrary(db,a,d);
  const local=x=>!!x?.person_id&&x.bootstrap!==1&&rootUnit(db,employment(db,x.person_id,d)[0]?.unit_id)===site;
  const siteRead=id=>local(a)&&!!readManagerProjection(db,site,'sop.read_history',id,d);
  const eligible=(stage,id,operation)=>{
@@ -276,7 +297,7 @@ function approvalAccess(db,a,d){
   return {account_id:id,person_id:other.person_id,name:activePerson(db,other.person_id).display_name,role:roleRow(db,grant.roleId).name,grant_id:grant.grantId,role_id:grant.roleId,policy_revision:grant.policyRevision,credential_id:null,appointment_id:null};
  };
  return {accountId:a.id,personId:local(a)?a.person_id:null,name:a.person_id?activePerson(db,a.person_id)?.display_name:'',credentialRevision:a.credential_revision,day:clock.day,at:clock.at,zone:clock.zone,clockConfigured:clock.configured,
-  siteRead,history:id=>siteRead(id)&&!!readFor(db,a,'sop.read_history',id,d),
+  siteRead,legacySubmittedAccess:!isCleanLc9(db),history:id=>siteRead(id)&&!!readFor(db,a,'sop.read_history',id,d),
   effective:id=>local(a)&&!!v.read('sop.read_effective',id),reviewTitle:id=>local(a)?v.read('sop.read_effective',id)?.data.title??null:null,
   employmentFor:id=>{const e=employment(db,id,d);return activePerson(db,id)&&e.length===1?e[0].id:null},
   accountFor:id=>{const q=one(db,'SELECT id FROM lc81_account WHERE person_id=?',[id]),v=q&&account(db,q.id);return local(v)?v.id:null},
@@ -288,7 +309,7 @@ function sopPersonalPlanAvailable(db,approval,access){
  if(!approval.personId)return false;
  if(access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','sop.approval.director','sop.approval.publish'].includes(k))||hasOwnFamiliarization(db,approval))return true;
  if(ownSopReviewAvailable(db,approval)||ownMatrixPlanAvailable(db,access))return true;
- return !!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc83_sop_round'")&&rows(db,'SELECT DISTINCT revision_id FROM lc83_sop_round WHERE submitted_account_id=?',[approval.accountId]).some(x=>approval.siteRead(x.revision_id));
+ return !!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc83_sop_round'")&&rows(db,'SELECT DISTINCT revision_id FROM lc83_sop_round WHERE submitted_account_id=?',[approval.accountId]).some(x=>approval.siteRead(x.revision_id)&&(approval.legacySubmittedAccess||approval.coordinate(x.revision_id)||approval.history(x.revision_id)));
 }
 const planDate=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
 // A revision and its historical FRV source are independently protected.
@@ -305,7 +326,7 @@ const publicFrvOrigin=({study_id,title,state,created_at,current})=>({study_id,ti
 function libraryOptions(db,a,kind,d){
  const access=libraryAccess(db,a,d);
  must(access.permissions.includes(libraryReadAction(kind)),404,'Раздел недоступен');
- const can_prepare=a.bootstrap===1||!!a.person_id;
+ const can_prepare=isCleanLc9(db)?nativeLibraryRights(db,a,d)[kind]:a.bootstrap===1||!!a.person_id;
  return {can_prepare,operations:rows(db,'SELECT id FROM operation WHERE archived=0 ORDER BY name').flatMap(({id})=>{
   const r=access.read('operation.read',id);
   return r&&access.readScope(kind,id)&&access.allows(kind+'.create','operation.read',id)?[{id,name:r.data.name,code:r.data.code}]:[];
@@ -337,7 +358,7 @@ function trainingAccess(db,a,d){
  shiftActorAccess:(id,revision,grantId)=>{const other=account(db,id);return other&&other.credential_revision===revision?shiftPlanAccess(db,lc9AdminContext(db,other),trainingAccess(db,other,d),grantId):null}};
 }
 function assistantAccess(db,a,d){
- const shared=sharedLibrary(db,a,config(db).site,d);
+ const shared=accountLibrary(db,a,d);
  return {...trainingAccess(db,a,d),sharedRead:(action,id)=>shared.read(action,id),familiarizationMetrics:scope=>familiarizationMetrics(db,approvalAccess(db,a,d),scope)};
 }
 function cardAllowed(db,a,id,d){

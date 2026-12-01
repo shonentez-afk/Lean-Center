@@ -164,6 +164,19 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // Exercise an actual working operation and an external instructor
   // authority in the new database, without a prior SOP/pilot fixture.
   const instructor=issued.find(x=>x.t.key==='INSTRUCTOR'),trainer=issued.find(x=>x.t.key==='INTERNAL_TRAINER');
+  const authorProfile=options.roles.find(r=>r.code==='LC81_TWI_SOP_AUTHOR');assert(authorProfile);assert.deepEqual(authorProfile.scopes,['self']);
+  const authorPacket=person=>({person_id:person.id,employment_id:person.employment_id,role_id:authorProfile.id,expected_policy_revision:authorProfile.policy_revision,scope:{kind:'self'},valid_to:plus(saved.day,30),reason:'Отдельное полномочие разработки СОП и ФРВ'});
+  async function grantAuthor(person){
+   const packet=authorPacket(person);
+   assert.equal((await req('lc9/access-request',head.cookie,{...packet,scope:{kind:'unit_tree',unit_id:person.unit_id||saved.unit_id}})).status,422);
+   const request=await ok('lc9/access-request',head.cookie,packet);
+   assert.equal((await req('lc9/access-request/change',head.cookie,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'})).status,403);
+   return ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самостоятельное подтверждение разработки'});
+  }
+  assert(!instructor.actual.user.workspace_actions.includes('sop.constructor'));
+  assert.equal((await req('library/info?kind=sop',instructor.actual.cookie)).status,404);
+  const instructorAuthor=await grantAuthor(instructor.person);
+  assert((await ok('session',instructor.actual.cookie)).user.workspace_actions.includes('sop.constructor'));
   const opFields={unit_id:saved.unit_id,equipment_id:null,workplace_id:work.id,code:'LC9-TWI-OP',name:'Первая операция TWI',criticality:'normal'};
   const createOp=fields=>({type:'operation',operation:'create',id:null,expected_revision:0,fields});
   assert.equal((await req('directory/change',trainer.actual.cookie,createOp({...opFields,unit_id:foreign.id,workplace_id:null}))).status,403);
@@ -364,10 +377,33 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const learner=await login('native-learner',learnerAccount.issued_password);
   assert.equal(learner.user.lc9_navigation.start,'plan.read');assert(learner.user.lc9_navigation.learner_only);
   assert.deepEqual(learner.user.lc9_navigation.profiles,[{code:'LC81_TWI_TRAINEE',workspace:'learner'}]);
-  assert(learner.user.lc9_navigation.menu.some(x=>x.action==='sop.constructor'&&x.place==='hidden'));
   assert.deepEqual(learner.user.lc9_navigation.menu.filter(x=>x.place==='main').map(x=>x.action),['plan.read','calendar.read','sop.read_effective']);
-  // Presentation is not a new security boundary; keep the existing author floor until a separate authorization change.
-  assert(learner.user.workspace_actions.includes('sop.constructor'));
+  // Direct requests are denied, not merely absent from the sidebar.
+  const deniedLibraryActions=['sop.constructor','sop.read_history','frv.read','sop.approvals','sop.read_linked_frv'];
+  assert(deniedLibraryActions.every(k=>!learner.user.workspace_actions.includes(k)));
+  const libraryDenied=async(u,path,body)=>{const response=await req(path,u.cookie,body);assert([403,404].includes(response.status),path+': '+response.status+' '+await response.clone().text())};
+  const deniedCreate={request_id:randomUUID(),context:nativeCtx,expected_revision:0,title:'Недопустимый черновик QA',code:'QA-DENIED-AUTHOR',observed_at:null,text:nativeSource.text};
+  const deniedRevise={...nativeCtx,command:'revise',id:nativeDraft.id,revision_id:nativeRevision};
+  for(const u of [learner,registrarLogin,admin]){
+   const session=(await ok('session',u.cookie)).user;
+   assert(!session.workspace_actions.includes('sop.constructor'));
+   for(const kind of ['sop','frv']){
+    const ctx={...nativeCtx,kind};
+    await libraryDenied(u,'library/info?kind='+kind);
+    await libraryDenied(u,'library/open',{...ctx,operation_id:null});
+    await libraryDenied(u,'library/open',ctx);
+   }
+   await libraryDenied(u,'library/save',deniedCreate);
+   await libraryDenied(u,'library/open',deniedRevise);
+   await libraryDenied(u,'library/passport',{id:nativeDraft.id,revision_id:nativeRevision,expected_revision:finalNative.document_rev,print_format:'landscape',changed_on:saved.day});
+   await libraryDenied(u,'sop-approval/submit',{...nativeRoute,expected_revision:finalNative.document_rev});
+   await libraryDenied(u,'resources?action=sop.read_history');
+   await libraryDenied(u,'resources?action=frv.read');
+   assert.equal((await req('sop-approval/detail?id='+nativeRevision,u.cookie)).status,404);
+   const card=await ok('library/current-card?document_id='+nativeDraft.id,u.cookie);
+   assert.equal(card.revision.revision_id,nativeRevision);assert(!card.revision.can_revise);assert(!card.can_linked_frv);assert.equal(card.measured.length,0);
+  }
+  console.log('LC95_CLEAN4D2C2_NATIVE_PUBLIC_READ_NO_UNAUTHORIZED_EDITOR_OR_APPROVAL_OK');
   assert(!learner.user.workspace_actions.includes('center.read'));
   assert(!learner.user.permissions.includes('training.practical'));
   await ok('lc9/personnel-links',head.cookie,{command:'assign_reporting',subject_employment_id:traineePerson.employment_id,manager_employment_id:manager.person.employment_id,kind:'direct',valid_from:saved.day,valid_to:null,note:'Непосредственный руководитель нового обучаемого'});
@@ -851,6 +887,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const localTeacherPerson=await leadershipPeople('D1-INSTR','Учебный инструктор QA',areaB.id);
   const localResponsiblePerson=await leadershipPeople('D1-RESP','Учебный ответственный QA',areaB.id);
   const localTeacher=await issueLead(localTeacherPerson,'INSTRUCTOR',{kind:'assigned'},'d1-instructor');
+  const localTeacherAuthor=await grantAuthor(localTeacherPerson);
   const localResponsible=await issueLead(localResponsiblePerson,'LINE_MANAGER',unitScope(areaB.id),'d1-responsible');
   const localLearner=await issueLead(bWorker,'TRAINEE',{kind:'self'},'d1-learner');
   await leadLink(bWorker,localResponsiblePerson);
@@ -1115,6 +1152,14 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(!s.session(employee.id,1).permissions.includes('sop.approval.director'));
   assert(!s.session(tid.account_id,2).permissions.includes('instructor.status.confirm'));
   assert(!s.session(registrarAccount.id,1).permissions.includes('instructor.status.confirm'));
+  // Revoke authoring separately from instructor access; no residual floor.
+  const instructorAgain=await login('ordinary-twi-0',instructor.account.issued_password);
+  assert((await ok('session',instructorAgain.cookie)).user.workspace_actions.includes('sop.constructor'));
+  assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:instructorAuthor.grant_id,expected_policy_revision:authorProfile.policy_revision,note:'Отзыв разработки инструктора',confirmed:true})).state,'revoked');
+  const instructorAfterAuthor=(await ok('session',instructorAgain.cookie)).user;
+  assert(!instructorAfterAuthor.workspace_actions.includes('sop.constructor'));assert(instructorAfterAuthor.workspace_actions.includes('instruction.view'));assert(instructorAfterAuthor.permissions.includes('training.stage'));
+  await libraryDenied(instructorAgain,'library/open',nativeCtx);
+  await libraryDenied(instructorAgain,'sop-approval/detail?id='+nativeRevision);
   for(const {profile,account,approved,t} of issued){
    const revoke={grant_id:approved.grant_id,expected_policy_revision:profile.policy_revision,note:'Отзыв штатного рабочего доступа',confirmed:true};
    assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
@@ -1126,6 +1171,35 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal((await req(roleQuery('view',nativeDashScope),revokedTrainer.cookie)).status,403);
    }
   }
+  // A separate author grant may be added to a learner's existing account,
+  // then revoked without removing their personal learning or published SOP.
+  const learnerAgain=await login('native-learner',learnerAccount.issued_password);
+  const learnerAuthor=await grantAuthor(traineePerson);
+  const authorSession=(await ok('session',learnerAgain.cookie)).user;
+  assert(authorSession.workspace_actions.includes('sop.constructor'));assert(!authorSession.lc9_navigation.learner_only);
+  const temporaryRequest={...deniedCreate,request_id:randomUUID(),title:'Учебный отдельный черновик QA',code:'QA-EXPLICIT-AUTHOR'};
+  const draft=await ok('library/save',learnerAgain.cookie,temporaryRequest);
+  assert.equal(draft.state,'draft');
+  const draftCtx={...nativeCtx,command:'save',id:draft.id,revision_id:draft.revision_id};
+  const draftInfo=await ok('library/open',learnerAgain.cookie,draftCtx);assert.equal(draftInfo.expected_revision,draft.rev);
+  assert((await ok('sop-approval/detail?id='+draft.revision_id,learnerAgain.cookie)).can_submit);
+  const workerAgain=await login('ordinary',employee.issued_password);
+  for(const u of [workerAgain,admin]){
+   await libraryDenied(u,'library/card?id='+draft.revision_id);
+   await libraryDenied(u,'library/open',nativeCtx);
+   await libraryDenied(u,'library/info?kind=sop');
+  }
+  assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:learnerAuthor.grant_id,expected_policy_revision:authorProfile.policy_revision,note:'Отзыв только разработки',confirmed:true})).state,'revoked');
+  const learnerAfter=(await ok('session',learnerAgain.cookie)).user;
+  assert(learnerAfter.lc9_navigation.learner_only);assert(!learnerAfter.workspace_actions.includes('sop.constructor'));assert(learnerAfter.workspace_actions.includes('plan.read'));assert.notEqual(learnerAfter.access_stamp,authorSession.access_stamp);
+  await libraryDenied(learnerAgain,'library/card?id='+draft.revision_id);
+  await libraryDenied(learnerAgain,'library/open',draftCtx);
+  await libraryDenied(learnerAgain,'library/save',{...temporaryRequest,request_id:randomUUID(),context:draftCtx,expected_revision:draft.rev,code:null});
+  await libraryDenied(learnerAgain,'library/save',temporaryRequest);
+  await libraryDenied(learnerAgain,'library/passport',{id:draft.id,revision_id:draft.revision_id,expected_revision:draft.rev,print_format:'landscape',changed_on:saved.day});
+  await libraryDenied(learnerAgain,'sop-approval/submit',{...nativeRoute,revision_id:draft.revision_id,expected_revision:draft.rev});
+  assert.equal((await ok('library/current-card?document_id='+nativeDraft.id,learnerAgain.cookie)).revision.revision_id,nativeRevision);
+  console.log('LC95_CLEAN4D2C2_NATIVE_EXPLICIT_AUTHOR_GRANT_AND_REVOKE_NO_RECEIPT_BYPASS_OK');
   // Future employment change must not strand the sole access administrator.
   const old=s.employmentDetail(hid.account_id,1,aid.employment_id);
   await assert.rejects(s.transferEmployment(hid.account_id,1,{id:aid.employment_id,expected_revision:old.rev,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null,valid_from:plus(saved.day,1),mode:'day_5_2',workplace_ids:[],reason:'Попытка убрать кадровое основание единственного администратора'}),reject(409));

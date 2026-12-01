@@ -87,15 +87,16 @@ export function safePersonalPreset(db,roleId,permissions){
 // Only exact, ready canonical policies are eligible; custom permissions,
 // signing roles for the director and protected administration are not.
 const workingKeys=['instructor','internal_trainer','line_manager',...LC9_LEADERSHIP_PRESETS.map(x=>x.key)];
-const workingPresetByCode=code=>[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS].find(r=>workingKeys.includes(r.key)&&r.code===code);
+const workingKey=(db,key)=>workingKeys.includes(key)||isCleanLc9(db)&&key==='sop_author';
+const workingPresetByCode=(db,code)=>[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS].find(r=>workingKey(db,r.key)&&r.code===code);
 function workingPresetOptions(db,protectedRoles){
- return rolePresetStatus(db,protectedRoles).filter(r=>workingKeys.includes(r.key)&&r.status==='ready');
+ return rolePresetStatus(db,protectedRoles).filter(r=>workingKey(db,r.key)&&r.status==='ready');
 }
 // A grant approved by this queue can be revoked without granting the
 // administrator the ability to impersonate its holder or change the policy.
 export function isRequestedWorkingGrant(db,g,personId){
  if(!exists(db)||!g||!personId)return false;
- const role=one(db,'SELECT code FROM business_role WHERE id=?',[g.role_id]),preset=role&&workingPresetByCode(role.code),scope=JSON.parse(g.scope_json);
+ const role=one(db,'SELECT code FROM business_role WHERE id=?',[g.role_id]),preset=role&&workingPresetByCode(db,role.code),scope=JSON.parse(g.scope_json);
  if(!preset||scope.kind!==preset.scope)return false;
  return !!one(db,"SELECT id FROM "+table+" WHERE state='approved' AND grant_id=? AND role_id=? AND person_id=? AND employment_id=? AND policy_revision=? AND scope_json=?",[g.id,g.role_id,personId,g.employment_id,g.policy_revision,g.scope_json]);
 }
@@ -107,10 +108,10 @@ function roleOptions(db,c){
  return rows(db,'SELECT id,code,name FROM business_role WHERE archived=0 ORDER BY name,id').flatMap(r=>{
   if(c.protectedRoles.includes(r.id)||retiredTwiRole(r))return [];
   const p=readPolicy(db,r.id);if(!p)return [];
-  const preset=workingPresetByCode(r.code);
+  const preset=workingPresetByCode(db,r.code);
   if(preset){
    const ready=working.find(x=>x.role_id===r.id&&x.key===preset.key);
-   const scope=preset.scope==='assigned'?{kind:'assigned'}:{kind:'unit_tree'};
+   const scope={kind:preset.scope};
    return ready&&templateAllowsGrant(db,r.id,scope)?[{...r,policy_revision:p.revision,scopes:[preset.scope],permissions:p.permissions,...(leadershipSpec(r.code)?{leadership_branch:leadershipSpec(r.code).branch}:{}),...(isCleanLc9(db)&&isAreaRole(r.code)?{additional_unit_scope:true}:{})}]:[];
   }
   const scopes=[];
