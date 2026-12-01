@@ -680,5 +680,60 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    }finally{await ctx.close()}
   }
  }
- return {origin,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ async function signerBrowser(login,password,width,fn){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
+   const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
+   const content=page.locator('#content'),nav=page.locator('#nav [data-action="plan.read"]'),group=nav.locator('xpath=ancestor::details');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   const opened=wait(page,'calendar/view','GET',{mode:'plan'});await nav.click();const view=await checked(await opened);
+   await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await fn(page,content,view);assert.deepEqual(errors,[]);
+  }finally{await ctx.close()}
+ }
+ async function openSignerPlan(page,content,view,id,roundId){
+  const items=view.items.filter(x=>x.route?.id===id&&x.route?.round_id===roundId&&x.route?.stage==='rework'&&x.pending);
+  assert.equal(items.length,1);
+  const row=content.locator('tbody tr').filter({has:page.getByText(items[0].title,{exact:true})});
+  await row.waitFor();assert.equal(await row.count(),1);
+  const [response]=await Promise.all([wait(page,'sop-approval/detail','GET',{id,round_id:roundId}),row.getByRole('button',{name:'Открыть согласование',exact:true}).click()]);
+  const detail=await checked(response);assert.equal(detail.round.id,roundId);
+  await content.getByRole('heading',{name:'Что изменилось и зачем',exact:true}).waitFor();return detail;
+ }
+ async function inspectBlockedSigner({login,password,id,roundId,scheduled}){
+  for(const width of [1440,390])await signerBrowser(login,password,width,async(page,content,view)=>{
+   const d=await openSignerPlan(page,content,view,id,roundId);assert(d.round.blocked_reason);assert.equal(d.previous_version,1);
+   await content.getByRole('heading',{name:'Требуется новый раунд согласования',exact:true}).waitFor();
+   await content.getByRole('heading',{name:'История решений раунда',exact:true}).waitFor();
+   assert.equal(await content.getByRole('button',{name:'Утвердить СОП',exact:true}).count(),0);
+   assert.equal(await content.getByRole('button',{name:'Ввести в действие',exact:true}).count(),0);
+   if(scheduled){assert.equal(d.publication.record.state,'blocked');await content.getByText(/Заблокирован · /).first().waitFor()}
+   if(width===390){
+    await content.getByText('Вернуть / изменить маршрут',{exact:true}).click();
+    const form=content.locator('form').filter({has:page.getByRole('button',{name:'Вернуть на доработку организатором',exact:true})});
+    await field(form,'note').fill('Учебный возврат после смены подписанта');
+    const [response]=await Promise.all([wait(page,'sop-approval/change','POST'),form.getByRole('button',{name:'Вернуть на доработку организатором',exact:true}).click()]);
+    assert.equal((await checked(response)).state,'returned');
+    await content.getByRole('heading',{name:'Настройка маршрута',exact:true}).waitFor();
+   }
+   console.log('LC95_CLEAN6J_NATIVE_BLOCKED_SIGNER_BROWSER_OK',width,scheduled);
+  });
+ }
+ async function restartSigner({login,password,id,roundId,mode,actors,day}){
+  await signerBrowser(login,password,1440,async(page,content,view)=>{
+   const d=await openSignerPlan(page,content,view,id,roundId);assert(d.can_submit);assert.equal(d.round.state,'returned');
+   const form=content.locator('form').filter({has:page.locator('select[name=mode]')});
+   await field(form,'mode').selectOption(mode);
+   for(const [stage,account] of Object.entries(actors)){await field(form,'account_'+stage).selectOption(account);await field(form,'due_'+stage).fill(day)}
+   await field(form,'note').fill('Новый учебный раунд после замены подписанта');
+   const [response]=await Promise.all([wait(page,'sop-approval/submit','POST'),form.getByRole('button',{name:'Отправить на согласование',exact:true}).click()]);
+   const fresh=await checked(response);assert.notEqual(fresh.id,roundId);assert.equal(fresh.revision_id,id);
+   await content.getByRole('heading',{name:'Зафиксированный маршрут · раунд '+(d.round.no+1),exact:true}).waitFor();
+   assert.equal(await content.getByRole('heading',{name:'История решений раунда',exact:true}).count(),0);
+   console.log('LC95_CLEAN6J_NATIVE_EXPLICIT_RESTART_BROWSER_OK');
+  });
+ }
+ return {origin,inspectBlockedSigner,restartSigner,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

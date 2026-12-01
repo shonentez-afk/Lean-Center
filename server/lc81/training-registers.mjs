@@ -51,15 +51,19 @@ export const REVISION_IMPACT_SCHEMA=`CREATE TABLE IF NOT EXISTS lc81_revision_im
  old_sha TEXT NOT NULL,new_sha TEXT NOT NULL,decision TEXT NOT NULL CHECK(decision IN('editorial','retrain')),reason TEXT NOT NULL,
  actor_id TEXT NOT NULL REFERENCES person(id),reviewed_on TEXT NOT NULL,recorded_at TEXT NOT NULL,rev INTEGER NOT NULL,
  UNIQUE(old_id,new_id,rev));`;
-export function revisionReviewContext(db,a,oldId,newId,{prepublication=false}={}){
- must(canReadRetraining(db,a)&&isId(oldId)&&isId(newId)&&oldId!==newId,404,'Редакции недоступны');
+function revisionReviewBase(db,a,oldId,newId,{prepublication=false,localReview=false}={}){
+ must((canReadRetraining(db,a)||localReview)&&isId(oldId)&&isId(newId)&&oldId!==newId,404,'Редакции недоступны');
  const prev=currentStandard(db,oldId),next=currentStandard(db,newId);
  const op=next&&one(db,'SELECT unit_id FROM operation WHERE id=? AND archived=0',[next.operation_id]);
  must(prev&&next&&op&&prev.document_id===next.document_id&&prev.operation_id===next.operation_id&&(prepublication?prev.state==='effective'&&next.state==='approved':prev.state==='superseded'&&next.state==='effective')&&!next.archived&&a.read('sop.read_history',oldId)&&a.read(prepublication?'sop.read_history':'sop.read_effective',newId),409,'Состав редакций изменился или недоступен');
  const resource={data:{},self:null,units:[op.unit_id],assigned:[]};
- const can_review=!!a.personId&&a.scope('training.approve_responsible',next.operation_id,resource)&&site(db,a,'training.approve_responsible');
+ const can_review=!!a.personId&&a.scope('training.approve_responsible',next.operation_id,resource)&&(site(db,a,'training.approve_responsible')||localReview);
  const prior=prepublication&&one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc81_revision_impact'")?one(db,'SELECT * FROM lc81_revision_impact WHERE old_id=? AND new_id=? ORDER BY rev DESC LIMIT 1',[oldId,newId]):revisionImpact(db,oldId,newId,a.day);
  return {old_id:oldId,new_id:newId,old_source:prev.source,new_source:next.source,old_label:prev.code+' · v'+prev.version_no+' · '+prev.title,new_label:next.code+' · v'+next.version_no+' · '+next.title,can_review,prior:prior?{id:prior.id,rev:prior.rev,decision:prior.decision,reason:prior.reason,day:prior.reviewed_on}:null};
+}
+// The public post-publication register retains its enterprise-wide boundary.
+export function revisionReviewContext(db,a,oldId,newId,options={}){
+ return revisionReviewBase(db,a,oldId,newId,{prepublication:options.prepublication===true});
 }
 export async function inspectRevisionChange(context,readSource){
  const [a,b]=await Promise.all([context.old_source,context.new_source].map(async ref=>JSON.parse(await checkContent(ref,await readSource(ref)))));
@@ -71,7 +75,7 @@ export function publicRevisionReview(c,same){
 }
 export function saveRevisionReview(db,a,f,checked,same,{prepublication=false}={}){
  must(exact(f,['old_id','new_id','expected_revision','decision','reason'])&&isId(f.old_id)&&isId(f.new_id)&&Number.isSafeInteger(f.expected_revision)&&['editorial','retrain'].includes(f.decision)&&typeof f.reason==='string'&&f.reason.trim().length>0&&f.reason.length<=1200,400,'Укажите решение и обоснование');
- const c=revisionReviewContext(db,a,f.old_id,f.new_id,{prepublication});
+ const c=prepublication&&a.lc9===true?prepublicationContext(db,a,f.old_id,f.new_id):revisionReviewContext(db,a,f.old_id,f.new_id,{prepublication});
  must(c.can_review,403,'Нет полномочий принимать решение по изменению СОП');
  must(c.old_source.sha256===checked.old_source.sha256&&c.new_source.sha256===checked.new_source.sha256&&(c.prior?.rev??0)===f.expected_revision,409,'Редакции или решение изменились');
  must(f.decision!=='editorial'||same,422,'Редакционную эквивалентность нельзя подтвердить: рабочее содержание отличается');
@@ -83,38 +87,60 @@ export function saveRevisionReview(db,a,f,checked,same,{prepublication=false}={}
 // The prepublication roster is evidence from the existing registers, not
 // a guess about every person who actually performs the operation.
 export function prepublicationContext(db,a,oldId,newId){
- // Only initial publication in the native LC9 contour may use a local
- // reviewer, and only when the operation has no affected source facts.
- // Never infer an empty denominator from the reviewer's filtered reads.
- const siteRead=canReadRetraining(db,a),scopedInitial=a.lc9===true&&oldId===null;
- must(isId(newId)&&(siteRead||scopedInitial),404,'Для оценки влияния нужны права на исходные регистры предприятия');
+ // A native LC9 trainer may evaluate a changed SOP in their assigned
+ // operation only if EVERY underlying fact is independently readable
+ // and within their existing responsible scope. Never filter to a
+ // deceptively complete roster; keep legacy and site-wide rules intact.
+ const siteRead=canReadRetraining(db,a),scopedNative=a.lc9===true;
+ must(isId(newId)&&(siteRead||scopedNative),404,'Для оценки влияния нужны права на исходные регистры предприятия');
  const next=currentStandard(db,newId),op=next&&one(db,'SELECT unit_id FROM operation WHERE id=? AND archived=0',[next.operation_id]);
  must(next&&op&&!next.archived&&next.state==='approved'&&a.read('sop.read_history',newId),409,'Утверждённая редакция недоступна');
  const resource={data:{},self:null,units:[op.unit_id],assigned:[]};
  const siteReview=siteRead&&site(db,a,'training.approve_responsible');
- const localReview=scopedInitial&&RETRAINING_RIGHTS.every(k=>a.scope(k,next.operation_id,resource));
+ const localReview=scopedNative&&RETRAINING_RIGHTS.every(k=>a.scope(k,next.operation_id,resource));
  const can_review=!!a.personId&&a.scope('training.approve_responsible',next.operation_id,resource)&&(siteReview||localReview);
  must(can_review,403,'Нет полномочий принимать решение по изменению СОП');
- const prior=oldId?revisionReviewContext(db,a,oldId,newId,{prepublication:true}):{old_id:null,new_id:newId,old_source:null,new_source:next.source,can_review,prior:null};
  const facts=rows(db,`SELECT a.trainee_id person_id,a.skill_id,a.id fact_id,'training' kind FROM training_assignment a WHERE a.operation_id=? AND a.state<>'cancelled' AND a.assigned_on<=?
  UNION ALL SELECT s.person_id,i.skill_id,s.id,'assessment' FROM assessment_session s JOIN assessment_item i ON i.session_id=s.id WHERE s.operation_id=? AND s.state='confirmed' AND substr(s.assessed_at,1,10)<=?
  UNION ALL SELECT a.person_id,NULL,a.id,'admission' FROM admission_decision a WHERE a.operation_id=? AND a.decided_on<=?
  UNION ALL SELECT a.person_id,r.skill_id,r.id,'requirement' FROM person_assignment a JOIN role_requirement r ON r.profession_id=a.profession_id JOIN skill s ON s.id=r.skill_id WHERE s.operation_id=? AND s.archived=0 AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?`,[next.operation_id,a.day,next.operation_id,a.day,next.operation_id,a.day,next.operation_id,a.day,a.day,a.day,a.day]);
- // A local reviewer cannot attest a partial or hidden impact roster. If
- // any relevant fact exists, retain the enterprise-wide review requirement.
- must(siteReview||facts.length===0,403,'Для этой оценки нужны права на все исходные регистры предприятия');
+ const strict=!siteReview;
+ const denied='Для этой оценки нужны права на все затронутые исходные записи';
+ // Preserve the existing empty-roster rule for a first scoped publication.
+ must(!strict||oldId!==null||facts.length===0,403,denied);
+ const covers=r=>!!r&&a.scope('training.approve_responsible',next.operation_id,{...r,self:null,assigned:[]});
  const grouped=new Map();
  for(const x of facts){
-  if(!a.read('person.read_basic',x.person_id))continue;
-  const emp=one(db,"SELECT a.id,a.unit_id FROM person_assignment a JOIN person p ON p.id=a.person_id WHERE p.id=? AND p.archived=0 AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? ORDER BY a.valid_from DESC,a.id LIMIT 1",[x.person_id,a.day,a.day]);
-  if(!emp||!a.read('org.read',emp.unit_id))continue;
+  if(strict){
+   let proof=null;
+   if(x.kind==='training'){
+    const t=one(db,'SELECT assigned_on FROM training_assignment WHERE id=?',[x.fact_id]);
+    if(t&&recordAccess(db,a,'training',x.fact_id))proof=trainingAssignmentResource(db,x.fact_id,a.day,[],t.assigned_on);
+   }else if(x.kind==='assessment'){
+    proof=recordAccess(db,a,'assessment',x.fact_id)?.resource;
+   }else if(x.kind==='admission'){
+    const q=one(db,'SELECT assignment_id,decided_on FROM admission_decision WHERE id=?',[x.fact_id]);
+    if(q&&recordAccess(db,a,'training',q.assignment_id))proof=trainingAssignmentResource(db,q.assignment_id,a.day,[],q.decided_on);
+   }else if(x.kind==='requirement'&&a.read('requirement.read',x.fact_id)){
+    proof=personWorkResource(db,[x.person_id],a.day,[],[next.operation_id]);
+   }
+   must(covers(proof),403,denied);
+  }
+  const person=a.read('person.read_basic',x.person_id);
+  if(!person){must(!strict,403,denied);continue}
+  const emps=rows(db,"SELECT a.id,a.unit_id FROM person_assignment a JOIN person p ON p.id=a.person_id WHERE p.id=? AND p.archived=0 AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? ORDER BY a.valid_from DESC,a.id",[x.person_id,a.day,a.day]);
+  const emp=emps[0];
+  if(!emp||!a.read('org.read',emp.unit_id)){must(!strict,403,denied);continue}
+  if(strict)must(emps.length===1&&covers(personWorkResource(db,[x.person_id],a.day,[],[next.operation_id])),403,denied);
   const skill=x.skill_id?a.read('skill.read',x.skill_id)?.data:null;
-  if(x.skill_id&&!skill)continue;
+  if(x.skill_id&&!skill){must(!strict,403,denied);continue}
   const key=x.person_id+':'+(x.skill_id||''),item=grouped.get(key)||{person_id:x.person_id,person:name(a,x.person_id),employment_id:emp.id,unit_id:emp.unit_id,skill_id:x.skill_id,skill:skill?.name??'Операция',basis:[]};
   const b={kind:x.kind,id:x.fact_id};if(!item.basis.some(y=>y.kind===b.kind&&y.id===b.id))item.basis.push(b);grouped.set(key,item);
  }
  const scope=[...grouped.values()].sort((x,y)=>(x.person_id+':'+(x.skill_id||'')).localeCompare(y.person_id+':'+(y.skill_id||'')));
  for(const x of scope)x.basis.sort((a,b)=>(a.kind+':'+a.id).localeCompare(b.kind+':'+b.id));
+ const prior=oldId?revisionReviewBase(db,a,oldId,newId,{prepublication:true,localReview:strict&&localReview}):{old_id:null,new_id:newId,old_source:null,new_source:next.source,can_review,prior:null};
+ must(prior.can_review,403,denied);
  return {...prior,scope};
 }
 export function retrainingWorkspace(db,a,f){

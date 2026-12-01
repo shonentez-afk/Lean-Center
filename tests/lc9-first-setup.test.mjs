@@ -1328,8 +1328,14 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     await ok('sop-approval/change',signerLogins[stage].cookie,signerPacket(d,stage));
    }
    if(scheduled){
-    const d=await approvals(signerLogins.twi,v.revision_id);assert(d.impact.can_review);
-    await ok('sop-approval/impact',signerLogins.twi.cookie,{revision_id:v.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,expected_impact_revision:0,decision:'editorial',reason:'Тот же проверенный исходник без изменения рабочих полей'});
+    const d=await approvals(signerLogins.twi,v.revision_id);
+    assert.equal(d.round.state,'approved');assert(d.impact.can_review,'Scoped trainer with all actual source facts must review a new revision without site-wide access');
+    assert(d.impact.scope.some(x=>x.person_id===bWorker.id&&x.skill_id===localSkill.id&&x.basis.some(y=>y.kind==='training'&&y.id===localTraining.id)));
+    assert(d.impact.scope.every(x=>x.unit_id===areaB.id),'Do not fabricate or silently broaden the impact roster');
+    const impactPacket={revision_id:v.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,expected_impact_revision:0,decision:'editorial',reason:'Тот же проверенный исходник без изменения рабочих полей'};
+    assert(!(await approvals(u,v.revision_id)).impact.can_review,'Author without the responsible scope must not evaluate impact');
+    await libraryDenied(u,'sop-approval/impact',impactPacket);
+    await ok('sop-approval/impact',signerLogins.twi.cookie,impactPacket);
     const approved=await approvals(signerLogins.director,v.revision_id);
     const plan=await ok('sop-approval/schedule',signerLogins.director.cookie,{revision_id:v.revision_id,round_id:approved.round.id,expected_revision:approved.document_rev,expected_round_revision:approved.round.rev,due_on:plus(saved.day,1),note:'Учебный будущий ввод'});
     assert.equal(plan.state,'pending');
@@ -1381,7 +1387,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert.equal(action.length,1);assert.equal(action[0].route.stage,'rework');assert(action[0].state.includes('Маршрут заблокирован'));
    const inbox=await ok('notifications?filter=actions&limit=50',u.cookie),notice=inbox.items.filter(z=>z.kind==='route_invalidated'&&z.route?.round_id===x.round&&z.pending);
    assert.equal(notice.length,1);assert.equal(notice[0].route.id,x.id);assert.equal(notice[0].route.stage,'rework');
-   await ok('sop-approval/change',u.cookie,signerPacket(blocked,null,'cancel'));
+   if(nativeBrowser)await nativeBrowser.inspectBlockedSigner({login:x.scheduled?localTeacher.name:'ordinary-twi-0',password:x.scheduled?localTeacher.account.issued_password:instructor.account.issued_password,id:x.id,roundId:x.round,scheduled:x.scheduled});
+   else await ok('sop-approval/change',u.cookie,signerPacket(blocked,null,'cancel'));
    const closed=await approvals(u,x.id);assert.equal(closed.document_state,'draft');assert.equal(closed.round.state,'returned');assert.deepEqual(closed.round.decisions.slice(0,-1),x.decisions);assert.equal(closed.round.decisions.at(-1).command,'cancel');assert(closed.can_submit);
    assert.deepEqual(closed.options.director.map(v=>v.account_id),[newDirector.user.id]);assert.deepEqual(closed.options.publish.map(v=>v.account_id),[newDirector.user.id]);
    const after=await ok('notifications?filter=actions&limit=50',u.cookie);assert(!after.items.some(z=>z.kind==='route_invalidated'&&z.route?.round_id===x.round&&z.pending));
@@ -1391,7 +1398,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // returns the sequential revision, then approves a fully fresh round.
   const resubmit=async(x,u)=>{
    const d=await approvals(u,x.id);
-   await ok('sop-approval/submit',u.cookie,roundPacket(d,x.mode,currentActors));
+   if(nativeBrowser&&x===sequentialCase&&d.round.id===x.round)await nativeBrowser.restartSigner({login:'ordinary-twi-0',password:instructor.account.issued_password,id:x.id,roundId:x.round,mode:x.mode,actors:Object.fromEntries(Object.entries(currentActors).map(([stage,actor])=>[stage,actor.user.id])),day:saved.day});
+   else await ok('sop-approval/submit',u.cookie,roundPacket(d,x.mode,currentActors));
    const fresh=await approvals(u,x.id);assert.notEqual(fresh.round.id,x.round);assert.equal(fresh.round.decisions.length,0);
    for(const stage of ['safety','engineering','twi'])await ok('sop-approval/change',currentActors[stage].cookie,signerPacket(await approvals(currentActors[stage],x.id),stage));
    const director=await approvals(newDirector,x.id);assert.deepEqual(director.can_decide,['director']);
