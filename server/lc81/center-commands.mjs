@@ -97,6 +97,12 @@ function scheduleTitle(db,a,s,source){
  if(!source)return scheduleLabels[scheduleKind(s)];
  if(source.type==='person')return name(a,s.source_id)||scheduleLabels[scheduleKind(s)];
  const t=find(db,'training_assignment',s.source_id),op=t&&a.read('operation.read',t.operation_id);
+ // The protected source card already exposes these two labels to its
+ // assigned instructor. Reuse that exact record's projection, not a
+ // broader directory grant, when rendering the native assessment.
+ if(t&&isCleanLc9(db)&&scheduleKind(s)==='practical'&&s.owner_id===a.personId&&t.mentor_id===a.personId){
+  const v=activityLabels(db,t,null);return [v.operation,v.person].filter(Boolean).join(' · ')||scheduleLabels[scheduleKind(s)];
+ }
  return [op?.data.name,name(a,t?.trainee_id)].filter(Boolean).join(' · ')||scheduleLabels[scheduleKind(s)];
 }
 export function scheduleView(db,a,data){

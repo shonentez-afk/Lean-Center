@@ -331,9 +331,18 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('calendar/create',reviewer.cookie,{type:'practical',source_id:liveTraining.id,source_rev:(await liveDetail(reviewer)).rev,owner_id:instructor.person.id,due_on:plus(saved.day,1)})).status,409);
   const planDetail=u=>ok('calendar/detail?id='+livePlan.id,u.cookie);
   const ownPractical=()=>ok('quality/planned-practical?id='+livePlan.id,author.cookie);
-  const liveAgenda=async(mode)=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),author.cookie)).items.filter(x=>x.route?.type==='schedule'&&x.route.id===livePlan.id);
-  for(const mode of ['plan','calendar']){const entries=await liveAgenda(mode);assert.equal(entries.length,1);assert.equal(entries[0].key,'schedule:'+livePlan.id);assert(entries[0].pending)}
+  const instructorSession=(await ok('session',author.cookie)).user;
+  assert(instructorSession.workspace_actions.includes('plan.read'),'Native assigned instructor must have a personal plan workspace');
+  assert(instructorSession.workspace_actions.includes('calendar.read'),'Native assigned instructor must have a calendar workspace');
+  const liveAgenda=async(mode,u=author)=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),u.cookie)).items.filter(x=>x.route?.type==='schedule'&&x.route.id===livePlan.id);
+  for(const mode of ['plan','calendar']){
+   const entries=await liveAgenda(mode);assert.equal(entries.length,1,'Exact assessment in '+mode);assert.equal(entries[0].key,'schedule:'+livePlan.id);assert(entries[0].pending);
+   assert(entries[0].title.includes((await liveDetail(author)).trainee),'Exact trainee label in '+mode);
+   assert.equal((await liveAgenda(mode,learner)).length,0,'The learner does not own the instructor assessment in '+mode);
+  }
+  assert.equal((await req('calendar/detail?id='+livePlan.id,learner.cookie)).status,404);
   assert((await planDetail(author)).cap.conduct_practical);
+  console.log('LC95_CLEAN4B2_NATIVE_ASSIGNED_INSTRUCTOR_PLAN_CALENDAR_SCOPE_OK');
   for(const u of [learner,reviewer,registrarLogin])assert.equal((await req('quality/planned-practical?id='+livePlan.id,u.cookie)).status,403);
   const earlyPractical=await ownPractical();assert(!earlyPractical.ready);assert.equal(earlyPractical.method.criteria.length,11);
   const practicalPayload=o=>({request_id:randomUUID(),schedule_id:o.plan.id,expected_revision:o.plan.rev,assignment_rev:o.assignment.rev,practical:{assessed_on:saved.day,method_id:o.method.id,responses:o.method.criteria.map(q=>({criterion_id:q.id,value:1,note:''})),conclusion:'basic',feedback:'Фактические навыки подтверждены'}});
@@ -355,7 +364,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const practicalReplay=await ok('quality/planned-practical/submit',author.cookie,practicalPacket);assert(practicalReplay.duplicate);assert.equal(practicalReplay.practical_id,recordedPractical.practical_id);
   assert.equal((await req('quality/planned-practical/submit',author.cookie,{...practicalPacket,practical:{...practicalPacket.practical,feedback:'Изменённый повтор'}})).status,409);
   assert.equal((await planDetail(author)).fact.id,recordedPractical.practical_id);
-  for(const mode of ['plan','calendar']){const entries=await liveAgenda(mode);assert.equal(entries.length,1);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
+  for(const mode of ['plan','calendar']){const entries=await liveAgenda(mode);assert.equal(entries.length,1,'Completed assessment in '+mode);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
   const afterPractical=await liveDetail(learner);
   assert.equal(afterPractical.practical.id,recordedPractical.practical_id);assert.equal(afterPractical.qualification,null);assert.equal(afterPractical.admission,priorTraining.admission);
   assert.equal((await req('training/change',author.cookie,{id:liveTraining.id,expected_revision:afterPractical.rev,command:'qualify',fields:{assessed_on:saved.day,practical_id:recordedPractical.practical_id,observation_state:'rated',level:2,valid_until:null,evidence:'Не разрешено',feedback:'Не разрешено'}})).status,403);
