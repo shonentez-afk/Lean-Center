@@ -70,19 +70,19 @@ test('first admin, explicit existing roles, scoped views, blocking and restart',
  assert.equal((await h.request('/api/lc81/session')).status,401);
  const a=await h.login('admin',h.adminPassword),ac=a.cookie;
  const health=await h.request('/healthz');assert.equal(health.status,200);assert.equal(health.data.mode,'LC8.1-QA');assert.match(health.data.sourceCommit,/^[a-f0-9]{40}$/);
- assert(a.user.admin);assert.equal(a.user.person_id,null);assert.equal(a.user.permissions.length,92);
+ assert(a.user.admin);assert.equal(a.user.person_id,null);assert.equal(a.user.permissions.length,86);
  assert.equal((await h.request('/api/lc81/mobile-audit/options',{cookie:ac})).status,404);
  assert.equal((await h.request('/api/lc81/history/preview',{cookie:ac,body:{raw:{schemaVersion:3,audits:[]},offset:0}})).status,403);
  assert.equal((await h.request('/api/lc81/assistant/cloud',{cookie:ac,body:{confirmed:true}})).status,403);
  const templates=h.store.formsCatalog(a.user.id,1);
- assert.equal(templates.forms.length,14);assert(!templates.forms.some(f=>[13,15,16].includes(f.id)));
+ assert.equal(templates.forms.length,8);assert(!templates.forms.some(f=>[1,2,3,4,12,13,15,16,17].includes(f.id)));
  for(const form of templates.forms){
   const file=await h.store.exportForm(a.user.id,1,{kind:'blank',appendix:form.id,id:null});
   assert.equal(file.filename,'TWI-03-'+form.id+'.'+'xlsx');
   const entries=await readZip(file.bytes),xml=new TextDecoder().decode(entries.find(x=>x.name==='xl/workbook.xml').bytes);
   assert(xml.length>100);assert(entries.some(x=>x.name==='[Content_Types].xml'));
  }
- for(const appendix of [13,15,16,18])await assert.rejects(h.store.exportForm(a.user.id,1,{kind:'blank',appendix,id:null}),/доступный бланк/);
+ for(const appendix of [1,2,3,4,12,13,15,16,17,18])await assert.rejects(h.store.exportForm(a.user.id,1,{kind:'blank',appendix,id:null}),/доступный бланк/);
  let d=await h.admin(ac);assert.equal(d.accounts.length,1);assert.equal(d.people.length,0);assert(d.roles.some(r=>r.id===ADMIN_ROLE));assert(d.roles.some(r=>r.id===MANAGER_ROLE));
  const root=d.site;
  async function ref(type,payload){return (await h.post(ac,'reference',{type,payload})).id}

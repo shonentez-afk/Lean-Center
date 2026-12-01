@@ -4,13 +4,13 @@ import {one,rows,isId} from '../../src/core/db.js';
 import {corporateEvaluations,weightedHistory} from '../../src/modules/library/sop-assessment-review.js';
 import {ASSISTANT_RULES} from '../../src/modules/assistant/context-rules.js';
 import {ATTENTION_GROUPS} from '../../src/modules/training/center-attention.js';
+const activeAttentionGroups=Object.fromEntries(Object.entries(ATTENTION_GROUPS).filter(([id])=>id!=='preparation'));
 import {cloudRequest,CENTER_MODELS,MAX_CLOUD_RULES} from '../../src/modules/assistant/cloud.js';
 import {hasSopKeyMomentsAndReason} from '../../src/modules/library/sop-step-quality.js';
 import {centerOptions,centerWorkspace,recordAccess} from './center-commands.mjs';
 import {trainingDetail} from './training-commands.mjs';
 import {matrixDetail} from './matrix-commands.mjs';
 import {qualityDetail,taskDetail} from './quality-commands.mjs';
-import {enrollmentDetail,preparationDetail,programDetail} from './program-commands.mjs';
 import {assessmentDetail} from './competency-commands.mjs';
 import {developmentDetail} from './development-commands.mjs';
 import {roiDetail} from './roi-commands.mjs';
@@ -23,7 +23,7 @@ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).len
 const full=(a,k,id,r)=>!!r&&a.scope(k,id,{...r,self:null,assigned:[]});
 const unitResource=id=>({data:{},self:null,assigned:[],units:[id]});
 const open=['open','in_progress','implemented','ineffective'];
-const kinds=['person','training','matrix','enrollment','program','preparation','audit','self','assessment','development','task','sop','frv','roi','sop_evaluation','weighted_sop'];
+const kinds=['person','training','matrix','audit','self','assessment','development','task','sop','frv','roi','sop_evaluation','weighted_sop'];
 const reportKinds=['center.read','analytics.read','metrics.read'];
 function rootAccess(db,a,k){const r=programResource(db);return r&&full(a,k,r.units[0],r)}
 export function assistantOptions(db,a){
@@ -35,7 +35,7 @@ export function assistantOptions(db,a){
   const units=d.units.filter(u=>full(a,'assistant.read',u.id,unitResource(u.id))),all=d.all&&rootAccess(db,a,'assistant.read');
   if(all||units.length)reports.push({kind,all:!!all,units,default_unit:all?'':units[0].id});
  }
- return {day:a.day,reports,groups:Object.entries(ATTENTION_GROUPS)};
+ return {day:a.day,reports,groups:Object.entries(activeAttentionGroups)};
 }
 // Public library hints use only already authorized metadata and steps.
 const libraryRead=(a,action,id)=>a.read(action,id)||a.sharedRead?.(action,id)||null;
@@ -53,7 +53,6 @@ function recordResource(db,a,type,id,canCard){
   return full(a,'matrix.detail',id,r)?r:null;
  }
  if(type==='person')return source&&canCard(id)?{...source.resource,self:id}:null;
- if(type==='program')return a.read('program.read',id)&&rootAccess(db,a,'program.detail')?programResource(db):null;
  if(!source)return null;
  if(type==='roi')return programResource(db);
  return source.resource;
@@ -68,7 +67,7 @@ export function assistantContext(db,a,f,canCard){
  };
  let resource,anchor;
  if(f.type==='report'){
-  must(exact(f,['type','kind','scope','group'])&&reportKinds.includes(f.kind)&&Object.hasOwn(ATTENTION_GROUPS,f.group)&&exact(f.scope,['unit_id','from','to']),400,'Выберите доступный отчёт');
+  must(exact(f,['type','kind','scope','group'])&&reportKinds.includes(f.kind)&&Object.hasOwn(activeAttentionGroups,f.group)&&exact(f.scope,['unit_id','from','to']),400,'Выберите доступный отчёт');
   const opts=assistantOptions(db,a).reports.find(x=>x.kind===f.kind);
   must(opts&&(f.scope.unit_id?opts.units.some(u=>u.id===f.scope.unit_id):opts.all),403,'Область помощника недоступна');
   resource=f.scope.unit_id?unitResource(f.scope.unit_id):programResource(db);anchor=resource.units[0];
@@ -108,14 +107,6 @@ export function assistantContext(db,a,f,canCard){
   }else if(f.type==='matrix'){
    const d=matrixDetail(db,a,id);out.title=d.code+' · '+d.title;fact('Сотрудники',d.roster.length);fact('Навыки',d.columns.length);
    const cells=d.cells.flat();on('ctx_matrix_unknown',cells.filter(c=>c.target!==null&&c.actual===null).length);on('ctx_matrix_need',cells.filter(c=>c.need>0).length);
-  }else if(f.type==='enrollment'){
-   const d=enrollmentDetail(db,a,id);out.title=d.title;fact('Срок',d.due_on);fact('Завершено заданий',d.tasks.filter(x=>x.done).length+' / '+d.tasks.length);if(d.state!=='cancelled')on('ctx_program',d.tasks.filter(x=>!x.done).length);
-  }else if(f.type==='program'){
-   const d=programDetail(db,a,id);out.title=d.title;fact('Версия',d.version_no);fact('Заданий',d.tasks.length);
-   out.notices.push('Проверка актуальности редакций выполняется при назначении программы.');
-  }else if(f.type==='preparation'){
-   const d=preparationDetail(db,a,id);out.title='Подготовка · '+(d.trainee||'');fact('Состояние',d.status);fact('Факт / план смен',d.completed_shifts+' / '+d.planned_shifts.length);
-   if(d.status!=='cancelled'){if(d.completed_shifts===0)on('ctx_prep_shifts',d.planned_shifts.length);if(d.status==='review')on('prep_review',1);if(d.status==='finish')on('prep_finish',1)}
   }else if(f.type==='audit'||f.type==='self'){
    const d=qualityDetail(db,a,f.type,id);out.title=f.type==='audit'?'Аудит L1':'Самооценка';fact('Дата',d.date);fact('Версия методики',d.version);
    if(f.type==='audit'){fact('Да / наблюдалось',d.stats.yes+' / '+d.stats.observed);fact('Не применимо',d.stats.not_applicable);if(d.state==='final'){on('ctx_audit_critical',d.stats.critical);on('ctx_audit_no',d.stats.no);on('ctx_audit_missing',d.stats.missing+d.stats.not_observed+d.stats.legacy)}}else on('ctx_self',1);
@@ -147,7 +138,7 @@ export function assistantContext(db,a,f,canCard){
  const order={urgent:0,review:1,plan:2};out.checks.sort((a,b)=>order[a.priority]-order[b.priority]);
  return out;
 }
-const sectionTables=Object.freeze({person:'person',training:'training_assignment',matrix:'competency_matrix',enrollment:'training_enrollment',program:'training_program',preparation:'twi_preparation',audit:'audit_session',self:'mentor_self_evaluation',assessment:'assessment_session',development:'development_plan',task:'action_item',sop:'document_revision',frv:'frv_study',roi:'economic_effect'});
+const sectionTables=Object.freeze({person:'person',training:'training_assignment',matrix:'competency_matrix',audit:'audit_session',self:'mentor_self_evaluation',assessment:'assessment_session',development:'development_plan',task:'action_item',sop:'document_revision',frv:'frv_study',roi:'economic_effect'});
 export function assistantRecords(db,a,kind,canCard){
  must(a.permissions.includes('assistant.read')&&kinds.includes(kind),403,'Помощник раздела недоступен');
  const candidates=Object.hasOwn(sectionTables,kind)?rows(db,'SELECT id FROM '+sectionTables[kind]+' ORDER BY id'):kind==='sop_evaluation'?corporateEvaluations(db):weightedHistory(db);

@@ -6,7 +6,6 @@ import {auditRegistry,summarizeAudits,annualAuditCoverage} from '../../src/modul
 import {assessmentRegistry,assessmentSummary,assessmentAnswers,assessmentScore} from '../../src/modules/training/assessment-review.js';
 import {compareMentor} from '../../src/modules/training/mentor-comparison.js';
 import {selfLevels,SELF_UNASSESSED} from '../../src/modules/training/self-plan.js';
-import {preparationControl,preparationStats,prepLabels} from '../../src/modules/training/standard-overview.js';
 import {twiOverview} from '../../src/modules/training/twi-effectiveness.js';
 import {corporateEvaluations,corporateAnswers,weightedHistory} from '../../src/modules/library/sop-assessment-review.js';
 import {frvRegistry,frvLosses} from '../../src/modules/library/frv-effect.js';
@@ -27,11 +26,10 @@ const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).len
 const site=(db,a,k)=>{const r=programResource(db);return !!r&&a.scope(k,r.units[0],r)};
 const who=(a,id)=>id?(a.read('person.read_directory',id)||a.read('person.read_basic',id))?.data.display_name??null:null;
 const name=(a,k,id)=>id?a.read(k,id)?.data.name??null:null;
-const AUDIT=['audit.read','audit.detail'],PRACTICE=['assessment.read','assessment.detail','training.read','training.detail'],SELF=['self.read','self.detail'],SOP=['sop.read_history','sop.evaluation.read'],TASK=['task.read','task.detail'],PREP=['preparation.read','preparation.detail','training.enrollment.read','training.enrollment.detail',...PRACTICE],SKILL=['skill.read','requirement.read','coverage.read','assessment.read','assessment.detail'],TWI=['training.read','training.detail','training.enrollment.read','training.enrollment.detail','program.read','program.detail','sop.read_history','sop.read_effective',...PRACTICE,...AUDIT,...SELF,...TASK,...SKILL];
+const AUDIT=['audit.read','audit.detail'],PRACTICE=['assessment.read','assessment.detail','training.read','training.detail'],SELF=['self.read','self.detail'],SOP=['sop.read_history','sop.evaluation.read'],TASK=['task.read','task.detail'],SKILL=['skill.read','requirement.read','coverage.read','assessment.read','assessment.detail'],TWI=['training.read','training.detail','sop.read_history','sop.read_effective',...PRACTICE,...AUDIT,...SELF,...TASK,...SKILL];
 const BASE=['analytics.read','org.read','person.read_basic'];
 const specs={
- preparation:{label:'Подготовка сотрудников',rights:PREP,filters:['person','state']},
- twi_effect:{label:'Эффективность TWI',rights:TWI,filters:['person','role','operation','revision','program']},
+ twi_effect:{label:'Эффективность TWI',rights:TWI,filters:['person','role','operation','revision']},
  practical:{label:'Практические оценки',rights:PRACTICE,filters:['method','person','shift']},
  competence:{label:'Компетенции и обеспеченность',rights:SKILL,filters:['person','shift']},
  audit:{label:'Аудит L1',rights:AUDIT,filters:['method','person','shift']},
@@ -47,7 +45,6 @@ const personOptions=(db,a)=>rows(db,'SELECT id FROM person ORDER BY display_name
 const refs=(db,a,table,action)=>rows(db,'SELECT id FROM '+table+' ORDER BY name,id').flatMap(x=>{const label=name(a,action,x.id);return label?[{id:x.id,label}]:[]});
 const revisionLabel=(a,id)=>{const x=a.read('sop.read_history',id)?.data;return x?x.code+' · '+x.title+' · v'+x.version_no:null};
 const revs=(db,a)=>rows(db,"SELECT r.id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.kind='sop' ORDER BY d.code,r.version_no").flatMap(x=>{const label=revisionLabel(a,x.id);return label?[{id:x.id,label}]:[]});
-const programs=(db,a)=>rows(db,'SELECT id FROM training_program ORDER BY code,version_no').flatMap(x=>{const v=a.read('program.read',x.id)?.data;return v?[{id:x.id,label:v.code+' · '+v.title+' · v'+v.version_no}]:[]});
 const auditRoute=(db,a,x)=>isHistoricalRC1(db,x.id)?historyAllowed(db,a,x.id)?{type:'rc1_history',id:x.id}:null:recordAccess(db,a,'audit',x.id)?{type:'audit',id:x.id}:null;
 const weightedKey=e=>createHash('sha256').update(e.methodKey).digest('hex');
 const historical=(db,id)=>!!one(db,'SELECT id FROM checklist_version WHERE id=? AND legacy_context_json IS NOT NULL',[id]);
@@ -59,9 +56,9 @@ export function subjectOptions(db,a,k=null,kind='sop_evaluation'){
  if(k===null)return {day:a.day,reports};
  must(has(db,a,k),403,'Для полного отчёта необходим доступ к исходным регистрам предприятия');
  must(['sop_evaluation','weighted_sop'].includes(kind),400,'Вид оценки недоступен');
- return {day:a.day,reports,filters:specs[k].filters,units:refs(db,a,'org_unit','org.read'),people:personOptions(db,a),shifts:site(db,a,'shift.read')?refs(db,a,'work_shift','shift.read'):[],operations:site(db,a,'operation.read')?refs(db,a,'operation','operation.read'):[],revisions:site(db,a,'sop.read_history')?revs(db,a):[],programs:site(db,a,'program.read')?programs(db,a):[],methods:methodOptions(db,a,k,kind),selves:k==='comparison'?assessmentRegistry(db,'self_eval').filter(x=>recordAccess(db,a,'self',x.id)&&who(a,x.person_id)).map(x=>({id:x.id,person_id:x.person_id,label:who(a,x.person_id)+' · '+x.date+' · v'+x.version_no})):[]};
+ return {day:a.day,reports,filters:specs[k].filters,units:refs(db,a,'org_unit','org.read'),people:personOptions(db,a),shifts:site(db,a,'shift.read')?refs(db,a,'work_shift','shift.read'):[],operations:site(db,a,'operation.read')?refs(db,a,'operation','operation.read'):[],revisions:site(db,a,'sop.read_history')?revs(db,a):[],programs:[],methods:methodOptions(db,a,k,kind),selves:k==='comparison'?assessmentRegistry(db,'self_eval').filter(x=>recordAccess(db,a,'self',x.id)&&who(a,x.person_id)).map(x=>({id:x.id,person_id:x.person_id,label:who(a,x.person_id)+' · '+x.date+' · v'+x.version_no})):[]};
 }
-const labels={all:'Все',open:'Открытые',overdue:'Просроченные',...prepLabels,verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',implemented:'Ожидает проверки',in_progress:'В работе',cancelled:'Отменено'};
+const labels={all:'Все',open:'Открытые',overdue:'Просроченные',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',implemented:'Ожидает проверки',in_progress:'В работе',cancelled:'Отменено'};
 const fields=['kind','from','to','unit_id','person_id','shift_id','operation_id','revision_id','program_id','method_id','self_id','role','state','sop_kind'];
 function checked(db,a,f){
  must(exact(f,fields)&&has(db,a,f.kind)&&validDate(f.from)&&validDate(f.to)&&f.from<=f.to&&f.to<=a.day&&['sop_evaluation','weighted_sop'].includes(f.sop_kind)&&['all','mentor','trainee','auditor'].includes(f.role)&&typeof f.state==='string'&&Object.hasOwn(labels,f.state),400,'Неверный или недоступный отчёт');
@@ -144,12 +141,6 @@ function build(db,a,f){
     g.rows.filter(mapped).flatMap(q=>q.observations.map(n=>row([q.criterion.position,level(q),n.criterion.position,n.criterion.question,n.date,RESPONSE_LABELS[n.response]||'Нет ответа',n.note,n.auditId,rev],by.get(n.auditId)))));
    tab(rev+' · фактические аудиты',['Дата','ВТ','ID аудита'],g.audits.map(y=>row([y.observed_at,requiredName(y.auditor_id),y.id],by.get(y.id))));
   }
- }else if(f.kind==='preparation'){
-  const x=preparationControl(db,a.day,{...scope,role:'trainee',filter:f.state}),z=preparationStats(x),by=new Map(x.map(y=>[y.id,link('preparation',y.id)]));note('Когорта по началу адаптации; состояние и просрочка на дату предприятия.');
-  for(const [k,l] of [['total','Комплектов'],['people','Обучаемых'],['complete','Завершено'],['overdue','Просрочено'],['review','Повторная проверка'],['shifts','Фактических смен']])fact(l,z[k]);
-  chart('Этапы подготовки',['ОТ','Стажировка','Вопросы','Комиссия','Комплект'],[{name:'Подтверждено',data:[z.safety,z.internship,z.questions,z.commission,z.complete]},{name:'Всего',data:Array(5).fill(z.total)}]);
-  tab('Комплекты',['Сотрудник','Подразделение','Начало','Срок','Смен факт','Смен план','ОТ','Стажировка','Вопросы','Комиссия','Состояние','Просрочен'],x.map(y=>row([requiredName(y.personId),labelRef('org.read',y.unitId),y.start,y.due,y.doneShifts.length,y.plannedShifts,y.stages[0].current?y.stages[0].pass?'Пройдено':'Не пройдено':null,y.stages[1].current?y.stages[1].pass?'Пройдено':'Не пройдено':null,y.questions?'Выданы':'Нет',y.stages[2].current?'Есть':'Нет',prepLabels[y.status],y.overdue?'Да':'Нет'],by.get(y.id))));
-  tab('По подразделениям',['Подразделение','Комплектов','Завершено','Просрочено','Повторная проверка','Отрицательные решения','Смен факт'],[...new Set(x.map(y=>y.unitId))].map(id=>{const z=preparationStats(x.filter(y=>y.unitId===id));return row([labelRef('org.read',id),z.total,z.complete,z.overdue,z.review,z.negative,z.shifts])}));
  }else if(f.kind==='sop'){
   const weighted=f.sop_kind==='weighted_sop',raw=(weighted?weightedHistory(db):corporateEvaluations(db)).filter(e=>(weighted?weightedKey(e):e.method_id)===f.method_id&&between(e.date)&&(!f.unit_id||e.unit_id===f.unit_id)&&(!f.person_id||e.actor_id===f.person_id));
   for(const e of raw)must(evaluationAccess(db,a,f.sop_kind,e.id),403,'Не все оценки СОП доступны');note(weighted?'Взвешенные снимки с одинаковым набором требований и весов; только ручные отрицательные оценки служат основанием.':'Одна версия бинарной оценки СОП. Не смешивается со взвешенной.');
@@ -191,14 +182,13 @@ function build(db,a,f){
   if(!f.shift_id&&!f.person_id){const groups=m.dimensions.includes('unitId')?splitEvidence(m,'unitId'):[];tab('Покрытие по подразделениям',['Подразделение','Покрыто','Требуется'],groups.map(y=>row([labelRef('org.read',y.key),y.value,y.denominator])))}
   tab('Сотрудники и требования',['Сотрудник','Навык','Подразделение','Требуется','Оценка','Основание'],cells.map(y=>{const c=y.c;must(a.read('requirement.read',c.goal.id),403,'Требование недоступно');if(c.fact)link('assessment',c.fact.session_id);return row([requiredName(y.p.id),labelRef('skill.read',y.s.id),labelRef('org.read',y.p.unit_id),c.goal.required_level,c.fact?.level??null,!c.fact?'Нет оценки':!c.valid?'Нет действующей числовой оценки':!c.same?'Другая шкала':!c.revisionCurrent?'Неактуальная редакция':c.gap?'Уровень ниже требования':'Требование покрыто'],{type:'person',id:y.p.id})}));
  }else if(f.kind==='twi_effect'){
-  const x=twiOverview(db,{...scope,operationId:f.operation_id,revisionId:f.revision_id,programId:f.program_id,role:f.role}),z=x.stats;
+  const x=twiOverview(db,{...scope,operationId:f.operation_id,revisionId:f.revision_id,role:f.role},{ordinaryTwi:true}),z=x.stats;
   // The cohort, repeated practices and admissions depend on other revisions
   // and later records. Require every contributing source, not a filtered average.
   for(const y of x.cohort){link('training',y.id);requiredName(y.trainee_id);requiredName(y.mentor_id);revision(y.sop_revision_id);for(const p of y.practices||[])link('assessment',p.id)}
   for(const y of x.sessions){link('training',y.assignment_id);requiredName(y.mentor_id);const r=trainingAssignmentResource(db,y.assignment_id,a.day,[y.mentor_id,y.witness_id].filter(Boolean),y.held_at.slice(0,10));must(r&&a.scope('training.detail',y.assignment_id,r),403,'Не все факты инструктажа доступны')}
   for(const y of x.audits)auditLink(y);
   for(const y of x.self)link('self',y.id);
-  for(const y of x.enrollments)link('enrollment',y.id);
   for(const y of x.retraining){link('task',y.action.id);link('assessment',y.source.id);if(y.next)link('training',y.next.id)}
   for(const y of x.changes){link('assessment',y.first.session_id);link('assessment',y.last.session_id)}
   const cv=centerWorkspace(db,a,'analytics.read',{unit_id:f.unit_id,from:f.from,to:f.to});must(cv.metrics.filter(m=>m.id.startsWith('twi_')||m.id==='skill_coverage').every(m=>m.availability!=='restricted'),403,'Не все источники эффективности TWI доступны');
@@ -212,7 +202,6 @@ function build(db,a,f){
   fact('Фактических минут',x.minutes);fact('Без длительности',x.missingMinutes);
   tab('Фактические инструктажи',['Дата','Инструктор','Обучаемый','Минут','Результат'],x.sessions.map(y=>row([y.held_at,requiredName(y.mentor_id),requiredName(y.assignment.trainee_id),y.duration_minutes,y.result],link('training',y.assignment_id))));
   tab('Качество инструктажа по версиям',['Методика','Версия','Аудитов','Да','Наблюдалось'],x.auditGroups.map(y=>row([y.methodCode,y.version,y.count,y.passed,y.observed])));
-  tab('Персональные программы',['Программа','Обучаемый','Начало','Состояние'],x.enrollments.map(y=>row([y.program_title,requiredName(y.trainee_id),y.start_on,y.state],link('enrollment',y.id))));
   tab('Повторное обучение',['Мероприятие','Сотрудник','Состояние'],x.retraining.map(y=>row([y.action.title,requiredName(y.source.person_id),ACTION_STATES[y.status]||y.status],link('task',y.action.id))));
   tab('Изменения уровня в одной шкале',['Сотрудник','Навык','Первая дата','Последняя дата','Первый уровень','Последний уровень','Изменение'],x.changes.map(y=>row([requiredName(y.first.person_id),labelRef('skill.read',y.first.skill_id),y.first.assessed_at,y.last.assessed_at,y.first.level,y.last.level,y.delta],link('assessment',y.last.session_id))));
  }

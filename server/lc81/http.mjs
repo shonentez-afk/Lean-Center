@@ -221,19 +221,6 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     try{reply(res,200,await store.createTraining(a.id,a.credential_revision,await body(req)));return}finally{libraryBusy--}
    }
    if(req.method==='POST'&&p==='/api/lc81/training/change'){reply(res,200,await store.changeTraining(a.id,a.credential_revision,await body(req),url.searchParams.get('workplace_id')));return}
-   if(req.method==='GET'&&p==='/api/lc81/program/options'){reply(res,200,store.programOptions(a.id,a.credential_revision));return}
-   if(req.method==='GET'&&p==='/api/lc81/program/detail'){reply(res,200,store.programDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
-   if(req.method==='POST'&&p==='/api/lc81/program/save'){reply(res,200,await store.saveProgram(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&p==='/api/lc81/program/retire'){reply(res,200,await store.retireProgram(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='GET'&&p==='/api/lc81/enrollment/options'){reply(res,200,store.enrollmentOptions(a.id,a.credential_revision));return}
-   if(req.method==='GET'&&p==='/api/lc81/enrollment/detail'){reply(res,200,store.enrollmentDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
-   if(req.method==='POST'&&p==='/api/lc81/enrollment/create'){reply(res,200,await store.createEnrollment(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&p==='/api/lc81/enrollment/change'){reply(res,200,await store.changeEnrollment(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='GET'&&p==='/api/lc81/preparation/options'){reply(res,200,store.preparationOptions(a.id,a.credential_revision));return}
-   if(req.method==='GET'&&p==='/api/lc81/preparation/fact-options'){reply(res,200,store.preparationFactOptions(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('on')));return}
-   if(req.method==='POST'&&p==='/api/lc81/preparation/fact'){reply(res,200,await store.recordPreparationFact(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='GET'&&p==='/api/lc81/preparation/detail'){reply(res,200,store.preparationDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
-   if(req.method==='POST'&&p==='/api/lc81/preparation/create'){reply(res,200,await store.createPreparation(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/development/options'){reply(res,200,store.developmentOptions(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/development/detail'){reply(res,200,store.developmentDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/development/create'){reply(res,200,await store.createDevelopment(a.id,a.credential_revision,await body(req)));return}

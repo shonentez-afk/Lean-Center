@@ -375,22 +375,6 @@ function resolve(db,action,id,day){
   if(r.revision_id&&!one(db,'SELECT r.id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.operation_id=?',[r.revision_id,r.operation_id]))return null;
   const {unit_id,...data}=r;return {data,self:null,units:[unit_id],assigned:[]};
  }
- if(action==='program.read'){
-  const r=one(db,'SELECT id,code,title,kind,standard_kind,version_no,state,rev FROM training_program WHERE id=?',[id]),resource=programResource(db);
-  return r&&resource?{...resource,data:r}:null;
- }
- if(action==='training.enrollment.read'){
-  const n=one(db,'SELECT * FROM training_enrollment WHERE id=?',[id]),resource=enrollmentResource(db,n,day);
-  if(!resource)return null;
-  const p=one(db,'SELECT title,kind,standard_kind,version_no FROM training_program WHERE id=?',[n.program_id]);
-  return p?{...resource,data:{id:n.id,trainee_id:n.trainee_id,start_on:n.start_on,due_on:n.due_on,state:n.state,rev:n.rev,...p}}:null;
- }
- if(action==='preparation.read'){
-  const b=one(db,'SELECT * FROM twi_preparation WHERE id=?',[id]),resource=preparationResource(db,b,day);
-  if(!resource)return null;
-  const programs=[b.adaptation_id,b.safety_id,b.internship_id].map(id=>one(db,'SELECT state FROM training_enrollment WHERE id=?',[id]));
-  return {...resource,data:{id:b.id,trainee_id:b.trainee_id,category:b.category,created_at:b.created_at,adaptation:programs[0].state,safety:programs[1].state,internship:programs[2].state}};
- }
  if(action==='authorization.read'){
   const r=one(db,'SELECT id,person_id,operation_id,valid_from,valid_to,revoked_at,rev FROM mentor_authorization WHERE id=?',[id]);
   if(!r)return null;
@@ -476,7 +460,7 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
    if(allowed&&(!trustedResource||detail)&&(action==='shift.read'&&!trustedResource||resource.units.length>0&&resource.units.every(u=>u===grant.scope.unit_id)))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
    continue;
   }
-  if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.confirm_participation','training.enrollment.result','preparation.shift','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
+  if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.confirm_participation','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
  }
  return null;
 }
@@ -591,7 +575,7 @@ export function canUseTrainingResource(db,security,accountId,action,id,day,resou
  if(['calendar.read','calendar.detail','calendar.cancel'].includes(action)){
   const plan=selfPlan(db,id);if(plan)return !!(action!=='calendar.cancel'&&selfParticipantDecision(db,security,accountId,action,id,day,plan)||selfCoordDecision(db,security,accountId,action,id,day,plan));
  }
- const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
+ const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','authorization.read','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
  return !!resource&&allowed.includes(action)&&!!decide(db,security,accountId,action,id,day,action,resource);
 }
 export function bootstrapTrainingScope(db,site,resource){

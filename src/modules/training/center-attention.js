@@ -38,12 +38,12 @@ export const ATTENTION_RULES=Object.freeze({
  supplements_draft:rule('preparation','review','Ходатайства: ожидают решения руководителя','Черновики ходатайств по действующему периоду.','Проверьте зарегистрированные основания и передайте решение уполномоченному руководителю.','supplements',{month:'',filter:'draft'})
 });
 export const PRIORITY_LABELS=Object.freeze({urgent:'Сначала проверить',review:'Требуется решение',plan:'Запланировать / настроить'});
-export function centerAttention(db,day){
+export function centerAttention(db,day,{ordinaryTwi=false}={}){
  const overdue=projectSopReviewRows(db,rows(db,"SELECT r.id,r.state,r.review_due FROM document_revision r JOIN document d ON d.id=r.document_id JOIN operation o ON o.id=d.operation_id WHERE r.state='effective' AND d.kind='sop' AND d.archived=0 AND o.archived=0")).filter(r=>r.review_due&&r.review_due<day).length;
  const without=one(db,"SELECT count(*) n FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.state='draft' AND d.archived=0 AND (r.print_format IS NULL OR r.workplace_id IS NULL)").n;
  const overdueTraining=one(db,"SELECT count(*) n FROM training_assignment WHERE source_sha256 IS NOT NULL AND state IN('planned','in_progress') AND due_on<?",[day]).n;
  const equivalent=equivalentRevisions(db,day),revisedTraining=rows(db,"SELECT a.sop_revision_id,a.state FROM training_assignment a JOIN document_revision r ON r.id=a.sop_revision_id JOIN document d ON d.id=r.document_id WHERE a.source_sha256 IS NOT NULL AND a.state<>'cancelled' AND (r.state<>'effective' OR d.archived=1)").filter(x=>x.state!=='completed'||!equivalent.has(x.sop_revision_id)).length;
- const standard=standardControls(db,day),prep=standard.stats,ai=centerAuditIndicators(db,day),ass=assessmentIndicators(db,day),cmp=comparisonIndicators(db,day),plans=rows(db,"SELECT * FROM schedule_event WHERE state IN('planned','done')").filter(x=>schedulePending(db,x));
+ const standard=standardControls(db,day,{ordinaryTwi}),prep=standard.stats,ai=centerAuditIndicators(db,day),ass=assessmentIndicators(db,day),cmp=comparisonIndicators(db,day),plans=rows(db,"SELECT * FROM schedule_event WHERE state IN('planned','done')").filter(x=>schedulePending(db,x));
  const economic=effectOverview(db,{day,from:day.slice(0,7)+'-01',to:day}),queue=retrainingQueue(db,day);
  const values={
   sop_overdue:overdue,sop_passport:without,training_overdue:overdueTraining,training_revision:revisedTraining,annual_l1:standard.annual.filter(x=>x.remaining).length,
@@ -52,9 +52,9 @@ export function centerAttention(db,day){
   roi_pending:economic.pending,roi_overdue:economic.overdue,roi_drafts:economic.drafts,roi_targets:economic.targetAttention.length,roi_deviations:economic.allTargets.filter(t=>t.shortfall&&!t.currentReview).length,
   prep_overdue:prep.overdue,prep_review:prep.review,prep_finish:prep.finish,[standard.bankUnregistered?'bank_unregistered':'bank_stale']:standard.bankUnregistered?1:standard.bankStale,supplements_draft:standard.supplementDrafts
  };
- const items=Object.entries(values).map(([id,count])=>({id,count,...ATTENTION_RULES[id]}));
+ const items=Object.entries(values).filter(([id])=>!ordinaryTwi||(!id.startsWith('prep_')&&id!=='supplements_draft')).map(([id,count])=>({id,count,...ATTENTION_RULES[id],...(ordinaryTwi&&id.startsWith('bank_')?{group:'training'}:{})}));
  const people=one(db,'SELECT count(*) n FROM person WHERE archived=0').n,docs=one(db,"SELECT count(*) n FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.state='effective' AND d.archived=0").n;
- return {day,items,people,docs,standard,prep,ai,ass,economic,queue,cmp,plans}
+ return {day,ordinaryTwi,items,people,docs,standard,prep,ai,ass,economic,queue,cmp,plans}
 }
 export function recommendedChecks(snapshot,group='all'){
  const order={urgent:0,review:1,plan:2};
@@ -63,17 +63,17 @@ export function recommendedChecks(snapshot,group='all'){
 
  // Exact unit scope. Bank of questions is enterprise/profession-wide and remains explicitly global.
  export function scopedAttention(db,day,unitId='',global=centerAttention(db,day),projection=null){
-  if(global?.day!==day)global=centerAttention(db,day);
+  if(global?.day!==day)global=centerAttention(db,day,{ordinaryTwi:!!global?.ordinaryTwi});
   // Reuse a projection only for the same current enterprise/unit slice, never a personal or stale report.
   const reusable=projection?.scope?.day===day&&(projection.scope.unitId||'')===(unitId||'')&&!projection.scope.personId&&projection.metrics?.every(m=>Array.isArray(m.evidence));
-  const p=reusable?projection:centerProjection(db,{day,from:day.slice(0,7)+'-01',to:day,unitId},{withEvidence:true});
+  const p=reusable?projection:centerProjection(db,{day,from:day.slice(0,7)+'-01',to:day,unitId},{withEvidence:true,ordinaryTwi:!!global.ordinaryTwi});
   const ms=new Map(p.metrics.map(m=>[m.id,m])),r=(key,page,options,date='',label='')=>({key,page,options,date,label,included:true});
   const unitPerson=id=>!unitId||personUnit(db,id,day)===unitId;
   const assignment=x=>r(x.id,'twi',{id:x.id},x.assigned_on,'Назначение обучения');
   const revision=x=>r(x.id,'sop',{documentId:x.document_id,revisionId:x.id},x.review_due,'Редакция СОП');
   const plans=global.plans.filter(x=>!unitId||personUnit(db,x.owner_id,scheduleScopeDate(db,x,day))===unitId);
   const plan=k=>plans.filter(x=>scheduleKind(x)===k).map(x=>r(x.id,'calendar',{id:x.id},x.due_on,'План оценки'));
-  const metric=id=>ms.get(id).evidence;
+  const metric=id=>global.ordinaryTwi&&id.startsWith('prep_')?[]:ms.get(id).evidence;
   const queueLink=x=>x.type==='revision'?r(x.id,'twi',{id:x.id},x.due,'Редакция обучения'):x.type==='practical'?r(x.id,'practical',{assessmentId:x.id},x.due,'Практическая оценка'):x.type==='audit'?r(x.responseId||x.id,'audit',{auditId:x.id},x.due,x.question||'Аудит L1'):r(x.personId+':'+(x.skillId||x.id),'person',{personId:x.personId},x.due,x.question||'Потребность в развитии');
   const equivalent=equivalentRevisions(db,day);
   const exact={

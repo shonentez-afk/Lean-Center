@@ -25,7 +25,7 @@ test('LC828 D4.2 twelve-month ordinary TWI without legacy documents, planned aud
   const card=s.personCard(actor,1,row.trainee);
   const training=card.sections.find(v=>v.action==='training.read')?.items||[];
   assert.deepEqual(training.map(q=>q.id).sort(),facts.map(q=>q.id).sort());
-  assert(!card.sections.some(v=>['training.enrollment.read','preparation.read'].includes(v.action)&&v.items.length));
+  assert(!card.sections.some(v=>['program.read','training.enrollment.read','preparation.read'].includes(v.action)));
   const employment=card.sections.find(v=>v.action==='employment.read').items;
   assert(employment.some(q=>q.id===row.employmentId));
   if(row.former)assert(employment.some(q=>q.id===row.former&&q.valid_to===prev(row.day)&&q.unit_id===x.unitB));
@@ -54,7 +54,7 @@ test('LC828 D4.2 twelve-month ordinary TWI without legacy documents, planned aud
   }
  }
  assert.throws(()=>store.trainingDetail(outside,1,p.items[0].primaryAssignment),denied);
- assert(before.metrics.filter(q=>q.id.startsWith('prep_')).every(q=>q.value===0||q.value===null),'No fabricated preparation totals');
+ assert(!before.metrics.some(q=>q.id.startsWith('prep_')),'Retired preparation metrics must not exist');assert(!before.relations.some(q=>q.from.startsWith('prep_')||q.to.startsWith('prep_')));
  console.log('LC95_D42_ORDINARY_TWI_YEAR_NO_LEGACY_OK',JSON.stringify({months:p.months,employees:12,completed_training:20,assigned_total:21,additional_base_assignment:x.assignment,prior_transfers:6,metrics}));
  // The synthetic year has actual native plans created in each month.
  // Register the exact observation on each of them via the current

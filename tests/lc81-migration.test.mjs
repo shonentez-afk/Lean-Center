@@ -156,7 +156,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   }
   assert(!store.personCard(manager.id,1,x.f.mentor).sections.some(s=>retiredRights.includes(s.action)));
   const cleanForms=store.formsCatalog(manager.id,1);
-  assert(!cleanForms.forms.some(f=>[13,15,16].includes(f.id)));
+  assert(!cleanForms.forms.some(f=>[1,2,3,4,12,13,15,16,17].includes(f.id)));
   assert(!cleanForms.batch_types.some(f=>['order','supplement'].includes(f.kind)));
   for(const appendix of [15,16])await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix}),/доступный бланк/);
   for(const kind of ['order','supplement']){
@@ -266,7 +266,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const editorRole=(await store.createReference(admin.id,'business_role',{code:'LC81-OTHER-EDITOR',name:'Редактор другого участка'})).id;
   const editorAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.personB,role_id:editorRole,valid_from:'2020-01-01',valid_to:null})).id;
   const otherEditor=await store.createAccount(admin.id,{person_id:x.personB,login:'other-editor',password:password(),generate:false});
-  await store.setPolicy(admin.id,{role_id:editorRole,revision:0,permissions:['operation.read','sop.read_history','sop.create','sop.edit_draft','sop.revise','frv.read','sop.from_frv','person.read_basic','program.read','program.create','program.detail','training.enrollment.read','training.enrollment.detail','training.enrollment.create','org.read','center.read','analytics.read','metrics.read','training.read','training.detail','person.read_directory','employment.read','employment.detail','employment.transfer','forms.export','assistant.read','assistant.cloud']});
+  await store.setPolicy(admin.id,{role_id:editorRole,revision:0,permissions:['operation.read','sop.read_history','sop.create','sop.edit_draft','sop.revise','frv.read','sop.from_frv','person.read_basic','org.read','center.read','analytics.read','metrics.read','training.read','training.detail','person.read_directory','employment.read','employment.detail','employment.transfer','forms.export','assistant.read','assistant.cloud']});
   await store.grant(admin.id,{account_id:otherEditor.id,assignment_id:editorAssignment,scope:{kind:'unit_tree',unit_id:x.unitB},valid_to:null});
   await assert.rejects(store.changeMentor(otherEditor.id,1,mentorCmd('credential',{})),/выведен из эксплуатации/);
   assert.throws(()=>store.mentorOptions(otherEditor.id,1,'credential'),/выведен из эксплуатации/);
@@ -277,7 +277,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   assert.equal(store.readResource(otherEditor.id,'sop.read_history',savedDraft.revision_id),null);
   assert.equal(store.readResource(otherEditor.id,'operation.read',op),null,'library options must not widen directory rights');
   worker=await store.createAccount(admin.id,{person_id:x.f.trainee,login:'worker@example.invalid',password:workerPass,generate:false});
-  const rights=['person.read_basic','task.read','task.implement_own','training.read','training.detail','training.read_sop','person.read_card','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','development.read','development.detail','task.detail','task.start','assessment.read','assessment.detail','plan.read','calendar.read','calendar.detail'];
+  const rights=['person.read_basic','task.read','task.implement_own','training.read','training.detail','training.read_sop','person.read_card','development.read','development.detail','task.detail','task.start','assessment.read','assessment.detail','plan.read','calendar.read','calendar.detail'];
   await store.setPolicy(admin.id,{role_id:x.workerRole,revision:0,permissions:rights});
   await store.grant(admin.id,{account_id:worker.id,assignment_id:x.workerAssignment,scope:{kind:'self'},valid_to:null});
   const user=store.authenticate('worker@example.invalid',workerPass);assert.equal(user.id,worker.id);
@@ -321,7 +321,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const aData=store.adminData(admin.id),instructorRole=aData.roles.find(r=>r.code==='INSTRUCTOR').id;
   const instructorAssignment=aData.assignments.find(r=>r.person_id===x.f.mentor&&r.role_id===instructorRole).id;
   const instructor=await store.createAccount(admin.id,{person_id:x.f.mentor,login:'secure-instructor',password:password(),generate:false});
-  await store.setPolicy(admin.id,{role_id:instructorRole,revision:0,permissions:['training.read','training.detail','training.stage','training.read_sop','training.enrollment.read','training.enrollment.detail','training.enrollment.result','preparation.read','preparation.detail','preparation.shift','self.read','self.detail','self.create','audit.read','audit.detail','person.read_basic','calendar.read','calendar.detail','calendar.complete','plan.read','authorization.read']});
+  await store.setPolicy(admin.id,{role_id:instructorRole,revision:0,permissions:['training.read','training.detail','training.stage','training.read_sop','self.read','self.detail','self.create','audit.read','audit.detail','person.read_basic','calendar.read','calendar.detail','calendar.complete','plan.read','authorization.read']});
   await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'assigned'},valid_to:null});
   await store.grant(admin.id,{account_id:instructor.id,assignment_id:instructorAssignment,scope:{kind:'self'},valid_to:null});
   const reminder=(actor,kind,id)=>store.notificationFeed(actor.id,1,{filter:'actions',limit:50}).items.find(n=>n.kind===kind&&n.route.id===id);
@@ -349,37 +349,17 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const options=store.trainingOptions(manager.id,1,x.f.operation);assert(options.people.some(x=>x.id===create.trainee_id));assert(options.mentors.some(x=>x.id===create.authorization_id));
   await assert.rejects(store.createTraining(otherEditor.id,1,create),/недоступны|полномочий/);
   await assert.rejects(store.createTraining(manager.id,1,{...create,assigned_by:x.f.mentor}),/Заполните/);
-  const generic=(part,title)=>({part,title,hours:1,day_offset:0,sop_revision_id:null,skill_id:null,scale_id:null,target_level:null});
-  const sopTask={part:'practice',title:'Учебная операция по СОП',hours:2,day_offset:0,sop_revision_id:x.revision.revision,skill_id:x.f.skill,scale_id:x.matrixScale,target_level:2};
-  const prog=(code,standard_kind,tasks)=>({code,title:'Учебный шаблон '+code,standard_kind,profession_id:x.f.profession,position_id:null,tasks,previous_id:null,previous_rev:0});
-  const payload=prog('LC81-PROG','production',[generic('general','Теоретическая тема'),sopTask]);
-  assert(store.programOptions(manager.id,1).sops.some(s=>s.id===x.revision.revision));
-  await assert.rejects(store.saveProgram(otherEditor.id,1,payload),/недоступен/);
-  assert.deepEqual(store.listResources(otherEditor.id,'program.read'),[]);
-  const template=await store.saveProgram(manager.id,1,payload);
-  const enroll=(p,until=due)=>({program_id:p.id,program_rev:p.rev,trainee_id:x.f.trainee,mentor_id:x.f.mentor,manager_id:x.f.actor,start_on:today,due_on:until,reason:'Синтетическая программа',internship_start:null,internship_end:null,entry_start:null,entry_end:null});
-  const personal=await store.createEnrollment(manager.id,1,enroll(template));
-  assert.throws(()=>store.enrollmentDetail(otherEditor.id,1,personal.id),/недоступна/);
-  const personalView=store.enrollmentDetail(manager.id,1,personal.id);
-  assert.equal(personalView.tasks.length,2);assert(personalView.tasks[1].link);
-  assert.equal(store.enrollmentDetail(worker.id,1,personal.id).cap.result,false);
-  const next=await store.saveProgram(manager.id,1,{...payload,title:'Новая версия программы',previous_id:template.id,previous_rev:template.rev});
-  assert.equal(store.programDetail(manager.id,1,next.id).version_no,2);
-  assert.equal(store.programDetail(manager.id,1,template.id).state,'retired');
-  assert.equal(store.enrollmentDetail(manager.id,1,personal.id).version_no,1);
-  await assert.rejects(store.createEnrollment(manager.id,1,enroll(template)),/изменён/);
-  const enrollmentCmd=(actor,command,fields,rev=store.enrollmentDetail(manager.id,1,personal.id).rev)=>store.changeEnrollment(actor,1,{id:personal.id,expected_revision:rev,command,fields});
-  const resultFields={task_id:personalView.tasks[0].id,held_on:today,result:'completed',minutes:60,evidence:'Учебный факт темы'};
-  await assert.rejects(enrollmentCmd(worker.id,'result',resultFields),/наставник|руководитель/);
-  await assert.rejects(enrollmentCmd(manager.id,'result',{...resultFields,task_id:personalView.tasks[1].id}),/фактом инструктажа/);
-  await assert.rejects(enrollmentCmd(manager.id,'finish',{conclusion:'basic',feedback:'До завершения заданий'}),/Сначала завершите/);
-  await enrollmentCmd(instructor.id,'result',resultFields);
-  await assert.rejects(enrollmentCmd(instructor.id,'result',resultFields,personal.rev),/изменена/);
-  const link={enrollment_id:personal.id,program_task_id:personalView.tasks[1].id,enrollment_rev:store.enrollmentDetail(manager.id,1,personal.id).rev};
-  await assert.rejects(store.createTraining(manager.id,1,{...create,...link,target_level:3}),/не соответствует/);
-  newTraining=await store.createTraining(manager.id,1,{...create,...link});
-  assert.equal(store.enrollmentDetail(manager.id,1,personal.id).tasks[1].assignment_id,newTraining.id);
-  await assert.rejects(store.createTraining(manager.id,1,{...create,...link}),/не соответствует|уже есть/);
+  const retiredProgramRights=["program.read","program.detail","program.create","program.retire","training.enrollment.read","training.enrollment.detail","training.enrollment.create","training.enrollment.result","training.enrollment.finish","training.enrollment.cancel","preparation.read","preparation.detail","preparation.create","preparation.shift","preparation.safety","preparation.internship","preparation.questions","preparation.commission"];
+  for(const right of retiredProgramRights){assert(!PERMISSIONS.includes(right),right);assert(!ms.permissions.includes(right),right)}
+  for(const method of ["programOptions","programDetail","saveProgram","retireProgram","enrollmentOptions","enrollmentDetail","createEnrollment","changeEnrollment","preparationOptions","preparationFactOptions","recordPreparationFact","preparationDetail","createPreparation"])assert.equal(typeof store[method],'undefined',method);
+  for(const right of ['program.read','training.enrollment.read','preparation.read']){
+   assert.throws(()=>store.listResources(manager.id,right),/Раздел недоступен/);
+   assert.equal(store.readResource(manager.id,right,x.f.trainee),null);
+  }
+  await assert.rejects(store.createTraining(manager.id,1,{...create,enrollment_id:uuid(),program_task_id:'retired',enrollment_rev:1}),/Заполните/);
+  newTraining=await store.createTraining(manager.id,1,{...create,scenario:'onboarding'});
+  assert.equal(store.trainingDetail(manager.id,1,newTraining.id).scenario,'onboarding');
+  console.log('LC95_CLEAN2D_RETIRED_PROGRAM_CONTRACT_AND_NATIVE_ONBOARDING_OK');
   const cmd=(actor,command,fields,rev=store.trainingDetail(manager.id,1,newTraining.id).rev)=>store.changeTraining(actor,1,{id:newTraining.id,expected_revision:rev,command,fields});
   const own=store.trainingDetail(worker.id,1,newTraining.id);assert.equal(own.approved,false);assert.equal(own.cap.admit,false);
   assert.equal(store.trainingSop(worker.id,1,newTraining.id).steps.length,1);
@@ -419,50 +399,8 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await cmd(manager.id,'qualify',{assessed_on:today,practical_id:practical.id,observation_state:'rated',level:2,valid_until:null,evidence:'Учебное решение',feedback:'Уровень подтверждён'});
   await cmd(manager.id,'admit',{decided_on:today,valid_until:due,decision:'granted',evidence:'Учебное основание допуска',feedback:'Допуск зарегистрирован'});
   await store.runNotificationBackground();assert(reminder(worker,'admission_due',newTraining.id)?.pending);assert.equal(reminder(instructor,'admission_due',newTraining.id),undefined);
-  assert(store.enrollmentDetail(manager.id,1,personal.id).tasks.every(t=>t.done));
-  await enrollmentCmd(manager.id,'finish',{conclusion:'basic',feedback:'Все задания подтверждены'});
-  assert.equal(store.enrollmentDetail(manager.id,1,personal.id).state,'completed');
-  assert(store.personCard(manager.id,1,x.f.trainee).sections.some(s=>s.action==='training.enrollment.read'&&s.items.some(r=>r.id===personal.id)));
-  // A preparation bundle uses the existing shared-task mapping. Both forms
-  // must reference the same fact; no duplicate JI-2 assignment from adaptation.
-  const longer=new Date(Date.now()+60*86400000).toISOString().slice(0,10),tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);
-  const ap=await store.saveProgram(manager.id,1,prog('LC81-ADAPT','adaptation',[generic('general','Ввод'),generic('individual','Профессия'),sopTask,generic('knowledge','Проверка знаний')]));
-  const sp=await store.saveProgram(manager.id,1,prog('LC81-SAFETY','safety',[generic('general','Безопасные методы')]));
-  const jp=await store.saveProgram(manager.id,1,prog('LC81-INTERN','internship',[sopTask]));
-  const ad=await store.createEnrollment(manager.id,1,enroll(ap,longer)),sd=await store.createEnrollment(manager.id,1,enroll(sp)),jd=await store.createEnrollment(manager.id,1,enroll(jp));
-  const prep={trainee_id:x.f.trainee,category:'new',adaptation_id:ad.id,safety_id:sd.id,internship_id:jd.id,revisions:{adaptation:ad.rev,safety:sd.rev,internship:jd.rev},shifts:[{date:today,shift_id:x.f.shift},{date:tomorrow,shift_id:x.f.shift}],note:'Учебный комплект'};
-  const bundle=await store.createPreparation(manager.id,1,prep);
-  assert.equal(store.preparationDetail(manager.id,1,bundle.id).planned_shifts.length,2);
-  assert.equal(store.preparationDetail(worker.id,1,bundle.id).status,'В процессе подготовки');
-  assert(store.enrollmentDetail(manager.id,1,ad.id).tasks.find(t=>t.sop).shared);
-  assert.equal(store.enrollmentDetail(manager.id,1,ad.id).tasks.find(t=>t.sop).link,null);
-  assert(store.enrollmentDetail(manager.id,1,jd.id).tasks.find(t=>t.sop).link);
-  await assert.rejects(store.createPreparation(manager.id,1,prep),/уже связан/);
-  const prepFact=(actor,kind,data,expected_fact_id=null,fact_on=today)=>store.recordPreparationFact(actor,1,{id:bundle.id,kind,fact_on,expected_fact_id,data});
-  const shiftFact={shift_id:x.f.shift,result:'completed',minutes:480,note:'Синтетическая смена'};
-  await assert.rejects(prepFact(worker.id,'shift',shiftFact),/полномочий/);
-  await assert.rejects(prepFact(manager.id,'shift',shiftFact,null,tomorrow),/Неверный факт/);
-  const actualShift=await prepFact(instructor.id,'shift',shiftFact);
-  assert.equal(store.preparationDetail(manager.id,1,bundle.id).completed_shifts,1);
-  await assert.rejects(prepFact(instructor.id,'shift',shiftFact),/изменён/);
-  const correction=await prepFact(instructor.id,'shift',{...shiftFact,result:'incomplete'},actualShift.id);
-  assert.equal(store.preparationDetail(manager.id,1,bundle.id).completed_shifts,0);
-  await prepFact(manager.id,'shift',shiftFact,correction.id);
-  const protocol={result:'pass',reference:'Учебный протокол',feedback:'Фактический результат'};
-  await assert.rejects(prepFact(manager.id,'internship',protocol),/Сначала зарегистрируйте|двух фактически/);
-  await assert.rejects(prepFact(manager.id,'safety',protocol),/Сначала зарегистрируйте/);
-  const safetyTask=store.enrollmentDetail(manager.id,1,sd.id).tasks[0];
-  await store.changeEnrollment(manager.id,1,{id:sd.id,expected_revision:sd.rev,command:'result',fields:{task_id:safetyTask.id,held_on:today,result:'completed',minutes:60,evidence:'Учебная тема ОТ'}});
-  await prepFact(manager.id,'safety',protocol);
-  assert.equal(store.preparationDetail(manager.id,1,bundle.id).safety_current,true);
-  const optionsPrep=store.preparationFactOptions(manager.id,1,bundle.id,today),bank=optionsPrep.banks.find(b=>b.id===x.bank);
-  assert(bank);
-  await prepFact(manager.id,'questions',{bank_id:bank.id,blocks:bank.blocks.map(b=>({block:b.id,question_ids:[b.questions[0].id]})),note:'Выданы вопросы'});
-  assert.equal(store.preparationDetail(manager.id,1,bundle.id).questions_issued,true);
-  await assert.rejects(prepFact(manager.id,'commission',{members:{manager:x.f.actor,mentor:x.f.mentor,trainer:x.f.other,agent:x.personB,hr:x.personB},theory:[],conclusion:'basic',reference:'Комиссия',feedback:'Итог'}),/пять участников|сертификат|актуальные/);
-  const safetyDetail=store.enrollmentDetail(manager.id,1,sd.id);
-  await store.changeEnrollment(manager.id,1,{id:sd.id,expected_revision:safetyDetail.rev,command:'finish',fields:{conclusion:'basic',feedback:'Протокол подтверждён'}});
-  assert.equal(store.enrollmentDetail(manager.id,1,sd.id).state,'completed');
+  assert(!store.personCard(manager.id,1,x.f.trainee).sections.some(s=>retiredProgramRights.includes(s.action)));
+  assert(store.personCard(manager.id,1,x.f.trainee).sections.some(s=>s.action==='training.read'&&s.items.some(r=>r.id===newTraining.id)));
   const qualified=store.trainingDetail(manager.id,1,newTraining.id);assert.equal(qualified.qualification.level,2);assert.equal(qualified.admission,'Допуск зарегистрирован');
   // Matrix constructor uses the actual assessment; the second employee is
   // deliberately unassessed, so their cell must be null, never zero.
@@ -845,7 +783,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await assert.rejects(store.transferEmployment(manager.id,1,move),/недоступно/);
   // Download real original workbook layouts and check the actual Office ZIP
   // parts, rather than asserting just a filename or a successful response.
-  const exports=[['audit',recordedAudit.id,'L1','xl/workbook.xml'],['self',selfResult.id,'14','xl/workbook.xml'],['practical',practical.id,'practice','xl/workbook.xml'],['bank',newBank.id,'10','xl/workbook.xml'],['matrix',finalMatrix.id,'7','xl/workbook.xml'],['training_plan',newTraining.id,'6','xl/workbook.xml'],['journal',newTraining.id,'8','xl/workbook.xml'],['preparation',bundle.id,'17','xl/workbook.xml'],['entry',ad.id,'1','xl/workbook.xml'],['adaptation',bundle.id,'2','xl/workbook.xml'],['safety_program',bundle.id,'3','xl/workbook.xml'],['internship_program',bundle.id,'4','xl/workbook.xml']];
+  const exports=[['audit',recordedAudit.id,'L1','xl/workbook.xml'],['self',selfResult.id,'14','xl/workbook.xml'],['practical',practical.id,'practice','xl/workbook.xml'],['bank',newBank.id,'10','xl/workbook.xml'],['matrix',finalMatrix.id,'7','xl/workbook.xml'],['training_plan',newTraining.id,'6','xl/workbook.xml'],['journal',newTraining.id,'8','xl/workbook.xml']];
   for(const [kind,id,tag,part] of exports){
    const file=await store.exportForm(manager.id,1,{kind,appendix:null,id});
    assert(file.filename.startsWith('TWI-03-'+tag+'-'),kind);
@@ -853,10 +791,6 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
    assert(text.length>100,kind);
    if(kind==='audit')assert(text.includes('Аудит 1-го уровня')&&!text.includes('RC1 - 20'));
    if(kind==='matrix')assert(text.includes('Исходный срез')&&text.includes('Расшифровка'));
-   if(kind==='entry')assert(text.includes('Календарь план и факт')&&text.includes('Фактические записи'));
-   if(kind==='adaptation')assert(text.includes('Выданные вопросы')&&text.includes('Комиссия')&&text.includes('Основания оценок'));
-   if(kind==='safety_program'){assert(text.includes('Программа ОТ')&&text.includes('Результаты и основания'));const strings=new TextDecoder().decode(entries.find(x=>x.name==='xl/sharedStrings.xml').bytes);assert(strings.includes('Учебный протокол')&&strings.includes('Безопасные методы')&&strings.includes('Учебная тема ОТ'));}
-   if(kind==='internship_program'){assert(text.includes('План и факт смен'));const strings=new TextDecoder().decode(entries.find(x=>x.name==='xl/sharedStrings.xml').bytes);assert(strings.includes('2 / 1')&&strings.includes('Синтетическая смена'));}
   }
   // Registers are projections of actual records, not new writable journals.
   const journal=store.journalWorkspace(manager.id,1,{from:today,to:today,person_id:x.f.trainee,q:'',offset:0});
@@ -890,12 +824,11 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await assert.rejects(store.changeTask(manager.id,1,{id:sopCorrectiveTask.id,expected_revision:completedSop.rev,command:'verify',fields:{outcome:'effective',evidence:'Не подтверждено повторной оценкой',audit_id:null,assessment_id:null,sop_evaluation_id:null,weighted_event_id:null}}),/Эффект не подтверждён/);
   const metric=store.metricEvidence(manager.id,1,'metrics.read',scope,'sop_evaluations',0);
   assert(metric.items.some(q=>q.route?.type==='sop_evaluation'&&q.route.id===evaluation.id));
-  const pack=await store.exportForm(manager.id,1,{kind:'preparation_pack',appendix:null,id:bundle.id});
-  assert.equal(pack.mime,'application/zip');const packParts=await readZip(pack.bytes);assert.deepEqual(packParts.map(x=>x.name),['TWI-03-2.xlsx','TWI-03-3.xlsx','TWI-03-4.xlsx','TWI-03-17.xlsx']);
-  for(const file of packParts)assert((await readZip(file.bytes)).some(x=>x.name==='xl/workbook.xml'));
-  assert(store.enrollmentDetail(manager.id,1,ad.id).forms.includes('entry'));
-  assert(store.preparationDetail(manager.id,1,bundle.id).forms.includes('preparation_pack'));
-  const batchItems=[{kind:'entry',id:ad.id},{kind:'audit',id:recordedAudit.id},{kind:'matrix',id:finalMatrix.id}];
+  for(const kind of ['entry','preparation','preparation_pack','adaptation','safety_program','internship_program']){
+   await assert.rejects(store.exportForm(manager.id,1,{kind,appendix:null,id:newTraining.id}),/Выберите запись/);
+   await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[{kind,id:newTraining.id}]}),/Выберите от 1 до 20 документов/);
+  }
+  const batchItems=[{kind:'journal',id:newTraining.id},{kind:'audit',id:recordedAudit.id},{kind:'matrix',id:finalMatrix.id}];
   const batch=await store.exportForm(manager.id,1,{kind:'batch',items:batchItems});
   assert.equal(batch.filename,'TWI-03-BATCH.zip');assert.equal(batch.mime,'application/zip');
   const batchParts=await readZip(batch.bytes);assert.equal(batchParts.length,3);
@@ -904,8 +837,6 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[batchItems[0],batchItems[0]]}),/Повторяющиеся/);
   await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[batchItems[0],{kind:'matrix',id:x.personB}]}),/недоступна/);
   await assert.rejects(store.exportForm(worker.id,1,{kind:'batch',items:batchItems}),/недоступна/);
-  await assert.rejects(store.exportForm(worker.id,1,{kind:'preparation_pack',appendix:null,id:bundle.id}),/недоступна/);
-  await assert.rejects(store.exportForm(otherEditor.id,1,{kind:'entry',appendix:null,id:ad.id}),/недоступна/);
   await assert.rejects(store.exportForm(worker.id,1,{kind:'matrix',appendix:null,id:finalMatrix.id}),/недоступна/);
   await assert.rejects(store.exportForm(otherEditor.id,1,{kind:'journal',appendix:null,id:newTraining.id}),/недоступна/);
   await assert.rejects(store.exportForm(admin.id,1,{kind:'matrix',appendix:null,id:finalMatrix.id}),/недоступна/);
@@ -994,7 +925,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   // Final LC8.1: all original subject reports, same domain facts, restricted scope, immutable archive.
   {
   const reportOpts=store.subjectOptions(manager.id,1);
-  assert.equal(reportOpts.reports.length,11);
+  assert.equal(reportOpts.reports.length,10);assert(!reportOpts.reports.some(r=>r.id==='preparation'));
   const reportScope={from:yesterday,to:today,unit_id:x.f.unit,person_id:'',shift_id:'',operation_id:'',revision_id:'',program_id:'',method_id:'',self_id:'',role:'all',state:'all',sop_kind:'sop_evaluation'};
   const reports={};
   for(const {id:kind} of reportOpts.reports){
@@ -1046,7 +977,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const sourceRow=(report,id)=>report.tables.flatMap(t=>t.items).find(r=>r.route?.id===id);
   assert.deepEqual(sourceRow(reports.audit,recordedAudit.id).cells.slice(-2),[19,20]);
   assert(sourceRow(reports.practical,practical.id),'Missing actual practical assessment');
-  assert(sourceRow(reports.preparation,bundle.id),'Missing preparation record');
+  assert(!Object.hasOwn(reports,'preparation'));
   assert(sourceRow(reports.twi_effect,newTraining.id),'Missing completed assignment');
   assert.equal(sourceRow(reports.sop,evaluation.id).cells.at(-1),95);
   assert(reports.effect.tables.find(t=>t.title==='Деньги по валютам').items.some(r=>r.cells[0]==='RUB'&&r.cells.at(-1)===350),'Confirmed monetary fact differs');
@@ -1187,10 +1118,9 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   const create={operation_id:x.f.operation,trainee_id:x.f.trainee,authorization_id:x.f.auth,revision_id:x.revision.revision,skill_id:x.f.skill,scale_id:x.matrixScale,target_level:2,assigned_on:day,due_on:due,reason:'Учебный производственный план',variant:'classic',method_config:{followups:2,segments:[],realShow:null,realTry:null,hazardous:false},plan_reviewed:true,scenario:'development'};
   const options=store.trainingOptions(manager.id,1,x.f.operation);
   assert(options.people.some(p=>p.id===x.personB),'An active employee without a trainee role must be selectable');
-  assert(store.enrollmentOptions(manager.id,1).trainees.some(p=>p.id===x.personB));
   assert.equal(Object.keys(options.scenarios).length,4);
   await assert.rejects(store.createTraining(manager.id,1,{...create,scenario:'invented'}),/основание/i);
-  await assert.rejects(store.createTraining(manager.id,1,{...create,scenario:'onboarding'}),/персональную программу/);
+  await assert.rejects(store.createTraining(manager.id,1,{...create,scenario:'onboarding',direct_onboarding:false}),/самостоятельного назначения/);
   await assert.rejects(store.createTraining(manager.id,1,{...create,rapid_confirm:true}),/Оперативное согласование/);
   const first=await store.createTraining(manager.id,1,create),second=await store.createTraining(manager.id,1,{...create,trainee_id:x.personB,scenario:'rapid'});
   assert.equal(store.trainingDetail(manager.id,1,second.id).scenario,'rapid');
@@ -1259,8 +1189,8 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await assert.rejects(store.exportForm(worker.id,1,{kind:'rollout_report',id:rolloutRev,version:1}),/недоступен|недоступны/);
   await assert.rejects(store.exportForm(manager.id,1,{kind:'rollout_report',id:rolloutRev,version:999}),/недоступна/);
   const allForms=store.formsCatalog(manager.id,1).forms;
-  assert.deepEqual(allForms.map(x=>x.id),Array.from({length:17},(_,i)=>i+1).filter(id=>![13,15,16].includes(id)));
-  for(const appendix of [13,15,16])await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix}),/доступный бланк/);
+  assert.deepEqual(allForms.map(x=>x.id),Array.from({length:17},(_,i)=>i+1).filter(id=>![1,2,3,4,12,13,15,16,17].includes(id)));
+  for(const appendix of [1,2,3,4,12,13,15,16,17])await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix}),/доступный бланк/);
   for(const form of allForms){
    const file=await store.exportForm(manager.id,1,{kind:'blank',id:null,appendix:form.id});assert(file.bytes.length>100,'Appendix '+form.id);
    {const book=new (excelJS().Workbook)();await book.xlsx.load(file.bytes);assert(book.worksheets.length,'Appendix '+form.id);if(form.id===6){assert(book.getWorksheet('План обучения'));assert(book.getWorksheet('План и реализация'));assert(!book.getWorksheet('План и реализация').getCell('F7').value);}}
@@ -1337,7 +1267,7 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   assert.throws(()=>store.personCard(worker.id,1,x.personB),/недоступна/);
   assert.throws(()=>store.listResources(worker.id,'matrix.read'),/Раздел недоступен/);
 
-  await assert.rejects(store.changeTraining(manager.id,1,{id:first.id,expected_revision:done.rev,command:'verify_source',fields:{kind:'safety',source_id:uuid(),applicability:'Без связанного комплекта',feedback:'QA'}}),/неприменим/);
+  await assert.rejects(store.changeTraining(manager.id,1,{id:first.id,expected_revision:done.rev,command:'verify_source',fields:{kind:'safety',source_id:uuid(),applicability:'Без связанного комплекта',feedback:'QA'}}),/команд|недоступ|полномоч|Неверн/i);
   const sd=store.trainingDetail(manager.id,1,second.id);
   await store.recordInstructionProtocol(instructor.id,1,{id:second.id,expected_revision:sd.rev,facts:sd.stages.map(s=>fact(s.code))});
   const rd=store.trainingDetail(manager.id,1,second.id);

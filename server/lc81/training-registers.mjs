@@ -43,7 +43,7 @@ export function journalWorkspace(db,a,f){
  }
  return {...page(items,f.offset),day:a.day,minutes:items.reduce((n,x)=>n+(Number(x.minutes)||0),0),from:f.from,to:f.to};
 }
-export const RETRAINING_RIGHTS=['training.read','training.detail','sop.read_history','sop.read_effective','operation.read','org.read','person.read_basic','assessment.read','assessment.detail','audit.read','audit.detail','skill.read','requirement.read','matrix.read','matrix.detail','self.read','self.detail','task.read','task.detail','development.read','development.detail','training.enrollment.read','training.enrollment.detail'];
+export const RETRAINING_RIGHTS=['training.read','training.detail','sop.read_history','sop.read_effective','operation.read','org.read','person.read_basic','assessment.read','assessment.detail','audit.read','audit.detail','skill.read','requirement.read','matrix.read','matrix.detail','self.read','self.detail','task.read','task.detail','development.read','development.detail'];
 export const canReadRetraining=(db,a)=>RETRAINING_RIGHTS.every(k=>site(db,a,k));
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 export const REVISION_IMPACT_SCHEMA=`CREATE TABLE IF NOT EXISTS lc81_revision_impact(

@@ -1,11 +1,11 @@
 // Typed protected training commands. The LC4/LC6 domain remains authoritative.
 import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
-import {activeEmployment,activeAuthorizations,practicalMethods,practicalCriteria,admissionStatus,conclusions,preparationVerificationBasis,verificationSourceId,verificationPass} from '../../src/modules/training/domain.js';
-import {progressFor,currentStandard,latestVerification,latestAssessment,variants,sharedTrainingTask,latestTaskAssignment,lessonSchedule,lessonScheduleHistory,observationProgress,observationHistory,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingSource,retrainingChildren} from '../../src/modules/training/training-facts.js';
+import {activeEmployment,activeAuthorizations,practicalMethods,practicalCriteria,admissionStatus,conclusions,verificationSourceId,verificationPass} from '../../src/modules/training/domain.js';
+import {progressFor,currentStandard,latestVerification,latestAssessment,variants,lessonSchedule,lessonScheduleHistory,observationProgress,observationHistory,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingSource,retrainingChildren} from '../../src/modules/training/training-facts.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {instructionOutcomes,instructionOutcomeResult,instructionMeta,instructionOutcomeLabel,participationFor} from '../../src/modules/training/instruction-records.js';
-import {trainingResource,trainingAssignmentResource,enrollmentResource,preparationResource} from './read-policy.mjs';
+import {trainingResource,trainingAssignmentResource} from './read-policy.mjs';
 import {actualMeasures,completedOn,actualMetrics} from './training-activity.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {assertFamiliarizationTraining} from './sop-familiarization.mjs';
@@ -22,7 +22,7 @@ const approvalSchema=`CREATE TABLE IF NOT EXISTS lc81_training_approval(
  account_id TEXT NOT NULL REFERENCES lc81_account(id),person_id TEXT NOT NULL REFERENCES person(id),
  credential_revision INTEGER NOT NULL, note TEXT NOT NULL, decided_at TEXT NOT NULL,
  PRIMARY KEY(assignment_id,assignment_rev,kind));`;
-const kinds={stage:'training.stage',schedule_observation:'training.stage',add_observation:'training.stage',confirm_participation:'training.confirm_participation',verify:'training.verify',verify_source:'training.verify',practical:'training.practical',qualify:'training.qualify',admit:'training.admit',reschedule:'training.reschedule',schedule_lesson:'training.reschedule',cancel:'training.cancel',approve_responsible:'training.approve_responsible',approve_head:'training.approve_head'};
+const kinds={stage:'training.stage',schedule_observation:'training.stage',add_observation:'training.stage',confirm_participation:'training.confirm_participation',verify:'training.verify',practical:'training.practical',qualify:'training.qualify',admit:'training.admit',reschedule:'training.reschedule',schedule_lesson:'training.reschedule',cancel:'training.cancel',approve_responsible:'training.approve_responsible',approve_head:'training.approve_head'};
 const approved=a=>!!a.approval_json;
 export const TWI_SCENARIOS=Object.freeze({
  onboarding:'Новичок / перевод на другую профессию',
@@ -41,12 +41,6 @@ const rapidSchema=`CREATE TABLE IF NOT EXISTS lc81_rapid_control(
 const rapidFor=(db,id)=>id&&hasTable(db,'lc81_rapid_control')?one(db,'SELECT samples_json,note FROM lc81_rapid_control WHERE practical_id=?',[id]):null;
 const rapidValid=v=>exact(v,['samples','note'])&&Array.isArray(v.samples)&&v.samples.length>=3&&v.samples.length<=5&&required(v.note)&&v.samples.every(s=>exact(s,['seconds','quality_ok','time_ok'])&&typeof s.seconds==='number'&&Number.isFinite(s.seconds)&&s.seconds>0&&s.seconds<=86400&&typeof s.quality_ok==='boolean'&&typeof s.time_ok==='boolean');
 const rapidPositive=v=>v.samples.every(s=>s.quality_ok&&s.time_ok);
-function sourceOption(db,a,access,kind){
- const b=preparationVerificationBasis(db,a,kind,access.day);
- if(!b)return null;
- const prep=one(db,'SELECT * FROM twi_preparation WHERE id=?',[b.preparation_id]),r=preparationResource(db,prep,access.day);
- return r&&access.read('preparation.read',prep.id)&&access.allows('preparation.detail',prep.id,r)&&allowed(db,access,a,'training.verify')?b:null;
-}
 const planSchema=`CREATE TABLE IF NOT EXISTS lc81_production_plan(
  id TEXT PRIMARY KEY,title TEXT NOT NULL,from_on TEXT NOT NULL,to_on TEXT NOT NULL,
  created_by TEXT NOT NULL REFERENCES person(id),created_at TEXT NOT NULL,
@@ -101,30 +95,19 @@ export const CREATE_FIELDS=Object.freeze(['operation_id','trainee_id','authoriza
 export function resolveTrainingCreate(db,input,access){
  const familiar=Object.hasOwn(input||{},'familiarization_id');
  const fields=[...CREATE_FIELDS,...(Object.hasOwn(input||{},'scenario')?['scenario']:[]),...(Object.hasOwn(input||{},'rapid_confirm')?['rapid_confirm']:[]),...(familiar?['familiarization_id']:[]),...(Object.hasOwn(input||{},'matrix_basis')?['matrix_basis']:[]),...(Object.hasOwn(input||{},'direct_onboarding')?['direct_onboarding']:[])];
- const linked=exact(input,[...fields,'enrollment_id','program_task_id','enrollment_rev']),repeat=exact(input,[...fields,'retraining_source_id']);
- must((exact(input,fields)||linked||repeat)&&access.personId&&isId(input.operation_id)&&isId(input.trainee_id)&&isId(input.authorization_id)&&isId(input.revision_id)&&date(input.assigned_on)&&date(input.due_on)&&input.assigned_on>=access.day&&input.plan_reviewed===true,400,'Заполните назначение и подтверждение плана');
+ const repeat=exact(input,[...fields,'retraining_source_id']);
+ must((exact(input,fields)||repeat)&&access.personId&&isId(input.operation_id)&&isId(input.trainee_id)&&isId(input.authorization_id)&&isId(input.revision_id)&&date(input.assigned_on)&&date(input.due_on)&&input.assigned_on>=access.day&&input.plan_reviewed===true,400,'Заполните назначение и подтверждение плана');
  must(access.read('operation.read',input.operation_id)&&access.read('sop.read_effective',input.revision_id)&&allowedPerson(db,access,input.trainee_id),403,'Данные назначения недоступны');
  must(activeEmployment(db,input.trainee_id,input.assigned_on),422,'У обучаемого нет действующего назначения на работу');
  must(!Object.hasOwn(input,'scenario')||Object.hasOwn(TWI_SCENARIOS,input.scenario),400,'Укажите основание обучения по TWI 03');
  const auth=one(db,'SELECT * FROM mentor_authorization WHERE id=? AND operation_id=?',[input.authorization_id,input.operation_id]);
  must(auth&&allowedPerson(db,access,auth.person_id),403,'Инструктор недоступен');
- let resource=trainingResource(db,input.operation_id,[input.trainee_id,auth.person_id],access.day,input.assigned_on);
- let n=null,task=null;
- if(linked){
-  must(isId(input.enrollment_id)&&typeof input.program_task_id==='string'&&input.program_task_id.length<=100&&Number.isSafeInteger(input.enrollment_rev),400,'Неверная связь с программой');
-  n=one(db,'SELECT * FROM training_enrollment WHERE id=?',[input.enrollment_id]);
-  const er=enrollmentResource(db,n,access.day);
-  must(n&&er&&access.read('training.enrollment.read',n.id)&&access.allows('training.enrollment.detail',n.id,er),403,'Персональная программа недоступна');
-  must(n.rev===input.enrollment_rev&&n.state==='active',409,'Персональная программа изменилась');
-  task=one(db,'SELECT * FROM training_program_task WHERE id=? AND program_id=?',[input.program_task_id,n.program_id]);
-  must(task&&task.sop_revision_id===input.revision_id&&task.skill_id===input.skill_id&&task.scale_id===input.scale_id&&task.target_level===input.target_level&&n.trainee_id===input.trainee_id&&input.assigned_on>=n.start_on&&input.due_on<=n.due_on&&!sharedTrainingTask(db,n.id,task.id)&&!latestTaskAssignment(db,n.id,task.id),422,'Назначение не соответствует заданию персональной программы');
-  if(resource)resource={...resource,units:[...new Set([...resource.units,...er.units])]};
- }
+ const resource=trainingResource(db,input.operation_id,[input.trainee_id,auth.person_id],access.day,input.assigned_on);
 
  must(access.allows('training.create',input.operation_id,resource)&&access.allows('training.read',input.operation_id,resource),403,'Назначение выходит за область полномочий');
  const r=sourceRevision(db,input.revision_id);
  must(r.operation_id===input.operation_id,422,'СОП относится к другой операции');
- if(familiar){must(!linked&&!Object.hasOwn(input,'rapid_confirm'),422,'Некорректное основание адресного обучения');assertFamiliarizationTraining(db,access,input)}
+ if(familiar){must(!Object.hasOwn(input,'rapid_confirm'),422,'Некорректное основание адресного обучения');assertFamiliarizationTraining(db,access,input)}
  let repeatSame=false;
  if(repeat){
   const old=isId(input.retraining_source_id)&&one(db,'SELECT * FROM training_assignment WHERE id=?',[input.retraining_source_id]);
@@ -138,21 +121,20 @@ export function resolveTrainingCreate(db,input,access){
    must(!input.scenario||['development','rapid'].includes(input.scenario),422,'Выберите обычное повторное или быстрое обучение при отклонении');
   }else must(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND skill_id=? AND sop_revision_id=? AND state<>'cancelled'",[old.trainee_id,old.skill_id,r.id]),409,'Переобучение по новой редакции уже назначено');
  }
- const program=n&&one(db,'SELECT standard_kind FROM training_program WHERE id=?',[n.program_id]);
- const inferred=repeatSame?(input.scenario||'development'):repeat||familiar?'changed_operation':program&&['adaptation','internship','safety'].includes(program.standard_kind)?'onboarding':program?'development':null;
+ const inferred=repeatSame?(input.scenario||'development'):repeat||familiar?'changed_operation':null;
  const scenario=input.scenario??inferred;
  const fromMatrix=Object.hasOwn(input,'matrix_basis');
- must(!fromMatrix||!linked&&!repeat&&!familiar&&!Object.hasOwn(input,'rapid_confirm')&&scenario==='development',422,'Некорректное основание обучения из матрицы');
+ must(!fromMatrix||!repeat&&!familiar&&!Object.hasOwn(input,'rapid_confirm')&&scenario==='development',422,'Некорректное основание обучения из матрицы');
  const matrixBasis=fromMatrix?validateMatrixTrainingBasis(db,access,input):null;
- must(!inferred||!input.scenario||input.scenario===inferred,422,'Основание не соответствует связанной программе или переобучению');
+ must(!inferred||!input.scenario||input.scenario===inferred,422,'Основание не соответствует переобучению');
  const direct=Object.hasOwn(input,'direct_onboarding');
- must(!direct||input.direct_onboarding===true&&scenario==='onboarding'&&!linked&&!repeat&&!familiar&&!fromMatrix&&!Object.hasOwn(input,'rapid_confirm'),422,'Обычное TWI нового работника не должно дублировать программу подготовки');
- must(scenario!=='onboarding'||linked&&inferred==='onboarding'||direct,422,'Для прежнего маршрута оформите персональную программу подготовки; для обычного TWI выберите отдельное назначение нового работника');
+ must(!direct||input.direct_onboarding===true&&scenario==='onboarding'&&!repeat&&!familiar&&!fromMatrix&&!Object.hasOwn(input,'rapid_confirm'),422,'Обычное TWI нового работника требует самостоятельного назначения');
+ must(scenario!=='onboarding'||!repeat&&!familiar&&!fromMatrix,422,'Новому сотруднику назначается обычное TWI по СОП');
  if(Object.hasOwn(input,'rapid_confirm')){
-  must(input.rapid_confirm===true&&scenario==='rapid'&&!linked&&(!repeat||repeatSame)&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
+  must(input.rapid_confirm===true&&scenario==='rapid'&&(!repeat||repeatSame)&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
   must(access.personId!==input.trainee_id&&access.allows('training.approve_responsible',input.operation_id,resource),403,'Нет полномочий непосредственного руководителя / ответственного согласовать это обучение');
  }
- return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:n?.id??null,program_task_id:task?.id??null,plan_reviewed:true,...(repeat?{retraining_source_id:input.retraining_source_id}:{})}};
+ return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:null,program_task_id:null,plan_reviewed:true,...(repeat?{retraining_source_id:input.retraining_source_id}:{})}};
 }
 export function createTraining(db,resolved,access){
  const id=uuid();emit(db,access,'training_assignment',id,'create',0,resolved.payload,'training.create');
@@ -470,7 +452,7 @@ export function changeTraining(db,input,access){
  }
  must(access.personId!==a.trainee_id,403,'Нельзя подтверждать собственное обучение');
  must(!['stage','schedule_observation','add_observation'].includes(command)||access.personId===a.mentor_id,403,'Факт и наблюдение регистрирует назначенный инструктор');
- const factDay=command==='stage'?String(p?.held_at||'').slice(0,10):command==='verify_source'?access.day:command==='verify'?p?.evaluated_on:['practical','qualify'].includes(command)?p?.assessed_on:command==='admit'?p?.decided_on:null;
+ const factDay=command==='stage'?String(p?.held_at||'').slice(0,10):command==='verify'?p?.evaluated_on:['practical','qualify'].includes(command)?p?.assessed_on:command==='admit'?p?.decided_on:null;
  const witness=command==='stage'?p?.witness_id:null;
  if(factDay!==null)must(date(factDay)&&factDay<=access.day,422,'Фактическая дата не может быть в будущем');
  if(witness)must(isId(witness)&&allowedPerson(db,access,witness),403,'Демонстратор недоступен');
@@ -502,11 +484,6 @@ export function changeTraining(db,input,access){
   }else if(command==='verify'){
    must(exact(p,['kind','evaluated_on','result','evidence','feedback']),400,'Неверные поля проверки');
    type='training_verification';payload={...common,...p,evaluator_id:access.personId};
-  }else if(command==='verify_source'){
-   must(exact(p,['kind','source_id','applicability','feedback'])&&['safety','theory'].includes(p.kind)&&isId(p.source_id)&&required(p.applicability)&&p.applicability.length<=350&&required(p.feedback),400,'Укажите источник, применимость и обратную связь');
-   const b=sourceOption(db,a,access,p.kind);
-   must(b&&b.id===p.source_id,409,'Исходный протокол недоступен, изменился или неприменим');
-   type='training_verification';payload={...common,kind:p.kind,evaluated_on:access.day,result:'pass',evidence:'Учёт протокола '+b.day+' · '+p.applicability,feedback:p.feedback,evaluator_id:access.personId,source_preparation_fact_id:b.id};
   }else if(command==='practical'){
    const isRapid=scenarioFor(db,a.id)==='rapid';
    must(exact(p,['assessed_on','method_id','responses','conclusion','feedback',...(isRapid?['rapid_control']:[])]),400,isRapid?'Для быстрого обучения нужен контроль качества и времени':'Неверные поля оценки');
@@ -550,8 +527,8 @@ export function trainingDetail(db,access,id){
  const decisions=pendingApprovals(db,a).filter(v=>approvalValid(db,a,v,access)).map(v=>({kind:v.kind,decided_at:v.decided_at}));
  for(const kind of ['responsible','head'])cap['approve_'+kind]=cap['approve_'+kind]&&productionSigner(db,access,a,kind)&&(kind!=='head'||decisions.some(v=>v.kind==='responsible'));
  const verification=['safety','theory'].map(kind=>{
-  const v=latestVerification(db,a.id,kind),source=verificationSourceId(db,v),b=source&&preparationVerificationBasis(db,a,kind,access.day),option=cap.verify_source?sourceOption(db,a,access,kind):null;
-  return {kind,result:v?.result??null,day:v?.evaluated_on??null,source:!!source,source_day:b?.id===source?b.day:null,current:v?.result==='pass'?verificationPass(db,a,v,access.day):null,option:option?{id:option.id,day:option.day,preparation_id:option.preparation_id}:null};
+  const v=latestVerification(db,a.id,kind),source=verificationSourceId(db,v);
+  return {kind,result:v?.result??null,day:v?.evaluated_on??null,source:!!source,source_day:null,current:v?.result==='pass'?!source&&verificationPass(db,a,v,access.day):null,option:null};
  });
  const practical=latestAssessment(db,a.id,'practical'),q=latestAssessment(db,a.id,'qualification'),item=q&&one(db,'SELECT level,observation_state,valid_until FROM assessment_item WHERE session_id=?',[q.id]);
  const rapid=rapidFor(db,practical?.id);

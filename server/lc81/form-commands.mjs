@@ -6,18 +6,15 @@ import {createHash} from 'node:crypto';
 import {one,rows,isId,canonical} from '../../src/core/db.js';
 import {SELF_V03,STANDARD_FORMS,standardWorkbook} from '../../src/modules/training/standard-v03.js';
 import {finalBlankWorkbook} from '../../src/modules/training/standard-final-prints.js';
-import {assessmentMatrixWorkbook,originalChecklistMatch,preparationStructureWorkbook} from '../../src/modules/training/standard-prints.js';
+import {assessmentMatrixWorkbook,originalChecklistMatch} from '../../src/modules/training/standard-prints.js';
 import {productionRows,productionWorkbook,productionPlanWorkbook,practicalWorkbook} from '../../src/modules/training/corporate-forms.js';
 import {participationFacts,trainingFactOrderSql} from '../../src/modules/training/instruction-records.js';
 import {zipStored} from '../../src/modules/training/local-docx.js';
-import {entryForm,preparationForms,programFormsAvailable} from './program-form-commands.mjs';
 import {matrixFromRecord,matrixProjection,matrixWorkbook,sliceMatrixProjection} from '../../src/modules/training/matrix-view.js';
-import {preparationRows} from '../../src/modules/training/standard-workflows.js';
 import {assessmentAnswers} from '../../src/modules/training/assessment-review.js';
-import {programResource,enrollmentResource,trainingAssignmentResource,matrixResource,assessmentResource,auditResource,selfResource,preparationResource} from './read-policy.mjs';
+import {programResource,trainingAssignmentResource,matrixResource,assessmentResource,auditResource,selfResource} from './read-policy.mjs';
 import {qualityDetail} from './quality-commands.mjs';
 import {selfLevels as lc9SelfLevels} from '../../src/modules/training/self-plan.js';
-import {preparationDetail} from './program-commands.mjs';
 import {bankDetail} from './development-commands.mjs';
 import {trainingDetail,productionPlanExport,productionOverviewExport} from './training-commands.mjs';
 import {matrixDetail} from './matrix-commands.mjs';
@@ -43,22 +40,19 @@ export function excelJS(){
  }
  return excel;
 }
-const forms=STANDARD_FORMS.filter(f=>![13,15,16].includes(f.id)).map(({id,title,notes,page})=>({id,title:id===14?'Самооценка TWI':title,notes:id===14?'16 требований приложения 14, шкала 1–3. Не сертификация.':notes,page,format:'XLSX'}));
+const forms=STANDARD_FORMS.filter(f=>![1,2,3,4,12,13,15,16,17].includes(f.id)).map(({id,title,notes,page})=>({id,title:id===14?'Самооценка TWI':title,notes:id===14?'16 требований приложения 14, шкала 1–3. Не сертификация.':notes,page,format:'XLSX'}));
 export function formsCatalog(db,a){
  must(formsWorkspace(db,a),403,'Бланки недоступны');
- return {version:'03',forms,batch_types:a.personId&&a.permissions.includes('forms.export')?Object.entries(recordTypes).filter(([kind,t])=>kind!=='preparation_pack'&&a.permissions.includes(t.read)&&a.permissions.includes(t.detail)&&(!programFormKinds.has(kind)||programFormsAvailable(db,a))).map(([kind,t])=>({kind,read:t.read,appendix:t.appendix,...(kind==='audit'?{label:'Аудит 1-го уровня'}:{})})):[]};
+ return {version:'03',forms,batch_types:a.personId&&a.permissions.includes('forms.export')?Object.entries(recordTypes).filter(([kind,t])=>a.permissions.includes(t.read)&&a.permissions.includes(t.detail)).map(([kind,t])=>({kind,read:t.read,appendix:t.appendix,...(kind==='audit'?{label:'Аудит 1-го уровня'}:{})})):[]};
 }
 function blank(db,form){
  const X=excelJS(),id=form.id;
  const blankJournal=()=>Array.from({length:12},()=>({values:Array(9).fill(''),facts:[],assignment:{assigned_on:'',due_on:'',state:''}}));
- const book=id===14?selfWorkbook(X):id===9?assessmentMatrixWorkbook(X,id):id===17?preparationStructureWorkbook(X):id===6?productionPlanWorkbook(X,{blank:true,rows:Array.from({length:12},()=>({}))}):id===8?productionWorkbook(X,blankJournal(),{title:form.title}):finalBlankWorkbook(X,id)||standardWorkbook(X,form);
+ const book=id===14?selfWorkbook(X):id===9?assessmentMatrixWorkbook(X,id):id===6?productionPlanWorkbook(X,{blank:true,rows:Array.from({length:12},()=>({}))}):id===8?productionWorkbook(X,blankJournal(),{title:form.title}):finalBlankWorkbook(X,id)||standardWorkbook(X,form);
  if(id===6)productionWorkbook(X,blankJournal(),{book,title:'Приложение 6 · План и реализация',includeDetails:false});
  return {book,extension:'xlsx'};
 }
-const programFormKinds=new Set(['entry','adaptation','safety_program','internship_program','preparation_pack']);
 const recordTypes=Object.freeze({
- entry:{table:'training_enrollment',read:'training.enrollment.read',detail:'training.enrollment.detail',appendix:1},
- ...Object.fromEntries([['adaptation',2],['safety_program',3],['internship_program',4],['preparation_pack',17]].map(([k,appendix])=>[k,{table:'twi_preparation',read:'preparation.read',detail:'preparation.detail',appendix}])),
  training_plan:{table:'training_assignment',read:'training.read',detail:'training.detail',appendix:6},
  journal:{table:'training_assignment',read:'training.read',detail:'training.detail',appendix:8},
  matrix:{table:'competency_matrix',read:'matrix.read',detail:'matrix.detail',appendix:7},
@@ -66,7 +60,6 @@ const recordTypes=Object.freeze({
  bank:{table:'twi_knowledge_bank',read:'bank.read',detail:'bank.detail',appendix:10},
  audit:{table:'audit_session',read:'audit.read',detail:'audit.detail',appendix:null},
  self:{table:'mentor_self_evaluation',read:'self.read',detail:'self.detail',appendix:14},
- preparation:{table:'twi_preparation',read:'preparation.read',detail:'preparation.detail',appendix:17}
 });
 function resource(db,a,kind,id){
  const d=recordTypes[kind],r=find(db,d.table,id);
@@ -79,13 +72,11 @@ function resource(db,a,kind,id){
  case 'bank':return programResource(db);
  case 'audit':return auditResource(db,r,day);
  case 'self':return selfResource(db,r,day);
- case 'entry':return find(db,'training_program',r.program_id)?.kind==='entry'?enrollmentResource(db,r,day):null;
- case 'adaptation':case 'safety_program':case 'internship_program':case 'preparation_pack':case 'preparation':return preparationResource(db,r,day);
  }
  return null;
 }
 export function canExportForm(db,a,kind,id){
- if(!a.personId||!Object.hasOwn(recordTypes,kind)||!isId(id)||programFormKinds.has(kind)&&!programFormsAvailable(db,a))return false;
+ if(!a.personId||!Object.hasOwn(recordTypes,kind)||!isId(id))return false;
  const t=recordTypes[kind],r=resource(db,a,kind,id);
  return !!r&&!!a.read(t.read,id)&&allowed(a,t.detail,id,r)&&allowed(a,'forms.export',id,r);
 }
@@ -117,13 +108,7 @@ function populated(db,a,kind,id){
  must(canExportForm(db,a,kind,id),404,'Выгрузка недоступна');
  const t=recordTypes[kind],r=find(db,t.table,id);
  const X=excelJS();let book,tag=String(t.appendix);
- if(kind==='entry')book=entryForm(db,a,id,X);
- else if(['adaptation','safety_program','internship_program'].includes(kind))book=preparationForms(db,a,id,X,[t.appendix])[0].book;
- else if(kind==='preparation_pack'){
-  const docs=preparationForms(db,a,id,X,[2,3,4]);
-  const structure=populated(db,a,'preparation',id);
-  return {parts:[...docs.map(v=>({book:v.book,filename:'TWI-03-'+v.id+'.xlsx'})),{book:structure.book,filename:'TWI-03-17.xlsx'}],extension:'zip',tag:'PACK'};
- }else if(kind==='audit'){
+ if(kind==='audit'){
   const d=qualityDetail(db,a,'audit',id);
   must(d.method==='TWI_L1_RC1'&&d.questions.length===20,422,'Выгружается только утверждённый аудит 1-го уровня');
   book=l1Workbook(X,d);tag='L1';
@@ -151,10 +136,6 @@ function populated(db,a,kind,id){
   for(const x of facts){const v=trainingAssignmentResource(db,id,a.day,[x.mentor_id,x.witness_id].filter(Boolean),x.held_at.slice(0,10));must(v&&a.scope('training.detail',id,{...v,self:null,assigned:[]})&&a.scope('forms.export',id,{...v,self:null,assigned:[]}),403,'Исторический факт недоступен');}
   const data=productionRows([r],participationFacts(db,id,facts),{unit:()=>a.read('org.read',op.data.unit_id)?.data.name||'',person:p=>name(a,p),revision:()=>rev.data.code+' · '+rev.data.title+' · v'+rev.data.version_no});
   book=productionWorkbook(X,data,{title:STANDARD_FORMS.find(x=>x.id===t.appendix).title,date:a.day});
- }else if(kind==='preparation'){
-  const d=preparationDetail(db,a,id);must(d.documents.every(x=>x.id),403,'Не все документы комплекта доступны');
-  const b=preparationRows(db).find(x=>x.id===id);must(b&&d.trainee&&name(a,r.manager_id),403,'Комплект недоступен');
-  book=preparationStructureWorkbook(X,b,{trainee:d.trainee,manager:name(a,r.manager_id)});
  }
  must(book,422,'Форма не сформирована');return {book,extension:'xlsx',tag};
 }
@@ -258,7 +239,7 @@ export function prepareForm(db,a,f,c=null){
   return {book,extension:'xlsx',filename:'TWI-03-ROLLOUT-'+f.id.slice(0,8)+'-V'+f.version+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
  }
  if(f?.kind==='batch'){
-  must(exact(f,['kind','items'])&&Array.isArray(f.items)&&f.items.length>=1&&f.items.length<=20&&f.items.every(x=>exact(x,['kind','id'])&&Object.hasOwn(recordTypes,x.kind)&&x.kind!=='preparation_pack'&&isId(x.id)),400,'Выберите от 1 до 20 документов');
+  must(exact(f,['kind','items'])&&Array.isArray(f.items)&&f.items.length>=1&&f.items.length<=20&&f.items.every(x=>exact(x,['kind','id'])&&Object.hasOwn(recordTypes,x.kind)&&isId(x.id)),400,'Выберите от 1 до 20 документов');
   must(new Set(f.items.map(x=>x.kind+':'+x.id)).size===f.items.length,400,'Повторяющиеся документы');
   // Validate every selected record before constructing any workbook.
   must(f.items.every(x=>canExportForm(db,a,x.kind,x.id)),404,'Выгрузка недоступна для одной или нескольких записей');

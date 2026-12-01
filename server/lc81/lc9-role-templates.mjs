@@ -25,7 +25,7 @@ const scopeKinds=['self','assigned','unit_tree'];
 export const MENU_GROUPS=Object.freeze(['Ежедневная работа','Люди и компетенции','СОП и улучшения','Управление центром','Справочники','Дополнительные инструменты']);
 const extra={
  'plan.read':['plan.read'],'center.read':['center.read'],'analytics.read':['analytics.read'],'metrics.read':['metrics.read'],
- 'instruction.view':['training.read'],'internship.view':['program.read'],'mentoring.view':['person.read_directory','authorization.read'],
+ 'instruction.view':['training.read'],'mentoring.view':['person.read_directory','authorization.read'],
  'journal.view':['training.read','training.detail','sop.read_history','operation.read','org.read'],
  'sop.constructor':['sop.read_history','sop.create'],'sop.read_twi':['sop.read_effective','sop.read_twi'],
  'sop.read_linked_frv':['sop.read_effective','sop.read_linked_frv'],'forms.read':['forms.read'],
@@ -36,7 +36,7 @@ export function allowedMenuActions(permissions){
  const p=new Set(permissions);
  return Object.keys(requirements).filter(k=>requirements[k].every(x=>p.has(x))).sort();
 }
-const groupFor=k=>/^(org|profession|position|shift|equipment|workplace|operation|role|category|scale|employment)\./.test(k)?'Справочники':/^(sop|frv)\./.test(k)?'СОП и улучшения':/^(person|training|matrix|skill|assessment|credential|appointment|authorization|order|program|preparation|development|requirement|coverage|bank|instruction|internship|mentoring|journal|self)\./.test(k)?'Люди и компетенции':/^(center|analytics|metrics|audit|roi)\./.test(k)?'Управление центром':'Ежедневная работа';
+const groupFor=k=>/^(org|profession|position|shift|equipment|workplace|operation|role|category|scale|employment)\./.test(k)?'Справочники':/^(sop|frv)\./.test(k)?'СОП и улучшения':/^(person|training|matrix|skill|assessment|credential|appointment|authorization|order|development|requirement|coverage|bank|instruction|mentoring|journal|self)\./.test(k)?'Люди и компетенции':/^(center|analytics|metrics|audit|roi)\./.test(k)?'Управление центром':'Ежедневная работа';
 const defaultMenu=p=>allowedMenuActions(p).map(action=>({action,group:groupFor(action),place:'main'}));
 function validateRights(p,scopes){
  must(Array.isArray(p)&&p.length>0&&p.length<=COPY_PERMISSIONS.length&&unique(p)&&p.every(k=>COPY_PERMISSIONS.includes(k)),422,'В копии недопустимое или защищённое право');

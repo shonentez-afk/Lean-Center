@@ -53,7 +53,6 @@ import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment
 import {installMentorMethod,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
 import {plannedAuditList,plannedAuditOptions,savePlannedAuditDraft,submitPlannedAudit} from './lc9-audit-workflow.mjs';
 import {selfPlanOptions,createSelfPlan,listSelfPlans,selfPlanDetail,saveSelfDraft,submitSelfPlan,reviewSelf,setSelfReviewer,selfPlanVisibility} from './lc9-self-workflow.mjs';
-import {programView,programOptions,saveProgram,retireProgram,programDetail,enrollmentOptions,createEnrollment,changeEnrollment,enrollmentDetail,preparationOptions,createPreparation,preparationDetail,preparationFactOptions,recordPreparationFact} from './program-commands.mjs';
 import {requestDigest,getReceipt,addReceipt} from './library-receipts.mjs';
 import {resolveLibraryContext,contextStamp,checkedLibrarySource,sourceForEditor,inspectLibraryText,saveLibrary,passportLibrary,finalizeLibrary,detailDescriptor,projectLibraryDetail,libraryReadAction,unboundLibraryContext} from './library-commands.mjs';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
@@ -133,8 +132,8 @@ function sessionView(db,a,withWorkspace=true){
  const restricted=effective.some(g=>g[4].kind!=='unit_tree'||g[4].unit_id!==config(db).site);
  const assigned=effective.some(g=>g[4].kind==='assigned');
  const shiftWork=effective.some(g=>g[4].kind==='shift')&&view.permissions.includes('lc9.shift.read');
- const types=restricted?['org_unit','person_assignment','person','operation','role_assignment',...(assigned?['training_assignment','training_enrollment','action_item','schedule_event']:[])]:a.person_id?['org_unit','operation']:[];
- if(shiftWork)types.push('training_assignment','training_enrollment','training_session','training_verification','action_item','action_verification','schedule_event','assessment_session','admission_decision','role_requirement','skill','document','competency_matrix');
+ const types=restricted?['org_unit','person_assignment','person','operation','role_assignment',...(assigned?['training_assignment','action_item','schedule_event']:[])]:a.person_id?['org_unit','operation']:[];
+ if(shiftWork)types.push('training_assignment','training_session','training_verification','action_item','action_verification','schedule_event','assessment_session','admission_decision','role_requirement','skill','document','competency_matrix');
  if(view.permissions.includes('sop.approval.twi'))types.push('role_assignment','person_assignment','business_role');
  const epoch=types.length?one(db,'SELECT count(*) n FROM change_event WHERE entity_type IN ('+types.map(()=>'?').join(',')+')',types).n:0;
  const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
@@ -324,7 +323,6 @@ function projectView(db,a,action,data,d){
   const access=trainingAccess(db,a,d),resource=trainingAssignmentResource(db,data.id,d);
   return {...data,trainee_name:one(db,'SELECT display_name FROM person WHERE id=?',[data.trainee_id])?.display_name||'',operation_name:one(db,'SELECT name FROM operation WHERE id=?',[data.operation_id])?.name||'',can_detail:access.allows('training.detail',data.id,resource),can_sop:access.allows('training.read_sop',data.id,resource)};
  }
- if(['program.read','training.enrollment.read','preparation.read'].includes(action))return programView(db,trainingAccess(db,a,d),action,data);
  if(['employment.read','role_assignment.read'].includes(action))return personnelView(db,trainingAccess(db,a,d),action,data);
  if(action==='calendar.read')return scheduleView(db,trainingAccess(db,a,d),data);
  if(action==='roi.read')return roiView(db,trainingAccess(db,a,d),data);
@@ -350,8 +348,8 @@ function projectView(db,a,action,data,d){
  }
  if(action==='sop.read_steps')return {...data,can_read_photo:photoAllowed(db,a,data.revision_id,d)};
  if(action!=='task.read')return directoryView(db,a,action,data,d);
- const view=qualityView(db,trainingAccess(db,a,d),action,data),t=one(db,'SELECT kind,followup_assignment_id,followup_enrollment_id FROM action_item WHERE id=?',[data.id]);
- return {...view,can_implement:a.bootstrap!==1&&['open','in_progress','ineffective'].includes(view.state)&&canImplementOwnTask(db,security(db,a.id),a.id,data.id,d)&&(t.kind!=='trainee_training'||!!t.followup_assignment_id)&&(t.kind!=='instructor_training'||!!t.followup_enrollment_id)};
+ const view=qualityView(db,trainingAccess(db,a,d),action,data),t=one(db,'SELECT kind,followup_assignment_id FROM action_item WHERE id=?',[data.id]);
+ return {...view,can_implement:a.bootstrap!==1&&['open','in_progress','ineffective'].includes(view.state)&&canImplementOwnTask(db,security(db,a.id),a.id,data.id,d)&&(t.kind!=='trainee_training'||!!t.followup_assignment_id)&&(t.kind!=='instructor_training'||!!t.followup_assignment_id)};
 }
 function permissionsFor(db,a){
  if(a.bootstrap===1)return [...READ_ACTIONS,...DIRECTORY_COMMANDS,...DETAIL_ACTIONS,...LIBRARY_COMMANDS.filter(x=>x!=='frv.finalize')]; // Unbound bootstrap cannot perform personal decisions.
@@ -1026,19 +1024,6 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   recordAssessmentResult(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'training',input?.id,{current:true});return recordAssessmentResult(db,a,input)})},
   trainingDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'training',id):null;return {...trainingDetail(db,a,id),forms:documentLinks(db,a,id,["training_plan","journal"]),...(item?{workplace_work:item}:{})}})},
   trainingSop(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d);if(workplaceId!==null)requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'training',id);return trainingSop(db,a,id)})},
-  programOptions(actor,revision){return read(db=>programOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  saveProgram(actor,revision,input){return mutate(db=>saveProgram(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  retireProgram(actor,revision,input){return mutate(db=>retireProgram(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  programDetail(actor,revision,id){return read(db=>programDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
-  enrollmentOptions(actor,revision){return read(db=>enrollmentOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  createEnrollment(actor,revision,input){return mutate(db=>createEnrollment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  changeEnrollment(actor,revision,input){return mutate(db=>changeEnrollment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  enrollmentDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...enrollmentDetail(db,a,id),forms:documentLinks(db,a,id,['entry'])}})},
-  preparationOptions(actor,revision){return read(db=>preparationOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  createPreparation(actor,revision,input){return mutate(db=>createPreparation(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  preparationFactOptions(actor,revision,id,on){return read(db=>preparationFactOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id,on))},
-  recordPreparationFact(actor,revision,input){return mutate(db=>recordPreparationFact(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  preparationDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...preparationDetail(db,a,id),forms:documentLinks(db,a,id,["adaptation","safety_program","internship_program","preparation","preparation_pack"])}})},
   developmentOptions(actor,revision){return read(db=>developmentOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   createDevelopment(actor,revision,input){return mutate(db=>createDevelopment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   developmentDetail(actor,revision,id){return read(db=>developmentDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
@@ -1758,7 +1743,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const row=one(db,'SELECT * FROM action_item WHERE id=?',[input.id]);
     must(row?.rev===input.expected_revision,409,'Запись изменилась; обновите данные');
     must(row.kind!=='trainee_training'||row.followup_assignment_id,422,'Сначала свяжите мероприятие с повторным обучением');
-    must(row.kind!=='instructor_training'||row.followup_enrollment_id,422,'Сначала свяжите мероприятие с программой переобучения инструктора');
+    must(row.kind!=='instructor_training'||row.followup_assignment_id,422,'Сначала свяжите мероприятие с новым назначением TWI инструктора');
     const eventId=uuid();
     try{applyEvent(db,{id:eventId,entity_type:'action_item',entity_id:input.id,operation:'update',expected_revision:row.rev,payload:{command:'implement',result:input.result.trim(),business_offset_minutes:clock.offset_minutes},occurred_at:clock.at})}catch{throw new PilotError(422,'Выполнение не прошло существующие проверки мероприятия')}
     audit(db,actor,'task.implement_own',eventId);

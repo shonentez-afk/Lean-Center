@@ -32,8 +32,8 @@ export function preparationControl(db,day,{unitId='',personId='',from='',to='',r
 export function preparationStats(items){
  return {total:items.length,people:new Set(items.map(x=>x.personId)).size,open:items.filter(x=>x.open).length,overdue:items.filter(x=>x.overdue).length,complete:items.filter(x=>x.status==='complete').length,finish:items.filter(x=>x.status==='finish').length,review:items.filter(x=>x.status==='review').length,negative:items.filter(x=>x.status==='negative').length,cancelled:items.filter(x=>x.status==='cancelled').length,shifts:items.reduce((n,x)=>n+x.doneShifts.length,0),safety:items.filter(x=>x.stages[0].current&&x.stages[0].pass).length,internship:items.filter(x=>x.stages[1].current&&x.stages[1].pass).length,commission:items.filter(x=>x.stages[2].current).length,questions:items.filter(x=>x.questions).length}
 }
-export function standardControls(db,day){
- const items=preparationControl(db,day),stats=preparationStats(items),banks=bankControl(db,day),supplements=supplementRows(db).filter(x=>x.month<=day.slice(0,7)),annual=annualAuditCoverage(db,day.slice(0,4),day);
+export function standardControls(db,day,{ordinaryTwi=false}={}){
+ const items=ordinaryTwi?[]:preparationControl(db,day),stats=preparationStats(items),banks=bankControl(db,day),supplements=ordinaryTwi?[]:supplementRows(db).filter(x=>x.month<=day.slice(0,7)),annual=annualAuditCoverage(db,day.slice(0,4),day);
  return {items,stats,banks,supplements,annual,bankStale:banks.filter(x=>x.stale).length,bankUnregistered:!banks.length,supplementDrafts:supplements.filter(x=>x.state==='draft').length}
 }
 // Keep calendar events as projections. The same planned shift and its latest fact occupy one row.

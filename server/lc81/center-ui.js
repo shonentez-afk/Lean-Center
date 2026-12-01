@@ -6,7 +6,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
  const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка'};
- const typeLabels={training:'Открыть обучение',enrollment:'Открыть программу',preparation:'Открыть комплект',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
+ const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
  const fill=(f,v)=>{f.querySelector('input,select').value=v??'';return f};
  const date=(k,l,v)=>fill(input(k,l,'date'),v);
  const pick=(k,l,items,v='',required=true)=>{const f=fill(select(k,l,[['','— Выберите —'],...items]),v);f.querySelector('select').required=required;return f};
@@ -216,7 +216,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
      if(data.auditMonths?.length){const x=data.auditMonths;addChart('Факты аудита L1',x.map(r=>r.id),[{name:'Аудиты',data:x.map(r=>r.count)}],['Месяц','Аудиты'],x.map(r=>[r.id,r.count]),['audit_count'])}
    };
    if(kind==='center.read'){
-    const primary=['prep_completed','twi_first','training_overdue','skill_coverage','audit_count','actions_overdue','effect_pending','lc83_familiarization_coverage','lc83_familiarization_overdue'];
+    const primary=['twi_first','training_overdue','skill_coverage','audit_count','actions_overdue','effect_pending','lc83_familiarization_coverage','lc83_familiarization_overdue'];
     for(const m of metrics.filter(x=>primary.includes(x.id))){
      const kpi=m.availability==='restricted'?el('strong',metricText(m),'lc81-kpi'):button(metricText(m),()=>goMetric?goMetric(m.id,s,()=>show(m.id)):show(m.id),'lc81-kpi lc81-kpi-link');
      cards.append(panel(m.label,kpi,m.availability==='restricted'?empty('Ограничено правами'):button('Раскрыть расчёт',()=>show(m.id))));
@@ -287,10 +287,10 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   hostSet(host,panel('Фактические деньги за закрытый период',el('p','Суммы не выводятся автоматически из годового сценария; нужны первичные документы.'),form(flds,'Сохранить черновик факта',f=>command(old?'fact.save':'fact.create',{...(old?{fact_id:old.id,fact_rev:old.rev}:{}),period_from:value(f,'period_from'),period_to:value(f,'period_to'),gross_minor:Math.round(Number(value(f,'gross'))*100),recurring_minor:Math.round(Number(value(f,'recurring'))*100),investment_minor:Math.round(Number(value(f,'investment'))*100),evidence:value(f,'evidence')}))));
  }
  async function twiEditor(host,d,command){
-  if(!discard())return;const o=await api(query('roi/twi-options',{id:d.id})),kind=pick('kind','Источник сравнения',[['assignment','Назначения одного контекста'],['program','Версия программы']],'assignment'),sub=el('div'),result=el('div');
+  if(!discard())return;const o=await api(query('roi/twi-options',{id:d.id})),kind=pick('kind','Источник сравнения',[['assignment','Назначения одного контекста']],'assignment'),sub=el('div'),result=el('div');
   const choose=button('Выбрать источник',()=>{
    if(!discard())return;
-   const k=kind.querySelector('select').value,items=k==='assignment'?o.assignments:o.programs;
+   const k=kind.querySelector('select').value,items=o.assignments;
    if(!items.length){sub.replaceChildren(empty('Нет доступного источника'));return}
    sub.replaceChildren(form([pick('source_id','Источник',opts(items,'label')),date('before_from','До: с',''),date('before_to','До: по',''),date('after_from','После: с',''),date('after_to','После: по','')],'Проверить сопоставимость',async f=>{
     const scope={kind:k,source_id:value(f,'source_id'),unit_id:o.unit_id,...Object.fromEntries(['before_from','before_to','after_from','after_to'].map(x=>[x,value(f,x)]))};

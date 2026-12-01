@@ -142,8 +142,8 @@ test('unknown actions, invalid IDs, duplicate policies, ambiguous accounts and c
  const {db,i,security,read}=fixture(t);
  for(const action of ['sop.approve_final','sop.review_ot','sop.publish','account.manage','snapshot','__proto__','person.write'])assert.equal(read(action,i.personA),null);
  // CLEAN-2B removes the two protected registers from the closed contract.
- assert.equal(READ_ACTIONS.length,35);
- for(const action of ['order.read','supplement.read','credential.read','appointment.read']){
+ assert.equal(READ_ACTIONS.length,32);
+ for(const action of ['order.read','supplement.read','credential.read','appointment.read','program.read','training.enrollment.read','preparation.read']){
   assert(!READ_ACTIONS.includes(action),action);
   security.policies[0].permissions.push(action);
   assert.equal(read(action,i.personA),null,'retired permission must remain denied even in a stale policy: '+action);

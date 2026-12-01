@@ -19,7 +19,7 @@ import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
 import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
 import {evaluationAccess} from './sop-evaluation-commands.mjs';
-import {programResource,personWorkResource,scheduleResource,trainingAssignmentResource,assessmentResource,auditResource,selfResource,enrollmentResource,preparationResource,developmentResource,taskResource} from './read-policy.mjs';
+import {programResource,personWorkResource,scheduleResource,trainingAssignmentResource,assessmentResource,auditResource,selfResource,developmentResource,taskResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {civilPayload} from './site-clock.mjs';
 import {personalPlanWorkspace,reportScope} from './workspace-scope.mjs';
@@ -46,8 +46,6 @@ export function recordAccess(db,a,type,id){
  const day=a.day;let r=null,read=null,permission=null;
  switch(type){
  case 'training':r=trainingAssignmentResource(db,id,day);read='training.read';permission='training.detail';break;
- case 'enrollment':r=enrollmentResource(db,find(db,'training_enrollment',id),day);read='training.enrollment.read';permission='training.enrollment.detail';break;
- case 'preparation':r=preparationResource(db,find(db,'twi_preparation',id),day);read='preparation.read';permission='preparation.detail';break;
  case 'assessment':r=assessmentResource(db,find(db,'assessment_session',id),day);read='assessment.read';permission='assessment.detail';break;
  case 'audit':{const v=find(db,'audit_session',id);if(v&&isHistoricalRC1(db,id))return historyAllowed(db,a,id)?{type:'rc1_history',id,resource:programResource(db)}:null;r=auditResource(db,v,day);read='audit.read';permission='audit.detail';break}
  case 'self':r=selfResource(db,find(db,'mentor_self_evaluation',id),day);read='self.read';permission='self.detail';break;
@@ -193,7 +191,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   // authorization. The add() check remains unchanged as a second guard.
   if(!relevant(date,pending,people))return;
   const link=recordAccess(db,a,type,id);if(!link)return;
-  add({anchor:id,key:key||type+':'+id,date,type:({training:'Инструктаж TWI',enrollment:'Персональная программа',task:'Мероприятие',development:'Цель развития',preparation:'Подготовка'})[type],title:typeof title==='function'?title():title,owner:name(a,owner),state,pending,route:routeOf(link),...extra},link.resource,people);
+  add({anchor:id,key:key||type+':'+id,date,type:({training:'Инструктаж TWI',task:'Мероприятие',development:'Цель развития'})[type],title:typeof title==='function'?title():title,owner:name(a,owner),state,pending,route:routeOf(link),...extra},link.resource,people);
  };
  for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND (state<>'cancelled' OR (?=1 AND id IN(SELECT s.assignment_id FROM training_session s WHERE "+pendingParticipationPredicate+"))) AND (("+dateWhere('due_on').join(' AND ')+") OR id IN ("+lessonCandidatesSql(includeOverdue)+") OR id IN ("+supportCandidatesSql+")"+(includeOverdue?" OR id IN(SELECT s.assignment_id FROM training_session s WHERE "+pendingParticipationPredicate+")":"")+")"+(wanted?' AND (trainee_id=? OR mentor_id=? OR supervisor_id=?)':''),[includeOverdue?1:0,...dateArgs(),...dateArgs(),to,...(wanted?[wanted,wanted,wanted]:[])])){
   const p=['planned','in_progress'].includes(t.state),lesson=lessonSchedule(db,t),people=[t.trainee_id,t.mentor_id,t.supervisor_id],title=()=>a.read('operation.read',t.operation_id)?.data.name||'Назначение обучения';
@@ -206,17 +204,12 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   }
   if(includeOverdue){const ack=one(db,'SELECT count(*) n,max(substr(s.held_at,1,10)) day FROM training_session s WHERE s.assignment_id=? AND '+pendingParticipationPredicate,[t.id]);if(ack.n)addRecord('training',t.id,ack.day,()=>title()+' · '+ack.n+' фактов',t.trainee_id,[t.trainee_id,t.mentor_id],'awaiting_participation',true,'participation:'+t.id,{type:'Подтверждение участия TWI',no_deadline:true});}
  }
- for(const n of rows(db,"SELECT n.*,p.title FROM training_enrollment n JOIN training_program p ON p.id=n.program_id WHERE n.state<>'cancelled' AND "+[...dateWhere('n.due_on'),...(wanted?['(n.trainee_id=? OR n.mentor_id=? OR n.manager_id=?)']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted,wanted,wanted]:[])]))addRecord('enrollment',n.id,n.due_on,n.title,n.mentor_id,[n.trainee_id,n.mentor_id,n.manager_id],n.state,n.state==='active');
  for(const t of actionRows(db,null,{ownerId:wanted,dueThrough:to,dueFrom:includeOverdue?null:from})){
   if(personal&&t.owner_id!==self||person_id&&t.owner_id!==person_id)continue;
   const s=actionStatus(db,t);if(s==='cancelled')continue;
   addRecord('task',t.id,t.due_on,t.title,t.owner_id,[t.owner_id],s,['open','in_progress','implemented','ineffective'].includes(s));
  }
  for(const g of rows(db,"SELECT g.*,p.person_id FROM development_goal g JOIN development_plan p ON p.id=g.plan_id WHERE p.state<>'cancelled' AND g.state<>'cancelled' AND "+[...dateWhere('g.due_on'),...(wanted?['p.person_id=?']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted]:[])]))addRecord('development',g.plan_id,g.due_on,g.title,g.person_id,[g.person_id],g.state,g.state==='open','goal:'+g.id);
- for(const x of standardCalendar(db,a.day,{kind:'preparation',personId:wanted||''})){
-  const done=['Завершена','Завершено'].includes(x.state);
-  addRecord('preparation',x.options.id,x.date,()=>{const b=find(db,'twi_preparation',x.options.id),trainee=name(a,b?.trainee_id);return x.type+(trainee?' · '+x.title:'')},x.ownerId,x.people,x.state,!done,x.key);
- }
  // Annual milestones are derived from the original corporate rules.
  const annualByPerson=new Map(annualAuditCoverage(db,a.day.slice(0,4),a.day).map(x=>[x.personId,x]));
  for(const x of standardCalendar(db,a.day,{kind:'normative',personId:wanted||''})){
@@ -258,7 +251,6 @@ export function centerOptions(db,a,k){
  return {day:a.day,units,all,default_unit:all?'':units[0].id};
 }
 const PER_SOURCE={
- preparation:['preparation.read','preparation.detail','training.enrollment.read','training.enrollment.detail','training.read','training.detail','assessment.read','assessment.detail'],
  training:['training.read','training.detail'],
  twi:['training.read','training.detail','assessment.read','assessment.detail','sop.read_effective'],
  audit:['audit.read','audit.detail'],
@@ -269,8 +261,8 @@ const PER_SOURCE={
  sop:['sop.read_history'],
  sop_eval:['sop.read_history','sop.evaluation.read'],
  frv:['frv.read'],
- task:['task.read','task.detail','audit.read','audit.detail','assessment.read','assessment.detail','training.read','training.detail','training.enrollment.read','training.enrollment.detail','development.read','development.detail'],
- roi:['roi.read','roi.detail','task.read','task.detail','audit.read','audit.detail','assessment.read','assessment.detail','training.read','training.detail','training.enrollment.read','training.enrollment.detail','frv.read','frv.read_summary','development.read','development.detail']
+ task:['task.read','task.detail','audit.read','audit.detail','assessment.read','assessment.detail','training.read','training.detail','development.read','development.detail'],
+ roi:['roi.read','roi.detail','task.read','task.detail','audit.read','audit.detail','assessment.read','assessment.detail','training.read','training.detail','frv.read','frv.read_summary','development.read','development.detail']
 };
 // Financial details are deliberately site-wide in this QA release. A
 // unit-only grant can read the old registry but not amounts or evidence.
@@ -278,10 +270,10 @@ export function financialScope(db,a){
  return [...PER_SOURCE.roi,'person.read_basic','self.read','self.detail'].every(k=>site(db,a,k));
 }
 export function comparisonAllowed(db,a,scope,c){
- if(!financialScope(db,a))return false;
- const source=scope.kind==='assignment'?recordAccess(db,a,'training',scope.source_id):a.read('program.read',scope.source_id)&&site(db,a,'program.detail');
+ if(scope.kind!=='assignment'||!financialScope(db,a))return false;
+ const source=recordAccess(db,a,'training',scope.source_id);
  if(!source)return false;
- return [...c.before,...c.after].every(x=>who(a,x.person)&&recordAccess(db,a,scope.kind==='assignment'?'training':'enrollment',x.id)&&(x.assignmentIds||[]).every(id=>recordAccess(db,a,'training',id)));
+ return [...c.before,...c.after].every(x=>who(a,x.person)&&recordAccess(db,a,'training',x.id)&&(x.assignmentIds||[]).every(id=>recordAccess(db,a,'training',id)));
 }
 export function financialRecordAllowed(db,a,id){
  if(!financialScope(db,a)||!a.read('roi.read',id))return false;
@@ -300,12 +292,12 @@ export function financialRecordAllowed(db,a,id){
  }
  return true;
 }
-const groupFor=id=>id.startsWith('prep_')?'preparation':id.startsWith('training_')?'training':id.startsWith('twi_')?'twi':id==='audit_count'?'audit':id==='self_count'?'self':id==='assessment_planned'?'schedule':id.startsWith('practice_')?'practice':id==='skill_coverage'?'skill':id==='sop_review'?'sop':['sop_evaluations','sop_weighted'].includes(id)?'sop_eval':id==='frv_final'?'frv':id.startsWith('actions_')?'task':id.startsWith('effect_')?'roi':null;
+const groupFor=id=>id.startsWith('training_')?'training':id.startsWith('twi_')?'twi':id==='audit_count'?'audit':id==='self_count'?'self':id==='assessment_planned'?'schedule':id.startsWith('practice_')?'practice':id==='skill_coverage'?'skill':id==='sop_review'?'sop':['sop_evaluations','sop_weighted'].includes(id)?'sop_eval':id==='frv_final'?'frv':id.startsWith('actions_')?'task':id.startsWith('effect_')?'roi':null;
 function evidenceLink(db,a,e){
  const o=e.options||{};
  if(e.page==='sop_review')return recordAccess(db,a,o.kind,o.id);
  if(e.page==='audit'&&o.mode==='annual')return recordAccess(db,a,'person',o.personId);
- const pair=({preparation:['preparation',o.id],twi:['training',o.id],audit:['audit',o.auditId],practical:['assessment',o.assessmentId],self_eval:['self',o.id],calendar:['schedule',o.id],person:['person',o.personId],sop:['sop',o.revisionId],frv:['frv',o.studyId],actions:['task',o.id],roi:['roi',o.id],knowledge_bank:['bank',o.id]})[e.page];
+ const pair=({twi:['training',o.id],audit:['audit',o.auditId],practical:['assessment',o.assessmentId],self_eval:['self',o.id],calendar:['schedule',o.id],person:['person',o.personId],sop:['sop',o.revisionId],frv:['frv',o.studyId],actions:['task',o.id],roi:['roi',o.id],knowledge_bank:['bank',o.id]})[e.page];
  return pair&&pair[1]?recordAccess(db,a,...pair):null;
 }
 function evidenceOK(db,a,e){
@@ -316,7 +308,7 @@ function evidenceOK(db,a,e){
 }
 function safeEvidence(db,a,e){
  const link=evidenceLink(db,a,e),revision=e.page==='sop'&&currentSopReviewRow(db,e.options?.revisionId),owner=revision?sopReviewOwner(db,revision,a.day):null;
- return {key:e.key,label:e.page==='preparation'&&!name(a,e.personId)?'Комплект подготовки':e.label,date:e.date,state:e.state,included:e.included!==false,person:name(a,owner?owner.person_id:e.personId),method:e.method||null,reason:e.reason||null,required_level:e.requiredLevel??null,observed_level:e.observedLevel??null,route:routeOf(link)};
+ return {key:e.key,label:e.label,date:e.date,state:e.state,included:e.included!==false,person:name(a,owner?owner.person_id:e.personId),method:e.method||null,reason:e.reason||null,required_level:e.requiredLevel??null,observed_level:e.observedLevel??null,route:routeOf(link)};
 }
 function buildProjection(db,a,k,scope){
  const options=centerOptions(db,a,k);
@@ -325,7 +317,7 @@ function buildProjection(db,a,k,scope){
  const root=programResource(db),unit=scope.unit_id||root?.units[0],r=unitResource(unit);
  const can=keys=>keys.every(x=>allowed(a,x,unit,r));
  const full=keys=>keys.every(x=>site(db,a,x));
- const p=centerProjection(db,{day:a.day,from:scope.from,to:scope.to,unitId:scope.unit_id},{withEvidence:true});
+ const p=centerProjection(db,{day:a.day,from:scope.from,to:scope.to,unitId:scope.unit_id},{withEvidence:true,ordinaryTwi:true});
  const training=p.metrics.find(m=>m.id==='training_assigned');
  const cohortOK=can(PER_SOURCE.training)&&training.evidence.every(e=>evidenceOK(db,a,e));
  const permitted=m=>{
@@ -353,7 +345,7 @@ function buildProjection(db,a,k,scope){
 }
 export function centerWorkspace(db,a,k,scope){
  const b=buildProjection(db,a,k,scope),{p,metrics,can,full}=b,available=id=>metrics.some(m=>m.id===id&&m.availability!=='restricted');
- const out={day:a.day,scope,metrics:metrics.map(({evidence,...m})=>m),relations:METRIC_RELATIONS.map(([from,to,kind])=>({from,to,kind,label:RELATION_LABELS[kind]})),cohortMonths:available('training_assigned')&&available('training_completed')?p.cohortMonths:null,auditMonths:available('audit_count')?p.auditMonths:null,auditGroups:available('audit_count')?p.auditGroups:null,currencies:null,annual:null,attention:[]};
+ const out={day:a.day,scope,metrics:metrics.map(({evidence,...m})=>m),relations:METRIC_RELATIONS.filter(([from,to])=>metrics.some(m=>m.id===from)&&metrics.some(m=>m.id===to)).map(([from,to,kind])=>({from,to,kind,label:RELATION_LABELS[kind]})),cohortMonths:available('training_assigned')&&available('training_completed')?p.cohortMonths:null,auditMonths:available('audit_count')?p.auditMonths:null,auditGroups:available('audit_count')?p.auditGroups:null,currencies:null,annual:null,attention:[]};
  if(k!=='metrics.read'&&can(PER_SOURCE.training)){
   const candidates=activityAssignments(db,scope.unit_id?'o.unit_id=?':'',scope.unit_id?[scope.unit_id]:[]);
   out.training_activity=nativeActivity(db,a,scope.from,scope.to,candidates,true);
@@ -371,9 +363,9 @@ export function centerWorkspace(db,a,k,scope){
   if(annual.every(x=>annualReadable(db,a,x)))out.annual=annual.map(x=>annualRow(a,x));
  }
  if(k==='center.read'){
-  const attention=scopedAttention(db,a.day,scope.unit_id,centerAttention(db,a.day),null);
-  const ids={sop_overdue:'sop_review',training_overdue:'training_overdue',action_overdue:'actions_overdue',action_verify:'actions_open',audit_planned:'assessment_planned',practical_planned:'assessment_planned',self_planned:'assessment_planned',roi_pending:'effect_pending',roi_overdue:'effect_overdue',roi_drafts:'effect_drafts',roi_targets:'effect_targets',roi_deviations:'effect_deviations',prep_overdue:'prep_overdue',prep_review:'prep_review'};
-  const extra={sop_passport:PER_SOURCE.sop,training_revision:PER_SOURCE.training,prep_finish:PER_SOURCE.preparation,bank_stale:['bank.read','bank.detail'],bank_unregistered:['bank.read','bank.detail']};
+  const attention=scopedAttention(db,a.day,scope.unit_id,centerAttention(db,a.day,{ordinaryTwi:true}),null);
+  const ids={sop_overdue:'sop_review',training_overdue:'training_overdue',action_overdue:'actions_overdue',action_verify:'actions_open',audit_planned:'assessment_planned',practical_planned:'assessment_planned',self_planned:'assessment_planned',roi_pending:'effect_pending',roi_overdue:'effect_overdue',roi_drafts:'effect_drafts',roi_targets:'effect_targets',roi_deviations:'effect_deviations'};
+  const extra={sop_passport:PER_SOURCE.sop,training_revision:PER_SOURCE.training,bank_stale:['bank.read','bank.detail'],bank_unregistered:['bank.read','bank.detail']};
   for(const x of attention.items){
    let ok=ids[x.id]?available(ids[x.id]):extra[x.id]?can(extra[x.id]):false;
    if(x.id==='annual_l1'){

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {fixture,SQL,schema,migrations,date} from './lc4-fixture.mjs';
 import {rows,one,meta,uuid,setMeta,openDb,bytesOf,backup,restore} from '../src/core/db.js';
 import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
-import {auditDetails,scoreQuestions,actionRows,actionStatus,effectiveEvidence} from '../src/modules/training/audit-domain.js';
+import {auditDetails,scoreQuestions,actionRows,actionStatus,effectiveEvidence,instructorRetrainingCandidate} from '../src/modules/training/audit-domain.js';
 test('LC5 migrates v10 without deleting records',()=>{const d=new SQL.Database();d.run(schema);for(const m of migrations.slice(0,9))d.run(m);setMeta(d,'database_id',uuid());const id=uuid();d.run('INSERT INTO person(id,employee_code,display_name) VALUES(?,?,?)',[id,'Q','QA']);const n=openDb(SQL,bytesOf(d));assert.equal(meta(d,'schema_version'),'10');assert.equal(meta(n,'schema_version'),'17');assert.equal(one(n,'SELECT id FROM person').id,id);assert.deepEqual(rows(n,'PRAGMA foreign_key_check'),[]);n.close();d.close()});
 test('unknown and legacy values do not enter the binary denominator',()=>{const s=scoreQuestions([{response:'yes'},{response:'no',critical:1},{response:'not_observed'},{response:'not_applicable'},{response:'legacy',legacy_score:.5},{response:null}]);assert.equal(s.pct,50);assert.equal(s.expected,6);assert.equal(s.observed,2);assert.equal(s.legacySum,.5);assert.equal(s.missing,1);assert.equal(s.critical,1);assert.equal(scoreQuestions([{response:'not_observed'}]).pct,null)});
 test('LC5 CAPA and audit history survive exchange; no effectiveness without comparable subsequent audit',async()=>{const f=await fixture();try{const db=f.w.working,role=f.w.edit('business_role',null,{code:'INTERNAL_TRAINER',name:'Внутренний тренер'});f.w.edit('role_assignment',null,{person_id:f.actor,role_id:role,valid_from:'2020-01-01',valid_to:null});const id=await f.addAssignment();await f.approve(id);await f.stage(id,'prepare');const method=(await f.save('checklist_version',{format:'lean-audit-checklist-v1',title:'QA RC1',source_sha256:'a'.repeat(64),criteria:RC1_CRITERIA.map(({rc1_id,...q})=>q)})).entity_id;const sess=one(db,'SELECT id FROM training_session WHERE assignment_id=?',[id]);const q=rows(db,'SELECT id FROM checklist_criterion WHERE version_id=? ORDER BY position',[method]);const payload={assignment_id:id,assignment_rev:f.getAssignment(id).rev,method_id:method,auditor_id:f.actor,session_id:sess.id,observed_on:date,responses:q.map((x,i)=>({criterion_id:x.id,value:i===0?0:i===1?'not_observed':1,note:i===1?'Не наблюдалось в этот день':''})),feedback:'QA'};const s=(await f.save('schedule_event',{assignment_id:id,owner_id:f.actor,due_on:'2026-02-01'})).entity_id;const audit=(await f.save('audit_session',payload)).entity_id;const a=auditDetails(db,audit);assert.equal(a.stats.observed,19);assert.equal(a.stats.yes,18);assert.equal(a.stats.not_observed,1);const p={response_id:a.questions[0].response_id,title:'QA исправить',owner_id:f.mentor,subject_id:f.mentor,due_on:'2026-02-01',kind:'instructor_training',priority:'normal'};const action=(await f.save('action_item',p)).entity_id;await assert.rejects(f.save('action_item',p),/уже есть/);await assert.rejects(f.save('action_item',{...p,kind:'trainee_training'}),/не подтверждает/);await f.save('action_item',{command:'implement',result:'QA выполнено'},action);await assert.rejects(f.save('action_item',{command:'verify',verifier_id:f.actor,audit_id:null,outcome:'effective',evidence:'QA'},action),/Эффект не подтверждён/);await f.save('action_item',{command:'verify',verifier_id:f.actor,audit_id:null,outcome:'insufficient',evidence:'Нужно наблюдение'},action);assert.equal(actionStatus(db,actionRows(db)[0]),'implemented');await f.save('schedule_event',{command:'complete',audit_id:audit},s);assert.equal(one(db,'SELECT state FROM schedule_event WHERE id=?',[s]).state,'done');const restored=await restore(SQL,await backup(f.w),f.readContent);assert.equal(auditDetails(restored.working,audit).stats.no,1);assert.equal(actionRows(restored.working)[0].state,'implemented');restored.close()}finally{f.w.close()}});
@@ -292,5 +292,33 @@ test('LC9.5D1: explicit external instructor status is separate from credentials 
   assert.equal(instructorStatuses(db,f.mentor).length,2);assert.deepEqual(counts(),before);
   assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
   console.log('LC95D1_EXTERNAL_STATUS_EXPLICIT_DATED_NO_DOCUMENTS_OR_GRANTS_OK');
+ }finally{f.w.close()}
+});
+
+// LC9.5 CLEAN-2D: the instructor is the trainee of a different authorized instructor.
+test('LC95 CLEAN-2D instructor corrective action links only new ordinary TWI by the audited operation',async()=>{
+ const f=await fixture({externalAuthority:true});try{
+  const db=f.w.working,vt=f.w.edit('business_role',null,{code:'INTERNAL_TRAINER',name:'Внутренний тренер'});
+  f.w.edit('role_assignment',null,{person_id:f.actor,role_id:vt,valid_from:'2020-01-01',valid_to:null});
+  const role=one(db,"SELECT id FROM business_role WHERE code='INSTRUCTOR'").id;
+  f.w.edit('role_assignment',null,{person_id:f.other,role_id:role,valid_from:'2020-01-01',valid_to:null});
+  const auth=(await f.save('mentor_authorization',{person_id:f.other,operation_id:f.operation,approved_by:f.actor,valid_from:'2020-01-01',valid_to:null,...f.authorityBasis})).entity_id;
+  const older=await f.addAssignment({trainee_id:f.mentor,mentor_id:f.other,authorization_id:auth});
+  const id=await f.addAssignment();await f.approve(id);const session=(await f.stage(id,'prepare')).entity_id;
+  const method=(await f.save('checklist_version',{format:'lean-audit-checklist-v1',title:'QA CLEAN-2D',source_sha256:'a'.repeat(64),criteria:RC1_CRITERIA.map(({rc1_id,...q})=>q)})).entity_id;
+  const q=rows(db,'SELECT id FROM checklist_criterion WHERE version_id=? ORDER BY position',[method]);
+  const audit=(await f.save('audit_session',{assignment_id:id,assignment_rev:f.getAssignment(id).rev,method_id:method,auditor_id:f.actor,session_id:session,observed_on:date,responses:q.map((x,i)=>({criterion_id:x.id,value:i===0?0:1,note:''})),feedback:'QA'})).entity_id;
+  const action=(await f.save('action_item',{response_id:auditDetails(db,audit).questions[0].response_id,title:'QA переобучение инструктора',owner_id:f.mentor,subject_id:f.mentor,due_on:'2026-02-01',kind:'instructor_training',priority:'normal'})).entity_id;
+  const task=()=>actionRows(db,action)[0];
+  assert.equal(instructorRetrainingCandidate(db,task(),older),null,'No assignment recorded before the audited fact');
+  assert.equal(instructorRetrainingCandidate(db,task(),id),null,'Audited trainee is not the instructor');
+  await assert.rejects(f.save('action_item',{command:'link_followup',type:'assignment',id:older},action),/новое обучение/);
+  await f.save('training_assignment',{command:'cancel',reason:'QA старое назначение'},older);
+  f.advanceTo('2026-01-21');const next=await f.addAssignment({trainee_id:f.mentor,mentor_id:f.other,authorization_id:auth,assigned_on:'2026-01-21'});
+  assert.equal(instructorRetrainingCandidate(db,task(),next)?.id,next);
+  await f.save('action_item',{command:'link_followup',type:'assignment',id:next},action);
+  assert.equal(task().followup_assignment_id,next);assert.equal(task().followup_enrollment_id,null);
+  await assert.rejects(f.save('action_item',{command:'implement',result:'Преждевременно'},action),/ещё не завершены/);
+  assert.equal(task().state,'open');assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
  }finally{f.w.close()}
 });

@@ -91,7 +91,7 @@ export function measureRoi(db,a,f,verified=null){
  return emit(db,a,'economic_effect',r.id,'update',r.rev,{command:'measure',inputs,measurement,reviewer_id:a.personId,evidence:f.evidence,actions,source,...(basis?{twi_basis_id:basis.id}:{})},'roi.measure');
 }
 function comparison(db,a,r,scope){
- must(exact(scope,['kind','source_id','unit_id','before_from','before_to','after_from','after_to'])&&['assignment','program'].includes(scope.kind)&&isId(scope.source_id)&&scope.unit_id===r.unit_id&&[scope.before_from,scope.before_to,scope.after_from,scope.after_to].every(date),400,'Неверный период сравнения TWI');
+ must(exact(scope,['kind','source_id','unit_id','before_from','before_to','after_from','after_to'])&&scope.kind==='assignment'&&isId(scope.source_id)&&scope.unit_id===r.unit_id&&[scope.before_from,scope.before_to,scope.after_from,scope.after_to].every(date),400,'Неверный период сравнения TWI');
  must(r.action_id&&r.method==='time'&&!r.study_id,422,'Сравнение доступно для самостоятельного мероприятия по времени');
  let c;try{c=twiComparison(db,scope,a.day)}catch(e){throw fail(e)}
  must(c.unit_id===r.unit_id&&comparisonAllowed(db,a,scope,c),403,'Сравнение выходит за область доступа');
@@ -99,7 +99,7 @@ function comparison(db,a,r,scope){
 }
 export function roiTwiOptions(db,a,id){
  const r=get(db,a,id);must(cap(db,a,'roi.twi_basis'),403,'Сравнение TWI недоступно');
- return {unit_id:r.unit_id,day:a.day,assignments:rows(db,"SELECT a.id,a.assigned_on,o.name FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE o.unit_id=? AND a.state<>'cancelled' AND a.source_sha256 IS NOT NULL ORDER BY a.assigned_on DESC,id",[r.unit_id]).filter(x=>recordAccess(db,a,'training',x.id)).map(x=>({id:x.id,label:x.name+' · '+x.assigned_on})),programs:rows(db,'SELECT id,title,version_no FROM training_program ORDER BY title,version_no').filter(x=>a.read('program.read',x.id)&&site(db,a,'program.detail')).map(x=>({id:x.id,label:x.title+' · v'+x.version_no}))};
+ return {unit_id:r.unit_id,day:a.day,assignments:rows(db,"SELECT a.id,a.assigned_on,o.name FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE o.unit_id=? AND a.state<>'cancelled' AND a.source_sha256 IS NOT NULL ORDER BY a.assigned_on DESC,id",[r.unit_id]).filter(x=>recordAccess(db,a,'training',x.id)).map(x=>({id:x.id,label:x.name+' · '+x.assigned_on})),programs:[]};
 }
 export function previewRoiTwi(db,a,f){
  must(exact(f,['id','expected_revision','scope']),400,'Неверное сравнение');

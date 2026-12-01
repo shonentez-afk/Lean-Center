@@ -38,7 +38,7 @@ export function comparisonIndicators(db,day){
  return {people,discuss,compared,personIds};
 }
 export function centerMetrics(db,scope,options){return centerProjection(db,scope,options).metrics}
-export function centerProjection(db,{day,from='',to=day,unitId='',personId=''},{withEvidence=false}={}){
+export function centerProjection(db,{day,from='',to=day,unitId='',personId=''},{withEvidence=false,ordinaryTwi=false}={}){
  const inPeriod=d=>!!d&&(!from||d.slice(0,10)>=from)&&(!to||d.slice(0,10)<=to),scope=(u,p)=> (!unitId||u===unitId)&&(!personId||p===personId);
  const a=rows(db,`SELECT a.*,o.unit_id FROM training_assignment a LEFT JOIN operation o ON o.id=a.operation_id WHERE source_sha256 IS NOT NULL`).filter(x=>scope(x.unit_id,x.trainee_id));
  const planned=a.filter(x=>x.state!=='cancelled'&&inPeriod(x.assigned_on)),completed=planned.filter(x=>x.state==='completed');
@@ -52,8 +52,8 @@ export function centerProjection(db,{day,from='',to=day,unitId='',personId=''},{
  const requirements=matrixData(db,day),cells=requirements.people.filter(p=>scope(p.unit_id,p.id)).flatMap(p=>requirements.skills.map(s=>({...requirements.cells.get(p.id+':'+s.id),person:p,skill:s})).filter(c=>c.goal));
  const count=(id,group,label,value,definition,page,options={})=>({id,group,label,value,denominator:null,definition,page,options});
  const ratio=(id,group,label,value,denominator,definition,page,options={})=>({id,group,label,value,denominator,definition,page,options});
- const f={from,to,personId,unitId},twi=twiOverview(db,{...f,day,role:'trainee'},{matrix:requirements}),ts=twi.stats,economic=effectOverview(db,{day,from,to,unitId,personId});
- const prepRows=preparationControl(db,day,{from,to,unitId,personId,role:'trainee'}),currentPrepRows=preparationControl(db,day,{unitId,personId,role:'trainee'}),prep=preparationStats(prepRows),currentPrep=preparationStats(currentPrepRows),prepRoute={assessmentType:'preparation',...f};
+ const f={from,to,personId,unitId},twi=twiOverview(db,{...f,day,role:'trainee'},{matrix:requirements,ordinaryTwi}),ts=twi.stats,economic=effectOverview(db,{day,from,to,unitId,personId});
+ const prepRows=ordinaryTwi?[]:preparationControl(db,day,{from,to,unitId,personId,role:'trainee'}),currentPrepRows=ordinaryTwi?[]:preparationControl(db,day,{unitId,personId,role:'trainee'}),prep=preparationStats(prepRows),currentPrep=preparationStats(currentPrepRows),prepRoute={assessmentType:'preparation',...f};
  const metrics=[
  count('prep_started','Подготовка','Начато комплектов',prep.total,'Когорта по началу адаптации, подразделение обучаемого на текущую дату.','analytics',prepRoute),
  ratio('prep_completed','Подготовка','Завершено из начатых',prep.complete,prep.total,'Текущий статус комплектов выбранной когорты; три закрытых документа и актуальное положительное решение.','analytics',prepRoute),
@@ -119,5 +119,5 @@ export function centerProjection(db,{day,from='',to=day,unitId='',personId=''},{
  // Use the same source records as the metric counts, including the monthly trends.
  const monthly=(items,date)=>{const out=new Map();for(const x of items){const id=date(x).slice(0,7),g=out.get(id)||{id,count:0};g.count++;out.set(id,g)}return [...out.values()].sort((a,b)=>a.id.localeCompare(b.id))};
  const cohortMonths=monthly(planned,x=>x.assigned_on).map(x=>({id:x.id,assignments:x.count,completed:completed.filter(a=>a.assigned_on.slice(0,7)===x.id).length}));
- return {metrics,scope:slice,currencies:economic.currencies,cohortMonths,auditMonths:monthly(audit,x=>x.observed_at),auditGroups:twi.auditGroups,coverage:twi.coverage,prep,currentPrep,actionVerification:pending.filter(x=>x.status==='implemented').length};
+ return {metrics:ordinaryTwi?metrics.filter(m=>!m.id.startsWith('prep_')):metrics,scope:slice,currencies:economic.currencies,cohortMonths,auditMonths:monthly(audit,x=>x.observed_at),auditGroups:twi.auditGroups,coverage:twi.coverage,prep,currentPrep,actionVerification:pending.filter(x=>x.status==='implemented').length};
 }

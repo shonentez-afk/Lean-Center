@@ -66,7 +66,7 @@ export function createAssistantUI({api,button,panel,table,el,input,select,note,o
   const d=el('dialog',undefined,'lc72-context-dialog');d.setAttribute('aria-label','ИИ-помощник раздела');
   const head=el('div',undefined,'lc72-context-head'),body=el('div',undefined,'lc72-context-body');
   head.append(el('h2','ИИ-помощник раздела'),plainButton('Закрыть помощник',()=>d.close()));
-  const labels={person:'Сотрудники',training:'Обучение',matrix:'Матрицы',enrollment:'Персональные программы',program:'Шаблоны программ',preparation:'Подготовка',audit:'Аудиты',self:'Самооценка',assessment:'Оценки',development:'Планы развития',task:'Мероприятия',sop:'СОП',frv:'ФРВ',roi:'Экономический эффект',sop_evaluation:'Оценка СОП',weighted_sop:'Взвешенная оценка СОП'};
+  const labels={person:'Сотрудники',training:'Обучение',matrix:'Матрицы',audit:'Аудиты',self:'Самооценка',assessment:'Оценки',development:'Планы развития',task:'Мероприятия',sop:'СОП',frv:'ФРВ',roi:'Экономический эффект',sop_evaluation:'Оценка СОП',weighted_sop:'Взвешенная оценка СОП'};
   const kind=select('assistant_kind','Источник',kindList.map(k=>[k,labels[k]||k])),output=el('div'),records=select('assistant_record','Запись',[]);let serial=0;
   const inspect=button('Проверить выбранную запись',async()=>{const id=fieldValue(records),k=fieldValue(kind);if(!id)return;d.close();await dialog({type:k,id})},'primary');inspect.disabled=true;
   async function load(){

@@ -3,7 +3,7 @@
 export function createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant,personCalendar,twiReport,openFamiliarization,recovery}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=()=>el('p','Нет доступных записей','muted');
- const exportLabels={entry:'Приложение 1 · план ввода XLSX',adaptation:'Приложение 2 · адаптация XLSX',safety_program:'Приложение 3 · ОТ XLSX',internship_program:'Приложение 4 · стажировка XLSX',preparation_pack:'Комплект приложений 2–4, 17 ZIP',training_plan:'План / факт XLSX',journal:'Журнал инструктажа XLSX',matrix:'Матрица XLSX',practical:'Чек-лист практики XLSX',bank:'Банк вопросов XLSX',audit:'Выписка аудита XLSX',self:'Самооценка XLSX',preparation:'Структура подготовки XLSX'};
+ const exportLabels={training_plan:'План / факт XLSX',journal:'Журнал инструктажа XLSX',matrix:'Матрица XLSX',practical:'Чек-лист практики XLSX',bank:'Банк вопросов XLSX',audit:'Выписка аудита XLSX',self:'Самооценка XLSX'};
  function appendExports(n,d){if(d.forms?.length){const row=el('div',undefined,'row');for(const kind of d.forms)row.append(button(exportLabels[kind]||'Скачать документ',()=>downloadForm(kind,d.id)));n.append(row)}}
  const state={planned:'Запланировано',in_progress:'В работе',completed:'Завершено',cancelled:'Отменено',active:'Действует',retired:'Архив',pass:'Пройдено',fail:'Не пройдено'};
  const dt=(name,label,day)=>{const x=input(name,label,'date');x.querySelector('input').value=day||'';return x};
@@ -16,7 +16,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  function setContent(host,n){host.replaceChildren(n);host.scrollIntoView({block:'nearest'})}
  async function assignmentEditor(host,link=null,retrain=null,personId=null,rollout=null,onSaved=null,matrix=null,shift=null,batch=null){
   const multi=shift?.rows||batch;
-  const context=link||retrain||rollout||matrix,repeatSame=!!retrain?.same_revision;
+  const context=retrain||rollout||matrix,repeatSame=!!retrain?.same_revision;
   const root=shift?{operations:[{id:matrix.operation_id,name:matrix.operation}]}:await api('training/options'),out=el('div'),op=select('operation_id','Операция',[['','— Выберите операцию —'],...opts(root.operations)]);
   if(context){const field=op.querySelector('select');field.value=context.operation_id;field.disabled=true;if(!field.value)throw Error('Операция задания недоступна')}
   const load=button('Выбрать операцию',async()=>{
@@ -50,15 +50,15 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const segments=input('segments','Дробный инструктаж · группы шагов (например 1-3,4-6)','text',false),hazard=check('hazardous','Требуется предварительная проверка безопасности');
    function mode(){const v=variant.querySelector('select').value;realShow.hidden=realTry.hidden=v!=='smed';segments.hidden=v!=='fractional';segments.querySelector('input').required=v==='fractional'}
    variant.querySelector('select').addEventListener('change',mode);mode();
-   out.replaceChildren(form([...(multi?[el('p','Обучаемые ('+multi.length+'): '+multi.map(r=>r.trainee).join(', '))]:[select('trainee_id','Обучаемый',opts(d.people))]),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',link&&link.start_on>d.day?link.start_on:d.day),dt('due_on','Срок',link?.due_on||''),...(!context||repeatSame?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason||matrix?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],multi?'Создать назначения ('+multi.length+')':'Создать назначение',async f=>{
+   out.replaceChildren(form([...(multi?[el('p','Обучаемые ('+multi.length+'): '+multi.map(r=>r.trainee).join(', '))]:[select('trainee_id','Обучаемый',opts(d.people))]),select('authorization_id','Инструктор с действующим полномочием',opts(d.mentors)),revision,select('skill_id','Навык',opts(d.skills)),scale,level,dt('assigned_on','Начало',d.day),dt('due_on','Срок',''),...(!context||repeatSame?[scenario,scenarioHelp,rapidConfirm]:[]),fill(input('reason','Причина / производственная задача'),retrain?.reason||rollout?.reason||matrix?.reason),variant,number('followups','Контрольные проверки',2,10,2),realShow,realTry,segments,hazard,check('plan_reviewed','План TWI действующей редакции проверен')],multi?'Создать назначения ('+multi.length+')':'Создать назначение',async f=>{
     const v=value(f,'variant'),parts=v==='fractional'?value(f,'segments').split(',').map(s=>{const m=/^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(s);if(!m)throw Error('Укажите группы шагов, например 1-3,4-6');return {from:Number(m[1]),to:Number(m[2])}}):[];
-    const request={operation_id:id,trainee_id:multi?matrix.trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context||repeatSame?{scenario:value(f,'scenario'),...(value(f,'scenario')==='onboarding'?{direct_onboarding:true}:{}),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(link?{enrollment_id:link.enrollment_id,program_task_id:link.program_task_id,enrollment_rev:link.enrollment_rev}:retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})};
+    const request={operation_id:id,trainee_id:multi?matrix.trainee_id:value(f,'trainee_id'),authorization_id:value(f,'authorization_id'),revision_id:value(f,'revision_id'),skill_id:value(f,'skill_id'),scale_id:value(f,'scale_id'),target_level:Number(value(f,'target_level')),assigned_on:value(f,'assigned_on'),due_on:value(f,'due_on'),reason:value(f,'reason'),...(!context||repeatSame?{scenario:value(f,'scenario'),...(value(f,'scenario')==='onboarding'?{direct_onboarding:true}:{}),...(value(f,'scenario')==='rapid'&&checked(f,'rapid_confirm')?{rapid_confirm:true}:{})}:matrix?{scenario:'development',matrix_basis:matrix.basis}:rollout||context?.familiarization_id?{scenario:'changed_operation'}:{}),variant:v,method_config:{followups:Number(value(f,'followups')),segments:parts,realShow:v==='smed'?Number(value(f,'real_show')):null,realTry:v==='smed'?Number(value(f,'real_try')):null,hazardous:checked(f,'hazardous')},plan_reviewed:checked(f,'plan_reviewed'),...(retrain?{retraining_source_id:retrain.retraining_source_id}:{}),...(context?.familiarization_id?{familiarization_id:context.familiarization_id}:{})};
     const created=shift?await api('lc9/shift-matrix-create',{grant_id:shift.grant_id,inputs:multi.map(r=>({...request,trainee_id:r.trainee_id,matrix_basis:r.basis}))}):batch?await api('training/monthly-batch',{inputs:multi.map(r=>({...request,trainee_id:r.trainee_id,matrix_basis:r.basis}))}):await api('training/create',request);
     if(multi){f.lcResetForm?.();note('Создано назначений: '+created.items.length+'. Добавьте их в согласуемый состав.');await onSaved();return}
     note(created.rapid_confirmed?'Назначение создано и первое согласование подтверждено. Требуется решение второго руководителя.':'Назначение сохранено. Добавьте его в план производственного обучения для согласования.');if(onSaved)await onSaved();else await render();
    }));
   },'primary');
-  setContent(host,panel(link?'Назначение по заданию программы':retrain?(repeatSame?'Повторное обучение по той же редакции СОП':'Повторное обучение по новой редакции СОП'):rollout?'Инструктаж исполнителя при внедрении СОП':matrix?'Назначение по требованию матрицы':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
+  setContent(host,panel(retrain?(repeatSame?'Повторное обучение по той же редакции СОП':'Повторное обучение по новой редакции СОП'):rollout?'Инструктаж исполнителя при внедрении СОП':matrix?'Назначение по требованию матрицы':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
  }
  async function assignment(host,id,focus='overview',place=null){
   if(!discard())return;
@@ -166,10 +166,6 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     const outcome=choice('observation','Наблюдение',[]),draw=()=>{const v=stages.find(s=>s.code===stage.querySelector('select').value);outcome.querySelector('select').replaceChildren(...[['','— Не отмечено —'],...(v?.outcomes||[])].map(([id,label])=>{const o=el('option',label);o.value=id;return o}))};
     stage.querySelector('select').addEventListener('change',draw);draw();
     (pending.length?secondary:n).append(groups('Дополнительная попытка / отдельный факт',[stage,input('held_at','Фактические дата и время','datetime-local'),number('duration','Минуты',1,1440),outcome,input('notes','Что произошло'),optional('witness_id','Демонстратор (если требуется)',opts(d.witnesses)),steps('step_position'),input('next_action','Следующий шаг','text',false),check('mentor_ack','Я подтверждаю факт как инструктор')],'Записать факт инструктажа',command('stage',f=>{const observation=value(f,'observation');if(!observation)throw Error('Выберите наблюдение');return {stage_code:value(f,'stage_code'),held_at:value(f,'held_at'),duration_minutes:Number(value(f,'duration')),result:['ready','independent','assigned','conforms'].includes(observation)?'completed':'incomplete',notes:value(f,'notes'),witness_id:value(f,'witness_id')||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:false,protocol:{observation,step_position:value(f,'step_position')?Number(value(f,'step_position')):null,next_action:value(f,'next_action'),summary:null}}})));
-   }
-   if(cap.verify_source)for(const v of d.verification.filter(v=>v.option&&(!v.current||!v.source))){
-    const label=v.kind==='safety'?'ОТ':'Теория';
-    n.append(groups('Учесть ранее подтверждённый протокол · '+label,[el('p','Исходный протокол от '+v.option.day+'. Это подтверждение применимости, а не новая проверка знаний.'),button('Открыть исходный комплект подготовки',()=>preparationCard(host,v.option.preparation_id)),input('applicability','Почему этот протокол применим к данной операции'),input('feedback','Обратная связь')],'Подтвердить применимость',command('verify_source',f=>({kind:v.kind,source_id:v.option.id,applicability:value(f,'applicability'),feedback:value(f,'feedback')}))));
    }
    if(cap.verify)n.append(groups(d.safety_required?'Проверка знаний — безопасность обязательна перед практикой':'Дополнительная проверка знаний',[select('kind','Вид проверки',[['safety','Безопасность'],['theory','Теория']]),dt('evaluated_on','Фактическая дата',d.day),select('result','Результат',[['pass','Пройдено'],['fail','Не пройдено']]),input('evidence','Подтверждающий документ / факт'),input('feedback','Обратная связь')],'Записать проверку',command('verify',f=>({kind:value(f,'kind'),evaluated_on:value(f,'evaluated_on'),result:value(f,'result'),evidence:value(f,'evidence'),feedback:value(f,'feedback')}))));
    if(cap.practical&&cap.qualify&&d.methods.length){
@@ -693,7 +689,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const groups=[
    ['overview','Обзор',[]],
    ['matrix','Матрицы',['matrix.read']],
-   ['training','Обучение',['training.read','training.enrollment.read','preparation.read']],
+   ['training','Обучение',['training.read']],
    ['assessment','Оценки и допуски',['assessment.read','authorization.read']],
    ['mentoring','Аудиты и самооценки',['audit.read','self.read']],
    ['effect','Эффективность TWI',[]],
@@ -717,7 +713,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const details=panel(s.title),items=s.items.filter(r=>!query||Object.values(r).filter(v=>typeof v==='string'||typeof v==='number').join(' ').toLocaleLowerCase('ru-RU').includes(query));
    const labels={unit:'Подразделение',profession:'Профессия',position:'Должность',shift:'Смена',code:'Код',title:'Название',due_on:'Срок',state:'Состояние',start_on:'Начало',month:'Месяц',version_no:'Версия',role:'Роль',kind:'Вид',issued_on:'Выдан',valid_until:'Срок действия',order_on:'Дата приказа',valid_from:'Начало',valid_to:'Окончание',operation_name:'Операция',mentor_name:'Инструктор / наставник',sop_label:'Редакция СОП',assigned_on:'Дата назначения',confirmed_on:'Ознакомлен',revoked_at:'Отозвано',observed_at:'Дата наблюдения',category:'Категория',adaptation:'Адаптация',safety:'ОТ',internship:'Стажировка',base_on:'Срез',target_on:'Цель',evaluated_on:'Дата оценки',assessed_on:'Дата оценки',result_note:'Результат',people:'Сотрудников',skills:'Навыков'};
    const keys=Object.keys(labels).filter(k=>items.some(r=>Object.hasOwn(r,k))),sub=el('div');
-   const rows=items.map(r=>[...keys.map(k=>k==='state'?state[r[k]]||r[k]:r[k]),s.action==='employment.read'&&r.can_transfer?button('Изменить назначение',()=>employmentEditor(sub,r.id)):s.action==='training.read'?(function(){const b=el('div',undefined,'row');if(r.can_detail)b.append(button('Открыть обучение',()=>assignment(sub,r.id)));if(r.can_sop)b.append(button('СОП обучения',()=>openLinked(sub,{type:'sop',id:r.sop_revision_id})));return b.childElementCount?b:'Только чтение'})():s.action==='sop.familiarization'?button('Открыть ознакомления',()=>openFamiliarization(sub,{kind:'visible',person_id:id,revision_id:r.revision_id})):s.action==='sop.read_history'?button('Открыть СОП',()=>openLinked(sub,{type:'sop',id:r.revision_id})):s.action==='frv.read'?button('Открыть ФРВ',()=>openLinked(sub,{type:'frv',id:r.id})):s.action==='matrix.read'&&r.can_detail?button('Открыть матрицу',()=>matrix(sub,r.id)):s.action==='training.enrollment.read'&&r.can_detail?button('Открыть программу',()=>enrollmentCard(sub,r.id)):s.action==='preparation.read'&&r.can_detail?button('Открыть комплект',()=>preparationCard(sub,r.id)):s.action==='authorization.read'?button('Открыть запись',()=>openRecord(sub,s.action.split('.')[0],r.id)):s.action==='development.read'&&r.can_detail?button('Открыть план',()=>developmentCard(sub,r.id)):s.action==='audit.read'&&r.can_detail?button('Открыть аудит',()=>qualityCard(sub,'audit',r.id)):s.action==='self.read'&&r.can_detail?button('Открыть самооценку',()=>qualityCard(sub,'self',r.id)):s.action==='task.read'&&r.can_detail?button('Открыть мероприятие',()=>taskCard(sub,r.id)):s.action==='assessment.read'&&r.can_detail?button('Открыть оценку',()=>assessmentCard(sub,r.id)):s.action==='sop.evaluation.read'?button('Открыть оценку СОП',()=>sopEvaluationCard(sub,r.kind,r.id)):s.action==='calendar.read'&&r.can_detail?button('Открыть плановое событие',()=>openLinked(sub,{type:'schedule',id:r.id})):s.action==='roi.read'&&r.can_detail?button('Открыть эффект',()=>openLinked(sub,{type:'roi',id:r.id})):'']);
+   const rows=items.map(r=>[...keys.map(k=>k==='state'?state[r[k]]||r[k]:r[k]),s.action==='employment.read'&&r.can_transfer?button('Изменить назначение',()=>employmentEditor(sub,r.id)):s.action==='training.read'?(function(){const b=el('div',undefined,'row');if(r.can_detail)b.append(button('Открыть обучение',()=>assignment(sub,r.id)));if(r.can_sop)b.append(button('СОП обучения',()=>openLinked(sub,{type:'sop',id:r.sop_revision_id})));return b.childElementCount?b:'Только чтение'})():s.action==='sop.familiarization'?button('Открыть ознакомления',()=>openFamiliarization(sub,{kind:'visible',person_id:id,revision_id:r.revision_id})):s.action==='sop.read_history'?button('Открыть СОП',()=>openLinked(sub,{type:'sop',id:r.revision_id})):s.action==='frv.read'?button('Открыть ФРВ',()=>openLinked(sub,{type:'frv',id:r.id})):s.action==='matrix.read'&&r.can_detail?button('Открыть матрицу',()=>matrix(sub,r.id)):s.action==='authorization.read'?button('Открыть запись',()=>openRecord(sub,s.action.split('.')[0],r.id)):s.action==='development.read'&&r.can_detail?button('Открыть план',()=>developmentCard(sub,r.id)):s.action==='audit.read'&&r.can_detail?button('Открыть аудит',()=>qualityCard(sub,'audit',r.id)):s.action==='self.read'&&r.can_detail?button('Открыть самооценку',()=>qualityCard(sub,'self',r.id)):s.action==='task.read'&&r.can_detail?button('Открыть мероприятие',()=>taskCard(sub,r.id)):s.action==='assessment.read'&&r.can_detail?button('Открыть оценку',()=>assessmentCard(sub,r.id)):s.action==='sop.evaluation.read'?button('Открыть оценку СОП',()=>sopEvaluationCard(sub,r.kind,r.id)):s.action==='calendar.read'&&r.can_detail?button('Открыть плановое событие',()=>openLinked(sub,{type:'schedule',id:r.id})):s.action==='roi.read'&&r.can_detail?button('Открыть эффект',()=>openLinked(sub,{type:'roi',id:r.id})):'']);
    details.append(items.length?table([...keys.map(k=>labels[k]),'Действия'],rows):empty(),sub);return details;
   }
   function draw(){
@@ -761,152 +757,9 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   n.append(host);return n;
  }
- const kindLabels={entry:'Ввод в профессию',adaptation:'Адаптация',safety:'Обучение безопасным методам',internship:'Стажировка',production:'Производственное обучение'};
- const partLabels={general:'Общая часть',individual:'Индивидуальная часть',practice:'Практические навыки',knowledge:'Проверка знаний'};
  const fill=(field,val)=>{field.querySelector('input,select').value=val??'';return field};
  const pick=(k,l,items,val='',required=true)=>{const field=select(k,l,[['','Выберите'],...items]);field.querySelector('select').required=required;return fill(field,val)};
  const num=(k,l,min,max,val,step=1)=>{const field=number(k,l,min,max,val);field.querySelector('input').step=String(step);return field};
- async function programEditor(host,previous=null,defaultKind=null){
-  if(!discard())return;
-  const d=await api('program/options'),tasksHost=el('div'),taskRows=[],sopSkills=d.sops.flatMap(r=>r.skills.map(s=>[r.id+'/'+s.id,r.title+' · '+s.name]));
-  const targets=d.scales.flatMap(s=>s.levels.map(l=>[s.id+'/'+l.value,s.name+' · '+l.value+' '+l.label]));
-  let index=0;
-  function add(t={}){
-   if(taskRows.length>=100)throw Error('Не более 100 заданий');
-   const key='t'+(++index)+'_',row=el('fieldset');row.className='panel';
-   const sop=t.sop_revision_id?t.sop_revision_id+'/'+t.skill_id:'',target=t.scale_id?t.scale_id+'/'+t.target_level:'';
-   const oldChoice=(items,v,label)=>v&&!items.some(x=>x[0]===v)?[...items,[v,label]]:items;
-   row.append(el('legend','Задание'),pick(key+'part','Часть',Object.entries(d.parts),t.part||'general'),fill(input(key+'title','Тема / операция'),t.title),num(key+'hours','План, ч',0,1000,t.hours??0,'any'),num(key+'day','День от начала (0 — первый день)',0,3660,t.day_offset??0),pick(key+'sop','СОП и навык (необязательно)',oldChoice(sopSkills,sop,'Прежняя редакция — выберите действующую'),sop,false),pick(key+'target','Шкала и уровень (для СОП)',oldChoice(targets,target,'Прежняя шкала / уровень'),target,false));
-   const entry={row,key};taskRows.push(entry);
-   row.append(button('Удалить задание',()=>{taskRows.splice(taskRows.indexOf(entry),1);row.remove()}));tasksHost.append(row);
-  }
-  for(const t of previous?.tasks?.length?previous.tasks:[{}])add(t);
-  const code=fill(input('code','Код программы'),previous?.code);if(previous)code.querySelector('input').readOnly=true;
-  const fields=[code,fill(input('title','Название'),previous?.title),pick('standard_kind','Вид документа',Object.entries(d.kinds).filter(([k])=>!defaultKind||k===defaultKind),previous?.standard_kind||previous?.kind||defaultKind||'production'),pick('profession_id','Профессия (необязательно)',opts(d.professions),previous?.profession_id||'',false),pick('position_id','Должность (необязательно)',opts(d.positions),previous?.position_id||'',false),tasksHost,button('Добавить задание',()=>add())];
-  const editor=form(fields,previous?'Сохранить новую версию':'Создать шаблон',async f=>{
-   if(!taskRows.length)throw Error('Добавьте хотя бы одно задание');
-   const tasks=taskRows.map(({key:k})=>{
-    const s=value(f,k+'sop'),t=value(f,k+'target');if(!!s!==!!t)throw Error('Для задания по СОП выберите навык и целевой уровень; для остальных оставьте их пустыми');
-    const [sop_revision_id,skill_id]=s?s.split('/'):[null,null],[scale_id,lv]=t?t.split('/'):[null,null];
-    return {part:value(f,k+'part'),title:value(f,k+'title'),hours:Number(value(f,k+'hours')),day_offset:Number(value(f,k+'day')),sop_revision_id,skill_id,scale_id,target_level:lv===null?null:Number(lv)};
-   });
-   await api('program/save',{code:value(f,'code').trim(),title:value(f,'title'),standard_kind:value(f,'standard_kind'),profession_id:value(f,'profession_id')||null,position_id:value(f,'position_id')||null,tasks,previous_id:previous?.id??null,previous_rev:previous?.rev??0});note('Версия программы сохранена');await render();
-  });
-  setContent(host,panel(previous?'Новая версия программы':'Конструктор программы',editor));
- }
- async function programCard(host,id){
-  if(!discard())return;
-  const d=await api('program/detail?id='+encodeURIComponent(id)),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',(kindLabels[d.standard_kind||d.kind]||d.kind)+' · '+(state[d.state]||d.state)),table(['№','Часть','Задание','Часы','День от начала','По СОП','Цель'],d.tasks.map(t=>[t.position,partLabels[t.part]||t.part,t.title,t.hours,t.day_offset,t.sop_revision_id?'Да':'—',t.target_level??'—'])));
-  if(d.can_revise)n.append(button('Создать новую версию',()=>programEditor(host,d),'primary'));
-  if(d.can_retire)n.append(groups('Закрыть шаблон',[input('reason','Основание')],'Закрыть шаблон',async f=>{await api('program/retire',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Шаблон закрыт');await render()}));
-  n.append(assistant({type:'program',id}));setContent(host,n);
- }
- async function enrollmentEditor(host,kind=null){
-  if(!discard())return;
-  const d=await api('enrollment/options');if(kind)d.programs=d.programs.filter(p=>p.standard_kind===kind||p.kind===kind);
-  if(!d.programs.length||!d.trainees.length||!d.mentors.length||!d.managers.length){setContent(host,panel('Назначение программы',el('p','Нужны действующий шаблон, обучаемый, наставник и руководитель, доступные вашей роли.')));return}
-  const optionalDate=(k,l)=>input(k,l,'date',false);
-  setContent(host,panel('Назначение персональной программы',form([pick('program_id','Действующий шаблон',opts(d.programs,'label')),pick('trainee_id','Обучаемый',opts(d.trainees)),pick('mentor_id','Наставник',opts(d.mentors)),pick('manager_id','Руководитель',opts(d.managers)),dt('start_on','Начало',d.day),dt('due_on','Срок',''),input('reason','Основание'),optionalDate('internship_start','Стажировка: начало (при необходимости)'),optionalDate('internship_end','Стажировка: окончание'),optionalDate('entry_start','Ввод: начало (при необходимости)'),optionalDate('entry_end','Ввод: окончание')],'Назначить программу',async f=>{
-   const fields=Object.fromEntries(['program_id','trainee_id','mentor_id','manager_id','start_on','due_on','reason','internship_start','internship_end','entry_start','entry_end'].map(k=>[k,value(f,k)||null]));
-   fields.program_rev=d.programs.find(p=>p.id===fields.program_id).rev;
-   await api('enrollment/create',fields);note('Персональная программа назначена');await render();
-  })));
- }
- async function enrollmentCard(host,id){
-  if(!discard())return;
-  const d=await api('enrollment/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel(d.code+' · '+d.title+' · v'+d.version_no,
-   el('p',[d.trainee,d.mentor?'Наставник: '+d.mentor:null,d.manager?'Руководитель: '+d.manager:null].filter(Boolean).join(' · ')),
-   el('p',d.start_on+' — '+d.due_on+' · '+(state[d.state]||d.state)+' · '+d.tasks.filter(t=>t.done).length+'/'+d.tasks.length+' заданий'),
-   table(['№','Часть','Задание','План, ч','Плановая дата','Факт','Действие'],d.tasks.map(t=>[t.position,d.parts[t.part]||t.part,t.title,t.hours,t.planned_on,t.done?'Выполнено':t.shared?'Общее задание стажировки':t.assignment_state?state[t.assignment_state]||t.assignment_state:t.result?state[t.result.result]||t.result.result:'Ожидается',t.assignment_id?button('Открыть обучение',()=>assignment(sub,t.assignment_id)):t.link?button('Назначить инструктаж',()=>assignmentEditor(sub,t.link)):'—'])));
-  const facts=d.tasks.filter(t=>t.result);
-  if(facts.length)n.append(table(['Задание','Дата','Минуты','Результат','Подтверждение'],facts.map(t=>[t.title,t.result.held_on,t.result.minutes,t.result.result==='completed'?'Выполнено':'Не выполнено',t.result.evidence])));
-  if(d.conclusion)n.append(el('p','Заключение: '+(d.conclusions[d.conclusion]||d.conclusion)+(d.feedback?' · '+d.feedback:'')));
-  const command=(cmd,get)=>async f=>{await api('enrollment/change',{id:d.id,expected_revision:d.rev,command:cmd,fields:get(f)});note('Результат подтверждён сервером');await render()};
-  const ordinary=d.tasks.filter(t=>!t.sop);
-  if(d.cap.result&&ordinary.length)n.append(groups('Зарегистрировать фактическое задание',[pick('task_id','Задание',ordinary.map(t=>[t.id,t.title])),dt('held_on','Фактическая дата',d.day),pick('result','Результат',[['completed','Выполнено'],['incomplete','Не выполнено']],'completed'),num('minutes','Фактически, мин.',0,1440,0),input('evidence','Подтверждение / комментарий')],'Зарегистрировать факт',command('result',f=>({task_id:value(f,'task_id'),held_on:value(f,'held_on'),result:value(f,'result'),minutes:Number(value(f,'minutes')),evidence:value(f,'evidence')}))));
-  if(d.cap.finish&&d.tasks.every(t=>t.done))n.append(groups('Завершить программу',[pick('conclusion','Заключение',Object.entries(d.conclusions)),input('feedback','Обратная связь')],'Завершить',command('finish',f=>({conclusion:value(f,'conclusion'),feedback:value(f,'feedback')}))));
-  if(d.cap.cancel)n.append(groups('Отменить программу',[input('feedback','Основание отмены')],'Отменить программу',command('cancel',f=>({conclusion:null,feedback:value(f,'feedback')}))));
-  n.append(sub);appendExports(n,d);n.append(assistant({type:'enrollment',id}));setContent(host,n);
- }
- async function preparationEditor(host){
-  if(!discard())return;
-  const d=await api('preparation/options'),people=[...new Map(d.docs.map(x=>[x.trainee_id,x.trainee||'Сотрудник'])).entries()];
-  if(!people.length||!d.shifts.length){setContent(host,panel('Комплект подготовки',el('p','Сначала назначьте документы адаптации, ОТ и стажировки и настройте смены.')));return}
-  const person=pick('trainee_id','Сотрудник',people),kinds=['adaptation','safety','internship'],docs=kinds.map(k=>pick(k+'_id',kindLabels[k],[]));
-  function updateDocs(){
-   docs.forEach((field,i)=>{const s=field.querySelector('select');s.replaceChildren();const first=el('option','Выберите');first.value='';s.append(first);for(const x of d.docs.filter(x=>x.trainee_id===person.querySelector('select').value&&x.kind===kinds[i])){const o=el('option',x.label);o.value=x.id;s.append(o)}});
-  }
-  person.querySelector('select').addEventListener('change',updateDocs);updateDocs();
-  const shiftHost=el('div'),shiftRows=[];let i=0;
-  function addShift(){
-   if(shiftRows.length>=366)throw Error('Не более 366 смен');const k='sh'+(++i)+'_',row=el('div'),entry={k,row};
-   row.append(dt(k+'date','Дата смены',''),pick(k+'shift_id','Смена',d.shifts.map(s=>[s.id,s.code+' · '+s.name])),button('Удалить смену',()=>{shiftRows.splice(shiftRows.indexOf(entry),1);row.remove()}));shiftRows.push(entry);shiftHost.append(row);
-  }
-  addShift();addShift();
-  const f=form([person,pick('category','Категория',[['new','Новый сотрудник'],['transfer','Перевод']]),...docs,shiftHost,button('Добавить смену',addShift),input('note','Примечание','text',false)],'Сформировать комплект',async f=>{
-   if(shiftRows.length<2)throw Error('Запланируйте не менее двух смен');
-   const ids=Object.fromEntries(kinds.map(k=>[k+'_id',value(f,k+'_id')]));
-   const revisions=Object.fromEntries(kinds.map(k=>[k,d.docs.find(x=>x.id===ids[k+'_id']).rev]));
-   await api('preparation/create',{trainee_id:value(f,'trainee_id'),category:value(f,'category'),...ids,revisions,shifts:shiftRows.map(({k})=>({date:value(f,k+'date'),shift_id:value(f,k+'shift_id')})),note:value(f,'note')});note('Комплект подготовки сформирован');await render();
-  });
-  setContent(host,panel('Связать документы подготовки',f));
- }
- const preparationNames={shift:'Факт смены',safety:'Протокол ОТ',internship:'Итог стажировки',questions:'Выдача вопросов',commission:'Заключение комиссии'};
- const theoryNames={technology:'Технология',quality:'Качество',equipment:'Оборудование',lean:'Бережливое производство'};
- const resultNames={completed:'Завершена',incomplete:'Не завершена',pass:'Пройдено',fail:'Не пройдено',not_meet:'Не соответствует',basic:'Соответствует базовому уровню',exceeds:'Превосходит базовый уровень'};
- async function prepFactEditor(host,d,kind){
-  if(!discard())return;
-  const on=dt('fact_on','Фактическая дата',d.day),content=el('div');
-  const load=button('Выбрать дату',async()=>{
-   if(!discard())return;
-   const day=on.querySelector('input').value,optsData=await api('preparation/fact-options?id='+encodeURIComponent(d.id)+'&on='+encodeURIComponent(day));
-   if(!optsData.capabilities[kind]){content.replaceChildren(el('p','На эту дату полномочия недоступны'));return}
-   let fields,get;
-   if(kind==='shift'){
-    fields=[pick('shift_id','Смена',optsData.shifts.map(s=>[s.id,s.code+' · '+s.name])),pick('result','Результат',[['completed','Завершена'],['incomplete','Не завершена']]),num('minutes','Фактически, мин.',1,1440,480),input('note','Основание / комментарий')];
-    get=f=>({shift_id:value(f,'shift_id'),result:value(f,'result'),minutes:Number(value(f,'minutes')),note:value(f,'note')});
-   }else if(kind==='safety'||kind==='internship'){
-    fields=[pick('result','Результат',[['pass','Пройдено'],['fail','Не пройдено']]),input('reference','Реквизиты фактического протокола'),input('feedback','Обратная связь')];
-    get=f=>({result:value(f,'result'),reference:value(f,'reference'),feedback:value(f,'feedback')});
-   }else if(kind==='questions'){
-    const banks=optsData.banks;
-    if(!banks.length){content.replaceChildren(el('p','Нет актуальной зарегистрированной редакции банка вопросов. Сначала актуализируйте банк в исходном контуре.'));return}
-    const bank=pick('bank_id','Редакция банка',banks.map(b=>[b.id,b.label])),questionsHost=el('div');
-    function showQuestions(){
-     const b=banks.find(x=>x.id===bank.querySelector('select').value);questionsHost.replaceChildren();
-     for(const block of b?.blocks||[]){const group=el('fieldset');group.append(el('legend',block.title));for(const q of block.questions)group.append(check('q_'+q.id,q.number+'. '+q.text));questionsHost.append(group)}
-    }
-    bank.querySelector('select').addEventListener('change',showQuestions);
-    fields=[bank,questionsHost,input('note','Основание выдачи')];
-    get=f=>{const b=banks.find(x=>x.id===value(f,'bank_id'));if(!b)throw Error('Выберите редакцию банка');return {bank_id:b.id,blocks:d.theory_blocks.map(id=>({block:id,question_ids:(b.blocks.find(x=>x.id===id)?.questions||[]).filter(q=>checked(f,'q_'+q.id)).map(q=>q.id)})),note:value(f,'note')}};
-   }else{
-    const p=optsData.people.map(x=>[x.id,x.name]),r=d.commission_roles;
-    fields=[el('p','Руководитель: '+(optsData.manager.name||'')+' · наставник: '+(optsData.mentor.name||'')),...['trainer','agent','hr'].map(k=>pick(k,r[k],p)),...d.theory_blocks.flatMap(k=>[pick(k+'_result',theoryNames[k]||k,[['pass','Пройдено'],['fail','Не пройдено']]),input(k+'_note','Основание: '+(theoryNames[k]||k))]),pick('conclusion','Заключение',[['not_meet',resultNames.not_meet],['basic',resultNames.basic],['exceeds',resultNames.exceeds]]),input('reference','Реквизиты подписанного решения'),input('feedback','Рекомендации по развитию')];
-    get=f=>({members:{manager:optsData.manager.id,mentor:optsData.mentor.id,...Object.fromEntries(['trainer','agent','hr'].map(k=>[k,value(f,k)]))},theory:d.theory_blocks.map(k=>({block:k,result:value(f,k+'_result'),note:value(f,k+'_note')})),conclusion:value(f,'conclusion'),reference:value(f,'reference'),feedback:value(f,'feedback')});
-   }
-   content.replaceChildren(form(fields,'Зарегистрировать факт',async f=>{if(on.querySelector('input').value!==day)throw Error('Дата изменена. Снова выберите дату');await api('preparation/fact',{id:d.id,kind,fact_on:day,expected_fact_id:d.last[kind],data:get(f)});note('Факт зарегистрирован сервером');await render()}));
-  });
-  setContent(host,panel(preparationNames[kind]+' · фактическая запись, не электронная подпись',on,load,content));
- }
- async function preparationCard(host,id){
-  if(!discard())return;const d=await api('preparation/detail?id='+encodeURIComponent(id)),sub=el('div');
-  const n=panel('Комплект подготовки · '+(d.trainee||''),el('p',(d.category==='new'?'Новый сотрудник':'Перевод')+' · '+d.status),table(['Документ','Состояние','Действия'],d.documents.map(x=>[kindLabels[x.kind],state[x.state]||x.state,x.id?button('Открыть программу',()=>enrollmentCard(sub,x.id)):'—'])),el('p','Смены стажировки: факт '+d.completed_shifts+' / план '+d.planned_shifts.length),table(['Дата','Смена'],d.planned_shifts.map(s=>[s.date,s.shift])));
-  n.append(el('p','ОТ: '+(d.safety_current?'Актуальный протокол':'Нет актуального протокола')+' · Стажировка: '+(d.internship_current?'Актуальный итог':'Нет актуального итога')+' · Вопросы: '+(d.questions_issued?'Выданы':'Не выданы')+' · Комиссия: '+(d.commission_current?'Актуальное решение':'Нет актуального решения')));
-  if(d.facts.length)n.append(table(['Этап','Дата','Смена','Мин.','Результат','Реквизиты','Комментарий'],d.facts.map(x=>[preparationNames[x.kind],x.date,x.shift,x.minutes,resultNames[x.result]||x.result,x.reference,x.note])));
-  for(const [kind,label] of Object.entries(preparationNames))if(d.cap[kind])n.append(button(label,()=>prepFactEditor(sub,d,kind),'primary'));
-  n.append(sub);appendExports(n,d);n.append(assistant({type:'preparation',id}));setContent(host,n);
- }
- function programPanel(page,items,user,mode=null){
-  if(page!=='preparation.read')items=items.filter(x=>mode==='internship'?(x.standard_kind||x.kind)==='internship':(x.standard_kind||x.kind)!=='internship');
-  const host=el('div'),n=panel(mode==='internship'?(page==='program.read'?'Шаблоны стажировки':'Персональные программы стажировки'):page==='program.read'?'Шаблоны программ':page==='training.enrollment.read'?'Персональные программы':'Комплекты подготовки');
-  const create=page==='program.read'?'program.create':page==='training.enrollment.read'?'training.enrollment.create':'preparation.create';
-  if(user.person_id&&user.permissions.includes(create))n.append(button(page==='program.read'?'Создать шаблон':page==='training.enrollment.read'?'Назначить программу':'Сформировать комплект',()=>page==='program.read'?programEditor(host,null,mode):page==='training.enrollment.read'?enrollmentEditor(host,mode):preparationEditor(host),'primary'));
-  if(page==='program.read')n.append(items.length?table(['Код','Название','Вид','Версия','Состояние','Действия'],items.map(r=>[r.code,r.title,kindLabels[r.standard_kind||r.kind]||r.kind,r.version_no,state[r.state]||r.state,r.can_detail?button('Открыть шаблон',()=>programCard(host,r.id)):'—'])):empty());
-  else if(page==='training.enrollment.read')n.append(items.length?table(['Сотрудник','Программа','Версия','Начало','Срок','Состояние','Действия'],items.map(r=>[r.trainee_name,r.title,r.version_no,r.start_on,r.due_on,state[r.state]||r.state,r.can_detail?button('Открыть программу',()=>enrollmentCard(host,r.id)):'—'])):empty());
-  else n.append(items.length?table(['Сотрудник','Категория','Адаптация','ОТ','Стажировка','Действия'],items.map(r=>[r.trainee_name,r.category==='new'?'Новый сотрудник':'Перевод',state[r.adaptation]||r.adaptation,state[r.safety]||r.safety,state[r.internship]||r.internship,r.can_detail?button('Открыть комплект',()=>preparationCard(host,r.id)):'—'])):empty());
-  n.append(host);return n;
- }
- const mentorRoles={instructor:'Инструктор',mentor:'Наставник',internal_trainer:'Внутренний тренер'};
  const taskStates={open:'Открыто',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',cancelled:'Отменено'},taskKinds={corrective:'Корректирующее мероприятие',instructor_training:'Переобучение инструктора',trainee_training:'Повторное обучение',development:'Индивидуальное развитие'};
  async function developmentEditor(host,initial=null){
   if(!discard())return;const d=await api('development/options');
@@ -1147,7 +1000,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const command=(c,get)=>async f=>{await api('tasks/change',{id:d.id,expected_revision:d.rev,command:c,fields:get(f)});note('Изменения подтверждены');await render()};
   if(d.result)n.append(el('p','Результат: '+d.result));
   if(d.followup)n.append(el('p',d.followup));
-  if(d.followup_link){const l=d.followup_link;n.append(button('Открыть связанное обучение / план',()=>l.type==='assignment'?assignment(sub,l.id):l.type==='enrollment'?enrollmentCard(sub,l.id):developmentCard(sub,l.id)))}
+  if(d.followup_link){const l=d.followup_link;n.append(button('Открыть связанное обучение / план',()=>l.type==='assignment'?assignment(sub,l.id):developmentCard(sub,l.id)))}
   if(d.cap.link&&d.candidates.type){if(d.candidates.items.length)n.append(groups('Связать повторное обучение / план',[pick('id','Назначение / план',opts(d.candidates.items,'label'))],'Сохранить связь',command('link',f=>({type:d.candidates.type,id:value(f,'id')}))));else n.append(el('p','Сначала создайте соответствующее новое назначение обучения или план в рабочем разделе.'))}
   if(d.ownership?.length)n.append(panel('История передачи мероприятия',table(['Дата','Прежний исполнитель','Новый исполнитель','Кто передал','Основание'],d.ownership.map(h=>[h.at,h.previous||'Нет доступа к имени',h.owner||'Нет доступа к имени',h.actor||'Нет доступа к имени',h.reason]))));
   if(d.cap.handoff)n.append(groups('Передать другому исполнителю',[el('p','Срок, источник и история сохранятся. Новые права не выдаются; новый исполнитель получит уведомление.'),pick('owner_id','Новый исполнитель',opts(d.handoff)),input('reason','Основание передачи'),check('confirmed','Подтверждаю передачу открытого мероприятия')],'Подтвердить передачу',async f=>{
@@ -1280,7 +1133,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function openRecord(host,type,id){
   if(type==='matrix_period'){const d=await api('matrix/period?id='+encodeURIComponent(id));return matrixPeriodsPanel(host,d.unit_id,d.month)}
-  const fn={training:assignment,enrollment:enrollmentCard,program:programCard,preparation:preparationCard,assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:taskCard,development:developmentCard,bank:bankCard,person:card,matrix}[type];
+  const fn={training:assignment,assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:taskCard,development:developmentCard,bank:bankCard,person:card,matrix}[type];
   if(type==='authorization'){
    if(!discard())return;const r=await api('resources?action='+type+'.read&id='+encodeURIComponent(id));
    return setContent(host,mentor(type,[r.data],null));
@@ -1472,5 +1325,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

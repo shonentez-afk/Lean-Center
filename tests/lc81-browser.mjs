@@ -128,19 +128,13 @@ try{
  });
  for(const entry of retiredDocs)assert.equal(entry.status,404,entry.kind+' '+entry.path);
  console.log('LC95_CLEAN2C_BROWSER_RETIRED_DOCUMENT_ROUTES_OK');
- // Program constructor through the same protected portal.
- const programNav=m.p.locator('#nav [data-action="program.read"]'),programGroup=m.p.locator('#nav details').filter({has:m.p.locator('[data-action="program.read"]')});
- if(!await programGroup.evaluate(e=>e.open))await programGroup.locator('summary').click();
- await programNav.click();await button(m.p,'Создать шаблон').click();
- await m.p.locator('#content input[name=code]').fill('QA-BROWSER-PROG');
- await m.p.locator('#content input[name=title]').fill('Учебная программа');
- await m.p.locator('#content input[name=t1_title]').fill('Учебная тема');
- await m.p.locator('#content input[name=t1_hours]').fill('1');
- await button(m.p,'Создать шаблон').last().click();
- await m.p.getByRole('cell',{name:'QA-BROWSER-PROG',exact:true}).waitFor();
- await button(m.p,'Открыть шаблон').click();
- await m.p.getByRole('cell',{name:'Учебная тема',exact:true}).waitFor();
- assert.equal(store.listResources(manager.id,'program.read').length,1);
+ // All retired program routes must be absent, even for the site manager.
+ for(const a of ['program.read','training.enrollment.read','preparation.read','internship.view'])assert.equal(await m.p.locator('#nav [data-action="'+a+'"]').count(),0,a);
+ const retiredPrograms=await m.p.evaluate(async routes=>{
+  const results=[];for(const [method,path] of routes){const r=await fetch('/api/lc81/'+path,{method,headers:method==='POST'?{'Content-Type':'application/json','X-LC81-Request':'1'}:{},...(method==='POST'?{body:'{}'}:{})});results.push({path,status:r.status})}return results;
+ },[["GET","program/options"],["GET","program/detail"],["POST","program/save"],["POST","program/retire"],["GET","enrollment/options"],["GET","enrollment/detail"],["POST","enrollment/create"],["POST","enrollment/change"],["GET","preparation/options"],["GET","preparation/fact-options"],["POST","preparation/fact"],["GET","preparation/detail"],["POST","preparation/create"],["GET","resources?action=program.read"],["GET","resources?action=training.enrollment.read"],["GET","resources?action=preparation.read"]]);
+ for(const r of retiredPrograms)assert.equal(r.status,404,r.path);
+ console.log('LC95_CLEAN2D_BROWSER_RETIRED_PROGRAM_ROUTES_OK');
  const matrixNav=m.p.locator('#nav [data-action="matrix.read"]'),matrixGroup=m.p.locator('#nav details').filter({has:m.p.locator('[data-action="matrix.read"]')});
  if(!await matrixGroup.evaluate(e=>e.open))await matrixGroup.locator('summary').click();
  await matrixNav.click();await button(m.p,'Общая матрица всех навыков').click();
@@ -261,12 +255,12 @@ try{
  });
  assert.equal(retired.formsStatus,200);
  for(const entry of retired.results)assert.equal(entry.status,entry.path==='forms/export'?400:404,entry.path);
- assert(!retired.forms.forms.some(f=>[13,15,16].includes(f.id)));
+ assert(!retired.forms.forms.some(f=>[1,2,3,4,12,13,15,16,17].includes(f.id)));
  assert(!retired.forms.batch_types.some(f=>['order','supplement'].includes(f.kind)));
  console.log('LC95_CLEAN2B_BROWSER_RETIRED_HTTP_AND_FORMS_OK');
  await goSection('instruction.view');await m.p.getByRole('heading',{name:'Реестр инструктажей TWI',exact:true}).waitFor();
  await goSection('internship.view');await m.p.getByRole('heading',{name:'Шаблоны стажировки',exact:true}).waitFor();
- await goSection('mentoring.view');await m.p.getByRole('heading',{name:'Наставники и внутренние тренеры',exact:true}).waitFor();
+ await goSection('mentoring.view');await m.p.getByRole('heading',{name:'Инструкторы и внутренние тренеры',exact:true}).waitFor();
  await goSection('journal.view');await m.p.getByRole('heading',{name:'Журнал заданий и проведённых инструктажей',exact:true}).waitFor();
  await goSection('retraining.view');await m.p.getByRole('heading',{name:'Единая очередь оснований для переобучения',exact:true}).waitFor();
  await goSection('sop.evaluation.read');await m.p.getByRole('heading',{name:'Оценки СОП',exact:true}).last().waitFor();
@@ -464,7 +458,8 @@ try{
  await m.p.getByRole('heading',{name:'Расширенные отчёты LC7',exact:true}).waitFor();
  assert.equal(await m.p.locator('#content input[name=from]').count(),1);assert.equal(await m.p.locator('#content input[name=from]').inputValue(),prevDate);
  await button(m.p,'Компетенции и обеспеченность').click();await button(m.p,'Сформировать подробный отчёт').click();await m.p.getByRole('heading',{name:'Покрытие по подразделениям',exact:true}).waitFor();
- await button(m.p,'Подготовка сотрудников').click();
+ assert.equal(await button(m.p,'Подготовка сотрудников').count(),0);
+ await button(m.p,'Эффективность TWI').click();
  await button(m.p,'Сформировать подробный отчёт').click();
  await button(m.p,'Скачать полный отчёт XLSX').waitFor();
  await goSection('audit.history.read');
@@ -715,10 +710,7 @@ try{
      await indicator(p,'saved').waitFor({timeout:8000});
      assert(await p.locator('#content').evaluate(e=>e.childElementCount>0),'Empty destination');
      assert.equal(await p.locator('#status.error').count(),0,'Workspace error: '+(await p.locator('#status').textContent()));
-     if(action==='internship.view'){
-      assert.equal(await p.getByRole('heading',{name:'Шаблоны стажировки',exact:true}).count(),0,'Unauthorized site-wide template panel');
-      await p.getByRole('heading',{name:'Персональные программы стажировки',exact:true}).waitFor({timeout:8000});
-     }
+     assert(!['program.read','training.enrollment.read','preparation.read','internship.view'].includes(action));
      result.opened.push(action);
     }catch(e){result.failures.push({action,message:String(e.message||e).slice(0,400)})}
    }

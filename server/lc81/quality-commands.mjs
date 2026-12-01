@@ -6,12 +6,12 @@ import {auditMethods,trainingMethods,practicalCriteria,selfLevelsForMethod,AUDIT
 import {RC1_CRITERIA} from '../../src/modules/training/builtin-forms.js';
 import {SELF_V03} from '../../src/modules/training/standard-v03.js';
 import {workingSelfMethod,selfLevels as lc9SelfLevels,selfAttempt,validSelfValue} from '../../src/modules/training/self-plan.js';
-import {auditDetails,actionRows,actionStatus,actionSource,actionSourceOf,evidenceForAction,practicalEvidenceForAction,ACTION_KINDS,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
+import {auditDetails,actionRows,instructorRetrainingCandidate,actionStatus,actionSource,actionSourceOf,evidenceForAction,practicalEvidenceForAction,ACTION_KINDS,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
 import {sopEvidence} from '../../src/modules/library/sop-assessment-review.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
 import {evaluationAccess} from './sop-evaluation-commands.mjs';
 import {ACTION_VERIFY_DATE_BASIS} from '../../src/modules/training/action-calendar.js';
-import {auditResource,selfResource,developmentResource,practicalResource,taskResource,trainingAssignmentResource,enrollmentResource,personWorkResource,programResource} from './read-policy.mjs';
+import {auditResource,selfResource,developmentResource,practicalResource,taskResource,trainingAssignmentResource,personWorkResource,programResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
 import {taskOwnershipEvents,previousTaskOwner} from '../../src/modules/training/task-ownership.js';
@@ -176,15 +176,14 @@ export function createTask(db,a,f){
  return result;
 }
 function linkedCandidates(db,a,t,r){
- const typ={trainee_training:'assignment',instructor_training:'enrollment',development:'plan'}[t.kind];if(!typ||!t.subject_id)return {type:null,items:[]};
+ const typ={trainee_training:'assignment',instructor_training:'assignment',development:'plan'}[t.kind];if(!typ||!t.subject_id)return {type:null,items:[]};
  const newer=(type,id,sourceAt)=>{const e=one(db,"SELECT occurred_at FROM change_event WHERE entity_type=? AND entity_id=? AND operation='create' ORDER BY occurred_at,id LIMIT 1",[type,id]);return !!(e&&sourceAt&&e.occurred_at>sourceAt)};
  let items=[];
- if(typ==='assignment'){
+ if(t.kind==='instructor_training'){
+  items=rows(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND operation_id=? AND state<>'cancelled' ORDER BY assigned_on DESC,id",[t.subject_id,t.operation_id]).map(x=>instructorRetrainingCandidate(db,t,x.id)).filter(x=>x&&a.read('training.read',x.id)&&allowed(a,'training.detail',x.id,trainingAssignmentResource(db,x.id,a.day))&&allowed(a,'task.link',t.id,join(r,trainingAssignmentResource(db,x.id,a.day)))).map(x=>({id:x.id,label:'Обучение · '+x.assigned_on+' · '+x.state}));
+ }else if(typ==='assignment'){
   const p=find(db,'assessment_session',t.source_assessment_id);
   if(p)items=rows(db,"SELECT * FROM training_assignment WHERE trainee_id=? AND operation_id=? AND id<>? AND state<>'cancelled' ORDER BY assigned_on DESC,id",[t.subject_id,p.operation_id,t.source_assignment_id]).filter(x=>newer('training_assignment',x.id,p.recorded_at||p.assessed_at)&&a.read('training.read',x.id)&&allowed(a,'task.link',t.id,join(r,trainingAssignmentResource(db,x.id,a.day)))).map(x=>({id:x.id,label:'Обучение · '+x.assigned_on+' · '+x.state}));
- }else if(typ==='enrollment'){
-  const original=t.audit_id&&find(db,'audit_session',t.audit_id);
-  items=rows(db,"SELECT n.*,p.title FROM training_enrollment n JOIN training_program p ON p.id=n.program_id WHERE n.trainee_id=? AND n.state<>'cancelled' ORDER BY n.start_on DESC,n.id",[t.subject_id]).filter(x=>original&&newer('training_enrollment',x.id,original.recorded_at||original.observed_at)&&a.read('training.enrollment.read',x.id)&&allowed(a,'task.link',t.id,join(r,enrollmentResource(db,x,a.day)))).map(x=>({id:x.id,label:x.title+' · '+x.start_on+' · '+x.state}));
  }else items=rows(db,"SELECT * FROM development_plan WHERE person_id=? AND state<>'cancelled' ORDER BY due_on,id",[t.subject_id]).filter(x=>a.read('development.read',x.id)&&allowed(a,'task.link',t.id,join(r,developmentResource(db,x,a.day)))).map(x=>({id:x.id,label:x.title+' · '+x.state}));
  return {type:typ,items};
 }
@@ -226,14 +225,14 @@ export function taskDetail(db,a,id){
  const t=isId(id)?actionRows(db,id)[0]:null,r=taskResource(db,t,a.day);
  must(t&&a.read('task.read',id)&&allowed(a,'task.detail',id,r),404,'Карточка задачи недоступна');
  const status=actionStatus(db,t),open=['open','in_progress','ineffective'].includes(status),cap=k=>!!a.personId&&allowed(a,k,id,r);
- const follow=t.followup_assignment_id||t.followup_enrollment_id||t.followup_plan_id||null;
- const link=t.followup_assignment_id&&a.read('training.read',follow)&&allowed(a,'training.detail',follow,trainingAssignmentResource(db,follow,a.day))?{type:'assignment',id:follow}:t.followup_enrollment_id&&a.read('training.enrollment.read',follow)&&allowed(a,'training.enrollment.detail',follow,enrollmentResource(db,find(db,'training_enrollment',follow),a.day))?{type:'enrollment',id:follow}:t.followup_plan_id&&a.read('development.read',follow)&&allowed(a,'development.detail',follow,developmentResource(db,find(db,'development_plan',follow),a.day))?{type:'plan',id:follow}:null;
+ const follow=t.followup_assignment_id||t.followup_plan_id||null;
+ const link=t.followup_assignment_id&&a.read('training.read',follow)&&allowed(a,'training.detail',follow,trainingAssignmentResource(db,follow,a.day))?{type:'assignment',id:follow}:t.followup_plan_id&&a.read('development.read',follow)&&allowed(a,'development.detail',follow,developmentResource(db,find(db,'development_plan',follow),a.day))?{type:'plan',id:follow}:null;
  const canVerify=cap('task.verify')&&a.personId!==t.owner_id&&!previousTaskOwner(db,id,a.personId)&&status==='implemented';
  const handoff=handoffOptions(db,a,t,r,open);
  const ownership=a.personId&&a.handoffAllowed(id,r)?taskOwnershipEvents(db,id).map(h=>({at:h.at,previous:name(a,h.previous_owner_id),owner:name(a,h.owner_id),actor:name(a,h.actor_id),reason:h.reason})):[];
 
  return {id,rev:t.rev,title:t.title,owner:name(a,t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
-  cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!['trainee_training','instructor_training'].includes(t.kind)||!!follow),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
+  cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!['trainee_training','instructor_training'].includes(t.kind)||!!t.followup_assignment_id),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
   handoff,ownership,
   candidates:cap('task.link')&&open?linkedCandidates(db,a,t,r):{type:null,items:[]},evidence:canVerify?taskEvidence(db,a,t,r):{audits:[],practical:[]},
   verification:rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id])};
@@ -253,7 +252,7 @@ export function changeTask(db,a,f){
  }
  if(f.command==='start'){must(a.personId===t.owner_id&&exact(f.fields,[]),403,'Начало работы регистрирует исполнитель');p={command:'start'}}
  else if(f.command==='link'){
-  const c=linkedCandidates(db,a,t,r);must(exact(f.fields,['type','id'])&&f.fields.type===c.type&&c.items.some(x=>x.id===f.fields.id),422,'Связанная программа недоступна');p={command:'link_followup',...f.fields};
+  const c=linkedCandidates(db,a,t,r);must(exact(f.fields,['type','id'])&&f.fields.type===c.type&&c.items.some(x=>x.id===f.fields.id),422,'Связанное обучение или план недоступны');p={command:'link_followup',...f.fields};
  }else if(f.command==='cancel'){must(exact(f.fields,['reason'])&&txt(f.fields.reason),400,'Укажите причину');p={command:'cancel',...f.fields}}
  else{
   const v=f.fields,extended=exact(v,['outcome','evidence','audit_id','assessment_id','sop_evaluation_id','weighted_event_id']);must(a.personId!==t.owner_id&&!previousTaskOwner(db,t.id,a.personId)&&(extended||exact(v,['outcome','evidence','audit_id','assessment_id']))&&['effective','ineffective','insufficient'].includes(v.outcome)&&txt(v.evidence)&&(v.audit_id===null||isId(v.audit_id))&&(v.assessment_id===null||isId(v.assessment_id)),403,'Нужна независимая проверка');
