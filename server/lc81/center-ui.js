@@ -235,7 +235,6 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(kind==='analytics.read'){
      addMonthlyCharts();
      if(data.auditGroups?.length)header.append(panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—']))));
-     if(data.annual!==null)header.append(panel('Годовой контроль L1 · '+data.day.slice(0,4),data.annual.length?table(['Инструктор','Норма','Зачтено','Осталось','Состояние'],data.annual.map(x=>[x.person,x.required,x.actual,x.remaining,x.status])):empty()));
      if(data.currencies!==null)header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
     }
     for(const [name,items] of groups)header.append(panel(name,metricTable(items,show)));
@@ -244,6 +243,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
      header.append(panel('Связи показателей · не единый рейтинг',table(['От','К','Тип связи'],data.relations.map(r=>{const a=by.get(r.from),b=by.get(r.to);return [a.availability==='restricted'?a.label:button(a.label,()=>show(a.id)),b.availability==='restricted'?b.label:button(b.label,()=>show(b.id)),r.label]}))));
     }
    }
+   if(kind!=='metrics.read'&&data.annual!==null)header.append(panel('Годовой контроль L1 · '+data.day.slice(0,4),el('p','Только подтверждённый вне портала статус. Календарный год, не выбранный месячный период.','muted'),data.annual.length?table(['Инструктор','Норма','Зачтено','Осталось','Состояние'],data.annual.map(x=>[x.person,x.required??'—',x.actual??'—',x.remaining??'—',x.status])):empty('Нет инструкторов в выбранной области.')));
    if(Object.hasOwn(data,'training_activity'))header.append(trainingActivityPanel(data.training_activity,'Обучение по СОП',sub));
    header.append(assistant({type:'report',kind,scope:s,group:'all'},'ИИ-помощник отчёта'),evidence,sub);out.replaceChildren(header);
    if(kind==='metrics.read'&&pendingMetric){

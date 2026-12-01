@@ -2,6 +2,7 @@ import {schedulePending} from './center-planning.js';
 import {REVISION_TITLE_SQL} from '../library/revision-title.js';
 import {rows} from '../../core/primitives.js';
 import {TWI_POLICY} from './standard-v03.js';
+import {instructorStatuses,instructorWorkPeriods,statusWorkIntersection,statusActive,validStatusDate} from './instructor-status.js';
 import {scoreQuestions,actionRows,actionStatus} from './audit-domain.js';
 export const pctText=v=>v===null?'—':(Math.round(v*10)/10).toLocaleString('ru-RU')+'%';
 export function auditRegistry(db){
@@ -28,28 +29,36 @@ export function centerAuditIndicators(db,day){
  return {auditCount:audits.length,month,versionId:versions.length===1?versions[0]:null,methodCount:versions.length,overdue:open.filter(a=>a.due_on&&a.due_on<day).length,verification:open.filter(a=>a.displayState==='implemented').length,retraining:open.filter(a=>['instructor_training','trainee_training'].includes(a.kind)).length,scheduled:rows(db,"SELECT * FROM schedule_event WHERE kind='audit' AND state IN('planned','done')").filter(x=>schedulePending(db,x)).length,repeated:month?.repeated.length??null};
 }
 
-// The norm concerns calendar years and certified instructors, not a monthly target.
-// Provisional conservative unit: one assignment per actual instruction day.
-// A later report or alternative methodology never creates another instruction fact.
-// The year and certificate validity are evaluated against the linked fact date.
-export function annualAuditCoverage(db,year,asOf,{eligible=()=>true}={}){
- if(!/^\d{4}$/.test(String(year))||typeof asOf!=='string')return [];
+// One annual L1 calculation. The external status intersects actual role
+// and employment, independently from authorization to teach an operation.
+// The existing conservative unit is one assignment per actual instruction day.
+export function annualAuditCoverage(db,year,asOf){
+ if(!/^\d{4}$/.test(String(year))||!validStatusDate(asOf))return [];
  const from=String(year)+'-01-01',end=String(year)+'-12-31',to=end<asOf?end:asOf;
- if(to<from)return [];
- const certs=rows(db,`SELECT c.*,p.display_name FROM mentor_credential c JOIN person p ON p.id=c.person_id WHERE c.kind='certificate' AND c.role='instructor' AND c.issued_on<=? AND coalesce(c.valid_until,'9999-12-31')>=? AND (c.revoked_at IS NULL OR substr(c.revoked_at,1,10)>?) ORDER BY p.display_name,c.issued_on`,[to,from,from]);
- const valid=(c,date)=>c.issued_on<=date&&(!c.valid_until||c.valid_until>=date)&&(!c.revoked_at||c.revoked_at.slice(0,10)>date);
- const grouped=new Map();for(const c of certs){if(!grouped.has(c.person_id))grouped.set(c.person_id,{personId:c.person_id,name:c.display_name,certificates:[],audits:[],unlinked:[],duplicates:[],seen:new Set()});grouped.get(c.person_id).certificates.push(c)}
+ if(to<from||!validStatusDate(from))return [];
+ const statuses=instructorStatuses(db),grouped=new Map(instructorWorkPeriods(db,from,to).map(g=>{
+  const confirmations=statuses.filter(s=>s.person_id===g.personId&&g.periods.some(p=>statusWorkIntersection(s,p)));
+  return [g.personId,{...g,confirmations,audits:[],unlinked:[],duplicates:[],seen:new Set()}];
+ }));
+ const working=(g,date)=>g.periods.some(p=>p.from<=date&&p.to>=date)&&g.confirmations.some(s=>statusActive(s,date));
  const facts=new Map(rows(db,'SELECT id,assignment_id,held_at FROM training_session WHERE stage_code IS NOT NULL').map(x=>[x.id,x]));
- for(const a of auditRegistry(db).filter(eligible).sort((a,b)=>a.observed_at.localeCompare(b.observed_at)||a.id.localeCompare(b.id))){
-  const report=a.observed_at.slice(0,10),g=grouped.get(a.mentor_id);if(!g||a.state!=='final'||report>asOf)continue;
-  const fact=facts.get(a.training_session_id),d=fact?.held_at?.slice(0,10);
-  if(!a.assignment_id||!fact||fact.assignment_id!==a.assignment_id||!a.observed||!d||d>report){
-   if(report>=from&&report<=to&&g.certificates.some(c=>valid(c,report)))g.unlinked.push(a);
-   continue
+ for(const a of auditRegistry(db).sort((a,b)=>a.observed_at.localeCompare(b.observed_at)||a.id.localeCompare(b.id))){
+  const report=a.observed_at.slice(0,10),g=grouped.get(a.mentor_id);
+  if(!g||a.state!=='final'||a.method_code!=='TWI_L1_RC1'||a.legacy_context_json||a.expected!==20||report>asOf)continue;
+  const fact=facts.get(a.training_session_id),date=fact?.held_at?.slice(0,10);
+  const linked=!!(a.assignment_id&&fact&&fact.assignment_id===a.assignment_id&&date&&date<=report);
+  const on=linked?date:report;
+  if(on<from||on>to)continue;
+  const entry={...a,fact_on:linked?date:null};
+  if(!linked||!a.observed||!working(g,date)){
+   g.unlinked.push({...entry,reason:!linked?'Нет точного факта инструктажа':!a.observed?'Нет бинарных наблюдений':!g.confirmations.length?'Внешний статус не подтверждён':'Факт вне подтверждённого рабочего периода'});continue;
   }
-  if(d<from||d>to||!g.certificates.some(c=>valid(c,d)))continue;
-  const entry={...a,fact_on:d},k=fact.assignment_id+':'+d;
-  if(g.seen.has(k)){g.duplicates.push(entry);continue}g.seen.add(k);g.audits.push(entry)
+  const k=fact.assignment_id+':'+date;
+  if(g.seen.has(k)){g.duplicates.push({...entry,reason:'Повтор того же назначения за день'});continue}
+  g.seen.add(k);g.audits.push(entry);
  }
- return [...grouped.values()].map(({seen,...g})=>{const remaining=Math.max(0,TWI_POLICY.auditsPerCalendarYear-g.audits.length);return {...g,year:String(year),remaining,required:TWI_POLICY.auditsPerCalendarYear,closed:end<asOf,status:remaining?(end<asOf?'Не выполнено за год':'Осталось до конца года'):'Норма выполнена'}})
+ return [...grouped.values()].map(({seen,...g})=>{
+  const required=g.confirmations.length?TWI_POLICY.auditsPerCalendarYear:null,remaining=required===null?null:Math.max(0,required-g.audits.length),closed=end<asOf;
+  return {...g,year:String(year),remaining,required,closed,status:required===null?'Внешний статус не подтверждён':remaining?(closed?'Не выполнено за год':'Осталось до конца года'):'Норма выполнена'};
+ });
 }

@@ -3,7 +3,7 @@
 // certification, supervised candidate practice can be documented separately.
 import {one,rows,isId,uuid,canonical} from '../../src/core/db.js';
 import {AUDIT_V03,SELF_V03,TWI_POLICY} from '../../src/modules/training/standard-v03.js';
-import {auditRegistry,annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
+import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
 import {progressFor,certificateValid,currentStandard} from '../../src/modules/training/training-facts.js';
 import {personWorkResource,programResource} from './read-policy.mjs';
 import {recordAccess} from './center-commands.mjs';
@@ -103,10 +103,8 @@ export function candidateEvidence(db,a,id,from,to){
  const certs=rows(db,"SELECT * FROM mentor_credential WHERE person_id=? AND role='instructor' AND kind='certificate' ORDER BY issued_on DESC,id",[id]).filter(x=>a.read('credential.read',x.id)&&certificateValid(db,x.id,a.day));
  const vt=Object.fromEntries(['vt_full','vt_exam','vt_interview'].map(k=>[k,actual.filter(x=>x.kind===k).length]));
  const allVisible=['credential.read','training.read','training.detail','audit.read','audit.detail','self.read','self.detail','sop.read_history'].every(k=>site(db,a,k));
- // The standard gives the annual count but not a deduplication rule for mixed
- // methods. Show a conservative corporate-only result, never combine scores.
- const year=to.slice(0,4);
- const norm=allVisible?annualAuditCoverage(db,year,a.day,{eligible:x=>x.method_code==='TWI_L1_APP13'&&x.expected===17&&x.observed===17&&exactMethod(db,x.version_id,AUDIT_V03)}).find(x=>x.personId===id):null;
+ // Annual L1 coverage belongs only to the actual audit workspace; a
+ // candidate/qualification report cannot produce a different annual norm.
  const rc=audits.filter(x=>x.method_code==='TWI_L1_RC1').length;
  const observed=[...instructions.values()].filter(x=>x.observed).length;
  const selfCount=self.length+actual.filter(x=>x.kind==='app14').length;
@@ -123,7 +121,7 @@ export function candidateEvidence(db,a,id,from,to){
  const trainees=can_record?rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name').filter(x=>x.id!==id&&x.id!==a.personId&&who(a,x.id)&&canRegister(db,a,id,a.day,[x.id])).map(x=>({id:x.id,name:x.name})):[];
  return {id,name:name(a,id),day:a.day,from,to,checks,all_visible:allVisible,can_record,revisions,trainees,kinds:CANDIDATE_KINDS,
   sops:[...sop.values()],instructions:[...instructions.values()],evaluations,self,saved,app13:AUDIT_V03.criteria.map(q=>q.question),app14:SELF_V03.criteria.map(q=>q.question),
-  annual:norm?{year,required:norm.required,actual:norm.audits.length,remaining:norm.remaining,duplicates:norm.duplicates.length,unlinked:norm.unlinked.length}:null,rc1_in_period:rc};
+  rc1_in_period:rc};
 }
 export function recordCandidateEvidence(db,a,f){
  must(exact(f,['person_id','kind','held_on','reference','fields'])&&isId(f.person_id)&&Object.hasOwn(CANDIDATE_KINDS,f.kind)&&date(f.held_on)&&f.held_on<=a.day&&txt(f.reference)&&f.fields&&typeof f.fields==='object',400,'Укажите вид, фактическую дату и реквизиты документа');

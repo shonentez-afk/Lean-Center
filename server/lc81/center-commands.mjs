@@ -15,6 +15,7 @@ import {centerProjection,personUnit} from '../../src/modules/training/center-ove
 import {centerAttention,scopedAttention} from '../../src/modules/training/center-attention.js';
 import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modules/training/metric-catalog.js';
 import {annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
+import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
 import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
 import {evaluationAccess} from './sop-evaluation-commands.mjs';
@@ -223,7 +224,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   if(!relevant(x.date,true,x.people))continue;
   if(x.page==='audit'){
    const p=annualByPerson.get(x.options.personId);
-   if(!p||!who(a,p.personId)||!p.certificates.every(c=>a.read('credential.read',c.id))||![...p.audits,...p.unlinked,...p.duplicates].every(q=>recordAccess(db,a,'audit',q.id)))continue;
+   if(!p||!annualReadable(db,a,p))continue;
    const r=personWorkResource(db,[p.personId],a.day);
    if(!r)continue;
    add({anchor:p.personId,key:x.key,date:x.date,type:x.type,title:name(a,p.personId),owner:name(a,x.ownerId),state:x.state,pending:true,route:{type:'person',id:p.personId}},{...r,self:p.personId},x.people);
@@ -364,9 +365,11 @@ export function centerWorkspace(db,a,k,scope){
   const economics=effectOverview(db,{day:a.day,from:scope.from,to:scope.to,unitId:scope.unit_id});
   if(economics.effects.every(e=>recordAccess(db,a,'roi',e.id)))out.currencies=p.currencies;
  }
- if(full(['credential.read','audit.read','audit.detail','person.read_basic','training.read','training.detail'])){
-  const year=a.day.slice(0,4),annual=annualAuditCoverage(db,year,a.day).filter(x=>!scope.unit_id||personUnit(db,x.personId,a.day)===scope.unit_id);
-  if(annual.every(x=>who(a,x.personId)&&x.certificates.every(c=>a.read('credential.read',c.id))&&[...x.audits,...x.unlinked,...x.duplicates].every(q=>recordAccess(db,a,'audit',q.id))))out.annual=annual.map(x=>({person:name(a,x.personId),person_id:x.personId,required:x.required,actual:x.audits.length,remaining:x.remaining,status:x.status}));
+ if(can(['authorization.read','audit.read','audit.detail','person.read_basic'])){
+  const year=a.day.slice(0,4),annual=annualCohort(db,a,year,scope.unit_id);
+  // A filter selects the cohort, not a subset of its source facts. Fail
+  // closed for incomplete rights rather than publishing an understated total.
+  if(annual.every(x=>annualReadable(db,a,x)))out.annual=annual.map(x=>annualRow(a,x));
  }
  if(k==='center.read'){
   const attention=scopedAttention(db,a.day,scope.unit_id,centerAttention(db,a.day),null);
