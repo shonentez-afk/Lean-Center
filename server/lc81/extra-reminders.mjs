@@ -4,7 +4,7 @@ import {one,rows,isId} from '../../src/core/db.js';
 import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
-import {admissionStatus,isCurrentStandard} from '../../src/modules/training/domain.js';
+import {admissionStatus,isCurrentStandard,externalAuthorizationBasis,externalInstructorEligible} from '../../src/modules/training/domain.js';
 import {currentSopReviewRows,currentSopReviewRow,sopReviewOwner,localReviewEmployment} from './sop-review-owner.mjs';
 import {matrixReminderTargets,matrixReminderView,matrixReminderEvidence} from './matrix-cycle.mjs';
 
@@ -80,13 +80,21 @@ export function extraReminderView(db,a,j){
  if(kind==='credential_due'&&(r.kind!=='certificate'||r.issued_on>a.day))return null;
  if(kind==='appointment_due'||kind==='authorization_due'){
   if(r.valid_from>a.day)return null;
-  // Do not suggest renewing an order/right that has already lost its
-  // certificate or underlying appointment through revocation.
-  const cert=find(db,'mentor_credential',r.credential_id);
-  if(!cert||cert.revoked_at||cert.person_id!==r.person_id)return null;
-  if(kind==='authorization_due'){
-   const app=find(db,'mentor_appointment',r.appointment_id);
-   if(!app||app.revoked_at||app.person_id!==r.person_id)return null;
+  if(kind==='authorization_due'&&r.credential_id===null&&r.appointment_id===null){
+   // The LC9 authority has its own verified create event. Do not require
+   // documents or use authorizationValid(day): an expired authority must
+   // still be visible as overdue, not silently vanish at the deadline.
+   if(!externalAuthorizationBasis(db,r)||!externalInstructorEligible(db,r.person_id,a.day)||
+      !one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[r.operation_id]))return null;
+  }else{
+   // Legacy document-backed reminders remain dependent on their sources
+   // until the obsolete register is removed in a separate clean slice.
+   const cert=find(db,'mentor_credential',r.credential_id);
+   if(!cert||cert.revoked_at||cert.person_id!==r.person_id)return null;
+   if(kind==='authorization_due'){
+    const app=find(db,'mentor_appointment',r.appointment_id);
+    if(!app||app.revoked_at||app.person_id!==r.person_id)return null;
+   }
   }
  }
  const what={credential_due:'срок сертификата',appointment_due:'срок назначения наставника',authorization_due:'срок полномочий наставника'}[kind];

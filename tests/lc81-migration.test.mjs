@@ -318,12 +318,17 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const expiringOrder=await store.changeMentor(manager.id,1,mentorCmd('appointment',{credential_id:expiring.id,order_number:'LC825-EXPIRING-ORDER',order_on:today,approved_by:x.f.actor,valid_from:today,valid_to:due,acknowledged_on:today,evidence:'Учебный приказ со сроком'}));
   const expiringAuth=await store.changeMentor(manager.id,1,mentorCmd('authorization',{person_id:x.f.mentor,operation_id:operation.id,valid_from:today,valid_to:due,external_basis:'QA внешнее основание срочного полномочия'}));
   await store.runNotificationBackground();
-  for(const [kind,id] of [['credential_due',expiring.id],['appointment_due',expiringOrder.id],['authorization_due',expiringAuth.id]]){assert(reminder(instructor,kind,id)?.pending);assert.equal(reminder(worker,kind,id),undefined)}
-  await store.changeMentor(manager.id,1,mentorCmd('authorization',{reason:'Учебный отзыв'},expiringAuth.id,expiringAuth.rev));
-  assert.equal(reminder(instructor,'authorization_due',expiringAuth.id),undefined);
+  for(const [kind,id] of [['credential_due',expiring.id],['appointment_due',expiringOrder.id],['authorization_due',expiringAuth.id]]){assert(reminder(instructor,kind,id)?.pending,kind);assert.equal(reminder(worker,kind,id),undefined,kind)}
+  const externalNotice=reminder(instructor,'authorization_due',expiringAuth.id);
+  assert.equal(externalNotice.due_on,due);assert.deepEqual(externalNotice.route,{type:'authorization',id:expiringAuth.id});
   await store.changeMentor(manager.id,1,mentorCmd('appointment',{reason:'Учебный отзыв'},expiringOrder.id,expiringOrder.rev));
   await store.changeMentor(manager.id,1,mentorCmd('credential',{reason:'Учебный отзыв'},expiring.id,expiring.rev));
   assert.equal(reminder(instructor,'credential_due',expiring.id),undefined);assert.equal(reminder(instructor,'appointment_due',expiringOrder.id),undefined);
+  assert(reminder(instructor,'authorization_due',expiringAuth.id)?.pending,'external authority reminder survives unrelated document revocation');
+  assert.equal(reminder(worker,'authorization_due',expiringAuth.id),undefined);
+  await store.changeMentor(manager.id,1,mentorCmd('authorization',{reason:'Учебный отзыв'},expiringAuth.id,expiringAuth.rev));
+  assert.equal(reminder(instructor,'authorization_due',expiringAuth.id),undefined);
+  console.log('LC95_CLEAN2A_EXTERNAL_AUTHORITY_REMINDER_SCOPE_REVOCATION_OK');
   const headRole=(await store.createReference(admin.id,'business_role',{code:'QA-HEAD-LC81',name:'Руководитель обучения QA'})).id;
   const headAssignment=(await store.createReference(admin.id,'role_assignment',{person_id:x.f.other,role_id:headRole,valid_from:'2020-01-01',valid_to:null})).id;
   const head=await store.createAccount(admin.id,{person_id:x.f.other,login:'secure-head',password:password(),generate:false});
