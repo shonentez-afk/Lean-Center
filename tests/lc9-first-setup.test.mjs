@@ -844,7 +844,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const planEffect={annualGross:1000,investment:200,annualCost:100};
   const roiPacket={study_id:null,action_id:leadTask.id,owner_id:other.id,unit_id:saved.unit_id,currency:'RUB',method:'direct',title:'Учебный эффект TWI',plan:planEffect,plan_basis:'Обезличенный расчёт по мероприятию',review_due:plus(saved.day,30)};
   const effect=await ok('roi/create',roiUser.cookie,roiPacket);
-  assert.equal((await req('roi/create',roiUser.cookie,roiPacket)).status,422);
+  // Used sources are removed from the options before domain create, so the
+  // existing protected endpoint deliberately reports unavailable source (403).
+  const duplicateEffect=await req('roi/create',roiUser.cookie,roiPacket);assert.equal(duplicateEffect.status,403,await duplicateEffect.clone().text());assert.equal((await duplicateEffect.json()).error,'Источник, подразделение или ответственный недоступны');
+  assert(!(await ok('roi/options',roiUser.cookie)).actions.some(x=>x.id===leadTask.id));
   const effectDetail=()=>ok('roi/detail?id='+effect.id,roiUser.cookie);
   const reportUrl='center/view?kind=analytics.read&unit_id='+saved.unit_id+'&'+period;
   const firstEffect=await effectDetail();assert.equal(firstEffect.plan.result.roi,350);assert(!firstEffect.actual);assert(firstEffect.cap.plan&&firstEffect.cap.measure&&!firstEffect.cap.fact);

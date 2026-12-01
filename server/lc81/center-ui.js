@@ -527,7 +527,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  function roiPanel(items,user){
   const host=el('div'),n=panel('Экономический эффект',el('p','Годовые сценарии, факты за закрытые периоды и денежные цели — разные сущности. Финансовые детали требуют отдельных полномочий уровня предприятия.'));
   if(user.person_id&&user.permissions.includes('roi.create'))n.append(button('Создать карточку эффекта',()=>roiEditor(host),'primary'));
-  if(user.permissions.includes('roi.detail')&&user.permissions.includes('analytics.read'))n.append(button('Отчёт по экономическому эффекту',async()=>{if(discard())hostSet(host,await report('analytics.read','roi'))}));
+  if(user.lc9&&user.permissions.includes('roi.detail')&&user.permissions.includes('analytics.read'))n.append(button('Отчёт по экономическому эффекту',async()=>{if(discard())hostSet(host,await report('analytics.read','roi'))}));
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }
