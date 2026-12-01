@@ -1275,12 +1275,39 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.verification.length)n.append(table(['Дата проверки','Результат','Основание'],d.verification.map(v=>[v.checked_at,v.outcome,v.evidence_note])));
   n.append(sub);n.append(assistant({type:'task',id}));setContent(host,n);
  }
+ async function annualPanel(host,filter={year:'',person_id:'',unit_id:''}){
+  if(!discard())return;
+  const query=new URLSearchParams(Object.entries(filter).filter(([,v])=>v)),d=await api('quality/annual?'+query),n=panel('Годовой контроль L1',el('p','Три зачтённых аудита за календарный год для инструктора с подтверждённым внешним статусом. Показаны только записи с полным доступом к исходным фактам. Месячное планирование отдельно.'));
+  const year=number('year','Календарный год',1900,Number(d.day.slice(0,4)),Number(d.filter.year)),unit=optional('unit_id','Подразделение',opts(d.units));
+  unit.querySelector('select').value=d.filter.unit_id;
+  n.append(year,unit,button('Применить фильтр',()=>annualPanel(host,{year:String(year.querySelector('input').value),unit_id:unit.querySelector('select').value,person_id:d.filter.person_id})));
+  if(d.filter.person_id)n.append(button('Все доступные инструкторы',()=>annualPanel(host,{...d.filter,person_id:''})));
+  if(d.can_export)n.append(button('Выгрузить годовой контроль XLSX',()=>downloadForm('annual_l1',d.filter)));
+  if(d.people.length){const end=dt('valid_to','Окончание периода (включительно, необязательно)','');end.querySelector('input').required=false;
+   n.append(groups('Подтвердить внешний статус инструктора',[el('p','Начало зачёта: '+d.day+'. Обратный зачёт не включён. Статус не выдаёт право обучать.'),select('person_id','Инструктор',opts(d.people)),end,input('basis','Внешнее основание (без загрузки документа)')],'Подтвердить',async f=>{
+    await api('quality/instructor-status',{command:'confirm',person_id:value(f,'person_id'),valid_from:d.day,valid_to:value(f,'valid_to')||null,basis:value(f,'basis')});f.lcResetForm?.();note('Внешний статус зарегистрирован. Полномочия не изменены.');await annualPanel(host,d.filter);
+   }));
+  }
+  if(!d.items.length)n.append(empty());
+  for(const r of d.items){
+   const b=panel(r.person,el('p',r.required===null?r.status:r.actual+' из '+r.required+' · осталось '+r.remaining+' · '+r.status),el('p','Повторные отчёты: '+r.duplicates+' · не зачтено: '+r.unlinked));
+   b.append(table(['Рабочий период с','По','Подразделение'],r.periods.map(p=>[p.from,p.to,p.unit||'—'])));
+   for(const c of r.confirmations){b.append(el('p',c.valid_from+' — '+(c.closed_on||c.valid_to||'без срока')+' · '+c.basis+' · '+(c.confirmed_by||'Подтвердивший недоступен')));
+    if(c.closure_reason)b.append(el('p','Закрыто: '+c.closure_reason+' · '+(c.closed_by||'Ответственный недоступен')));
+    if(c.can_close)b.append(groups('Закрыть период текущей датой (включительно)',[input('reason','Основание')],'Закрыть',async f=>{await api('quality/instructor-status',{command:'close',id:c.id,expected_revision:c.rev,reason:value(f,'reason')});f.lcResetForm?.();note('Период закрыт; история сохранена.');await annualPanel(host,d.filter)}));
+   }
+   if(r.observations.length){const nested=el('div');b.append(table(['Дата инструктажа','Дата наблюдения','Операция','Зачёт','Причина','Источник'],r.observations.map(x=>[x.date||'—',x.observed_at,x.operation||'—',x.result,x.reason||'—',button('Открыть аудит',()=>openLinked(nested,{type:'audit',id:x.id}))])),nested)}
+   n.append(b);
+  }
+  setContent(host,n);
+ }
  function qualityPanel(page,items,user){
   const titles={'development.read':'Планы развития','audit.read':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
   const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create','Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
   const [permission,label,fn]=specs[page];if(user.person_id&&user.permissions.includes(permission))n.append(button(label,fn,'primary'));
   if(page==='audit.read'){
    n.append(el('p','Единая рабочая форма: 20 вопросов, четыре этапа TWI. Аудит проводится из назначенного события.'));
+   if(['authorization.read','audit.read','audit.detail'].every(k=>user.permissions.includes(k)))n.append(button('Годовой контроль L1',()=>annualPanel(host)));
   }
   if(!items.length)n.append(empty());
   else if(page==='development.read')n.append(table(['Сотрудник','План','Начало','Срок','Состояние','Действия'],items.map(r=>[r.person_name,r.title,r.start_on,r.due_on,state[r.state]||r.state,r.can_detail?button('Открыть план',()=>developmentCard(host,r.id)):'—'])));
@@ -1559,5 +1586,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,programPanel,mentorWorkflow,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

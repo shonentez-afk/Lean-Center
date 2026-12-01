@@ -300,6 +300,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/quality/install'){reply(res,200,await store.installMentorMethod(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&['/api/lc81/quality/self-plan/create','/api/lc81/quality/self-plan/draft','/api/lc81/quality/self-plan/submit','/api/lc81/quality/self-plan/review','/api/lc81/quality/self-plan/reviewer'].includes(p)){const method={create:'createSelfPlan',draft:'saveSelfDraft',submit:'submitSelfPlan',review:'reviewSelf',reviewer:'setSelfReviewer'}[p.split('/').at(-1)];reply(res,200,await store[method](a.id,a.credential_revision,await body(req,512*1024)));return}
    if(req.method==='POST'&&p==='/api/lc81/quality/void'){reply(res,200,await store.voidAudit(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='GET'&&p==='/api/lc81/quality/annual'){reply(res,200,store.instructorAnnual(a.id,a.credential_revision,Object.fromEntries(['year','person_id','unit_id'].map(k=>[k,url.searchParams.get(k)]))));return}
+   if(req.method==='POST'&&p==='/api/lc81/quality/instructor-status'){reply(res,200,await store.changeInstructorStatus(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/tasks/detail'){reply(res,200,store.taskDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/tasks/options'){reply(res,200,await store.taskOptions(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/tasks/create'){reply(res,200,await store.createTask(a.id,a.credential_revision,await body(req)));return}

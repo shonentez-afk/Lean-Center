@@ -676,7 +676,7 @@ const remarksUI=createRemarksUI({api,button,panel,table,el,input,select,form,val
 libraryUI=createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh:refreshIndicator,render,discard,check,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),openLinked,twiReport:context=>finalUI.twiReport(context),assignRollout:(host,context,onSaved)=>trainingUI.rolloutAssignmentEditor(host,context,onSaved),downloadForm,openApproval:id=>approvalUI.detail($('content'),id),openFamiliarization,beginRemark:(host,source,back)=>{const previous=page;return remarksUI.begin(host,source,back?async()=>{const before=host.firstElementChild;await back();if(host===$('content')&&before!==host.firstElementChild){page=previous;buildNav();rememberPage()}}:null)},canRemark:()=>!!user?.person_id,openWork:(host,item,place)=>item.type==='audit'?centerUI.workplaceAudit(host,item.id,place):trainingUI.workplaceTraining(host,item.id,place)});
 async function downloadForm(kind,id=null,appendix=null,version=null){
  const generation=authGeneration;
- const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:kind==='production_overview'?{kind,filter:id.filter,token:id.token}:['matrix_slice','matrix_scoped'].includes(kind)?{kind,...id}:{kind,id,appendix})});
+ const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:kind==='production_overview'?{kind,filter:id.filter,token:id.token}:['matrix_slice','matrix_scoped','annual_l1'].includes(kind)?{kind,...id}:{kind,id,appendix})});
  if(!r.ok){const b=await r.json().catch(()=>({}));throw Object.assign(Error(b.error||'Выгрузка не подтверждена'),{status:r.status})}
  const filename=r.headers.get('Content-Disposition')?.match(/filename="(TWI-03-[A-Za-z0-9-]+\.(?:xlsx|docx|zip))"/)?.[1];
  if(!filename)throw Error('Сервер не подтвердил имя документа');
@@ -795,6 +795,7 @@ async function openLinked(host,r){
  leaveApproved++;try{await openLinkedRecord(host,r);const live=host.querySelector('[data-lc833-state]');return generation===authGeneration&&host.isConnected&&(!live||live.dataset.lc833State==='current')&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
 }
 async function openLinkedRecord(host,r){
+ if(r.type==='annual_l1')return trainingUI.annualPanel(host,{year:r.year||'',person_id:r.id,unit_id:r.unit_id||''});
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);
  if(r.type==='frv_report')return finalUI.frvDetail(host,r.id);
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);

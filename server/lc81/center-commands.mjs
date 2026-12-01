@@ -227,7 +227,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
    if(!p||!annualReadable(db,a,p))continue;
    const r=personWorkResource(db,[p.personId],a.day);
    if(!r)continue;
-   add({anchor:p.personId,key:x.key,date:x.date,type:x.type,title:name(a,p.personId),owner:name(a,x.ownerId),state:x.state,pending:true,route:{type:'person',id:p.personId}},{...r,self:p.personId},x.people);
+   add({anchor:p.personId,key:x.key,date:x.date,type:x.type,title:name(a,p.personId),owner:name(a,x.ownerId),state:x.state,pending:true,route:{type:'annual_l1',id:p.personId,year:p.year}},{...r,self:p.personId},x.people);
   }else if(x.page==='knowledge_bank'){
    const link=recordAccess(db,a,'bank',x.options.id);if(!link)continue;
    add({anchor:link.id,key:x.key,date:x.date,type:x.type,title:x.title,owner:name(a,x.ownerId),state:x.state,pending:true,route:routeOf(link)},link.resource,x.people);
@@ -377,7 +377,10 @@ export function centerWorkspace(db,a,k,scope){
   const extra={sop_passport:PER_SOURCE.sop,training_revision:PER_SOURCE.training,prep_finish:PER_SOURCE.preparation,supplements_draft:['supplement.read','supplement.detail'],bank_stale:['bank.read','bank.detail'],bank_unregistered:['bank.read','bank.detail']};
   for(const x of attention.items){
    let ok=ids[x.id]?available(ids[x.id]):extra[x.id]?can(extra[x.id]):false;
-   if(x.id==='annual_l1')ok=out.annual!==null;
+   if(x.id==='annual_l1'){
+    if(out.annual!==null){const affected=out.annual.filter(p=>p.remaining>0);if(affected.length)out.attention.push({id:x.id,group:x.group,priority:x.priority,label:x.label,basis:x.basis,advice:x.advice,count:affected.length,records:affected.slice(0,20).map(p=>({key:p.person_id,label:p.person,date:p.year+'-12-31',route:{type:'annual_l1',id:p.person_id,year:p.year,unit_id:scope.unit_id}})),scope:x.scope})}
+    continue;
+   }
    if(['bank_stale','bank_unregistered'].includes(x.id))ok=full(extra[x.id]);
    if(x.evidenceMismatch)ok=false;
    const records=Array.isArray(x.records)?x.records:[];

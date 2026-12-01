@@ -46,6 +46,7 @@ import {calendarWorkspace,calendarOptions,calendarDetail,createSchedule,changeSc
 import {roiOptions,roiView,roiDetail,createRoi,changeRoi,roiMeasureContext,measureRoi,roiTwiOptions,previewRoiTwi} from './roi-commands.mjs';
 import {competencyOptions,competencyChange,competencyView,assessmentDetail} from './competency-commands.mjs';
 import {mentorOptions,changeMentor,mentorView} from './mentor-commands.mjs';
+import {instructorAnnualView,changeInstructorStatus,checkInstructorStatusIntegrity,annualWorkbook} from './lc9-annual-status.mjs';
 import {mentorWorkspace} from './mentor-workspace.mjs';
 import {candidateOptions,candidateEvidence,recordCandidateEvidence,voidCandidateEvidence} from './certification-evidence.mjs';
 import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment,developmentFromMatrix,bankOptions,bankDetail,saveBank,developmentView} from './development-commands.mjs';
@@ -438,6 +439,7 @@ function checkPrivate(db){
  remarkPhotoRefs(db);
  checkRemarkRoutingIntegrity(db);
  checkOrgLinksIntegrity(db);
+ checkInstructorStatusIntegrity(db);
  checkMatrixPeriodIntegrity(db);
  checkMatrixLayoutIntegrity(db);
  checkMatrixRuleIntegrity(db);
@@ -1098,6 +1100,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   candidateEvidence(actor,revision,id,from,to){return read(db=>candidateEvidence(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id,from,to))},
   recordCandidateEvidence(actor,revision,f){return mutate(db=>recordCandidateEvidence(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   voidCandidateEvidence(actor,revision,f){return mutate(db=>voidCandidateEvidence(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
+  instructorAnnual(actor,revision,filter){return read(db=>instructorAnnualView(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),filter))},
+  changeInstructorStatus(actor,revision,input){return mutate(db=>changeInstructorStatus(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   mentorOptions(actor,revision,kind){return read(db=>mentorOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
   changeMentor(actor,revision,input){return mutate(db=>changeMentor(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   calendarWorkspace(actor,revision,query){return read(db=>{
@@ -1734,7 +1738,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   formsCatalog(actor,revision){return read(db=>formsCatalog(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   exportForm(actor,revision,input){
    let result;
-   return mutate(db=>{const user=checkedAccount(db,actor,revision);result=prepareForm(db,trainingAccess(db,user,day(db)),input,lc9AdminContext(db,user));return result},async()=>{await serializeForm(result)});
+   return mutate(db=>{const user=checkedAccount(db,actor,revision);const a=trainingAccess(db,user,day(db));result=input?.kind==='annual_l1'?annualWorkbook(db,a,input):prepareForm(db,a,input,lc9AdminContext(db,user));return result},async()=>{await serializeForm(result)});
   },
   employmentDetail(actor,revision,id){return read(db=>employmentDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   transferEmployment(actor,revision,input){return mutate(db=>transferEmployment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input,config(db).site))},
