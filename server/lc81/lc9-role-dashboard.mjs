@@ -19,6 +19,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {createHash} from 'node:crypto';
 import {leadershipSpec} from './lc9-leadership-boundary.mjs';
 import {leadershipTree,leadershipSections} from './lc9-leadership-dashboard.mjs';
+import {leadershipTaskSection} from './lc9-leadership-management.mjs';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -32,7 +33,7 @@ const PROFILES=Object.freeze({
  LC81_TWI_SAFETY_HEAD:profile('Дашборд охраны труда',false,['safety']),
  LC81_TWI_DIRECTOR:profile('Дашборд директора предприятия',false,['director','publish'])
 });
-const STATUS=Object.freeze({no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена'});
+const STATUS=Object.freeze({no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
 const WORK=['no_assignment','no_fact','overdue','fact'];
 const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
 const route=(type,id)=>({type,id});
@@ -56,7 +57,7 @@ function liveChoices(db,c){
    const {spec,root,units,subordinateHeads,shiftHeads}=leader,rootName=units.find(x=>x.id===root)?.name;
    if(!rootName)continue;
    const scope_revision=createHash('sha256').update(JSON.stringify([units,...[...subordinateHeads,...shiftHeads].map(x=>[x.link.id,x.link.rev,x.subject.id,x.grant?.id??null])])).digest('hex');
-   all.push({choice:{grant_id:g.id,profile:r.code,role:r.name,title:spec.title,unit_id:root,unit:rootName,units,instructors:false,leadership:true,branch:spec.branch,scope_revision},leader,g});continue;
+   all.push({choice:{grant_id:g.id,profile:r.code,role:r.name,title:spec.title,unit_id:root,unit:rootName,units,instructors:false,leadership:true,can_manage:leader.can_manage,branch:spec.branch,scope_revision},leader,g});continue;
   }
   if(!cfg||g.scope?.kind!=='unit_tree'||!p||!['center.read','org.read'].every(k=>p.permissions.includes(k))||grantStatus(db,g,c.day,c.site)!=='effective')continue;
   const security={...c.security,grants:[g]},a={
@@ -85,7 +86,7 @@ function build(db,c,f){
  must(found,404,'Рабочая роль недоступна');
  const {choice,cfg,a,g}=found;
  must(!f.unit_id||choice.units.some(x=>x.id===f.unit_id),403,'Подразделение вне выбранной рабочей роли');
- if(found.leader)return {day:c.day,choice,scope:f,sections:leadershipSections(db,c,found.leader,f)};
+ if(found.leader)return {day:c.day,choice,scope:f,sections:[...leadershipSections(db,c,found.leader,f),...(found.leader.can_manage?[leadershipTaskSection(db,c,found.leader,f)]:[])]};
  const units=new Map(choice.units.filter(x=>!f.unit_id||x.id===f.unit_id).map(x=>[x.id,x.name])),unit=id=>units.get(id)??null;
  const rights=(...ks)=>ks.every(k=>a.permissions.includes(k)&&[...units.keys()].every(id=>a.scope(k,id,unitResource(id))));
  const person=id=>a.read('person.read_directory',id)?.data||a.read('person.read_basic',id)?.data||null;

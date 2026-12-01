@@ -148,6 +148,11 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    }
    if(req.method==='POST'&&p==='/api/lc81/admin/lc9-grant-binding'){must(a.admin,403,'Требуются полномочия администратора');reply(res,200,await store.lc9ConfirmIndependent(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/own-organisation'){reply(res,200,store.lc9OwnOrgLinks(a.id,a.credential_revision));return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/leadership-management'){
+    const raw=url.searchParams.get('offset');
+    reply(res,200,store.lc9LeadershipManagement(a.id,a.credential_revision,url.searchParams.get('grant_id'),raw===null?0:/^\d+$/.test(raw)?Number(raw):NaN));return;
+   }
+   if(req.method==='POST'&&p==='/api/lc81/lc9/leadership-management/change'){reply(res,200,await store.lc9ChangeLeadershipManagement(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/shift-workspace'){
     const q=Object.fromEntries(['grant_id','from','to'].map(k=>[k,url.searchParams.get(k)||'']));
     for(const k of ['training_page','task_page','calendar_page','person_page','skill_page']){const raw=url.searchParams.get(k);q[k]=raw===null?0:/^\d+$/.test(raw)?Number(raw):NaN}

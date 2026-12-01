@@ -24,6 +24,7 @@ import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,va
 import {workspaceActions} from './workspace-access.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
+import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity} from './lc9-leadership-management.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
@@ -175,6 +176,17 @@ function security(db,accountId){
 function lc9AdminContext(db,a){
  const cfg=config(db),clock=siteClock(db);
  return {accountId:a.id,personId:a.person_id,bootstrap:a.bootstrap===1,site:cfg.site,protectedRoles:[cfg.admin,cfg.manager],day:clock.day,at:clock.at,security:security(db,a.id),audit:(action,target)=>audit(db,a.id,action,target)};
+}
+// Separate personal task capability: one live self grant covers all four
+// actions and the exact proposed owner. Management never issues this grant.
+function leadershipManagementContext(db,a){
+ const c=lc9AdminContext(db,a),clock=siteClock(db);
+ return {...c,offsetMinutes:clock.offset_minutes,recipientAllowed:(person,id,resource)=>{
+  const raw=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[person]),other=raw&&account(db,raw.id);
+  if(!other||resource?.self!==person)return false;
+  const sec=security(db,other.id),needed=['task.read','task.detail','task.start','task.implement_own','plan.read','calendar.read'];
+  return sec.grants.filter(g=>g.scope.kind==='self'&&grantStatus(db,g,c.day,c.site)==='effective').some(g=>needed.every(k=>canUseTrainingResource(db,{...sec,grants:[g]},other.id,k,id,c.day,resource)));
+ }};
 }
 function loadSecurity(db,accountId){
  const a=account(db,accountId);if(!a||a.bootstrap===1)return {accounts:[],policies:[],grants:[]};
@@ -467,6 +479,7 @@ function checkPrivate(db){
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
  checkLeadershipIntegrity(db);
+ checkLeadershipTaskIntegrity(db);
  checkTransferRequestsIntegrity(db);
  checkTemplateIntegrity(db);
  checkConsoleIntegrity(db);
@@ -777,6 +790,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return changeOrgLinks(db,c,f);
   })},
   lc9ShiftWorkspace(actor,revision,f){return read(db=>shiftWorkspace(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
+  lc9LeadershipManagement(actor,revision,grantId,offset){return read(db=>leadershipManagement(db,leadershipManagementContext(db,checkedAccount(db,actor,revision)),grantId,offset))},
+  lc9ChangeLeadershipManagement(actor,revision,f){return mutate(db=>changeLeadershipManagement(db,leadershipManagementContext(db,checkedAccount(db,actor,revision)),f))},
   lc9ShiftPlans(actor,revision,grantId){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftPlanView(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),grantId)})},
   lc9ShiftMatrixCandidates(actor,revision,grantId,page){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftMatrixCandidates(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),grantId,page)})},
   lc9ShiftMatrixOptions(actor,revision,f){return read(db=>{const a=checkedAccount(db,actor,revision);return shiftMatrixOptions(db,lc9AdminContext(db,a),trainingAccess(db,a,day(db)),f)})},

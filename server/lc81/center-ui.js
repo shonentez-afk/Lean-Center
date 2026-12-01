@@ -202,6 +202,76 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const priority={urgent:'Сначала проверить',review:'Требуется решение',plan:'Запланировать / настроить'};
  const basis={event:'Факт за период',cohort:'Когорта периода',current:'Текущее состояние'};
  const metricTable=(metrics,show)=>table(['Показатель','Значение','Основание','Действия'],metrics.map(m=>[m.label,metricText(m),basis[m.basis]||m.basis,m.availability==='restricted'?'—':button('Раскрыть расчёт',()=>show(m.id))]));
+ // This workspace uses a selected leadership grant, not the combined
+ // account permissions. Each change is revalidated by its dedicated route.
+ async function leadershipEditor(host,grantId,afterChange,offset=0){
+  const d=await api(query('lc9/leadership-management',{grant_id:grantId,offset})),n=panel('Управление подчинёнными и поручениями',el('p',d.role+' · '+d.day+' · начало новых связей сегодня. Последний день включительно.'));
+  n.dataset.lc9LeadershipManagement='1';
+  const base=(command,fields)=>({grant_id:grantId,command,...fields});
+  const submit=async(f,command,fields,message)=>{
+   await api('lc9/leadership-management/change',base(command,fields));f.lcResetForm?.();note(message);await afterChange();
+  };
+  const requireConfirm=f=>{if(!checked(f,'confirmed'))throw Error('Подтвердите выбранное действие')};
+  const reason=()=>input('note','Основание');
+  const confirmField=()=>check('confirmed','Подтверждаю действие и его область');
+  const dated=(label,items,key,build,command,submitLabel,message)=>{
+   if(!items.length)return empty('Нет доступных вариантов.');
+   const selector=pick(key,label,items.map((x,i)=>[String(i),x.label||x.name]),'0'),until=date('valid_to','До (включительно)',items[0].valid_to),field=selector.querySelector('select'),dateField=until.querySelector('input');
+   const sync=()=>{const x=items[Number(field.value)];dateField.min=d.day;dateField.max=x?.valid_to||d.day;dateField.value=x?.valid_to||d.day};
+   field.addEventListener('change',sync);sync();
+   return form([selector,until,reason(),confirmField()],submitLabel,async f=>{
+    requireConfirm(f);const x=items[Number(value(f,key))];if(!x)throw Error('Выберите запись');
+    await submit(f,command,{...build(x),valid_to:value(f,'valid_to'),note:value(f,'note')},message);
+   });
+  };
+  const detail=el('div'),links=panel('Прямые подчинённые',el('p','Только штатные кадровые связи выбранного руководителя. Назначение связи не выдаёт доступ.'));
+  const close=(x,command)=>{
+   const until=date('valid_to','Последний день действия',d.day);until.querySelector('input').min=d.day;
+   hostSet(detail,panel('Завершить связь',el('p','Действует до указанного дня включительно.'),form([until,reason(),confirmField()],'Завершить связь',async f=>{
+    requireConfirm(f);await submit(f,command,{id:x.id,expected_revision:x.rev,valid_to:value(f,'valid_to'),note:value(f,'note')},'Период связи сокращён');
+   })));
+  };
+  links.append(d.links.length?table(['Подчинённый','Подразделение','Смена','Состояние доступа','Срок','Действие'],d.links.map(x=>[x.name,x.unit,x.shift,x.confirmed?'Подтверждён':'Нет действующего доступа',x.valid_from+' — '+(x.valid_to||'без даты'),x.can_close?button('Завершить',()=>{if(discard())close(x,'close_direct')}):'—'])):empty('Нет прямых связей.'));
+  const candidateLabels=d.candidates.map(x=>({...x,label:x.name+' · '+x.unit+(x.shift?' · '+x.shift:'')}));
+  links.append(panel('Закрепить подчинённого',el('p','Выбираются только уже выданные штатные полномочия своей ветки, без чужих или занятых кадровых связей.','muted'),dated(d.subordinate_role,candidateLabels,'candidate',x=>({employment_id:x.employment_id,subject_grant_id:x.grant_id}),'assign_direct','Закрепить подчинённого','Прямая связь зарегистрирована')));
+  n.append(links);
+  if(d.subordinate_role==='Начальник смены'){
+   const sub=panel('Временное замещение начальников смен',el('p','План замещения не выдаёт права. Для работы в замещаемой смене требуется отдельный запрос и независимое подтверждение администратора доступа.','muted'));
+   sub.append(d.substitutions.current.length?table(['Основной начальник','Замещающий','До','Доступ','Действие'],d.substitutions.current.map(x=>[x.primary,x.replacement,x.valid_to,x.effective?'Подтверждён':'Требуется отдельный доступ',x.can_close?button('Сократить срок',()=>{if(discard())close(x,'close_substitute')}):'—'])):empty('Нет действующих или будущих замещений.'));
+   sub.append(dated('Кого кем замещать',d.substitutions.pairs,'replacement',x=>({primary_employment_id:x.primary_employment_id,primary_grant_id:x.primary_grant_id,replacement_employment_id:x.replacement_employment_id,replacement_grant_id:x.replacement_grant_id}),'assign_substitute','Запланировать замещение','Замещение запланировано. Права не выданы'));
+   n.append(sub);
+  }
+  const taskPanel=panel('Поручения подчинённым',el('p','Получатель должен иметь отдельно выданный личный доступ к своим задачам и плану. Поручение — обычное мероприятие, без дублирующих записей.'));
+  if(d.recipients.length){
+   const owner=pick('owner','Исполнитель',d.recipients.map(x=>[x.person_id,x.name]),d.recipients[0].person_id),due=date('due_on','Срок',d.day),ownerField=owner.querySelector('select'),dueField=due.querySelector('input');
+   const sync=()=>{dueField.min=d.day;dueField.max=d.recipients.find(x=>x.person_id===ownerField.value)?.valid_to||d.day;if(dueField.value>dueField.max)dueField.value=dueField.max};
+   ownerField.addEventListener('change',sync);sync();
+   let requestId=crypto.randomUUID();
+   taskPanel.append(form([input('title','Поручение и ожидаемый результат'),owner,due,pick('priority','Приоритет',[['normal','Обычный'],['major','Высокий'],['critical','Критический']],'normal'),confirmField()],'Назначить поручение',async f=>{
+    requireConfirm(f);const x=d.recipients.find(x=>x.person_id===value(f,'owner'));if(!x)throw Error('Выберите исполнителя');
+    await submit(f,'create_task',{request_id:requestId,owner_id:x.person_id,owner_grant_id:x.grant_id,title:value(f,'title'),due_on:value(f,'due_on'),priority:value(f,'priority')},'Поручение зарегистрировано');requestId=crypto.randomUUID();
+   }));
+  }else taskPanel.append(empty('Нет прямых подчинённых с подтверждённым личным доступом к задачам. Выдача доступа — отдельный процесс.'));
+  const taskDetail=x=>{
+   const t=panel('Поручение · '+x.title,el('p',x.owner+' · до '+x.due_on+' · '+(state[x.state]||x.state)),el('p',x.result||'Фактический результат ещё не зарегистрирован.'));
+   if(x.history.length)t.append(table(['Дата','Прежний исполнитель','Новый исполнитель','Основание'],x.history.map(h=>[h.at,h.previous,h.owner,h.reason])));
+   if(x.verification.length)t.append(table(['Дата','Результат проверки','Основание'],x.verification.map(h=>[h.checked_at,h.outcome,h.evidence_note])));
+   const command=(f,k,extra)=>{requireConfirm(f);return submit(f,k,{id:x.id,expected_revision:x.rev,note:value(f,'note'),...extra},'Решение зарегистрировано')};
+   if(x.handoff.length)t.append(panel('Передача поручения',form([pick('new_owner','Новый исполнитель',x.handoff.map(y=>[y.person_id,y.name])),reason(),confirmField()],'Передать поручение',async f=>{
+    const y=x.handoff.find(y=>y.person_id===value(f,'new_owner'));if(!y)throw Error('Выберите исполнителя');await command(f,'handoff_task',{owner_id:y.person_id,owner_grant_id:y.grant_id});
+   })));
+   if(x.can_verify)t.append(panel('Проверка результата',form([pick('outcome','Результат',[['effective','Подтверждён'],['ineffective','Не подтверждён'],['insufficient','Недостаточно данных']],'effective'),reason(),confirmField()],'Зарегистрировать проверку',f=>command(f,'verify_task',{outcome:value(f,'outcome')}))));
+   if(x.can_cancel)t.append(panel('Отмена',form([reason(),confirmField()],'Отменить поручение',f=>command(f,'cancel_task',{}))));
+   hostSet(detail,t);
+  };
+  taskPanel.append(el('p','Доступно записей: '+d.tasks.total+(d.tasks.restricted?' · часть источников вне текущей цепочки, полная сводка недоступна':'')));
+  taskPanel.append(d.tasks.items.length?table(['Поручение','Исполнитель','Срок','Состояние','Действие'],d.tasks.items.map(x=>[x.title,x.owner,x.due_on,state[x.state]||x.state,button('Карточка поручения',()=>{if(discard())taskDetail(x)})])):empty('Нет доступных поручений.'));
+  const paging=el('div',undefined,'row');
+  if(offset>0)paging.append(button('Предыдущие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,Math.max(0,offset-d.tasks.limit))}));
+  if(offset+d.tasks.limit<d.tasks.total)paging.append(button('Следующие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,offset+d.tasks.limit)}));
+  taskPanel.append(paging);
+  n.append(taskPanel,detail);hostSet(host,n);
+ }
  async function roleDashboard(mode='dashboard'){
   const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
   if(!choices.length)return panel('Ролевой дашборд',empty('Нет действующего полномочия для этого рабочего пространства.'));
@@ -216,7 +286,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   setUnits();
   const scope=()=>({grant_id:roleField.value,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
   let serial=0;
-  async function draw(){
+  async function draw(reopenLeadership=false){
    const token=++serial,s=scope(),data=await api(query('center/role-view',s));if(token!==serial)return;
    const source=el('div'),detail=el('div'),cards=el('div',undefined,'lc81-grid'),sections=data.sections.filter(x=>mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id));
    const by=new Map(sections.map(x=>[x.id,x]));
@@ -236,7 +306,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
      const action=el('div',undefined,'row');
      const main=route(detail,r.route);
      if(main instanceof Node)action.append(main);
-     if(r.source&&!r.route)action.append(button('Исходная запись',()=>hostSet(detail,panel('Основание показателя',el('p',r.label),el('p',r.detail),el('p',({reporting:'Связь подчинённости',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения'}[r.source.type]||'Запись')+' · '+r.source.id,'muted')))));
+     if(r.source&&!r.route)action.append(button('Исходная запись',()=>hostSet(detail,panel('Основание показателя',el('p',r.label),el('p',r.detail),el('p',({reporting:'Связь подчинённости',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[r.source.type]||'Запись')+' · '+r.source.id,'muted')))));
      if(r.plan_route&&r.plan_route.id!==r.route?.id)action.append(route(detail,r.plan_route,'Открыть назначение'));
      if(id==='instructors'){
       for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
@@ -264,7 +334,14 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     }
     cards.append(n);
    }
+   if(mode==='leadership'&&data.choice.can_manage){
+    const editor=el('div');let openEditor=false;
+    const refresh=async()=>{if(token!==serial)return;await draw(true)};
+    view.append(button('Управление подчинёнными и поручениями',async()=>{if(discard()&&token===serial){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh)}},'primary'),editor);
+    view.lcOpenLeadership=async()=>{if(!openEditor){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh)}};
+   }
    view.append(cards,source,detail);out.replaceChildren(view);
+   if(reopenLeadership&&view.lcOpenLeadership)await view.lcOpenLeadership();
    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
   }
   const changed=()=>{serial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};

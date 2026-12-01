@@ -2,21 +2,27 @@
 // Never impersonate a subordinate or use their grant to open a generic card.
 import {one,rows} from '../../src/core/primitives.js';
 import {grantStatus} from './admin-commands.mjs';
-import {LEADERSHIP_PERMISSION,leadershipSpec,leadershipPolicy,leadershipUnitAllowed} from './lc9-leadership-boundary.mjs';
+import {LEADERSHIP_PERMISSION,leadershipSpec,leadershipPolicy,leadershipManagePolicy,leadershipUnitAllowed} from './lc9-leadership-boundary.mjs';
 import {shiftBasisRecord,safeShiftPolicy} from './lc9-shift-grants.mjs';
 import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
 import {trainingAssignmentResource} from './read-policy.mjs';
 import {activityAssignments} from './training-activity.mjs';
 const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[t]);
-const current=(db,id,day)=>{
+export const leadershipCurrentEmployment=(db,id,day)=>{
  const e=rows(db,"SELECT a.*,p.display_name FROM person_assignment a JOIN person p ON p.id=a.person_id WHERE p.archived=0 AND p.id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=?",[id,day,day]);
  return e.length===1?e[0]:null;
 };
-const live=(db,c,e,code)=>{
+const current=leadershipCurrentEmployment;
+export const leadershipLiveGrants=(db,c,e,code)=>{
  const gs=rows(db,"SELECT g.*,p.permissions_json FROM lc81_grant g JOIN business_role b ON b.id=g.role_id JOIN lc81_policy p ON p.role_id=g.role_id JOIN lc81_account a ON a.id=g.account_id WHERE a.person_id=? AND b.code=? AND b.archived=0 AND g.employment_id=? AND g.state='active'",[e.person_id,code,e.id]);
  return gs.map(g=>({...g,scope:JSON.parse(g.scope_json),permissions:JSON.parse(g.permissions_json)})).filter(g=>grantStatus(db,g,c.day,c.site)==='effective');
 };
+export function leadershipPrincipalGrants(db,c,subject,expected){
+ return leadershipLiveGrants(db,c,subject,expected).filter(g=>expected==='LC81_TWI_SHIFT_HEAD'?
+   g.scope.kind==='shift'&&g.scope.unit_id===subject.unit_id&&g.scope.shift_id===subject.shift_id&&safeShiftPolicy(db,g.role_id,g.permissions)&&g.permissions.includes('lc9.shift.read')&&shiftBasisRecord(db,g.id)?.kind==='own':
+   g.scope.kind==='unit_tree'&&g.scope.unit_id===subject.unit_id&&leadershipPolicy(g.permissions));
+}
 function direct(db,c,e,expected,root,branch){
  if(!exists(db,'lc9_reporting_line'))return [];
  const out=[];
@@ -24,9 +30,7 @@ function direct(db,c,e,expected,root,branch){
   const subject=current(db,link.person_id,c.day);
   if(!subject||subject.id!==link.subject_employment_id||!leadershipUnitAllowed(db,root,subject.unit_id,branch,c.day))continue;
   if(!one(db,"SELECT r.id FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE r.person_id=? AND b.code=? AND b.archived=0 AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[subject.person_id,expected,c.day,c.day]))continue;
-  const grants=live(db,c,subject,expected).filter(g=>expected==='LC81_TWI_SHIFT_HEAD'?
-   g.scope.kind==='shift'&&g.scope.unit_id===subject.unit_id&&g.scope.shift_id===subject.shift_id&&safeShiftPolicy(db,g.role_id,g.permissions)&&g.permissions.includes('lc9.shift.read')&&shiftBasisRecord(db,g.id)?.kind==='own':
-   g.scope.kind==='unit_tree'&&g.scope.unit_id===subject.unit_id&&leadershipPolicy(g.permissions));
+  const grants=leadershipPrincipalGrants(db,c,subject,expected);
   out.push({link,subject,grant:grants.length===1?grants[0]:null,expected});
  }
  return out;
@@ -44,7 +48,7 @@ export function leadershipTree(db,c,g,p,role){
   items.push(x);validShifts.set(key,items);
  }
  const units=new Set([root,...first.map(x=>x.subject.unit_id),...shiftHeads.map(x=>x.subject.unit_id)]);
- return {spec,root,subordinateHeads,shiftHeads,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
+ return {spec,root,actor:e,grant:g,first,can_manage:leadershipManagePolicy(p.permissions),subordinateHeads,shiftHeads,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
 }
 const section=(id,title,basis,items,states)=>({id,title,basis,items,states});
 const inPeriod=(d,f)=>typeof d==='string'&&d.slice(0,10)>=f.from&&d.slice(0,10)<=f.to;

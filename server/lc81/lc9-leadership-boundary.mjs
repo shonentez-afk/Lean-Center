@@ -1,18 +1,21 @@
 // Native LC9: a branch classification is a versioned ceiling, not a grant.
-// The three leadership profiles deliberately have one dedicated read right;
-// generic unit-tree personnel, assessments, mutation and signing are not implied.
+// The three leadership profiles have dedicated read/management actions.
+// A previously issued read-only policy does not acquire management authority.
+// Neither action implies generic personnel, assessments, mutation or signing.
 import {one,rows,isId} from '../../src/core/primitives.js';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {branchAt} from './lc9-org-links.mjs';
 import {PilotError} from '../lc74-store.mjs';
 export const LEADERSHIP_PERMISSION='lc9.leadership.read';
+export const LEADERSHIP_MANAGE='lc9.leadership.manage';
 export const LEADERSHIP_SPECS=Object.freeze([
  {key:'production_head',code:'LC81_TWI_PRODUCTION_HEAD',name:'Начальник производства',title:'Дашборд начальника производства',branch:'production',report:'LC81_TWI_SHIFT_HEAD'},
  {key:'production_director',code:'LC81_TWI_PRODUCTION_DIRECTOR',name:'Директор производства',title:'Дашборд директора производства',branch:'production',report:'LC81_TWI_PRODUCTION_HEAD'},
  {key:'commercial_director',code:'LC81_TWI_COMMERCIAL_DIRECTOR',name:'Коммерческий директор',title:'Дашборд коммерческого директора',branch:'commercial',report:'LC81_TWI_SHIFT_HEAD'}
 ].map(Object.freeze));
 export const leadershipSpec=code=>LEADERSHIP_SPECS.find(x=>x.code===code)||null;
-export const leadershipPolicy=p=>Array.isArray(p)&&p.length===1&&p[0]===LEADERSHIP_PERMISSION;
+export const leadershipPolicy=p=>Array.isArray(p)&&p.includes(LEADERSHIP_PERMISSION)&&(p.length===1||p.length===2&&p.includes(LEADERSHIP_MANAGE));
+export const leadershipManagePolicy=p=>leadershipPolicy(p)&&p.includes(LEADERSHIP_MANAGE);
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const meta=(db,k)=>{const v=one(db,'SELECT value FROM lc81_meta WHERE key=?',[k]);return v?JSON.parse(v.value):null};
 const requestKey=id=>'lc9.leadership.request:'+id,grantKey=id=>'lc9.leadership.grant:'+id;
@@ -44,7 +47,7 @@ export function checkLeadershipIntegrity(db){
  if(!isCleanLc9(db))return;
  for(const p of rows(db,'SELECT r.code,p.permissions_json FROM lc81_policy p JOIN business_role r ON r.id=p.role_id')){
   const ps=JSON.parse(p.permissions_json),spec=leadershipSpec(p.code);
-  if(spec||ps.includes(LEADERSHIP_PERMISSION))must(spec&&leadershipPolicy(ps),503,'Недопустимая политика руководящей роли');
+  if(spec||ps.some(k=>[LEADERSHIP_PERMISSION,LEADERSHIP_MANAGE].includes(k)))must(spec&&leadershipPolicy(ps),503,'Недопустимая политика руководящей роли');
  }
  const expected=new Set(),requests=new Set();
  const hasRequests=!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc9_access_request'");

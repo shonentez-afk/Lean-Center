@@ -182,5 +182,38 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
   }
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,async close(){await browser.close();await close(proxy)}};
+ async function manageLeadership({login,password,grantId,command,fields,mobile}){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   const logged=wait(page,'login','POST'),opened=wait(page,'center/role-view','GET',{grant_id:grantId});
+   await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);assert((await checked(await opened)).choice.can_manage);
+   await ready(page);const content=page.locator('#content');
+   const m=wait(page,'lc9/leadership-management','GET',{grant_id:grantId});
+   await content.getByRole('button',{name:'Управление подчинёнными и поручениями',exact:true}).click();const management=await checked(await m);
+   const editor=content.locator('[data-lc9-leadership-management="1"]');await editor.waitFor();
+   let form;
+   if(command==='assign_direct'){
+    const index=management.candidates.findIndex(x=>x.employment_id===fields.employment_id&&x.grant_id===fields.subject_grant_id);assert(index>=0);
+    form=editor.locator('form').filter({has:page.locator('[name="candidate"]')});
+    await field(form,'candidate').selectOption(String(index));await field(form,'valid_to').fill(fields.valid_to);await field(form,'note').fill(fields.note);
+   }else if(command==='create_task'){
+    assert(management.recipients.some(x=>x.person_id===fields.owner_id&&x.grant_id===fields.owner_grant_id));
+    form=editor.locator('form').filter({has:page.locator('[name="owner"]')});
+    await field(form,'title').fill(fields.title);await field(form,'owner').selectOption(fields.owner_id);await field(form,'due_on').fill(fields.due_on);await field(form,'priority').selectOption(fields.priority);
+   }else throw Error('Unsupported browser command '+command);
+   await field(form,'confirmed').check();
+   const save=wait(page,'lc9/leadership-management/change','POST'),refresh=wait(page,'lc9/leadership-management','GET',{grant_id:grantId});
+   await form.getByRole('button',{name:command==='assign_direct'?'Закрепить подчинённого':'Назначить поручение',exact:true}).click();
+   const response=await save,packet=response.request().postDataJSON(),result=await checked(response),after=await checked(await refresh);
+   assert.equal(packet.command,command);assert.equal(packet.grant_id,grantId);
+   if(command==='assign_direct')assert(after.links.some(x=>x.id===result.id));else assert(after.tasks.items.some(x=>x.id===result.id&&x.title===fields.title));
+   await ready(page);await editor.waitFor();
+   assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   console.log('LC95_CLEAN4C2B_NATIVE_BROWSER_MANAGEMENT_OK',page.viewportSize().width,command);
+   return {packet,result};
+  }finally{await ctx.close()}
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,async close(){await browser.close();await close(proxy)}};
 }

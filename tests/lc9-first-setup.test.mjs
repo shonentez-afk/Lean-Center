@@ -578,7 +578,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const lcOptions=await ok('lc9/access-requests?mode=mine',head.cookie);
   const preset=key=>lcOptions.roles.find(x=>x.code==='LC81_TWI_'+key);
   for(const key of ['PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR']){
-   const p=preset(key);assert(p,key);assert.deepEqual(p.permissions,['lc9.leadership.read']);assert.deepEqual(p.scopes,['unit_tree']);
+   const p=preset(key);assert(p,key);assert.deepEqual(p.permissions,['lc9.leadership.manage','lc9.leadership.read']);assert.deepEqual(p.scopes,['unit_tree']);
    assert.equal(p.leadership_branch,key==='COMMERCIAL_DIRECTOR'?'commercial':'production');
   }
   assert.equal(lcOptions.people.find(x=>x.id===cd.id).branch,'commercial');assert.equal(lcOptions.people.find(x=>x.id===ph.id).branch,'production');
@@ -611,7 +611,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const leadView=(x,scope={})=>ok(roleQuery('view',{...leadScope(x),...scope}),x.actual.cookie);
   const leadEvidence=(x,section,status='',scope={})=>ok(roleQuery('evidence',{...leadScope(x),...scope},{section,status}),x.actual.cookie);
   for(const x of [lp,ld,lc]){
-   assert.deepEqual(x.actual.user.permissions,['lc9.leadership.read']);
+   assert.deepEqual([...x.actual.user.permissions].sort(),['lc9.leadership.manage','lc9.leadership.read']);
    const session=(await ok('session',x.actual.cookie)).user;assert(session.workspace_actions.includes('lc9.leadership.read'));assert(!session.workspace_actions.includes('center.read'));
    assert(!session.permissions.some(k=>k.startsWith('sop.approval.')||['training.admit','training.qualify','training.stage','person.read_directory','training.detail','lc9.org.manage'].includes(k)));
    assert([403,404].includes((await req('resources?action=person.read_directory',x.actual.cookie)).status));
@@ -647,14 +647,96 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    {login:ld.name,password:ld.account.issued_password,grantId:ld.approved.grant_id,title:'Дашборд директора производства',bindingId:ps.binding,trainingId:shiftTraining.id},
    {login:lc.name,password:lc.account.issued_password,grantId:lc.approved.grant_id,title:'Дашборд коммерческого директора',bindingId:cs.binding,trainingId:null}
   ]);
+  // CLEAN-4C2B: native managerial relationships and tasks. A separately
+  // issued personal role is required to receive/execute ordinary actions.
+  const mgmtPath='lc9/leadership-management';
+  const mgmt=x=>ok(mgmtPath+'?grant_id='+x.approved.grant_id,x.actual.cookie);
+  const mgmtPacket=(x,command,fields={})=>({grant_id:x.approved.grant_id,command,...fields});
+  const manage=(x,command,fields)=>ok(mgmtPath+'/change',x.actual.cookie,mgmtPacket(x,command,fields));
+  const attemptManage=(x,command,fields,actor=x.actual.cookie)=>req(mgmtPath+'/change',actor,mgmtPacket(x,command,fields));
+  const initialManage=await mgmt(lp);
+  assert.deepEqual(initialManage.links.map(x=>x.id),[shiftLink.id]);assert.deepEqual(initialManage.candidates.map(x=>x.employment_id),[other.employment_id]);assert.equal(initialManage.recipients.length,0);
+  assert.equal((await req(mgmtPath+'?grant_id='+lp.approved.grant_id,learner.cookie)).status,403);
+  const attach={employment_id:other.employment_id,subject_grant_id:lo.approved.grant_id,valid_to:plus(saved.day,10),note:'Штатное закрепление второй смены'};
+  assert.equal((await attemptManage(lp,'assign_direct',{...attach,employment_id:crossHead.employment_id,subject_grant_id:lx.approved.grant_id})).status,403);
+  assert.equal((await attemptManage(ld,'assign_direct',attach)).status,403);
+  assert.equal((await attemptManage(lp,'assign_direct',{...attach,valid_to:plus(saved.day,31)})).status,422);
+  assert.equal((await attemptManage(lp,'assign_direct',attach,lh.actual.cookie)).status,403);
+  const attached=nativeBrowser?(await nativeBrowser.manageLeadership({login:lp.name,password:lp.account.issued_password,grantId:lp.approved.grant_id,command:'assign_direct',fields:attach,mobile:true})).result:await manage(lp,'assign_direct',attach);
+  assert.equal((await attemptManage(lp,'assign_direct',attach)).status,403);
+  assert.deepEqual((await mgmt(lp)).links.map(x=>x.id).sort(),[shiftLink.id,attached.id].sort());
+  assert.deepEqual((await leadEvidence(ld,'managed_shifts','fact')).items.map(x=>x.source.id).sort(),[ps.binding,otherPs.binding].sort());
+  const pairs=(await mgmt(lp)).substitutions.pairs,subPair=pairs.find(x=>x.primary_employment_id===primary.employment_id&&x.replacement_employment_id===other.employment_id);
+  assert(subPair);const subFields={primary_employment_id:subPair.primary_employment_id,primary_grant_id:subPair.primary_grant_id,replacement_employment_id:subPair.replacement_employment_id,replacement_grant_id:subPair.replacement_grant_id,valid_to:plus(saved.day,3),note:'Временное замещение первой смены'};
+  assert.equal((await attemptManage(lp,'assign_substitute',{...subFields,replacement_employment_id:crossHead.employment_id,replacement_grant_id:lx.approved.grant_id})).status,403);
+  const substitution=await manage(lp,'assign_substitute',subFields);
+  assert.equal((await attemptManage(lp,'close_direct',{id:attached.id,expected_revision:attached.rev,valid_to:saved.day,note:'Нельзя оставить замещение без связи'})).status,409);
+  assert.equal((await mgmt(lp)).substitutions.current.find(x=>x.id===substitution.id).effective,false,'Reporting relationship must not issue access');
+  const subReq=await ok('lc9/access-request',head.cookie,{...leadPacket(other,'SHIFT_HEAD',shiftScope(ps)),valid_to:plus(saved.day,2)});
+  const subGrant=await ok('lc9/access-request/change',admin.cookie,{id:subReq.id,expected_revision:subReq.rev,command:'approve',note:'Отдельное подтверждение замещающей смены'});
+  assert.equal((await mgmt(lp)).substitutions.current.find(x=>x.id===substitution.id).effective,true);
+  assert.deepEqual((await leadEvidence(lp,'managed_shifts','fact')).items.map(x=>x.source.id).sort(),[ps.binding,otherPs.binding].sort(),'A substitute is not a second primary shift');
+  const subClose={id:substitution.id,expected_revision:substitution.rev,valid_to:saved.day,note:'Последний день замещения'};
+  await manage(lp,'close_substitute',subClose);assert.equal((await attemptManage(lp,'close_substitute',subClose)).status,409);
+  assert.equal((await mgmt(lp)).substitutions.current.find(x=>x.id===substitution.id).valid_to,saved.day);
+  assert.equal((await req('lc9/access-request',head.cookie,{...leadPacket(other,'SHIFT_HEAD',shiftScope(ps)),valid_to:plus(saved.day,1)})).status,422);
+  for(const x of [lp,lh,lo]){
+   const r=await ok('lc9/access-request',head.cookie,leadPacket(x.p,'EMPLOYEE',{kind:'self'}));
+   await ok('lc9/access-request/change',admin.cookie,{id:r.id,expected_revision:r.rev,command:'approve',note:'Отдельный личный доступ к собственным задачам и плану'});
+  }
+  assert.deepEqual((await mgmt(lp)).recipients.map(x=>x.person_id).sort(),[primary.id,other.id].sort());
+  assert.deepEqual((await mgmt(ld)).recipients.map(x=>x.person_id),[ph.id]);
+  const directorTaskFields={request_id:randomUUID(),owner_id:ph.id,owner_grant_id:lp.approved.grant_id,title:'Проверить обеспечение смен актуальными СОП',due_on:saved.day,priority:'normal'};
+  const dTaskRecord=nativeBrowser?await nativeBrowser.manageLeadership({login:ld.name,password:ld.account.issued_password,grantId:ld.approved.grant_id,command:'create_task',fields:directorTaskFields,mobile:false}):{result:await manage(ld,'create_task',directorTaskFields),packet:mgmtPacket(ld,'create_task',directorTaskFields)};
+  const directorTask=dTaskRecord.result;
+  assert.equal((await ok(mgmtPath+'/change',ld.actual.cookie,dTaskRecord.packet)).duplicate,true);
+  assert.equal((await req(mgmtPath+'/change',ld.actual.cookie,{...dTaskRecord.packet,title:'Другое содержание'})).status,409);
+  const planTask=async(x,id,mode='plan')=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),x.actual.cookie)).items.filter(t=>t.route?.type==='task'&&t.route.id===id);
+  const taskNotices=async(x,id)=>(await ok('notifications?limit=50',x.actual.cookie)).items.filter(n=>n.route?.id===id);
+  assert.equal((await planTask(lp,directorTask.id)).length,1);assert.equal((await taskNotices(lp,directorTask.id)).length,1);
+  assert.equal((await mgmt(lp)).tasks.total,0,'Received tasks are not issuer tasks');
+  assert.equal((await leadEvidence(ld,'leadership_tasks','open')).items[0].source.id,directorTask.id);
+  const firstTaskFields={request_id:randomUUID(),owner_id:primary.id,owner_grant_id:lh.approved.grant_id,title:'Проверить наличие действующего СОП на рабочем месте и сообщить результат',due_on:saved.day,priority:'major'};
+  assert.equal((await attemptManage(lp,'create_task',{...firstTaskFields,owner_id:crossHead.id,owner_grant_id:lx.approved.grant_id})).status,403);
+  assert.equal((await attemptManage(lp,'create_task',{...firstTaskFields,owner_id:ph.id,owner_grant_id:lp.approved.grant_id})).status,403);
+  assert.equal((await req('tasks/create',lp.actual.cookie,{source:null,title:'Обход точного контура',owner_id:primary.id,due_on:saved.day,kind:'corrective',priority:'normal'})).status,403);
+  const leadTask=await manage(lp,'create_task',firstTaskFields);
+  assert.equal((await manage(lp,'create_task',firstTaskFields)).id,leadTask.id);
+  assert.equal((await planTask(lh,leadTask.id)).length,1);assert.equal((await planTask(lh,leadTask.id,'calendar')).length,1);assert.equal((await taskNotices(lh,leadTask.id)).length,1);
+  assert.equal((await req('tasks/detail?id='+leadTask.id,lo.actual.cookie)).status,404);
+  const started=await ok('tasks/change',lh.actual.cookie,{id:leadTask.id,expected_revision:leadTask.rev,command:'start',fields:{}});
+  const hand={id:leadTask.id,expected_revision:started.rev,owner_id:other.id,owner_grant_id:lo.approved.grant_id,note:'Передача исполнения второй смене'};
+  assert.equal((await attemptManage(lc,'handoff_task',hand)).status,403);
+  const transferred=await manage(lp,'handoff_task',hand);assert.equal(transferred.id,leadTask.id);assert.equal(transferred.rev,started.rev+1);
+  assert.equal((await attemptManage(lp,'handoff_task',hand)).status,409);
+  assert.equal((await planTask(lh,leadTask.id)).length,0);assert.equal((await taskNotices(lh,leadTask.id)).length,0);
+  assert.equal((await req('tasks/detail?id='+leadTask.id,lh.actual.cookie)).status,404);
+  assert.equal((await planTask(lo,leadTask.id)).length,1);assert.equal((await taskNotices(lo,leadTask.id))[0].label,'Передано мероприятие');
+  assert.equal((await req('tasks/implement',lh.actual.cookie,{id:leadTask.id,expected_revision:transferred.rev,result:'Попытка прежнего исполнителя'})).status,403);
+  const implemented=await ok('tasks/implement',lo.actual.cookie,{id:leadTask.id,expected_revision:transferred.rev,result:'Действующая редакция СОП проверена'});
+  assert.equal(implemented.state,'implemented');assert.equal(sectionState(await leadView(lp),'leadership_tasks','implemented'),1);
+  const verifyFields={id:leadTask.id,expected_revision:implemented.rev,outcome:'effective',note:'Результат независимо проверен начальником производства'};
+  assert.equal((await attemptManage(lp,'verify_task',verifyFields,lo.actual.cookie)).status,403);
+  const verified=await manage(lp,'verify_task',verifyFields);assert.equal(verified.state,'verified');assert.equal(sectionState(await leadView(lp),'leadership_tasks','verified'),1);
+  const verifiedRow=(await mgmt(lp)).tasks.items.find(x=>x.id===leadTask.id);
+  assert.equal(verifiedRow.owner_id,other.id);assert.equal(verifiedRow.history.length,1);assert.equal(verifiedRow.history[0].reason,hand.note);assert.equal(verifiedRow.verification.length,1);
+  assert.equal((await attemptManage(lp,'handoff_task',{...hand,expected_revision:verified.rev})).status,409);
+  assert.equal((await attemptManage(lc,'close_direct',{id:attached.id,expected_revision:attached.rev,valid_to:saved.day,note:'Чужая связь'})).status,403);
+  const attachClose={id:attached.id,expected_revision:attached.rev,valid_to:saved.day,note:'Последний день закрепления'};
+  await manage(lp,'close_direct',attachClose);assert.equal((await attemptManage(lp,'close_direct',attachClose)).status,409);
+  assert.equal((await mgmt(lp)).links.find(x=>x.id===attached.id).valid_to,saved.day);
+  console.log('LC95_CLEAN4C2B_NATIVE_DIRECT_SUBSTITUTE_INDEPENDENT_ACCESS_TASK_PLAN_NOTICE_HANDOFF_VERIFY_OK');
   const revokeLead=x=>ok('lc9/admin-revoke',admin.cookie,{grant_id:x.approved.grant_id,expected_policy_revision:preset(x.key).policy_revision,note:'Проверка немедленного отзыва точного контура',confirmed:true});
   const beforeLeadStamp=(await ok('session',ld.actual.cookie)).user.access_stamp;
+  assert.equal((await revokeLead(lo)).state,'revoked');
   assert.equal((await revokeLead(lh)).state,'revoked');
-  assert.equal((await leadEvidence(ld,'managed_shifts')).total,0);assert.equal((await leadEvidence(ld,'shift_leaders','no_fact')).total,1);
+  assert.equal((await leadEvidence(ld,'managed_shifts')).total,0);assert.equal((await leadEvidence(ld,'shift_leaders','no_fact')).total,2);
+  assert.equal((await mgmt(lp)).tasks.restricted,true);
   assert.notEqual((await ok('session',ld.actual.cookie)).user.access_stamp,beforeLeadStamp);
   assert.equal((await revokeLead(lp)).state,'revoked');
   assert.equal((await leadEvidence(ld,'production_leaders','no_fact')).total,1);assert.equal((await leadEvidence(ld,'shift_leaders')).total,0);
   assert.equal((await req(roleQuery('view',leadScope(lp)),lp.actual.cookie)).status,403);
+  assert.equal((await req(mgmtPath+'?grant_id='+lp.approved.grant_id,lp.actual.cookie)).status,403);
   assert.equal((await leadEvidence(lc,'managed_shifts','fact')).total,1);
   console.log('LC95_CLEAN4C2A_NATIVE_LEADERSHIP_3_PROFILES_EXACT_BRANCH_REPORTING_SHIFT_FACTS_REVOKE_OK');
 
@@ -712,6 +794,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'}].sort((a,b)=>a.id.localeCompare(b.id)));
     assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].map(k=>'LC81_TWI_'+k).sort());
     console.log('LC95_CLEAN4C2A_NATIVE_PRESET_CATALOGUE_21_OK');
+    assert.equal(one(db,'SELECT count(*) n FROM action_item WHERE id IN (?,?)',[directorTask.id,leadTask.id]).n,2);
+    assert.deepEqual(one(db,'SELECT owner_id,state,rev FROM action_item WHERE id=?',[leadTask.id]),{owner_id:other.id,state:'verified',rev:verified.rev});
+    assert.equal(one(db,'SELECT count(*) n FROM change_event WHERE entity_type=? AND entity_id=? AND operation=?',['action_item',leadTask.id,'create']).n,1);
+    assert.equal(one(db,'SELECT count(*) n FROM action_verification WHERE action_id=?',[leadTask.id]).n,1);
+    assert.equal(one(db,'SELECT valid_to FROM lc9_reporting_line WHERE id=?',[substitution.id]).valid_to,saved.day);
+    assert.equal(one(db,'SELECT count(*) n FROM lc81_meta WHERE key LIKE ?', ['lc9.leadership.task:%']).n,2);
+    console.log('LC95_CLEAN4C2B_NATIVE_TASK_AND_REPORTING_CHECKPOINT_OK');
     assert.equal(rows(db,'SELECT id FROM training_session WHERE assignment_id=?',[liveTraining.id]).length,liveStages.length);
     assert.deepEqual(one(db,'SELECT state,completed_assessment_id FROM schedule_event WHERE id=?',[livePlan.id]),{state:'done',completed_assessment_id:recordedPractical.practical_id});
     assert.equal(rows(db,"SELECT id FROM assessment_session WHERE assignment_id=? AND assessment_kind='practical' AND state='confirmed'",[liveTraining.id]).length,1);
