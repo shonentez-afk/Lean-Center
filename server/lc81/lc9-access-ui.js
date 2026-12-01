@@ -2,7 +2,7 @@
 // server projection. No client-side role name authorizes an operation.
 export function createAccessRequestUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh,render,displayIssued,canIssueSecret,actionLabels}){
  const statuses={pending:'На рассмотрении',approved:'Подтверждён',rejected:'Отклонён',cancelled:'Отменён'};
- const scopeLabels={self:'Только собственные записи',unit_tree:'Подразделение и его дочерние',shift:'Точная смена'};
+ const scopeLabels={self:'Только собственные записи',assigned:'Только назначенные записи',unit_tree:'Подразделение и его дочерние',shift:'Точная смена'};
  const selectField=(name,label,opts)=>select(name,label,[['','— Выберите —'],...opts]);
  function fill(s,opts,chosen=''){
   s.replaceChildren();for(const [id,title] of [['','— Выберите —'],...opts]){const n=el('option',title);n.value=id;s.append(n)}
@@ -64,7 +64,7 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
     await api('lc9/access-request',{person_id:x.id,employment_id:x.employment_id,role_id:y.id,expected_policy_revision:y.policy_revision,scope:s.value==='unit_tree'?{kind:'unit_tree',unit_id:x.unit_id}:s.value==='shift'?{kind:'shift',unit_id:x.unit_id,shift_id:sh.value}:{kind:s.value},valid_to:value(f,'valid_to'),reason:value(f,'reason')});
     f.lcResetForm?.();note('Запрос зарегистрирован. Права пока не выданы.');await refreshScreen();
    });
-   root.append(panel('Запросить доступ',el('p','Запрос не создаёт роль, учётную запись или доступ. Доступны разрешённые личные и справочные профили, а также точная смена с подтверждённым основанием. Замещение требует отдельного запроса и срока.','muted'),f));
+   root.append(panel('Запросить доступ',el('p','Запрос не создаёт роль, учётную запись или доступ. Доступны разрешённые личные, справочные и штатные рабочие профили TWI, а также точная смена с подтверждённым основанием. Замещение требует отдельного запроса и срока.','muted'),f));
   }
   state.querySelector('select').addEventListener('change',draw);query.querySelector('input').addEventListener('input',draw);
   root.append(panel(manage?'Запросы на доступ':'Мои запросы',el('p',manage?'Учётная запись и выдача полномочия — два разных действия. Привилегированные и финансовые назначения не выдаются этой очередью.':'Отображаются ваши запросы на сотрудников в действующей области.','muted'),state,query,editor,out));draw();return root;

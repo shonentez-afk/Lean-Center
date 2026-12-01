@@ -7,6 +7,8 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {pilotSql} from '../server/lc74-store.mjs';
+import {rows} from '../src/core/db.js';
+import {trainingMethods,practicalCriteria,AUDIT_CODE,SELF_CODE,PRACTICAL_CODE,CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS} from '../src/modules/training/domain.js';
 const reject=status=>e=>e?.status===status;
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -98,6 +100,78 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(approved.state,'approved');const worker=await login('ordinary',employee.issued_password);
   assert(worker.user.permissions.includes('task.implement_own'));assert(!worker.user.permissions.includes('person.read_directory'));assert(!worker.user.permissions.includes('lc9.access.admin'));
   assert.equal((await req('lc9/first-setup',worker.cookie)).status,403);
+  // No bootstrap or imported pilot data: issue actual ordinary TWI roles
+  // through the same independent request/approval flow after closure.
+  for(const key of ['DIRECTOR','SAFETY_HEAD','CHIEF_ENGINEER','ACCESS_ADMIN','REFERENCE_ADMIN','UNIT_HEAD'])assert(!options.roles.some(r=>r.code==='LC81_TWI_'+key),key);
+  const roleCases=[
+   {key:'INSTRUCTOR',scope:{kind:'assigned'},right:'training.stage'},
+   {key:'INTERNAL_TRAINER',scope:{kind:'unit_tree',unit_id:saved.unit_id},right:'audit.create'},
+   {key:'LINE_MANAGER',scope:{kind:'unit_tree',unit_id:saved.unit_id},right:'training.create'}
+  ];
+  const issued=[];
+  for(const [i,t] of roleCases.entries()){
+   const profile=options.roles.find(r=>r.code==='LC81_TWI_'+t.key);assert(profile,t.key);
+   assert.deepEqual(profile.scopes,[t.scope.kind]);
+   const person=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'TWI'+i,display_name:'Штатная роль '+t.key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Штатный сотрудник TWI'}});
+   const payload={person_id:person.id,employment_id:person.employment_id,role_id:profile.id,expected_policy_revision:profile.policy_revision,scope:t.scope,valid_to:plus(saved.day,365),reason:'Рабочая роль TWI'};
+   assert.equal((await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'unit_tree',unit_id:foreign.id}})).status,422);
+   assert.equal((await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'self'}})).status,422);
+   const request=await ok('lc9/access-request',head.cookie,payload);
+   assert.equal((await req('lc9/access-request/change',head.cookie,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'})).status,403);
+   const loginName='ordinary-twi-'+i;
+   const account=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:request.rev,command:'create_account',login:loginName,note:'Отдельный вход'});
+   assert.deepEqual(s.session(account.id,1).permissions,[]);
+   const pending=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(v=>v.id===request.id);
+   const approved=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:pending.rev,command:'approve',note:'Независимое подтверждение'});
+   assert.equal(approved.state,'approved');
+   const actual=await login(loginName,account.issued_password);
+   assert(actual.user.permissions.includes(t.right),t.key);assert(!actual.user.permissions.includes('sop.approval.director'));
+   assert(!actual.user.permissions.includes('lc9.access.admin'));
+   assert.equal((await req('lc9/first-setup',actual.cookie)).status,403);
+   // Direct HTTP requests in a real newly configured database, even with
+   // the internal trainer's working policy. Hiding navigation is not enough.
+   if(t.key==='INTERNAL_TRAINER'){
+    for(const action of ['program.read','training.enrollment.read','preparation.read','credential.read','appointment.read','order.read','supplement.read','internship.view']){
+     assert(!actual.user.permissions.includes(action),action);
+     if(action.endsWith('.read'))assert.equal((await req('resources?action='+action,actual.cookie)).status,404,action);
+    }
+    for(const route of ['program/options','program/detail','enrollment/options','enrollment/detail','preparation/options','preparation/fact-options','preparation/detail','order/options','supplement/options','mentor/candidate-options','mentor/options?kind=credential','mentor/options?kind=appointment']){
+     assert.equal((await req(route,actual.cookie)).status,404,route);
+    }
+    for(const route of ['program/save','program/retire','enrollment/create','enrollment/change','preparation/fact','preparation/create','order/register','supplement/create','supplement/change']){
+     assert.equal((await req(route,actual.cookie,{})).status,404,route);
+    }
+    // The local trainer does not receive the enterprise-wide blank catalogue.
+    assert.equal((await req('forms',actual.cookie)).status,403);
+    for(const kind of ['entry','adaptation','safety_program','internship_program','preparation_pack','preparation','order','supplement']){
+     assert.equal((await req('forms/export',actual.cookie,{kind:'batch',items:[{kind,id:randomUUID()}]})).status,400,kind);
+    }
+   }
+   assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:account.id,expected_revision:1,note:'Запрещённый сброс',confirmed:true})).status,403);
+   issued.push({t,profile,person,account,actual,approved});
+  }
+  // Exercise an actual working operation and an external instructor
+  // authority in the new database, without a prior SOP/pilot fixture.
+  const instructor=issued.find(x=>x.t.key==='INSTRUCTOR'),trainer=issued.find(x=>x.t.key==='INTERNAL_TRAINER');
+  const opFields={unit_id:saved.unit_id,equipment_id:null,workplace_id:work.id,code:'LC9-TWI-OP',name:'Первая операция TWI',criticality:'normal'};
+  const createOp=fields=>({type:'operation',operation:'create',id:null,expected_revision:0,fields});
+  assert.equal((await req('directory/change',trainer.actual.cookie,createOp({...opFields,unit_id:foreign.id,workplace_id:null}))).status,403);
+  const nativeOperation=await ok('directory/change',trainer.actual.cookie,createOp(opFields));
+  const choices=await ok('mentor/options?kind=authorization',trainer.actual.cookie);
+  assert(choices.external_people.some(p=>p.id===instructor.person.id));
+  assert(choices.operations.some(o=>o.id===nativeOperation.id));
+  const authority={kind:'authorization',command:'register',id:null,expected_revision:0,fields:{person_id:instructor.person.id,operation_id:nativeOperation.id,valid_from:saved.day,valid_to:plus(saved.day,365),external_basis:'Внешнее основание полномочия для приёмочного теста'}};
+  assert.equal((await req('mentor/change',instructor.actual.cookie,authority)).status,403);
+  assert.equal((await req('mentor/change',trainer.actual.cookie,{...authority,fields:{...authority.fields,person_id:trainer.person.id}})).status,403);
+  const nativeAuthority=await ok('mentor/change',trainer.actual.cookie,authority);
+  assert(nativeAuthority.id);
+  console.log('LC95_CLEAN_NEW_ROLE_NATIVE_OPERATION_EXTERNAL_AUTHORITY_OK');
+  for(const {profile,account,approved,t} of issued){
+   const revoke={grant_id:approved.grant_id,expected_policy_revision:profile.policy_revision,note:'Отзыв штатного рабочего доступа',confirmed:true};
+   assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
+   assert.equal((await ok('lc9/admin-revoke',admin.cookie,revoke)).state,'revoked');
+   assert(!s.session(account.id,1).permissions.includes(t.right));
+  }
   // Future employment change must not strand the sole access administrator.
   const old=s.employmentDetail(hid.account_id,1,aid.employment_id);
   await assert.rejects(s.transferEmployment(hid.account_id,1,{id:aid.employment_id,expected_revision:old.rev,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null,valid_from:plus(saved.day,1),mode:'day_5_2',workplace_ids:[],reason:'Попытка убрать кадровое основание единственного администратора'}),reject(409));
@@ -116,6 +190,29 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(!s.session(aid.account_id,1).lc9_admin.access);assert(s.session(aid.account_id,1).lc9_admin.reference);assert(s.session(employee.id,1).lc9_admin.access);
   await stop();await boot({});
   await s.copyCheckpoint(copy);copyStore=await openSecureQA({dataDir:copy});assert.equal(copyStore.authenticate('setup',password),null);
+  // Inspect the persisted new database, never seed it with a pilot fixture.
+  {
+   const bytes=await fs.readFile(path.join(copy,'secure.lc81')),magic=Buffer.from('LC81QA1\n'),{SQL}=await pilotSql(),db=new SQL.Database(new Uint8Array(bytes.subarray(magic.length+65)));
+   try{
+    for(const [code,count] of [[AUDIT_CODE,20],[SELF_CODE,16],[PRACTICAL_CODE,11]]){
+     const methods=trainingMethods(db,code).filter(m=>m.state==='active');
+     assert.equal(methods.length,1,code);assert.equal(practicalCriteria(db,methods[0].id).length,count,code);
+    }
+    const scales=rows(db,'SELECT id,name FROM rating_scale WHERE archived=0');
+    assert.equal(scales.length,1);assert.equal(scales[0].name,CORPORATE_SCALE_NAME);
+    assert.deepEqual(rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[scales[0].id]).map(r=>[r.value,r.label]),CORPORATE_SCALE_LEVELS);
+    assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
+    assert.equal(rows(db,'SELECT id FROM training_assignment').length,0);
+    assert.equal(rows(db,'SELECT id FROM training_session').length,0);
+    const auth=rows(db,'SELECT id,person_id,operation_id,credential_id,appointment_id FROM mentor_authorization');
+    assert.deepEqual(auth,[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id,credential_id:null,appointment_id:null}]);
+    for(const name of ['mentor_credential','mentor_appointment','mentor_order','training_program','training_program_task','training_enrollment','training_task_result','twi_preparation','twi_preparation_shared','twi_preparation_fact','twi_supplement']){
+     const exists=rows(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[name]).length;
+     if(exists)assert.equal(rows(db,'SELECT count(*) n FROM '+name)[0].n,0,name);
+    }
+   }finally{db.close()}
+  }
+  console.log('LC95_CLEAN_NEW_FIRST_SETUP_METHODS_AND_WORKING_ROLE_REQUESTS_OK');
   assert.throws(()=>copyStore.lc9FirstSetup(op.user.id,1),reject(403));await copyStore.close();copyStore=null;
   // Simulate an already lost admin in an isolated checkpoint (not an API
   // path): corrupt neither history nor data, but revoke its final live grant.

@@ -10,7 +10,8 @@ import {rolePresetStatus} from './role-presets.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {administrativeCapabilities,canRequestAccessAtUnit} from './lc9-access-requests.mjs';
 import {changeOrgLinks} from './lc9-org-links.mjs';
-import {seedWorkingAudit,seedWorkingSelf} from './quality-commands.mjs';
+import {seedWorkingAudit,seedWorkingSelf,seedWorkingPractical} from './quality-commands.mjs';
+import {CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS} from '../../src/modules/training/domain.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const txt=(v,n=500)=>typeof v==='string'&&v.trim().length>0&&v.length<=n;
@@ -144,7 +145,13 @@ export function finishFirstSetup(db,actor,revision,f,ctx){
  const v=viewFirstSetup(db,actor,revision,ctx);
  must(v.independent,422,'Назначьте другого согласующего или руководителя подразделения');
  must(v.can_close,422,'Проверьте реальные входы и действующие полномочия всех ответственных');
- seedWorkingAudit(db,ctx.at);seedWorkingSelf(db,ctx.at);save(db,{...s,phase:'closed',rev:3,closed_at:ctx.at});ctx.audit('lc9.first_setup.close',s.site);
+ // A fresh start needs reference data and approved methods, not example
+ // employees, training facts, qualifications, admissions or old programs.
+ seedWorkingAudit(db,ctx.at);seedWorkingSelf(db,ctx.at);seedWorkingPractical(db,ctx.at);
+ must(!one(db,'SELECT id FROM rating_scale LIMIT 1')&&!one(db,'SELECT id FROM skill_category LIMIT 1'),409,'На новой базе обнаружены ранее созданные шкалы или категории');
+ ctx.create('rating_scale',{name:CORPORATE_SCALE_NAME,version_no:'1',levels:CORPORATE_SCALE_LEVELS.map(([n,label])=>n+': '+label).join('\n')});
+ ctx.create('skill_category',{name:'Производственные навыки'});
+ save(db,{...s,phase:'closed',rev:3,closed_at:ctx.at});ctx.audit('lc9.first_setup.close',s.site);
  return {phase:'closed',rev:3};
 }
 export function resetFirstSetupLogin(db,actor,revision,f,ctx){

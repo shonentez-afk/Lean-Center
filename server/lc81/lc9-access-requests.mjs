@@ -5,7 +5,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {templateAllowsGrant} from './lc9-role-templates.mjs';
 import {LC9_REFERENCE_PERMISSIONS,LC9_ACCESS_PERMISSIONS} from './access-contract.mjs';
-import {ROLE_PRESETS} from './role-presets.mjs';
+import {ROLE_PRESETS,rolePresetStatus} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {safeShiftPolicy,chooseShiftBasis,shiftChoicesFor} from './lc9-shift-grants.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
@@ -71,15 +71,36 @@ export function safePersonalPreset(db,roleId,permissions){
  const role=one(db,'SELECT code FROM business_role WHERE id=? AND archived=0',[roleId]);
  return !!role&&ROLE_PRESETS.filter(r=>['employee','trainee'].includes(r.key)).some(r=>r.code===role.code&&r.permissions.length===permissions.length&&r.permissions.every(k=>permissions.includes(k)));
 }
-// First delegated issuance deliberately covers only non-privileged read
-// templates. Work commands, approvals, financial facts and admin roles remain
-// with bootstrap until the full versioned template contract is introduced.
+// Ordinary TWI roles may be requested after the setup operator is closed.
+// Only exact, ready canonical policies are eligible; custom permissions,
+// signing roles for the director and protected administration are not.
+const workingKeys=['instructor','internal_trainer','line_manager'];
+const workingPresetByCode=code=>ROLE_PRESETS.find(r=>workingKeys.includes(r.key)&&r.code===code);
+function workingPresetOptions(db,protectedRoles){
+ return rolePresetStatus(db,protectedRoles).filter(r=>workingKeys.includes(r.key)&&r.status==='ready');
+}
+// A grant approved by this queue can be revoked without granting the
+// administrator the ability to impersonate its holder or change the policy.
+export function isRequestedWorkingGrant(db,g,personId){
+ if(!exists(db)||!g||!personId)return false;
+ const role=one(db,'SELECT code FROM business_role WHERE id=?',[g.role_id]),preset=role&&workingPresetByCode(role.code),scope=JSON.parse(g.scope_json);
+ if(!preset||scope.kind!==preset.scope)return false;
+ return !!one(db,"SELECT id FROM "+table+" WHERE state='approved' AND grant_id=? AND role_id=? AND person_id=? AND employment_id=? AND policy_revision=? AND scope_json=?",[g.id,g.role_id,personId,g.employment_id,g.policy_revision,g.scope_json]);
+}
+// Other delegated issuance remains limited to read/personal templates.
 const personal=['person.read_basic','person.read_card','training.read','training.detail','training.read_sop','calendar.read','calendar.detail','plan.read','task.read','task.detail','assessment.read','assessment.detail','development.read','development.detail'];
 const directory=['person.read_basic','person.read_directory','person.read_card','employment.read','employment.detail','org.read','profession.read','position.read','shift.read','operation.read','workplace.read','equipment.read'];
 function roleOptions(db,c){
+ const working=workingPresetOptions(db,c.protectedRoles);
  return rows(db,'SELECT id,code,name FROM business_role WHERE archived=0 ORDER BY name,id').flatMap(r=>{
   if(c.protectedRoles.includes(r.id)||retiredTwiRole(r))return [];
   const p=readPolicy(db,r.id);if(!p)return [];
+  const preset=workingPresetByCode(r.code);
+  if(preset){
+   const ready=working.find(x=>x.role_id===r.id&&x.key===preset.key);
+   const scope=preset.scope==='assigned'?{kind:'assigned'}:{kind:'unit_tree'};
+   return ready&&templateAllowsGrant(db,r.id,scope)?[{...r,policy_revision:p.revision,scopes:[preset.scope],permissions:p.permissions}]:[];
+  }
   const scopes=[];
   if(safeShiftPolicy(db,r.id,p.permissions))scopes.push('shift');
   if((subset(p.permissions,personal)||safePersonalPreset(db,r.id,p.permissions))&&templateAllowsGrant(db,r.id,{kind:'self'}))scopes.push('self');
@@ -89,7 +110,7 @@ function roleOptions(db,c){
 }
 function requestScope(db,s,role,e,d,until){
  if(s?.kind==='shift')return role.scopes.includes('shift')&&!!chooseShiftBasis(db,e.id,s,d,until,role.id);
- if(s?.kind==='self')return exact(s,['kind'])&&role.scopes.includes('self');
+ if(s?.kind==='self'||s?.kind==='assigned')return exact(s,['kind'])&&role.scopes.includes(s.kind);
  return exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&s.unit_id===e.unit_id&&role.scopes.includes('unit_tree');
 }
 function rolePeriod(db,person,role,day,until){
@@ -175,7 +196,7 @@ export function changeAccessRequest(db,c,f,{contextFor,createAccount,assignAcces
 export function checkAccessRequestsIntegrity(db){
  for(const r of all(db)){
   const s=JSON.parse(r.scope_json);
-  must(date(r.requested_on)&&date(r.valid_to)&&r.valid_to>=r.requested_on&&reason(r.reason)&&Number.isSafeInteger(r.rev)&&r.rev>=1&&(exact(s,['kind'])&&s.kind==='self'||exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&isId(s.unit_id)||exact(s,['kind','unit_id','shift_id'])&&s.kind==='shift'&&isId(s.unit_id)&&isId(s.shift_id)),503,'Повреждён запрос доступа');
+  must(date(r.requested_on)&&date(r.valid_to)&&r.valid_to>=r.requested_on&&reason(r.reason)&&Number.isSafeInteger(r.rev)&&r.rev>=1&&(exact(s,['kind'])&&['self','assigned'].includes(s.kind)||exact(s,['kind','unit_id'])&&s.kind==='unit_tree'&&isId(s.unit_id)||exact(s,['kind','unit_id','shift_id'])&&s.kind==='shift'&&isId(s.unit_id)&&isId(s.shift_id)),503,'Повреждён запрос доступа');
   const basis=shiftRequestBasis(db,r.id);
   must(s.kind==='shift'?basis&&isId(basis.shift_binding_id)&&['own','substitute'].includes(basis.kind)&&(basis.kind==='own'?basis.reporting_id===null&&basis.principal_grant_id===null:isId(basis.reporting_id)&&isId(basis.principal_grant_id)):!basis,503,'Повреждено основание запроса сменного доступа');
   must(r.state==='pending'?!r.decided_by&&!r.decided_at&&!r.grant_id:!!r.decided_by&&!!r.decided_at&&reason(r.decision_note)&&((r.state==='approved')===!!r.grant_id),503,'Повреждено решение по запросу доступа');

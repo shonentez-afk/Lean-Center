@@ -2,9 +2,9 @@
 // All scoring, duplicate detection and effectiveness rules are from LC4/LC5.
 import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
-import {auditMethods,trainingMethods,practicalCriteria,selfLevelsForMethod,AUDIT_CODE,AUDIT_STANDARD_CODE,SELF_CODE,methodLabel} from '../../src/modules/training/domain.js';
+import {auditMethods,trainingMethods,practicalMethods,practicalCriteria,selfLevelsForMethod,AUDIT_CODE,AUDIT_STANDARD_CODE,SELF_CODE,methodLabel} from '../../src/modules/training/domain.js';
 import {RC1_CRITERIA} from '../../src/modules/training/builtin-forms.js';
-import {SELF_V03} from '../../src/modules/training/standard-v03.js';
+import {SELF_V03,PRACTICAL_V03} from '../../src/modules/training/standard-v03.js';
 import {workingSelfMethod,selfLevels as lc9SelfLevels,selfAttempt,validSelfValue} from '../../src/modules/training/self-plan.js';
 import {auditDetails,actionRows,instructorRetrainingCandidate,actionStatus,actionSource,actionSourceOf,evidenceForAction,practicalEvidenceForAction,ACTION_KINDS,ACTION_STATES,RESPONSE_LABELS} from '../../src/modules/training/audit-domain.js';
 import {sopEvidence} from '../../src/modules/library/sop-assessment-review.js';
@@ -46,6 +46,15 @@ export function seedWorkingAudit(db,at){
  must(!activeMethods(db,'audit').some(m=>m.method_code===AUDIT_CODE),409,'Действующая методика аудита не совпадает с утверждёнными 20 вопросами');
  const p={...METHODS.rc1.payload,title:'Аудит 1-го уровня',source_sha256:createHash('sha256').update(canonical(METHODS.rc1.payload.criteria)).digest('hex')};
  applyEvent(db,{id:uuid(),entity_type:'checklist_version',entity_id:uuid(),operation:'create',expected_revision:0,payload:p,occurred_at:at});
+}
+export function seedWorkingPractical(db,at){
+ const methods=practicalMethods(db).filter(m=>m.state==='active');
+ if(methods.length){
+  const c=methods.length===1?practicalCriteria(db,methods[0].id):[];
+  must(methods.length===1&&!methods[0].legacy_context_json&&canonical(JSON.parse(methods[0].methodology_json))===canonical(PRACTICAL_V03)&&c.length===PRACTICAL_V03.criteria.length&&c.every((q,i)=>q.position===PRACTICAL_V03.criteria[i].code&&q.section_code===PRACTICAL_V03.criteria[i].section&&q.question===PRACTICAL_V03.criteria[i].question),409,'Действующая практическая оценка не совпадает с утверждённым чек-листом');
+  return;
+ }
+ applyEvent(db,{id:uuid(),entity_type:'checklist_version',entity_id:uuid(),operation:'create',expected_revision:0,payload:PRACTICAL_V03,occurred_at:at});
 }
 export function seedWorkingSelf(db,at){
  const methods=activeMethods(db,'self');if(methods.length===1&&workingSelfMethod(db,methods[0].id))return;
