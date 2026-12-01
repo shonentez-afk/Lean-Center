@@ -45,6 +45,10 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const major=(n,c)=>n===null||n===undefined?'—':fmt(n)+' '+c;
  const iso=d=>d.toISOString().slice(0,10),today=()=>iso(new Date()),plus=(d,n)=>iso(new Date(Date.parse(d+'T00:00:00Z')+n*86400000));
  const bounds=m=>({from:m+'-01',to:iso(new Date(Date.UTC(Number(m.slice(0,4)),Number(m.slice(5,7)),0)))});
+ const weekBounds=day=>{
+  const d=new Date(day+'T00:00:00Z'),start=plus(day,-((d.getUTCDay()+6)%7));
+  return {from:start,to:plus(start,6)};
+ };
  const query=(p,params)=>p+'?'+new URLSearchParams(params);
  const save=async(path,data,message)=>{await api(path,data);note(message);await render()};
  async function scheduleEditor(host,initialType='audit'){
@@ -120,7 +124,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   n.append(sub);hostSet(host,n);
  }
  function agenda(items,sub,openRow=null){
-  return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:'')+(x.no_deadline?' · дата факта, без срока':''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(x.state==='awaiting_participation'?'Ожидает личного подтверждения':state[x.state]||x.state),openRow?openRow(x):route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
+  return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:'')+(x.no_deadline?' · дата факта, без срока':'')+(nativeLinks()&&x.due_on&&x.due_on!==x.date?' · крайний срок '+x.due_on:''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(x.state==='awaiting_participation'?'Ожидает личного подтверждения':state[x.state]||x.state),openRow?openRow(x):route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
  }
  // A shared read-only drilldown: each visible number and filtered list
  // is derived from the same authorized contribution rows, not a second API.
@@ -172,11 +176,14 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  }
  async function calendar(mode,personId=null){
   const month=fill(input('month','Месяц','month'),today().slice(0,7)),from=date('from','С даты',today()),to=date('to','По дату',plus(today(),30)),out=el('div'),root=el('div'),personal=mode==='plan';
-  let centerDay=today(),drawToken=0,planFilter='open',selectedDay='';
+  // A single authorized calendar projection drives all three LC9 views.
+  // View and selection are UI state, not permission or scheduling changes.
+  const nativeCalendar=!personal&&nativeLinks(),weekDate=date('week_date','Дата недели',today()),periodControls=el('div',undefined,'row'),modeControls=el('div',undefined,'row');
+  let centerDay=today(),drawToken=0,planFilter='open',selectedDay='',calendarView='month';
   async function draw(priorPeriod=null){
    const native=nativeLinks(),token=++drawToken;
-   const period=priorPeriod||(personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:bounds(month.querySelector('input').value));
-   if(priorPeriod){if(personal){from.querySelector('input').value=period.from;to.querySelector('input').value=period.to}else month.querySelector('input').value=period.from.slice(0,7)}
+   const period=priorPeriod||(personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:calendarView==='week'?weekBounds(weekDate.querySelector('input').value):bounds(month.querySelector('input').value));
+   if(priorPeriod){if(personal){from.querySelector('input').value=period.from;to.querySelector('input').value=period.to}else if(calendarView==='week')weekDate.querySelector('input').value=period.from;else month.querySelector('input').value=period.from.slice(0,7)}
    if(selectedDay&&(selectedDay<period.from||selectedDay>period.to))selectedDay='';
    const endpoint=query('calendar/view',{mode,...period,...(personId?{person_id:personId}:{})});
    if(native)out.replaceChildren(empty('Проверка событий выбранного периода…'));
@@ -188,13 +195,15 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     const current=()=>token===drawToken&&selection===selectionToken&&list.isConnected;
     const openRow=native?row=>checkedSource(sub,row,{
      read:async()=>(await api(endpoint)).items.filter(predicate),current,
-     match:(a,b)=>a.state===b.state&&a.date===b.date&&a.time===b.time,
+     match:(a,b)=>a.state===b.state&&a.date===b.date&&a.time===b.time&&a.due_on===b.due_on,
      back:()=>draw(period),stale:()=>{if(current()){list.replaceChildren(empty('Событие или основание изменилось. Обновите выбранный период.'));sub.replaceChildren()}}
     }):null;
     return agenda(items,sub,openRow);
    };
    centerDay=d.day;
-   const open=d.items.filter(x=>x.pending),late=d.items.filter(x=>x.overdue),n=panel(personal?(personId?'План работы сотрудника':'Мой план работы'):(personId?'Календарь сотрудника · ':'Календарь · ')+period.from.slice(0,7),el('p','Дата центра '+d.day+' · '+d.items.length+' событий · открыто '+open.length+' · просрочено '+late.length));
+   const open=d.items.filter(x=>x.pending),late=d.items.filter(x=>x.overdue),periodLabel=calendarView==='week'?period.from+' — '+period.to:period.from.slice(0,7);
+   const n=panel(personal?(personId?'План работы сотрудника':'Мой план работы'):(personId?'Календарь сотрудника · ':'Календарь · ')+periodLabel,el('p','Дата центра '+d.day+' · '+d.items.length+' событий · открыто '+open.length+' · просрочено '+late.length));
+   if(nativeCalendar)n.dataset.calendarView=calendarView;
    if(d.can_plan){const commands=el('div',undefined,'row');commands.append(button('Запланировать аудит',()=>scheduleEditor(sub,'audit'),'primary'),button('Запланировать оценку',()=>scheduleEditor(sub,'practical')));if(d.can_self_assign)commands.append(button('Запланировать самооценку',()=>selfAssign(sub,personId)));n.append(commands)}
    if(personal){
     if(d.can_self_plans)n.append(button('Самооценки TWI · назначения и история',()=>selfPlansPanel(sub,personId)));
@@ -213,25 +222,52 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     };
     filter.querySelector('select').addEventListener('change',()=>{if(discard())show();else if(native)filter.querySelector('select').value=planFilter});n.append(filter);show();
    }else{
-    const grid=el('div',undefined,'lc81-calendar');
-    for(const name of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span',name,'lc81-cal-weekday'));
-    const start=new Date(period.from+'T00:00:00Z'),offset=(start.getUTCDay()+6)%7;
-    for(let i=0;i<offset;i++)grid.append(el('span',''));
     const by=new Map();for(const item of d.items){if(!by.has(item.date))by.set(item.date,[]);by.get(item.date).push(item)}
-    const count=Number(period.to.slice(-2));
-    for(let i=1;i<=count;i++){
-     const day=period.from.slice(0,8)+String(i).padStart(2,'0'),items=by.get(day)||[],cell=button('',()=>{if(!discard())return;selectionToken++;selectedDay=day;sub.replaceChildren();list.replaceChildren(el('h3',day),renderAgenda(items,x=>x.date===day))},'lc81-cal-day');
-     cell.append(el('strong',i),el('small',items.length?items.length+' событий':'—'));if(day===d.day)cell.dataset.today='1';if(items.some(x=>x.overdue))cell.dataset.late='1';grid.append(cell);
-    }
     const showAll=()=>{selectionToken++;selectedDay='';sub.replaceChildren();list.replaceChildren(renderAgenda(d.items,()=>true))};
-    n.append(grid,button('Все события месяца',()=>{if(discard())showAll()}));
-    if(native&&selectedDay)list.replaceChildren(el('h3',selectedDay),renderAgenda(by.get(selectedDay)||[],x=>x.date===selectedDay));else showAll();
+    if(calendarView!=='list'){
+     const grid=el('div',undefined,'lc81-calendar');
+     for(const name of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span',name,'lc81-cal-weekday'));
+     const start=new Date(period.from+'T00:00:00Z'),offset=(start.getUTCDay()+6)%7;
+     for(let i=0;i<offset;i++)grid.append(el('span',''));
+     // Iterate civil dates, not day-of-month numbers: a week may span
+     // two different months or calendar years.
+     for(let day=period.from;day<=period.to;day=plus(day,1)){
+      const items=by.get(day)||[],selected=day,cell=button('',()=>{if(!discard())return;selectionToken++;selectedDay=selected;sub.replaceChildren();list.replaceChildren(el('h3',selected),renderAgenda(items,x=>x.date===selected))},'lc81-cal-day');
+      cell.dataset.date=day;cell.setAttribute('aria-label',day+' · '+items.length+' событий');
+      cell.append(el('strong',calendarView==='week'?day.slice(8)+'.'+day.slice(5,7):Number(day.slice(8))),el('small',items.length?items.length+' событий':'—'));if(day===d.day)cell.dataset.today='1';if(items.some(x=>x.overdue))cell.dataset.late='1';grid.append(cell);
+     }
+     n.append(grid,button(calendarView==='week'?'Все события недели':'Все события месяца',()=>{if(discard())showAll()}));
+     if(native&&selectedDay)list.replaceChildren(el('h3',selectedDay),renderAgenda(by.get(selectedDay)||[],x=>x.date===selectedDay));else showAll();
+    }else{
+     n.append(el('p','Список всех доступных событий выбранного месяца. Срок обучения и дата занятия отображаются отдельными записями.','muted'));
+     showAll();
+    }
    }
    n.append(list,sub);out.replaceChildren(n);
   }
   const move=n=>async()=>{if(!discard())return;const field=month.querySelector('input'),m=field.value,d=new Date(Date.UTC(Number(m.slice(0,4)),Number(m.slice(5,7))-1+n,1));field.value=iso(d).slice(0,7);await draw()};
   const setPeriod=key=>async()=>{if(!discard())return;const b=presetBounds(centerDay,key);from.querySelector('input').value=b.from;to.querySelector('input').value=b.to;await draw()};
-  root.append(panel(personal?'Период личного плана':'Выбор месяца',...(personal?[from,to,button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year'))]:[button('Предыдущий месяц',move(-1)),month,button('Следующий месяц',move(1))]),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
+  const monthControls=[button('Предыдущий месяц',move(-1)),month,button('Следующий месяц',move(1))];
+  const moveWeek=n=>async()=>{if(!discard())return;const f=weekDate.querySelector('input');f.value=plus(f.value,n*7);selectedDay='';await draw()};
+  const weekControls=[button('Предыдущая неделя',moveWeek(-1)),weekDate,button('Следующая неделя',moveWeek(1))];
+  const syncCalendarControls=()=>{
+   periodControls.replaceChildren(...(calendarView==='week'?weekControls:monthControls));
+   for(const b of modeControls.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.view===calendarView));
+  };
+  if(nativeCalendar){
+   for(const [key,label] of [['month','Месяц'],['week','Неделя'],['list','Список']]){
+    const b=button(label,async()=>{
+     if(key===calendarView||!discard())return;
+     if(key==='week'){
+      const m=month.querySelector('input').value,anchor=selectedDay|| (centerDay.slice(0,7)===m?centerDay:m+'-01');
+      weekDate.querySelector('input').value=anchor;
+     }else if(calendarView==='week')month.querySelector('input').value=weekDate.querySelector('input').value.slice(0,7);
+     calendarView=key;selectedDay='';syncCalendarControls();await draw();
+    });b.dataset.view=key;modeControls.append(b);
+   }
+   syncCalendarControls();
+  }
+  root.append(panel(personal?'Период личного плана':nativeCalendar?'Период календаря':'Выбор месяца',...(personal?[from,to,button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year'))]:nativeCalendar?[modeControls,periodControls]:monthControls),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
   await draw();return root;
  }
 

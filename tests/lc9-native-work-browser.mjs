@@ -347,6 +347,25 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert.equal(view.items.filter(x=>x.route?.type==='task'&&x.route.id===id).length,1);
      await content.getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();
      const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();assert.equal(await row.count(),1);
+     if(mode==='calendar'){
+      const date=new Date(day+'T00:00:00Z');date.setUTCDate(date.getUTCDate()-((date.getUTCDay()+6)%7));
+      const from=date.toISOString().slice(0,10);date.setUTCDate(date.getUTCDate()+6);const to=date.toISOString().slice(0,10);
+      const [weeklyResponse]=await Promise.all([wait(page,'calendar/view','GET',{mode,from,to}),content.getByRole('button',{name:'Неделя',exact:true}).click()]);
+      const weekly=await checked(weeklyResponse);assert.equal(weekly.items.filter(x=>x.route?.id===id&&x.route?.type==='task').length,1);
+      const weekPanel=content.locator('[data-calendar-view=week]');await weekPanel.waitFor();assert.equal(await weekPanel.locator('.lc81-cal-day').count(),7);
+      assert.equal(await weekPanel.locator('.lc81-cal-day[data-date="'+day+'"]').count(),1);
+      const weekRow=weekPanel.locator('tbody tr').filter({hasText:title});await weekRow.waitFor();assert.equal(await weekRow.count(),1);
+      const opened=wait(page,'tasks/detail','GET',{id});await weekRow.getByRole('button',{name:'Открыть мероприятие',exact:true}).click();assert.equal((await checked(await opened)).id,id);
+      const [returned]=await Promise.all([wait(page,'calendar/view','GET',{mode,from,to}),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);await checked(returned);
+      await weekPanel.waitFor();assert.equal(await content.getByRole('button',{name:'Неделя',exact:true}).getAttribute('aria-pressed'),'true');
+      const [listResponse]=await Promise.all([wait(page,'calendar/view','GET',{mode}),content.getByRole('button',{name:'Список',exact:true}).click()]);
+      const list=await checked(listResponse);assert.equal(list.items.filter(x=>x.route?.id===id&&x.route?.type==='task').length,1);
+      const listPanel=content.locator('[data-calendar-view=list]');await listPanel.waitFor();assert.equal(await listPanel.locator('.lc81-calendar').count(),0);
+      assert.equal(await listPanel.locator('tbody tr').filter({hasText:title}).count(),1);
+      assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+      const [monthlyResponse]=await Promise.all([wait(page,'calendar/view','GET',{mode}),content.getByRole('button',{name:'Месяц',exact:true}).click()]);await checked(monthlyResponse);
+      await content.locator('[data-calendar-view=month]').waitFor();console.log('LC95_CLEAN6E_NATIVE_CALENDAR_WEEK_LIST_EXACT_SOURCE_OK',page.viewportSize().width);
+     }
     }
     const notified=wait(page,'notifications','GET',{limit:'30'});
     await page.locator('#lc82-bell').click();const notices=await checked(await notified);const matching=notices.items.filter(n=>n.route?.id===id);assert.equal(matching.length,1);
