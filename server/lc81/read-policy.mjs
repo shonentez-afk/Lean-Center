@@ -212,7 +212,10 @@ export function taskResource(db,t,day){
  if(t.followup_assignment_id&&!add(trainingAssignmentResource(db,t.followup_assignment_id,day)))return null;
  if(t.followup_enrollment_id&&(isCleanLc9(db)||!add(enrollmentResource(db,one(db,'SELECT * FROM training_enrollment WHERE id=?',[t.followup_enrollment_id]),day))))return null;
  if(t.followup_plan_id&&!add(developmentResource(db,one(db,'SELECT * FROM development_plan WHERE id=?',[t.followup_plan_id]),day)))return null;
- return {data:{},self:t.owner_id,units:[...new Set(rs.flatMap(x=>x.units))],assigned:[]};
+ // In native LC9 an assigned instructor may handle precisely the task
+ // explicitly assigned to them. Never include the subject, auditor, former
+ // owner or any source participant. Legacy policy remains unchanged.
+ return {data:{},self:t.owner_id,units:[...new Set(rs.flatMap(x=>x.units))],assigned:isCleanLc9(db)?[t.owner_id]:[]};
 }
 export function trainingResource(db,operationId,people,day,extraDay=null){
  const op=one(db,'SELECT unit_id FROM operation WHERE id=? AND archived=0',[operationId]);

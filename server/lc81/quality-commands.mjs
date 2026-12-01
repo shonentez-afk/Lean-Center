@@ -224,6 +224,9 @@ function handoffResource(db,a,t,r,person){
  const recipient=personWorkResource(db,[person],a.day),next=join(r,recipient);
  if(!next)return null;
  next.self=person;
+ // Check the prospective owner, not the old assigned participant. Keep
+ // the full source and unit boundary for the independent handoff grant.
+ if(isCleanLc9(db))next.assigned=[person];
  // The new owner must already be able to read and complete their own task
  // and see it in the personal plan. Assignment is not permission issuance.
  return a.handoffAllowed(t.id,next)&&a.taskRecipientAllowed(person,t.id,next)?next:null;

@@ -1324,11 +1324,95 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(!instructorAfterAuthor.workspace_actions.includes('sop.constructor'));assert(instructorAfterAuthor.workspace_actions.includes('instruction.view'));assert(instructorAfterAuthor.permissions.includes('training.stage'));
   await libraryDenied(instructorAgain,'library/open',nativeCtx);
   await libraryDenied(instructorAgain,'sop-approval/detail?id='+nativeRevision);
+  // CLEAN-6: the instructor has ONLY the assigned instructor grant now.
+  // The earlier author's self grant must not mask missing own-task access.
+  assert.deepEqual(instructorAfterAuthor.lc9_navigation.profiles.map(x=>x.code),['LC81_TWI_INSTRUCTOR']);
+  const reviewerAgain=await login('ordinary-twi-1',trainer.account.issued_password);
+  const learnerForTask=await login('native-learner',learnerAccount.issued_password);
+  const deviation=audited.questions.find(q=>q.response==='no');assert(deviation?.response_id);
+  const auditTaskSource={kind:'audit',id:recordedAudit.audit_id,criterion_id:deviation.id};
+  const taskChoices=await ok('tasks/options',reviewerAgain.cookie,auditTaskSource);
+  assert(taskChoices.owners.some(x=>x.id===instructor.person.id));
+  const auditTaskPacket={request_id:randomUUID(),source:auditTaskSource,title:'Устранить отклонение аудита TWI',owner_id:instructor.person.id,due_on:saved.day,kind:'corrective',priority:'major'};
+  assert.equal((await req('tasks/create',instructorAgain.cookie,auditTaskPacket)).status,403);
+  const yesCriterion=audited.questions.find(q=>q.response==='yes');assert(yesCriterion);
+  assert.equal((await req('tasks/create',reviewerAgain.cookie,{...auditTaskPacket,request_id:randomUUID(),source:{...auditTaskSource,criterion_id:yesCriterion.id}})).status,422);
+  const auditTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);
+  const replayTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);assert(replayTask.duplicate);assert.equal(replayTask.id,auditTask.id);
+  assert.equal((await ok('resources?action=task.read&id='+auditTask.id,instructorAgain.cookie)).data.id,auditTask.id);
+  const ownAuditTask=await ok('tasks/detail?id='+auditTask.id,instructorAgain.cookie);assert(ownAuditTask.cap.start&&ownAuditTask.cap.implement);assert(!ownAuditTask.cap.verify&&!ownAuditTask.cap.handoff);
+  assert.equal((await req('tasks/detail?id='+auditTask.id,learnerForTask.cookie)).status,404);
+  assert.equal((await req('quality/detail?kind=audit&id='+recordedAudit.audit_id,instructorAgain.cookie)).status,404);
+  const taskAgenda=(u,mode,id)=>ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),u.cookie).then(x=>x.items.filter(t=>t.route?.type==='task'&&t.route.id===id));
+  for(const mode of ['plan','calendar']){assert.equal((await taskAgenda(instructorAgain,mode,auditTask.id)).length,1);assert.equal((await taskAgenda(learnerForTask,mode,auditTask.id)).length,0);}
+  const ownNotice=await ok('notifications?limit=50',instructorAgain.cookie);
+  assert.equal(ownNotice.items.filter(x=>x.route?.type==='task'&&x.route.id===auditTask.id).length,1);
+  const startedAuditTask=await ok('tasks/change',instructorAgain.cookie,{id:auditTask.id,expected_revision:auditTask.rev,command:'start',fields:{}});
+  assert.equal((await req('tasks/implement',reviewerAgain.cookie,{id:auditTask.id,expected_revision:startedAuditTask.rev,result:'Попытка чужого исполнения'})).status,403);
+  const implementedAuditTask=await ok('tasks/implement',instructorAgain.cookie,{id:auditTask.id,expected_revision:startedAuditTask.rev,result:'Отклонение разобрано, требуется повторное наблюдение'});
+  assert.equal(implementedAuditTask.state,'implemented');
+  const pendingVerification=await ok('tasks/detail?id='+auditTask.id,reviewerAgain.cookie);
+  assert(pendingVerification.cap.verify);assert.equal(pendingVerification.state,'implemented');assert(!pendingVerification.evidence.audits.some(x=>x.id===recordedAudit.audit_id));
+  assert.equal((await req('tasks/change',reviewerAgain.cookie,{id:auditTask.id,expected_revision:implementedAuditTask.rev,command:'verify',fields:{outcome:'effective',evidence:'Исходный аудит не является повторной проверкой',audit_id:recordedAudit.audit_id,assessment_id:null}})).status,403);
+  const transferable=await ok('tasks/create',head.cookie,{request_id:randomUUID(),source:null,title:'Проверить рабочую инструкцию после передачи',owner_id:traineePerson.id,due_on:saved.day,kind:'corrective',priority:'normal'});
+  assert.equal((await req('tasks/detail?id='+transferable.id,instructorAgain.cookie)).status,404);
+  assert((await ok('tasks/detail?id='+transferable.id,head.cookie)).handoff.some(x=>x.id===instructor.person.id));
+  const handedToInstructor=await ok('tasks/change',head.cookie,{id:transferable.id,expected_revision:transferable.rev,command:'handoff',fields:{owner_id:instructor.person.id,reason:'Передача назначенному инструктору'}});
+  assert.equal((await req('tasks/detail?id='+transferable.id,learnerForTask.cookie)).status,404);
+  assert.equal((await ok('tasks/detail?id='+transferable.id,instructorAgain.cookie)).id,transferable.id);
+  assert.equal((await taskAgenda(instructorAgain,'plan',transferable.id)).length,1);
+  assert.equal((await taskAgenda(learnerForTask,'plan',transferable.id)).length,0);
+  assert.equal((await ok('notifications?limit=50',instructorAgain.cookie)).items.filter(x=>x.route?.id===transferable.id).length,1);
+  console.log('LC95_CLEAN6_NATIVE_AUDIT_TASK_ASSIGNED_INSTRUCTOR_OWN_PLAN_NOTICE_HANDOFF_OK');
+
+  // Native monthly matrix on the SAME clean working facts. One sheet for
+  // direct unit staff, exact shift/person views, actual level from recorded
+  // qualification; the next month copies the layout but not facts or tasks.
+  const month=saved.day.slice(0,7),matrixUnit=saved.unit_id,scale=trainOptions.scales[0].id;
+  const periodQuery=m=>'matrix/periods?unit_id='+matrixUnit+'&month='+m;
+  const beforePeriod=await ok(periodQuery(month),reviewerAgain.cookie);
+  assert.equal(beforePeriod.period,null);
+  assert.equal((await req('matrix/period/prepare',learnerForTask.cookie,{unit_id:matrixUnit,month,scale_id:scale})).status,403);
+  assert.equal((await req('matrix/period/prepare',reviewerAgain.cookie,{unit_id:foreign.id,month,scale_id:scale})).status,403);
+  const currentPeriod=await ok('matrix/period/prepare',reviewerAgain.cookie,{unit_id:matrixUnit,month,scale_id:scale});
+  const initialDraft=await ok(periodQuery(month),reviewerAgain.cookie);assert.equal(initialDraft.period.id,currentPeriod.id);assert(initialDraft.draft);
+  const column=initialDraft.draft.choices.find(x=>x.skill_id===nativeSkill.id&&x.document_id===nativeDraft.id);assert(column);
+  const selectedPeriod=await ok('matrix/period/selection',reviewerAgain.cookie,{unit_id:matrixUnit,month,expected_revision:currentPeriod.rev,keys:[column.key],reason:'Учебный единый лист по действующей инструкции'});
+  const selectedDraft=await ok(periodQuery(month),reviewerAgain.cookie);assert.deepEqual(selectedDraft.draft.selected,[column.key]);assert(selectedDraft.draft.can_confirm);
+  const confirmed=await ok('matrix/period/confirm',reviewerAgain.cookie,{unit_id:matrixUnit,month,expected_revision:selectedPeriod.rev,token:selectedDraft.draft.token});assert(confirmed.matrix_id);assert.equal(confirmed.state,'active');
+  assert.equal((await req('matrix/period/confirm',reviewerAgain.cookie,{unit_id:matrixUnit,month,expected_revision:selectedPeriod.rev,token:selectedDraft.draft.token})).status,409);
+  const matrixUrl='matrix/detail?id='+confirmed.matrix_id;
+  const fullMatrix=await ok(matrixUrl,reviewerAgain.cookie);
+  assert.equal(fullMatrix.monthly,month);assert.equal(fullMatrix.shift_id,null);assert.equal(fullMatrix.columns.length,1);assert.equal(fullMatrix.columns[0].skill_id,nativeSkill.id);
+  assert.equal(new Set(fullMatrix.roster.map(x=>x.person_id)).size,fullMatrix.roster.length);
+  const qualifiedIndex=fullMatrix.roster.findIndex(x=>x.person_id===traineePerson.id);assert(qualifiedIndex>=0);assert.equal(fullMatrix.cells[qualifiedIndex][0].actual,2);assert.equal(fullMatrix.cells[qualifiedIndex][0].base,2);
+  const unknownIndex=fullMatrix.roster.findIndex(x=>x.person_id===otherWorker.id);assert(unknownIndex>=0);assert.equal(fullMatrix.cells[unknownIndex][0].actual,null);
+  const personalMatrix=await ok(matrixUrl+'&person_id='+traineePerson.id,reviewerAgain.cookie);assert.deepEqual(personalMatrix.roster.map(x=>x.person_id),[traineePerson.id]);assert.deepEqual(personalMatrix.cells[0],fullMatrix.cells[qualifiedIndex]);
+  const firstShiftMatrix=await ok(matrixUrl+'&shift_id='+ps.id,reviewerAgain.cookie);assert(firstShiftMatrix.roster.some(x=>x.person_id===shiftWorker.id));assert(!firstShiftMatrix.roster.some(x=>x.person_id===otherWorker.id));
+  const secondShiftMatrix=await ok(matrixUrl+'&shift_id='+otherPs.id,reviewerAgain.cookie);assert(secondShiftMatrix.roster.some(x=>x.person_id===otherWorker.id));assert(!secondShiftMatrix.roster.some(x=>x.person_id===shiftWorker.id));
+  assert.equal((await req(matrixUrl,learnerForTask.cookie)).status,404);
+  const nextMonth=initialDraft.next_month;
+  const nextPeriod=await ok('matrix/period/prepare',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,scale_id:null});
+  const repeatedNext=await ok('matrix/period/prepare',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,scale_id:null});assert.equal(repeatedNext.id,nextPeriod.id);assert.equal(repeatedNext.rev,nextPeriod.rev);
+  const nextDraft=await ok(periodQuery(nextMonth),reviewerAgain.cookie);assert.deepEqual(nextDraft.draft.selected,[column.key]);assert.equal(nextDraft.draft.scale_id,scale);assert.equal(nextDraft.draft.previous.matrix_id,confirmed.matrix_id);assert(!nextDraft.draft.can_confirm);
+  assert.equal(nextDraft.draft.training.filter(x=>x.id===shiftTraining.id).length,1);
+  assert.equal((await req('matrix/period/confirm',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,expected_revision:nextPeriod.rev,token:nextDraft.draft.token})).status,409);
+  const savedLayout=await ok('matrix/layout/save',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,id:null,expected_revision:0,name:'Учебный шаблон единого листа',keys:[column.key],reason:'Проверка конструктора матрицы'});
+  assert(savedLayout.usable);assert.deepEqual(savedLayout.keys,[column.key]);
+  const appliedLayout=await ok('matrix/layout/apply',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,expected_revision:nextPeriod.rev,source:'template',source_id:savedLayout.id,source_revision:savedLayout.rev,reason:'Повторное использование структуры'});
+  assert.equal(appliedLayout.id,nextPeriod.id);assert(appliedLayout.manual);
+  assert.deepEqual((await ok(periodQuery(nextMonth),reviewerAgain.cookie)).draft.selected,[column.key]);
+  console.log('LC95_CLEAN6_NATIVE_MONTHLY_MATRIX_ONE_SHEET_SHIFT_AND_PERSON_COPY_LAYOUT_NO_NEW_FACT_OK');
   for(const {profile,account,approved,t} of issued){
    const revoke={grant_id:approved.grant_id,expected_policy_revision:profile.policy_revision,note:'Отзыв штатного рабочего доступа',confirmed:true};
    assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
    assert.equal((await ok('lc9/admin-revoke',admin.cookie,revoke)).state,'revoked');
    assert(!s.session(account.id,2).permissions.includes(t.right));
+   if(t.key==='INSTRUCTOR'){
+    const revokedInstructor=await login('ordinary-twi-0',instructor.account.issued_password);
+    assert.equal((await req('tasks/detail?id='+auditTask.id,revokedInstructor.cookie)).status,404);
+    assert.equal((await req('tasks/detail?id='+transferable.id,revokedInstructor.cookie)).status,404);
+   }
    if(t.key==='INTERNAL_TRAINER'){
     const revokedTrainer=await login('ordinary-twi-1',trainer.account.issued_password);
     assert.equal((await ok('center/role-options',revokedTrainer.cookie)).choices.length,0);
@@ -1429,6 +1513,12 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(rows(db,"SELECT id FROM admission_decision WHERE assignment_id=? AND decision='granted'",[liveTraining.id]).length,1);
     assert.deepEqual(one(db,'SELECT state,completed_audit_id FROM schedule_event WHERE id=?',[liveAuditPlan.id]),{state:'done',completed_audit_id:recordedAudit.audit_id});
     assert.equal(rows(db,'SELECT id FROM audit_response WHERE audit_id=?',[recordedAudit.audit_id]).length,20);
+    assert.deepEqual(one(db,'SELECT a.owner_id,a.state,f.audit_response_id FROM action_item a JOIN finding f ON f.id=a.finding_id WHERE a.id=?',[auditTask.id]),{owner_id:instructor.person.id,state:'implemented',audit_response_id:deviation.response_id});
+    assert.equal(one(db,'SELECT owner_id FROM action_item WHERE id=?',[transferable.id]).owner_id,instructor.person.id);
+    assert.equal(one(db,'SELECT count(*) n FROM action_verification WHERE action_id=?',[auditTask.id]).n,0);
+    assert.deepEqual(one(db,'SELECT matrix_id,origin_id FROM lc9_matrix_period WHERE id=?',[nextPeriod.id]),{matrix_id:null,origin_id:currentPeriod.id});
+    assert.equal(one(db,'SELECT matrix_id FROM lc9_matrix_period WHERE id=?',[currentPeriod.id]).matrix_id,confirmed.matrix_id);
+    console.log('LC95_CLEAN6_NATIVE_AUDIT_TASK_MATRIX_COPY_REOPEN_CHECKPOINT_OK');
     assert.deepEqual(one(db,'SELECT state,completed_self_id FROM schedule_event WHERE id=?',[liveSelfPlan.id]),{state:'done',completed_self_id:finalSelf.fact_id});
     assert.equal(one(db,'SELECT state FROM lc9_self_plan WHERE schedule_id=?',[liveSelfPlan.id]).state,'reviewed');
     assert.deepEqual(rows(db,'SELECT fact_id,disposition FROM lc9_self_attempt WHERE schedule_id=? ORDER BY attempt_no',[liveSelfPlan.id]),[{fact_id:recordedSelf.fact_id,disposition:'returned'},{fact_id:finalSelf.fact_id,disposition:'reviewed'}]);
