@@ -19,6 +19,7 @@ import {bankDetail} from './development-commands.mjs';
 import {trainingDetail,productionPlanExport,productionOverviewExport} from './training-commands.mjs';
 import {matrixDetail} from './matrix-commands.mjs';
 import {scopedMatrix} from './matrix-scoped.mjs';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {assessmentDetail} from './competency-commands.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {formsWorkspace} from './workspace-scope.mjs';
@@ -104,6 +105,11 @@ function l1Workbook(X,d){
  s.eachRow((r,i)=>{r.height=i===1?30:42;r.eachCell(c=>{c.alignment={vertical:'middle',wrapText:true};if(i===4)c.font={bold:true}})});
  s.views=[{state:'frozen',ySplit:4}];return w;
 }
+// Native workbook labels come from the SAME authorized screen projection.
+function nativeMatrixHeader(db,v){
+ if(!isCleanLc9(db)||!v.monthly)return null;
+ return {unit:v.unit,shift:v.view?.shift_id?v.view.shifts.find(s=>s.id===v.view.shift_id)?.name:v.shift||'Все строки сохранённого состава',author:v.author};
+}
 function populated(db,a,kind,id){
  must(canExportForm(db,a,kind,id),404,'Выгрузка недоступна');
  const t=recordTypes[kind],r=find(db,t.table,id);
@@ -125,9 +131,9 @@ function populated(db,a,kind,id){
   const d=bankDetail(db,a,id);
   book=standardWorkbook(X,STANDARD_FORMS.find(x=>x.id===10),{fields:{'Профессия':d.profession,'Версия':d.version_no,'Дата утверждения':d.reviewed_on},rows:d.blocks.flatMap(b=>b.questions.map(q=>[q.number,b.title,q.text]))});
  }else if(kind==='matrix'){
-  matrixDetail(db,a,id);const cfg=matrixFromRecord(r);
+  const view=matrixDetail(db,a,id),cfg=matrixFromRecord(r),nativeHeader=nativeMatrixHeader(db,view);
   must(cfg.roster.length*cfg.columns.length<=30000,413,'Матрица слишком велика для одной выгрузки');
-  const projection=matrixProjection(db,cfg,a.day);book=matrixWorkbook(X,cfg,projection,projection.day??a.day);
+  const projection=matrixProjection(db,cfg,a.day);book=matrixWorkbook(X,nativeHeader?{...cfg,columns:view.columns}:cfg,projection,projection.day??a.day,{nativeHeader});
  }else if(kind==='training_plan'||kind==='journal'){
   trainingDetail(db,a,id);const rev=a.read('sop.read_history',r.sop_revision_id),op=a.read('operation.read',r.operation_id);
   must(rev&&op,403,'Для выписки требуется доступ к редакции СОП и операции');
@@ -187,7 +193,7 @@ export function matrixSliceToken(db,a,v){
  if(!v.view?.filtered||!canExportForm(db,a,'matrix',v.id))return null;
  return createHash('sha256').update(canonical({id:v.id,rev:v.rev,day:v.day,view:v.view,roster:v.roster,columns:v.columns,cells:v.cells,totals:v.totals,byPerson:v.byPerson,bySkill:v.bySkill,snapshot:v.snapshot})).digest('hex');
 }
-function scopedMatrixBook(v){
+function scopedMatrixBook(v,native=false){
  const roster=v.roster.map((r,i)=>({...r,person_id:'row'+i})),columns=v.columns.map((c,i)=>({...c,skill_id:'column'+i})),cells=new Map();
  for(let i=0;i<roster.length;i++)for(let j=0;j<columns.length;j++){
   const x=v.cells[i][j];cells.set(roster[i].person_id+':'+columns[j].skill_id,{...x,targetLevel:x.target_level,applicability:x.applicability?{status:x.applicability}:null});
@@ -195,7 +201,7 @@ function scopedMatrixBook(v){
  const title=v.kind==='self'?'Личный разрез':'Разрез смены';
  const config={code:'LC9M:SCOPED',title:'Месячная матрица · '+title+' · '+v.unit+(v.correction?' · архивная корректировка':''),version_no:v.version,state:v.state,base_on:v.base_on,target_on:v.target_on,author_name:null,roster,columns};
  const projection={day:v.day,cells,byPerson:new Map(roster.map((r,i)=>[r.person_id,v.byPerson[i]])),bySkill:new Map(columns.map((c,i)=>[c.skill_id,v.bySkill[i]])),total:v.totals,snapshot:v.closed_on?{closed_on:v.closed_on,unit:v.unit,author_name:null,columns:columns.map(()=>({revision_no:null})),correction:null}:null};
- const book=matrixWorkbook(excelJS(),config,projection,v.day),basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
+ const book=matrixWorkbook(excelJS(),config,projection,v.day,{nativeHeader:native?{unit:v.unit,shift:title,author:null}:null}),basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
  basis.addRows([['Вид выписки',title],['Подразделение',v.unit],['Период',v.month],['Версия',v.version],['Дата состояния',v.day],['Закрыто',v.closed_on],['Строк',roster.length],['Примечание','Только разрешённая проекция; без сведений об оценщиках, инструкторах других смен, других строках и внутренних идентификаторах.']]);
  return book;
 }
@@ -206,7 +212,7 @@ export function prepareForm(db,a,f,c=null){
   must(view.export_token,403,'Выгрузка разреза недоступна');
   must(view.export_token===f.token,409,'Разрез изменился; обновите лист перед выгрузкой');
   must(view.roster.length*view.columns.length<=30000,413,'Матрица слишком велика для одной выгрузки');
-  const book=scopedMatrixBook(view);a.audit('forms.export.matrix_scoped',f.id);
+  const book=scopedMatrixBook(view,isCleanLc9(db));a.audit('forms.export.matrix_scoped',f.id);
   return {book,extension:'xlsx',filename:'TWI-03-7-SCOPED-'+f.id.slice(0,8)+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
  }
  if(f?.kind==='matrix_slice'){
@@ -219,7 +225,7 @@ export function prepareForm(db,a,f,c=null){
   const p=sliceMatrixProjection(cfg,matrixProjection(db,cfg,a.day),selected);
   if(p.snapshot){const s=p.snapshot;p.snapshot={...s,author_name:view.author,correction:s.correction?{...s.correction,changes:s.correction.changes.filter(x=>selected.has(x.person_id))}:null}}
   const title=f.person_id&&f.shift_id?'Индивидуальный разрез смены':f.person_id?'Индивидуальный разрез':'Сменный разрез';
-  const book=matrixWorkbook(excelJS(),{...cfg,roster:cfg.roster.filter(r=>selected.has(r.person_id)),author_name:view.author,title:cfg.title+' · '+title},p,p.day??a.day);
+  const nativeHeader=nativeMatrixHeader(db,view),book=matrixWorkbook(excelJS(),{...cfg,columns:nativeHeader?view.columns:cfg.columns,roster:cfg.roster.filter(r=>selected.has(r.person_id)),author_name:view.author,title:cfg.title+' · '+title},p,p.day??a.day,{nativeHeader});
   const basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
   basis.addRows([['Вид выписки',title],['Исходный лист',cfg.code],['ID исходного листа',cfg.id],['Версия',cfg.version_no],['Дата состояния',view.day],['Кадровое основание',view.view.membership_basis],['Дата состава смен',view.view.membership_on],['Сотрудник',f.person_id?view.roster.find(r=>r.person_id===f.person_id)?.name:null],['Смена',f.shift_id?view.view.shifts.find(s=>s.id===f.shift_id)?.name:null],['Строк',view.roster.length],['Примечание','Итоги только выбранных строк; исходный лист не изменён.']]);
   a.audit('forms.export.matrix_slice',f.id);

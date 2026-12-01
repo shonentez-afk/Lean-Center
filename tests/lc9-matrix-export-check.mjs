@@ -1,0 +1,37 @@
+// Read the ACTUAL serialized XLSX. Compare the main sheet and all numeric
+// totals to the authorized JSON, not to an independently invented matrix.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import {excelJS} from '../server/lc81/form-commands.mjs';
+export const matrixCellText=x=>x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':'');
+export async function assertNativeMatrixWorkbook(input,d){
+ let bytes;
+ if(typeof input==='string')bytes=await fs.readFile(input);
+ else {assert.equal(input.status,200);assert((input.headers.get('content-type')||'').includes('spreadsheetml'));bytes=Buffer.from(await input.arrayBuffer())}
+ const book=new (excelJS().Workbook)();await book.xlsx.load(bytes);
+ const sheet=book.getWorksheet('Матрица компетенций'),detail=book.getWorksheet('Расшифровка');
+ assert(sheet&&detail);assert.equal(sheet.views[0].xSplit,3);assert.equal(sheet.views[0].ySplit,6);
+ assert(sheet.getCell('A1').value.includes(d.unit));
+ assert(sheet.getCell('A2').value.includes(d.base_on));assert(sheet.getCell('A2').value.includes(d.day));assert(sheet.getCell('A2').value.includes(d.target_on));
+ const keys=['base','actual','target','need'],right=d.columns.length+4,start=7;
+ const sum=(cell,z,k)=>{assert.equal(cell.value.result,z[k+'Count']?z[k]:'');assert(cell.value.formula.includes('COUNT('));assert(cell.value.formula.includes('SUM('))};
+ for(const [i,r] of d.roster.entries()){
+  const row=start+i;assert.equal(sheet.getCell(row,1).value,i+1);assert.equal(sheet.getCell(row,2).value,r.name);assert.equal(sheet.getCell(row,3).value,r.position??null);
+  for(const [j,x] of d.cells[i].entries()){
+   const c=sheet.getCell(row,j+4),expected=matrixCellText(x);
+   if(x.actual!==null&&x.applicability!=='exclude'){
+    assert.equal(c.value,x.actual);
+    const tail=expected.slice(String(x.actual).length);
+    if(tail)assert.equal(c.numFmt,'0"'+tail+'"');
+   }else assert.equal(c.value,expected);
+   const dr=i*d.columns.length+j+2;
+   assert.equal(detail.getCell(dr,4).value,x.actual);assert.equal(detail.getCell(dr,5).value,x.target_level);assert.equal(detail.getCell(dr,8).value,x.admission??null);
+  }
+  for(const [j,k] of keys.entries())sum(sheet.getCell(row,right+j),d.byPerson[i],k);
+ }
+ for(const [i,k] of keys.entries()){
+  const row=start+d.roster.length+i;
+  for(const [j,z] of d.bySkill.entries())sum(sheet.getCell(row,j+4),z,k);
+  sum(sheet.getCell(row,right+i),d.totals,k);
+ }
+}

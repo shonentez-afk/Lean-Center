@@ -15,6 +15,7 @@ import {one,rows} from '../src/core/db.js';
 import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {makeSop} from './lc4-fixture.mjs';
+import {assertNativeMatrixWorkbook} from './lc9-matrix-export-check.mjs';
 import {sopTwiSignature} from '../src/modules/library/linked-materials.js';
 
 const year=2025,from=year+'-01-01',to=year+'-12-31',endGrant='2026-01-05';
@@ -244,6 +245,8 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const closing=await ok(matrixUrl,trainer);assert(closing.can_retire);
    await ok('matrix/retire',trainer,{id:confirmed.matrix_id,expected_revision:closing.rev,reason:'Закрытие учебного месяца'});
    const frozen=await ok(matrixUrl,trainer);assert.equal(frozen.state,'retired');assert.equal(frozen.snapshot.state,'frozen');assert.equal(frozen.snapshot.closed_on,monthEnd(month));
+   // Check both ends of the year's real archive, including after recovery.
+   if(i===0||i===11)await assertNativeMatrixWorkbook(await req('forms/export',trainer,{kind:'matrix',id:confirmed.matrix_id,appendix:null}),frozen);
    items.push({month,on,op:op.id,document:draft.id,revision,frv:frv.id,skill:skill.id,learner,training:training.id,practical:practical.practical_id,audit:audit.audit_id,auditResponse:deviation.response_id,self:self.fact_id,task:corrective.id,standalone:standalone.id,roi:roi.id,matrix:confirmed.matrix_id,cells:frozen.cells,columns:frozen.columns.map(c=>c.skill_id),roster:frozen.roster.map(r=>r.person_id)});
    console.log('LC95_CLEAN6D_MONTH_COMMITTED',month,JSON.stringify({sop:1,frv:1,training:1,practical:1,audit:1,self:1,tasks:2,roi:1,matrix:1,columns:i+1}));
   }
@@ -275,6 +278,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     const roi=await ok('roi/detail?id='+x.roi,portal);assert.deepEqual(roi.facts,[]);assert(!roi.cap.fact);
     const matrix=await ok('matrix/detail?id='+x.matrix,trainer);
     assert.deepEqual(matrix.roster.map(q=>q.person_id),x.roster);assert.deepEqual(matrix.columns.map(q=>q.skill_id),x.columns);assert.deepEqual(matrix.cells,x.cells);
+    if(i===0||i===11)await assertNativeMatrixWorkbook(await req('forms/export',trainer,{kind:'matrix',id:x.matrix,appendix:null}),matrix);
     // Shared effective SOP is readable by other units, not protected facts.
     assert.equal((await ok('library/current-card?document_id='+x.document,observer)).revision.revision_id,x.revision);
     await deny('training/detail?id='+x.training,observer,404);await deny('matrix/detail?id='+x.matrix,observer,404);

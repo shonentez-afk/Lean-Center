@@ -380,8 +380,12 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!id){n.append(d.items.length?table(['Подразделение','Месяц','Версия','Состояние',''],d.items.map(r=>[r.unit,r.month,'v'+r.version+(r.correction?' · корректировка':''),r.state==='active'?'Действует':'Архив',button('Открыть разрешённый лист',()=>scopedMatrixPanel(host,kind,grantId,onBack,r.id))])):el('p','Нет подтверждённых листов с доступными строками.','muted'),el('p','Показано до '+d.limit+' последних доступных версий.','muted'));setContent(host,n);return}
   const total=(x,k)=>x[k+'Count']?x[k]:'—';
   n.append(el('p',d.unit+' · '+d.month+' · v'+d.version+' · факт '+d.day+(d.closed_on?' · закрыто '+d.closed_on:'')+(d.correction?' · архивная корректировка':'')));
-  const sheet=table(['Сотрудник','Должность',...d.columns.map(c=>c.title),'Факт','Целевое состояние','Потребность'],d.roster.map((p,i)=>[p.name,p.position,...d.cells[i].map(x=>{const c=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)c.dataset.level=String(x.actual);c.title=x.reason+' · '+(x.admission||'Нет решения о допуске');return c}),...['actual','target','need'].map(k=>total(d.byPerson[i],k))]),{wide:true});
-  sheet.classList.add('lc9-full-matrix');n.append(sheet,el('p','Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
+  const keys=['base','actual','target','need'];
+  const lines=d.roster.map((p,i)=>[i+1,el('span',p.name+(p.instructor?' · И':''),p.instructor?'lc9-matrix-instructor':''),p.position,...d.cells[i].map(x=>{const c=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)c.dataset.level=String(x.actual);c.title=x.reason+' · '+(x.admission||'Нет решения о допуске');return c}),...keys.map(k=>total(d.byPerson[i],k))]);
+  const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
+  for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...keys.map(v=>v===k?total(d.totals,k):'')]);
+  const sheet=table(['№','ФИО','Должность',...d.columns.map(c=>c.title),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'],lines,{wide:true});
+  sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='scoped';n.append(sheet,el('p','И — инструктор. Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
   if(d.export_token)n.append(button('Скачать разрешённый разрез XLSX',()=>downloadForm('matrix_scoped',{scope_kind:kind,grant_id:grantId,id,token:d.export_token})));
   setContent(host,n);
  }
@@ -553,7 +557,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const query=new URLSearchParams({id,...filters}),d=await api('matrix/detail?'+query),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
   n.append(button('← К списку матриц',()=>render()));
-  if(d.monthly)n.append(button('Периоды подразделения',()=>matrixPeriodsPanel(host,d.unit_id,d.monthly)));
+  if(d.monthly)n.append(button('Настроить / история периодов',()=>matrixPeriodsPanel(host,d.unit_id,d.monthly)));
   if(d.can_plan_monthly)n.append(button('Потребности и массовое обучение',()=>monthlyNeedsPanel(host,id),'primary'));
   if(d.snapshot?.state==='frozen')n.append(el('p','Закрытая версия · '+d.snapshot.closed_on+' · '+d.snapshot.reason+'. Факты, цели и итоговые значения сохранены на дату закрытия.','lc81-notice'));
   if(d.snapshot?.state==='legacy_unfrozen')n.append(el('p','Старая архивная версия без сохранённого среза. Значения пересчитаны на текущую дату; это не подтверждённая история закрытия.','lc81-notice'));
@@ -579,7 +583,9 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const lines=d.roster.map((r,i)=>[i+1,r.can_card?button(r.name+(r.instructor?' · И':'') ,()=>card(detail,r.person_id)):el('span',r.name+(r.instructor?' · И':''),r.instructor?'lc9-matrix-instructor':''),r.position,...d.cells[i].map((x,j)=>{const label=x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':''),cell=button(label,()=>cellDetail(r,d.columns[j],x),'lc81-matrix-cell lc9-matrix-value');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title='Факт / цель · '+(x.reason||'')+' · '+x.admission;cell.setAttribute('aria-label',r.name+' · '+d.columns[j].title+' · факт '+(x.actual??'нет')+' · цель '+(x.target_level??'нет'));return cell}),...['base','actual','target','need'].map(k=>total(d.byPerson[i],k))]);
   const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
   for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...['base','actual','target','need'].map(v=>v===k?total(d.totals,k):'')]);
-  const sheet=table(headings,lines,{wide:true});sheet.classList.add('lc9-full-matrix');n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
+  const sheet=table(headings,lines,{wide:true});sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='full';
+  if(d.monthly){appendExports(n,d);if(d.slice_export_token)n.append(button('Скачать выбранный разрез XLSX',()=>downloadForm('matrix_slice',{id:d.id,person_id:d.view.person_id,shift_id:d.view.shift_id,token:d.slice_export_token})))}
+  n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
   n.append(el('p',Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · Цели без факта: '+d.totals.unknown+' · Н/П: '+(d.totals.excluded??0)+' · Конфликтов применимости: '+(d.totals.applicabilityConflicts??0),'muted'));
   if(d.can_develop){
    n.append(groups('Поставить персональную цель по ячейке',[pick('person_id','Сотрудник',d.roster.map(r=>[r.person_id,r.name])),pick('skill_id','Навык',d.columns.map(c=>[c.skill_id,c.title])),pick('target_level','Цель',Object.entries(d.levels)),dt('due_on','Срок',d.target_on)],'Создать план и цель',async f=>{
@@ -588,7 +594,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   if(d.can_revise)n.append(button('Настроить · создать новую версию матрицы',()=>matrixEditor(host,d),'primary'));
   if(d.can_retire)n.append(groups('Закрыть матрицу',[input('reason','Причина')],'Закрыть',async f=>{await api('matrix/retire',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Матрица закрыта');await render()}));
-  appendExports(n,d);if(d.slice_export_token)n.append(button('Скачать выбранный разрез XLSX',()=>downloadForm('matrix_slice',{id:d.id,person_id:d.view.person_id,shift_id:d.view.shift_id,token:d.slice_export_token})));n.append(detail,assistant({type:'matrix',id}));setContent(host,n);
+  if(!d.monthly){appendExports(n,d);if(d.slice_export_token)n.append(button('Скачать выбранный разрез XLSX',()=>downloadForm('matrix_slice',{id:d.id,person_id:d.view.person_id,shift_id:d.view.shift_id,token:d.slice_export_token})))}n.append(detail,assistant({type:'matrix',id}));setContent(host,n);
  }
  async function generalMatrix(host){
   if(!discard())return;

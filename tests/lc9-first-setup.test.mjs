@@ -10,6 +10,7 @@ import {pilotSql} from '../server/lc74-store.mjs';
 import {rows,one,tx,applyEvent} from '../src/core/db.js';
 import {verifyDomainEvents} from '../src/modules/library/domain.js';
 import {makeSop} from './lc4-fixture.mjs';
+import {assertNativeMatrixWorkbook} from './lc9-matrix-export-check.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {progressFor} from '../src/modules/training/training-facts.js';
 import {trainingAssignmentResource,enrollmentResource,preparationResource} from '../server/lc81/read-policy.mjs';
@@ -1407,6 +1408,18 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const firstShiftMatrix=await ok(matrixUrl+'&shift_id='+ps.id,reviewerAgain.cookie);assert(firstShiftMatrix.roster.some(x=>x.person_id===shiftWorker.id));assert(!firstShiftMatrix.roster.some(x=>x.person_id===otherWorker.id));
   const secondShiftMatrix=await ok(matrixUrl+'&shift_id='+otherPs.id,reviewerAgain.cookie);assert(secondShiftMatrix.roster.some(x=>x.person_id===otherWorker.id));assert(!secondShiftMatrix.roster.some(x=>x.person_id===shiftWorker.id));
   assert.equal((await req(matrixUrl,learnerForTask.cookie)).status,404);
+  const fullExport={kind:'matrix',id:confirmed.matrix_id,appendix:null};
+  await assertNativeMatrixWorkbook(await req('forms/export',reviewerAgain.cookie,fullExport),fullMatrix);
+  assert.equal((await req('forms/export',learnerForTask.cookie,fullExport)).status,404);
+  for(const view of [personalMatrix,firstShiftMatrix,secondShiftMatrix]){
+   assert(view.slice_export_token);
+   const payload={kind:'matrix_slice',id:confirmed.matrix_id,person_id:view.view.person_id,shift_id:view.view.shift_id,token:view.slice_export_token};
+   await assertNativeMatrixWorkbook(await req('forms/export',reviewerAgain.cookie,payload),view);
+   assert.equal((await req('forms/export',reviewerAgain.cookie,{...payload,token:'0'.repeat(64)})).status,409);
+   assert.equal((await req('forms/export',learnerForTask.cookie,payload)).status,404);
+  }
+  if(nativeBrowser)await nativeBrowser.inspectMonthlyMatrix({login:'ordinary-twi-1',password:trainer.account.issued_password,unitId:matrixUnit,month,view:fullMatrix,personId:traineePerson.id,shiftId:ps.id});
+  console.log('LC95_CLEAN6G_NATIVE_MATRIX_REAL_XLSX_FULL_AND_FILTERED_PARITY_OK');
   const nextMonth=initialDraft.next_month;
   const nextPeriod=await ok('matrix/period/prepare',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,scale_id:null});
   const repeatedNext=await ok('matrix/period/prepare',reviewerAgain.cookie,{unit_id:matrixUnit,month:nextMonth,scale_id:null});assert.equal(repeatedNext.id,nextPeriod.id);assert.equal(repeatedNext.rev,nextPeriod.rev);

@@ -175,21 +175,22 @@ export function sliceMatrixProjection(config,p,personIds){
  return {...p,cells,byPerson,bySkill,total};
 }
 export function matrixFromRecord(row){return {...row,roster:JSON.parse(row.roster_json),columns:JSON.parse(row.columns_json),baseline:JSON.parse(row.baseline_json)}}
-export function matrixWorkbook(ExcelJS,config,projection,day){
+export function matrixWorkbook(ExcelJS,config,projection,day,{nativeHeader=null}={}){
  day=projection.day??day;
  const frozen=projection.snapshot;
- if(frozen)config={...config,author_name:frozen.author_name};
+ if(frozen&&!nativeHeader)config={...config,author_name:frozen.author_name};
  const {roster,columns}=config,n=columns.length,right=n+4,last=right+3;
  const w=new ExcelJS.Workbook(),s=w.addWorksheet('Матрица компетенций',{pageSetup:{paperSize:8,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0}});
- s.columns=[{width:6},{width:30},{width:26},...columns.map(()=>({width:8})),...Array.from({length:4},()=>({width:14}))];
+ s.columns=[{width:6},{width:30},{width:26},...columns.map(()=>({width:nativeHeader?14:8})),...Array.from({length:4},()=>({width:14}))];
  const set=(sheet,r,c,value,fill=null,bold=false)=>{const x=sheet.getCell(r,c);x.value=value??null;x.font={name:'Arial',size:10,bold};x.alignment={vertical:'middle',horizontal:'center',wrapText:true};const b={style:'thin',color:{argb:'FFB4B4B4'}};x.border={top:b,bottom:b,left:b,right:b};if(fill)x.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+fill}};return x};
  const merge=(r,a,b,v)=>{s.mergeCells(r,a,r,b);set(s,r,a,v,'E7E9EC',true)};
- merge(1,1,last,(config.title||'Матрица компетенций')+(frozen?.unit?' · '+frozen.unit:''));merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on+(frozen?.correction?' · Архивная корректировка '+frozen.correction.registered_at.slice(0,10):frozen?' · Закрытая версия':config.state==='retired'?' · Архив без сохранённого среза':''));
+ merge(1,1,last,(config.title||'Матрица компетенций')+(nativeHeader?[nativeHeader.unit,nativeHeader.shift].filter(Boolean).map(x=>' · '+x).join(''):(frozen?.unit?' · '+frozen.unit:'')));merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on+(frozen?.correction?' · Архивная корректировка '+frozen.correction.registered_at.slice(0,10):frozen?' · Закрытая версия':config.state==='retired'?' · Архив без сохранённого среза':''));
 
- merge(3,1,last,'Утверждаю: ____________________     Разработал: '+(config.author_name||'____________________')+'     Подписи: ____________________');
- merge(4,1,last,'Оценки только подтверждённые, пустая ячейка — нет сопоставимого факта. Потребность — известный прирост баллов, отдельно отмечены цели без факта.'+(frozen?.correction?' Допуски и цели сохранены из исходного закрытого листа; поздние оценки не изменяют решение о допуске.':'')+(frozen&&config.code?.startsWith('LC9M:')&&frozen.closed_on!==config.target_on?' Снимок не на последний день периода.':''));
+ if(nativeHeader)merge(3,1,last,'Разработал: '+(nativeHeader.author||'Не указан')+' · Выписка без подписей. Подтверждение матрицы в портале не является формальной подписью.');
+ else merge(3,1,last,'Утверждаю: ____________________     Разработал: '+(config.author_name||'____________________')+'     Подписи: ____________________');
+ merge(4,1,last,(nativeHeader?'Факт / цель. — нет сопоставимого факта или цели; Н/П — исключено по правилу; ⚠ — конфликт применимости. Потребность — известный прирост баллов, не назначение и не допуск.':'Оценки только подтверждённые, пустая ячейка — нет сопоставимого факта. Потребность — известный прирост баллов, отдельно отмечены цели без факта.')+(frozen?.correction?' Допуски и цели сохранены из исходного закрытого листа; поздние оценки не изменяют решение о допуске.':'')+(frozen&&config.code?.startsWith('LC9M:')&&frozen.closed_on!==config.target_on?' Снимок не на последний день периода.':''));
  for(const [i,h] of ['№','ФИО','Должность'].entries()){s.mergeCells(5,i+1,6,i+1);set(s,5,i+1,h,'E7E9EC',true)}
- columns.forEach((c,i)=>{s.mergeCells(5,i+4,6,i+4);const x=set(s,5,i+4,c.title+(frozen?.columns[i]?.revision_no?' · ред. '+frozen.columns[i].revision_no:''),'F2F2F2',true);x.alignment={vertical:'middle',horizontal:'center',textRotation:90,wrapText:true}});
+ columns.forEach((c,i)=>{s.mergeCells(5,i+4,6,i+4);const x=set(s,5,i+4,c.title+((nativeHeader?c.revision_no:frozen?.columns[i]?.revision_no)?' · ред. '+(nativeHeader?c.revision_no:frozen.columns[i].revision_no):''),'F2F2F2',true);x.alignment={vertical:'middle',horizontal:'center',textRotation:90,wrapText:true}});
  merge(5,right,right+2,'Компетенции сотрудника');s.mergeCells(5,last,6,last);set(s,5,last,'Потребности сотрудника','FFCCFF',true);
  [config.base_on,day,config.target_on].forEach((d,i)=>set(s,6,right+i,d,'FFCCCC',true));
  s.getRow(5).height=125;s.getRow(6).height=27;
@@ -201,7 +202,15 @@ export function matrixWorkbook(ExcelJS,config,projection,day){
  roster.forEach((r,i)=>{
   const rr=start+i,aux=i+2,a=projection.byPerson.get(r.person_id);set(s,rr,1,i+1);set(s,rr,2,r.name,null,r.instructor).alignment={vertical:'middle',horizontal:'left',wrapText:true};set(s,rr,3,r.position).alignment={vertical:'middle',horizontal:'left',wrapText:true};
   for(const sh of [sheets.base,sheets.target,sheets.need])set(sh,aux,1,r.name);
-  columns.forEach((c,j)=>{const x=projection.cells.get(matrixKey(r.person_id,c.skill_id));const cell=set(s,rr,j+4,x.applicability?.status==='exclude'?'Н/П':x.actual,x.applicability?.status==='exclude'?'E7E9EC':x.actual===null?null:LEVEL_COLORS[x.actual]);if(x.applicability?.status==='exclude'||x.applicability?.status==='conflict')cell.note=x.reason;if(x.targetLevel!==null&&(x.need>0||x.actual===null)){cell.border={top:{style:'medium',color:{argb:'FFD02020'}},bottom:{style:'medium',color:{argb:'FFD02020'}},left:{style:'medium',color:{argb:'FFD02020'}},right:{style:'medium',color:{argb:'FFD02020'}}};cell.note='Целевой уровень: '+x.targetLevel}set(sheets.base,aux,j+2,x.base);set(sheets.target,aux,j+2,x.target);set(sheets.need,aux,j+2,x.need);sheets.details.addRow([r.name,c.title,x.base,x.actual,x.targetLevel,x.need,x.reason,x.admission])});
+  columns.forEach((c,j)=>{const x=projection.cells.get(matrixKey(r.person_id,c.skill_id));const cell=set(s,rr,j+4,x.applicability?.status==='exclude'?'Н/П':x.actual,x.applicability?.status==='exclude'?'E7E9EC':x.actual===null?null:LEVEL_COLORS[x.actual]);if(x.applicability?.status==='exclude'||x.applicability?.status==='conflict')cell.note=x.reason;if(x.targetLevel!==null&&(x.need>0||x.actual===null)){cell.border={top:{style:'medium',color:{argb:'FFD02020'}},bottom:{style:'medium',color:{argb:'FFD02020'}},left:{style:'medium',color:{argb:'FFD02020'}},right:{style:'medium',color:{argb:'FFD02020'}}};cell.note='Целевой уровень: '+x.targetLevel}if(nativeHeader){
+    // Retain a numerical actual level for COUNT/SUM. Excel number formats
+    // display the target next to that level; unknowns remain text, not zero.
+    const excluded=x.applicability?.status==='exclude',warning=x.applicability?.status==='conflict'?' ⚠':'',target=[1,2,3,4].includes(x.targetLevel)?' / '+x.targetLevel:'';
+    if(excluded)cell.value='Н/П';
+    else if(x.actual===null)cell.value='—'+target+warning;
+    else if(target||warning)cell.numFmt='0"'+target+warning+'"';
+    cell.note=['Факт: '+(excluded?'Н/П':x.actual??'—'),'Цель: '+(x.targetLevel??'—'),x.reason||'Сопоставимая оценка','Допуск: '+(x.admission||'—')].join('\n');
+   }set(sheets.base,aux,j+2,x.base);set(sheets.target,aux,j+2,x.target);set(sheets.need,aux,j+2,x.need);sheets.details.addRow([r.name,c.title,x.base,x.actual,x.targetLevel,x.need,x.reason,x.admission])});
   const aa=sh=>"'"+sh.name+"'!"+sh.getCell(aux,2).address+':'+sh.getCell(aux,n+1).address;
   sumCell(rr,right,aa(sheets.base),a,'base');sumCell(rr,right+1,s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,a,'actual');sumCell(rr,right+2,aa(sheets.target),a,'target');const c=sumCell(rr,last,aa(sheets.need),a,'need','FFCCFF');if(a.unknown)c.note='Целей без подтверждённого факта: '+a.unknown;
   s.getRow(rr).height=32
@@ -209,7 +218,7 @@ export function matrixWorkbook(ExcelJS,config,projection,day){
  const footer=[['Состояние подразделения · '+config.base_on,'base',sheets.base],['Состояние подразделения · '+day,'actual',null],['Целевое состояние · '+config.target_on,'target',sheets.target],['Потребности процесса (баллы)','need',sheets.need]];
  footer.forEach(([label,k,sh],i)=>{const rr=end+i+1;s.mergeCells(rr,1,rr,3);set(s,rr,1,label,i===3?'FFCCFF':'E7E9EC',true);columns.forEach((c,j)=>{const a=projection.bySkill.get(c.skill_id),range=sh?"'"+sh.name+"'!"+sh.getCell(2,j+2).address+':'+sh.getCell(roster.length+1,j+2).address:s.getCell(start,j+4).address+':'+s.getCell(end,j+4).address;const cell=sumCell(rr,j+4,range,a,k,i===3?'FFCCFF':'E7E9EC');if(i===3&&a.unknown)cell.note='Целей без подтверждённого факта: '+a.unknown});sumCell(rr,right+Math.min(i,3),s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,projection.total,k,i===3?'FFCCFF':'E7E9EC')});
  const legend=end+6;Object.entries(LEVEL_TEXT).forEach(([v,label],i)=>{set(s,legend+i,1,Number(v),LEVEL_COLORS[v]);s.mergeCells(legend+i,2,legend+i,Math.min(last,8));set(s,legend+i,2,label)});
- merge(legend+4,1,last,'Красная рамка — требуется обучение. Целей без факта: '+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.'+(projection.total.excluded?' Н/П — исключено по правилу: '+projection.total.excluded+'.':'')+(projection.total.applicabilityConflicts?' Конфликтов применимости: '+projection.total.applicabilityConflicts+'.':''));
+ merge(legend+4,1,last,(nativeHeader?'Красная рамка — разрыв или цель без факта, не назначение обучения. Целей без факта: ':'Красная рамка — требуется обучение. Целей без факта: ')+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.'+(projection.total.excluded?' Н/П — исключено по правилу: '+projection.total.excluded+'.':'')+(projection.total.applicabilityConflicts?' Конфликтов применимости: '+projection.total.applicabilityConflicts+'.':''));
  s.views=[{state:'frozen',xSplit:3,ySplit:6}];s.pageSetup.printTitlesRow='5:6';s.pageSetup.printArea='A1:'+s.getCell(legend+4,last).address;
  if(frozen?.correction){
   const c=frozen.correction,a=w.addWorksheet('Архивная корректировка'),people=new Map(roster.map(r=>[r.person_id,r.name])),skills=new Map(columns.map(r=>[r.skill_id,r.title]));

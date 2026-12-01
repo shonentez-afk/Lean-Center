@@ -7,6 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
+import {assertNativeMatrixWorkbook,matrixCellText} from './lc9-matrix-export-check.mjs';
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const specs={
  practical:{label:'Практическая оценка',heading:'Назначенная практическая оценка',trigger:'Провести назначенную практическую оценку',options:'quality/planned-practical',submit:'quality/planned-practical/submit'},
@@ -627,5 +628,57 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(covered.size,22);console.log('LC95_CLEAN6_NATIVE_ROLE_MATRIX_22_BROWSER_OK',width,covered.size,cases.length);
   }
  }
- return {origin,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ async function inspectMonthlyMatrix({login,password,unitId,month,view,personId,shiftId}){
+  for(const width of [1440,390]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
+    const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);await checked(logged);await ready(page);
+    const nav=page.locator('#nav'),content=page.locator('#content'),link=nav.locator('[data-action="matrix.read"]');
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    await openSection(link);await link.click();
+    await content.getByRole('button',{name:'Месячные периоды матриц',exact:true}).click();
+    const [index]=await Promise.all([wait(page,'matrix/periods','GET',{unit_id:unitId,month}),content.getByRole('row').filter({hasText:view.unit}).getByRole('button',{name:'Подтверждён',exact:true}).click()]);
+    await checked(index);
+    const sheet=content.locator('[data-matrix-sheet=full]');
+    const compare=async d=>{
+     await sheet.waitFor();const rr=sheet.locator('tbody tr');
+     assert.equal(await rr.count(),d.roster.length+4);
+     for(const [i,p] of d.roster.entries()){
+      assert.equal((await rr.nth(i).locator('td').nth(1).innerText()).trim(),p.name+(p.instructor?' · И':''));
+      for(const [j,x] of d.cells[i].entries())assert.equal((await rr.nth(i).locator('td').nth(j+3).innerText()).trim(),matrixCellText(x));
+      for(const [j,k] of ['base','actual','target','need'].entries())assert.equal((await rr.nth(i).locator('td').nth(d.columns.length+3+j).innerText()).trim(),d.byPerson[i][k+'Count']?String(d.byPerson[i][k]):'—');
+     }
+     for(const [i,k] of ['base','actual','target','need'].entries()){
+      const row=rr.nth(d.roster.length+i);
+      for(const [j,z] of d.bySkill.entries())assert.equal((await row.locator('td').nth(j+3).innerText()).trim(),z[k+'Count']?String(z[k]):'—');
+     }
+     assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),width+' document overflow');
+     if(width===390){const sizes=await sheet.evaluate(e=>{e.scrollLeft=e.scrollWidth;const result={width:e.clientWidth,scroll:e.scrollWidth,left:e.scrollLeft};e.scrollLeft=0;return result});assert(sizes.scroll>sizes.width&&sizes.left>0,'Mobile matrix must scroll inside its own sheet');}
+    };
+    const download=async(label,d)=>{
+     const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:label,exact:true}).click()]);
+     assert.equal(response.status(),200);assert(download.suggestedFilename().endsWith('.xlsx'));await assertNativeMatrixWorkbook(await download.path(),d);
+    };
+    await compare(view);
+    await download('Матрица XLSX',view);
+    const i=view.roster.findIndex(r=>r.person_id===personId);assert(i>=0);
+    const x=view.cells[i][0];assert(x.fact);
+    await sheet.locator('tbody tr').nth(i).locator('td').nth(3).locator('button').click();
+    await content.getByRole('heading',{name:view.roster[i].name+' · '+view.columns[0].title,exact:true}).waitFor();
+    await content.getByRole('button',{name:'Закрыть ячейку',exact:true}).click();
+    const filter=async(name,value,query)=>{
+     await field(content,name).selectOption(value);
+     const [response]=await Promise.all([wait(page,'matrix/detail','GET',{id:view.id,...query}),content.getByRole('button',{name:'Показать выбранный разрез',exact:true}).click()]);
+     const d=await checked(response);await compare(d);return d;
+    };
+    const personal=await filter('matrix_person',personId,{person_id:personId});assert.deepEqual(personal.roster.map(r=>r.person_id),[personId]);await download('Скачать выбранный разрез XLSX',personal);
+    const [restored]=await Promise.all([wait(page,'matrix/detail','GET',{id:view.id}),content.getByRole('button',{name:'Вернуть полный лист',exact:true}).click()]);await compare(await checked(restored));
+    const shift=await filter('matrix_shift',shiftId,{shift_id:shiftId});assert.equal(shift.view.shift_id,shiftId);await download('Скачать выбранный разрез XLSX',shift);
+    assert.deepEqual(errors,[]);console.log('LC95_CLEAN6G_NATIVE_MATRIX_BROWSER_REAL_DOWNLOAD_OK',width);
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
