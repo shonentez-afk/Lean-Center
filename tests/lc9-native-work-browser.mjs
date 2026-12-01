@@ -332,6 +332,40 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    }finally{await ctx.close()}
   }
  }
+ async function submitMoneyFact({login,password,id,title,fields,command,width}){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:844}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
+   const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+   const {user}=await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   assert(user.lc9_navigation.profiles.some(x=>x.code==='LC81_TWI_TWI_FACT_'+(command==='fact.create'?'REGISTRAR':'VERIFIER')));
+   const nav=page.locator('#nav [data-action="roi.read"]'),group=nav.locator('xpath=ancestor::details');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   await nav.click();const content=page.locator('#content');await content.getByRole('heading',{name:'Экономический эффект',exact:true}).waitFor();
+   const row=content.locator('tbody tr').filter({has:page.getByText(title,{exact:true})});await row.waitFor();assert.equal(await row.count(),1);
+   const [opened]=await Promise.all([wait(page,'roi/detail','GET',{id}),row.getByRole('button',{name:'Открыть эффект',exact:true}).click()]);
+   const d=await checked(opened);assert.equal(d.id,id);
+   await content.getByRole('heading',{name:title,exact:true}).waitFor();
+   let form,caption;
+   if(command==='fact.create'){
+    assert(d.cap.fact);
+    await content.getByRole('button',{name:'Зарегистрировать денежный факт',exact:true}).click();
+    caption='Сохранить черновик факта';form=content.locator('form').filter({has:page.getByRole('button',{name:caption,exact:true})});
+    for(const [k,v] of Object.entries({period_from:fields.period_from,period_to:fields.period_to,gross:String(fields.gross_minor/100),recurring:String(fields.recurring_minor/100),investment:String(fields.investment_minor/100),evidence:fields.evidence}))await field(form,k).fill(v);
+   }else{
+    assert(!d.cap.fact);const fact=d.facts.find(x=>x.id===fields.fact_id);assert(fact?.cap.confirm);assert.equal(fact.rev,fields.fact_rev);
+    const factRow=content.locator('tbody tr').filter({has:page.getByText(fact.period_from+' — '+fact.period_to,{exact:true})}).filter({has:page.getByRole('button',{name:'Подтвердить факт',exact:true})});
+    await factRow.getByRole('button',{name:'Подтвердить факт',exact:true}).click();caption='Подтвердить';
+    form=content.locator('form').filter({has:page.getByRole('button',{name:caption,exact:true})});await field(form,'note').fill(fields.note);
+   }
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   const [response]=await Promise.all([wait(page,'roi/change','POST'),form.getByRole('button',{name:caption,exact:true}).click()]);
+   const packet=response.request().postDataJSON();assert.equal(packet.command,command);assert.deepEqual(packet.fields,fields);
+   const result=await checked(response);assert.deepEqual(errors,[]);console.log('LC95_CLEAN6K_NATIVE_MONEY_BROWSER_OK',width,command);return result;
+  }finally{await ctx.close()}
+ }
  async function inspectOwnTask({login,password,id,title,day}){
   for(const mobile of [false,true]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
@@ -735,5 +769,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6J_NATIVE_EXPLICIT_RESTART_BROWSER_OK');
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,submitMoneyFact,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

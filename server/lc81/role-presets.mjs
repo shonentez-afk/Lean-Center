@@ -40,8 +40,16 @@ export const LC9_LEADERSHIP_PRESETS=Object.freeze(LEADERSHIP_SPECS.map(x=>profil
 export const LC9_EFFECT_PRESET=profile('twi_effect_planner','Экономический эффект TWI — планирование и отчёт','unit_tree','Отдельное полномочие действующего руководителя портала на предприятие: плановые расчёты, техническая проверка, цели, отчёт и чтение подтверждённых фактов. Без регистрации, изменения, подтверждения или аннулирования денежных фактов; без подписей СОП.',[
  'org.read','person.read_basic','person.read_directory','task.read','task.detail','audit.read','audit.detail','assessment.read','assessment.detail','training.read','training.detail','frv.read','frv.read_summary','development.read','development.detail','self.read','self.detail','sop.read_effective','roi.read','roi.detail','analytics.read','roi.create','roi.plan','roi.reschedule','roi.measure','roi.target','roi.target.cancel','roi.target.review','roi.twi_basis'
 ]);
-export const rolePresetsFor=db=>isCleanLc9(db)?[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET]:ROLE_PRESETS;
-for(const p of [...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET])if(p.permissions.some(x=>!PERMISSIONS.includes(x)))throw Error('Unknown preset permission: '+p.key);
+// Native LC9: separately appointed, time-limited monetary capabilities.
+// The source reads are the minimum existing enterprise-wide ROI boundary;
+// no general write, signing or account-administration permission is implied.
+const financialReads=['org.read','person.read_basic','person.read_directory','task.read','task.detail','audit.read','audit.detail','assessment.read','assessment.detail','training.read','training.detail','frv.read','frv.read_summary','development.read','development.detail','self.read','self.detail','sop.read_effective','roi.read','roi.detail','analytics.read'];
+export const LC9_FINANCE_PRESETS=Object.freeze([
+ profile('twi_fact_registrar','Денежный факт ROI — регистрация','unit_tree','Явное финансовое назначение на предприятие: внести факт закрытого периода, исправить или аннулировать собственный черновик. Не подтверждает факт.',[...financialReads,'roi.fact.create','roi.fact.save','roi.fact.void']),
+ profile('twi_fact_verifier','Денежный факт ROI — независимая проверка','unit_tree','Явное финансовое назначение на предприятие: независимое подтверждение и аннулирование. Не регистрирует и не редактирует суммы.',[...financialReads,'roi.fact.confirm','roi.fact.void'])
+]);
+export const rolePresetsFor=db=>isCleanLc9(db)?[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET,...LC9_FINANCE_PRESETS]:ROLE_PRESETS;
+for(const p of [...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET,...LC9_FINANCE_PRESETS])if(p.permissions.some(x=>!PERMISSIONS.includes(x)))throw Error('Unknown preset permission: '+p.key);
 const normalize=v=>String(v??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');
 const matches=(p,r)=>[r.name,r.code].some(v=>[p.code,p.name,...p.aliases].some(k=>normalize(k)===normalize(v)));
 export function matchesApprovalRole(key,role){const p=ROLE_PRESETS.find(x=>x.key===key);return !!p&&matches(p,role)}

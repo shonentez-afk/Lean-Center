@@ -67,7 +67,9 @@ export const LC9_NATIVE_PROFILES=Object.freeze(Object.fromEntries(Object.entries
  PRODUCTION_HEAD:native('production_head',30,['lc9.leadership.read','plan.read']),
  PRODUCTION_DIRECTOR:native('production_director',30,['lc9.leadership.read','plan.read']),
  COMMERCIAL_DIRECTOR:native('commercial_director',30,['lc9.leadership.read','plan.read']),
- TWI_EFFECT_PLANNER:native('economic_capability',90,[])
+ TWI_EFFECT_PLANNER:native('economic_capability',90,[]),
+ TWI_FACT_REGISTRAR:native('economic_capability',91,[]),
+ TWI_FACT_VERIFIER:native('economic_capability',92,[])
 }).map(([code,p])=>['LC81_TWI_'+code,p])));
 const nativeDashboardProfiles=new Set(['INTERNAL_TRAINER','LINE_MANAGER','UNIT_HEAD','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','TWI_PORTAL_HEAD'].map(k=>'LC81_TWI_'+k));
 // CLEAN-4D2C1: main-menu order uses existing live route IDs, not imaginary
@@ -100,7 +102,9 @@ export const LC9_NATIVE_MENUS=Object.freeze(Object.fromEntries(Object.entries({
  PRODUCTION_HEAD:leadershipRoutes,
  PRODUCTION_DIRECTOR:leadershipRoutes,
  COMMERCIAL_DIRECTOR:leadershipRoutes,
- TWI_EFFECT_PLANNER:['roi.read']
+ TWI_EFFECT_PLANNER:['roi.read'],
+ TWI_FACT_REGISTRAR:['roi.read'],
+ TWI_FACT_VERIFIER:['roi.read']
 }).map(([code,items])=>['LC81_TWI_'+code,Object.freeze([...items])])));
 // Native menu publication changes presentation only. The catalog is deliberately
 // restricted to existing primary routes; independent workspace_actions are
@@ -127,7 +131,7 @@ function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus){
   const customized=Object.hasOwn(roleMenus,code)&&validNativeMenu(code,roleMenus[code]);
   const entries=customized?roleMenus[code]:nativeMenuDefinition(code).map(x=>({...x,group:learnerOnly?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы'}));
   for(const entry of entries){
-   if(!allowed.has(entry.action)||entry.action==='roi.read'&&!codes.has('LC81_TWI_TWI_EFFECT_PLANNER'))continue;
+   if(!allowed.has(entry.action)||entry.action==='roi.read'&&!['TWI_EFFECT_PLANNER','TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER'].some(k=>codes.has('LC81_TWI_'+k)))continue;
    const old=primary.get(entry.action);
    if(!old||rank[entry.place]>rank[old.place])primary.set(entry.action,entry);
   }

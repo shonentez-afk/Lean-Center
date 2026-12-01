@@ -24,10 +24,10 @@ test('LC9 menu composition cannot borrow an authorized section from another work
  assert.deepEqual(composeLc9Navigation([{key:'admin',profile:'access_admin',authorizedSections:['roi','matrix','accounts']}],'admin'),{start:'accounts',sections:['accounts']});
 });
 
-import {ROLE_PRESETS,LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET} from '../server/lc81/role-presets.mjs';
+import {ROLE_PRESETS,LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET,LC9_FINANCE_PRESETS} from '../server/lc81/role-presets.mjs';
 test('CLEAN-4D2A native crosswalk covers all canonical presets, not aliases or an economic workspace',()=>{
- const presets=[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET];
- assert.equal(presets.length,22);
+ const presets=[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET,...LC9_FINANCE_PRESETS];
+ assert.equal(presets.length,24);
  assert.deepEqual(Object.keys(LC9_NATIVE_PROFILES).sort(),presets.map(p=>p.code).sort());
  assert.deepEqual(LC9_NATIVE_PROFILES.LC81_TWI_TWI_EFFECT_PLANNER.starts,[]);
  for(const p of presets){
@@ -90,7 +90,7 @@ test('CLEAN-4D2C1 all native menus have unique known destinations and use only a
  assert.deepEqual(Object.keys(LC9_NATIVE_MENUS).sort(),Object.keys(LC9_NATIVE_PROFILES).sort());
  for(const [code,primary] of Object.entries(LC9_NATIVE_MENUS)){
   assert(primary.length,code);assert.equal(new Set(primary).size,primary.length,code);
-  const preset=[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET].find(p=>p.code===code),g=grant(preset.key.toUpperCase(),preset.scope);
+  const preset=[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET,...LC9_FINANCE_PRESETS].find(p=>p.code===code),g=grant(preset.key.toUpperCase(),preset.scope);
   const available=[...primary.filter((_,i)=>i%2===0),'assistant.read'].filter((a,i,x)=>x.indexOf(a)===i);
   const v=nativeNavigationPlan({grants:[g],available});
   assert.equal(new Set(v.menu.map(x=>x.action)).size,v.menu.length,code);
@@ -123,4 +123,15 @@ test('native published layouts are a presentation ceiling and merge without dupl
  assert.equal(v.start,'calendar.read');assert.deepEqual(v.menu.filter(x=>x.place==='main').map(x=>x.action),['calendar.read','sop.read_effective']);
  const combined=nativeNavigationPlan({grants:[grant('TRAINEE'),grant('INSTRUCTOR','assigned')],available,roleMenus:{[code]:edited}});
  assert.equal(combined.menu.find(x=>x.action==='plan.read').place,'main');assert.equal(new Set(combined.menu.map(x=>x.action)).size,combined.menu.length);
+});
+
+test('CLEAN-6K explicit financial profiles expose ROI, without inheriting planning or confirmation',()=>{
+ for(const k of ['TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER']){
+  const nav=nativeNavigationPlan({grants:[grant(k,'unit_tree')],available:['roi.read']});
+  assert.equal(nav.start,'roi.read');assert.deepEqual(nav.menu.filter(x=>x.place==='main').map(x=>x.action),['roi.read']);
+ }
+ const [r,v]=LC9_FINANCE_PRESETS;
+ assert(r.permissions.includes('roi.fact.create')&&!r.permissions.includes('roi.fact.confirm'));
+ assert(v.permissions.includes('roi.fact.confirm')&&!v.permissions.includes('roi.fact.create')&&!v.permissions.includes('roi.fact.save'));
+ for(const p of [r,v])assert(!p.permissions.some(k=>k.startsWith('sop.approval.')||k.startsWith('lc9.')||['roi.create','roi.plan','roi.measure'].includes(k)));
 });

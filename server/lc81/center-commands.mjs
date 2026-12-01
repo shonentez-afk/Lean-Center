@@ -17,7 +17,7 @@ import {centerAttention,scopedAttention} from '../../src/modules/training/center
 import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modules/training/metric-catalog.js';
 import {annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
 import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
-import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
+import {effectOverview,effectFacts,factNet,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
 import {evaluationAccess} from './sop-evaluation-commands.mjs';
 import {programResource,personWorkResource,scheduleResource,trainingAssignmentResource,assessmentResource,auditResource,selfResource,developmentResource,taskResource} from './read-policy.mjs';
@@ -362,7 +362,7 @@ function buildProjection(db,a,k,scope){
 }
 export function centerWorkspace(db,a,k,scope){
  const b=buildProjection(db,a,k,scope),{p,metrics,can,full}=b,available=id=>metrics.some(m=>m.id===id&&m.availability!=='restricted');
- const out={day:a.day,scope,metrics:metrics.map(({evidence,...m})=>m),relations:METRIC_RELATIONS.filter(([from,to])=>metrics.some(m=>m.id===from)&&metrics.some(m=>m.id===to)).map(([from,to,kind])=>({from,to,kind,label:RELATION_LABELS[kind]})),cohortMonths:available('training_assigned')&&available('training_completed')?p.cohortMonths:null,auditMonths:available('audit_count')?p.auditMonths:null,auditGroups:available('audit_count')?p.auditGroups:null,currencies:null,annual:null,attention:[]};
+ const out={day:a.day,scope,metrics:metrics.map(({evidence,...m})=>m),relations:METRIC_RELATIONS.filter(([from,to])=>metrics.some(m=>m.id===from)&&metrics.some(m=>m.id===to)).map(([from,to,kind])=>({from,to,kind,label:RELATION_LABELS[kind]})),cohortMonths:available('training_assigned')&&available('training_completed')?p.cohortMonths:null,auditMonths:available('audit_count')?p.auditMonths:null,auditGroups:available('audit_count')?p.auditGroups:null,currencies:null,draft_currencies:null,annual:null,attention:[]};
  if(k!=='metrics.read'&&can(PER_SOURCE.training)){
   const candidates=activityAssignments(db,scope.unit_id?'o.unit_id=?':'',scope.unit_id?[scope.unit_id]:[]);
   out.training_activity=nativeActivity(db,a,scope.from,scope.to,candidates,true);
@@ -371,7 +371,21 @@ export function centerWorkspace(db,a,k,scope){
  // readable under a dedicated site-wide financial and source grant.
  if(full(PER_SOURCE.roi)&&['effect_facts','effect_pending','effect_drafts'].every(available)){
   const economics=effectOverview(db,{day:a.day,from:scope.from,to:scope.to,unitId:scope.unit_id});
-  if(economics.effects.every(e=>recordAccess(db,a,'roi',e.id)))out.currencies=p.currencies;
+  if(economics.effects.every(e=>recordAccess(db,a,'roi',e.id))){
+   out.currencies=p.currencies;
+   // Pending amounts are not confirmed savings. Respect the same financial
+   // boundary and complete-period filter; keep currencies separate.
+   const pending=new Map();
+   for(const f of economics.draftRows.filter(x=>x.period_from>=scope.from&&x.period_to<=scope.to)){
+    const c=f.effect.currency,v=pending.get(c)||{currency:c,count:0,gross:0,recurring:0,investment:0,net:0};
+    v.count++;
+    for(const [k,n] of [['gross',f.gross_minor],['recurring',f.recurring_minor],['investment',f.investment_minor],['net',factNet(f)]]){
+     const total=v[k]+n;must(Number.isSafeInteger(total),422,'Денежный итог превышает точный диапазон');v[k]=total;
+    }
+    pending.set(c,v);
+   }
+   out.draft_currencies=[...pending.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
+  }
  }
  if(can(['authorization.read','audit.read','audit.detail','person.read_basic'])){
   const year=a.day.slice(0,4),annual=annualCohort(db,a,year,scope.unit_id);

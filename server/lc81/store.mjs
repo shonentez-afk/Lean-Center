@@ -29,7 +29,7 @@ import {nativeMenusFor,nativeMenuCatalog,publishNativeMenu} from './lc9-native-m
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
 import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity} from './lc9-leadership-management.mjs';
-import {ROLE_PRESETS,rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
+import {ROLE_PRESETS,LC9_FINANCE_PRESETS,rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
@@ -212,7 +212,7 @@ function loadSecurity(db,accountId){
   const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
   if(!roleRow(db,g.role_id))return [];
   if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
-  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code)||roleRow(db,g.role_id).code===PORTAL_EFFECT_CODE||nativeManagerAreaRole(db,roleRow(db,g.role_id).code))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
+  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code)||roleRow(db,g.role_id).code===PORTAL_EFFECT_CODE||LC9_FINANCE_PRESETS.some(p=>p.code===roleRow(db,g.role_id).code)||nativeManagerAreaRole(db,roleRow(db,g.role_id).code))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   return g.employment_id===emp.id?[g]:[];
  });

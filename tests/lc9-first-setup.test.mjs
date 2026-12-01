@@ -496,7 +496,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   if(nativeBrowser)await nativeBrowser.inspectNavigation([{login:'native-learner',password:learnerAccount.issued_password,learner:true,day:saved.day},{login:'ordinary-twi-0',password:instructor.account.issued_password,learner:false,day:saved.day}]);
   console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_START_EXACT_ROLE_CROSSWALK_OK');
   {
-   const menuCatalog=await ok('lc9/native-menu',admin.cookie);assert.equal(menuCatalog.roles.length,22);
+   const menuCatalog=await ok('lc9/native-menu',admin.cookie);assert.equal(menuCatalog.roles.length,24);
    for(const u of [head,learner,reviewer])assert.equal((await req('lc9/native-menu',u.cookie)).status,403);
    const learnerCode='LC81_TWI_TRAINEE',learnerMenu=menuCatalog.roles.find(x=>x.code===learnerCode),adminMenu=menuCatalog.roles.find(x=>x.code==='LC81_TWI_ACCESS_ADMIN');
    assert.equal(learnerMenu.version,0);assert.deepEqual(learnerMenu.items.map(x=>x.action),['plan.read','calendar.read','sop.read_effective']);
@@ -1264,6 +1264,66 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert.equal(new Set(matrixCases.flatMap(x=>x.profiles)).size,22);
    await nativeBrowser.inspectRoleMatrix(matrixCases);
   }
+  // CLEAN-6K1: two separate financial roles on the genuinely new DB.
+  // Existing portal planning grant remains unchanged; no money access by
+  // job title, admin or general role templates.
+  const cashRequest=ownerRequest('twi_fact_registrar',tid.person_id,saved.site),verifyRequest=ownerRequest('twi_fact_verifier',registrarPerson.id,saved.site);
+  assert(!(await ok('lc9/access-requests?mode=mine',head.cookie)).roles.some(r=>['LC81_TWI_TWI_FACT_REGISTRAR','LC81_TWI_TWI_FACT_VERIFIER'].includes(r.code)));
+  await assert.rejects(async()=>s.lc9OwnerWorkAppointment(cashRequest),reject(403));
+  await stop();await boot({ownerMaintenance:true});
+  await assert.rejects(s.lc9OwnerWorkAppointment({...cashRequest,scope_unit_id:saved.unit_id}),reject(422));
+  await assert.rejects(s.lc9OwnerWorkAppointment({...verifyRequest,valid_to:null}),reject(422));
+  await assert.rejects(s.lc9OwnerWorkAppointment({...verifyRequest,person_id:aid.person_id}),reject(403));
+  const cashGrant=await s.lc9OwnerWorkAppointment(cashRequest),verifyGrant=await s.lc9OwnerWorkAppointment(verifyRequest);
+  // A separately appointed dual-role user still cannot confirm their own
+  // work. Test it without confusing lack of permission with independence.
+  const conflictedGrant=await s.lc9OwnerWorkAppointment({...verifyRequest,person_id:tid.person_id});
+  await stop();await boot({});
+  roiUser=await login('first-twi',newer);
+  let cashReviewer=await login('status-only',registrarAccount.issued_password);
+  assert(roiUser.user.permissions.includes('roi.fact.create')&&roiUser.user.permissions.includes('roi.fact.confirm'));
+  assert(cashReviewer.user.permissions.includes('roi.fact.confirm')&&!cashReviewer.user.permissions.includes('roi.fact.create'));
+  assert(!cashReviewer.user.permissions.some(k=>['roi.create','roi.plan','roi.measure','sop.approval.director','lc9.access.admin'].includes(k)));
+  const cashDay=plus(saved.day,-1),cashReportUrl='center/view?kind=analytics.read&unit_id='+saved.unit_id+'&from='+plus(saved.day,-30)+'&to='+saved.day;
+  const factFields={period_from:cashDay,period_to:cashDay,gross_minor:120000,recurring_minor:10000,investment_minor:20000,evidence:'Учебный первичный документ QA-ROI-01'};
+  const factCommand=(command,fields)=>({id:effect.id,expected_revision:target.rev,command,fields});
+  assert.equal((await req('roi/change',cashReviewer.cookie,factCommand('fact.create',factFields))).status,403);
+  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',{...factFields,period_from:saved.day,period_to:saved.day}))).status,422);
+  const moneyDraft=nativeBrowser?await nativeBrowser.submitMoneyFact({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title,fields:factFields,command:'fact.create',width:1440}):await ok('roi/change',roiUser.cookie,factCommand('fact.create',factFields));
+  const draftDetail=await effectDetail();assert.equal(draftDetail.facts[0].state,'draft');assert(!draftDetail.facts[0].cap.confirm);
+  const draftReport=await ok(cashReportUrl,roiUser.cookie);
+  assert.deepEqual(draftReport.currencies,[]);assert.deepEqual(draftReport.draft_currencies,[{currency:'RUB',count:1,gross:120000,recurring:10000,investment:20000,net:90000}]);
+  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',factFields))).status,422);
+  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.confirm',{fact_id:moneyDraft.id,fact_rev:moneyDraft.rev,note:'Самоподтверждение'}))).status,403);
+  const revisedMoney=await ok('roi/change',roiUser.cookie,factCommand('fact.save',{...factFields,fact_id:moneyDraft.id,fact_rev:moneyDraft.rev,gross_minor:130000}));
+  assert.equal((await req('roi/change',cashReviewer.cookie,factCommand('fact.confirm',{fact_id:moneyDraft.id,fact_rev:moneyDraft.rev,note:'Устаревший черновик'}))).status,409);
+  const confirmFields={fact_id:moneyDraft.id,fact_rev:revisedMoney.rev,note:'Учебная независимая сверка первичного документа'};
+  const verifiedMoney=nativeBrowser?await nativeBrowser.submitMoneyFact({login:'status-only',password:registrarAccount.issued_password,id:effect.id,title:roiPacket.title,fields:confirmFields,command:'fact.confirm',width:390}):await ok('roi/change',cashReviewer.cookie,factCommand('fact.confirm',confirmFields));
+  const moneyReport=await ok(cashReportUrl,roiUser.cookie);
+  assert.deepEqual(moneyReport.currencies,[{currency:'RUB',count:1,gross:130000,recurring:10000,investment:20000,net:100000}]);assert.deepEqual(moneyReport.draft_currencies,[]);
+  assert.equal(moneyReport.metrics.find(m=>m.id==='effect_facts').value,1);
+  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.void',{fact_id:moneyDraft.id,fact_rev:verifiedMoney.rev,reason:'Собственная подтверждённая сумма'}))).status,403);
+  await ok('roi/change',cashReviewer.cookie,factCommand('fact.void',{fact_id:moneyDraft.id,fact_rev:verifiedMoney.rev,reason:'Учебное исправление подтверждённого факта'}));
+  assert.deepEqual((await ok(cashReportUrl,roiUser.cookie)).currencies,[]);
+  const moneyReplacement=await ok('roi/change',roiUser.cookie,factCommand('fact.create',{...factFields,evidence:'Учебный первичный документ QA-ROI-02'}));
+  await ok('roi/change',cashReviewer.cookie,factCommand('fact.confirm',{fact_id:moneyReplacement.id,fact_rev:moneyReplacement.rev,note:'Независимая сверка исправленного факта'}));
+  await stop();await boot({ownerMaintenance:true});
+  const reviewerRegistrar=await s.lc9OwnerWorkAppointment({...cashRequest,person_id:registrarPerson.id});
+  await stop();await boot({});
+  roiUser=await login('first-twi',newer);cashReviewer=await login('status-only',registrarAccount.issued_password);
+  const otherMoneyDraft=await ok('roi/change',cashReviewer.cookie,factCommand('fact.create',{...factFields,period_from:plus(saved.day,-2),period_to:plus(saved.day,-2),evidence:'Учебный документ другого регистратора'}));
+  assert(!(await effectDetail()).facts.find(f=>f.id===otherMoneyDraft.id).cap.confirm);
+  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.confirm',{fact_id:otherMoneyDraft.id,fact_rev:otherMoneyDraft.rev,note:'Проверка собственного расчёта другим регистратором'}))).status,403);
+  await ok('roi/change',cashReviewer.cookie,factCommand('fact.void',{fact_id:otherMoneyDraft.id,fact_rev:otherMoneyDraft.rev,reason:'Отзыв собственного черновика'}));
+  const restoredMoney=await effectDetail();assert.equal(restoredMoney.facts.find(f=>f.id===moneyReplacement.id).state,'confirmed');
+  assert.deepEqual((await ok(cashReportUrl,roiUser.cookie)).currencies,[{currency:'RUB',count:1,gross:120000,recurring:10000,investment:20000,net:90000}]);
+  await stop();await boot({ownerMaintenance:true});
+  for(const g of [cashGrant,verifyGrant,conflictedGrant,reviewerRegistrar])await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки финансового полномочия',confirmed:true});
+  await stop();await boot({});
+  roiUser=await login('first-twi',newer);cashReviewer=await login('status-only',registrarAccount.issued_password);
+  assert(!roiUser.user.permissions.some(k=>k.startsWith('roi.fact.')));assert.equal((await req('roi/detail?id='+effect.id,cashReviewer.cookie)).status,404);
+  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',factFields))).status,403);
+  console.log('LC95_CLEAN6K_NATIVE_MONEY_REGISTRATION_INDEPENDENT_CONFIRM_VOID_REPORT_REOPEN_REVOKE_OK');
   const stampWithRoi=(await ok('session',roiUser.cookie)).user.access_stamp;
   await stop();await boot({ownerMaintenance:true});
   await s.lc9OwnerWorkRevoke({grant_id:effectGrant.grant_id,reason:'Снять только экономическое полномочие',confirmed:true});
@@ -1299,7 +1359,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const replacementAdminSession=(await ok('session',admin.cookie)).user;
   assert.equal(replacementAdminSession.id,aid.account_id);
   assert(!replacementAdminSession.password_change_required);
-  assert.equal((await ok('lc9/native-menu',admin.cookie)).roles.length,22,'administrator has live authorized access');
+  assert.equal((await ok('lc9/native-menu',admin.cookie)).roles.length,24,'administrator has live authorized access');
   const unavailableReplacement=await req('lc9/owner-work-replace',admin.cookie,replacement);
   assert.equal(unavailableReplacement.status,404,await unavailableReplacement.clone().text());
   assert.equal((await ok('session',admin.cookie)).user.id,aid.account_id,'session remains valid after denied route');
@@ -1652,13 +1712,17 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[scales[0].id]).map(r=>[r.value,r.label]),CORPORATE_SCALE_LEVELS);
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
     assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'},{id:localTraining.id,state:'in_progress'}].sort((a,b)=>a.id.localeCompare(b.id)));
-    assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_EFFECT_PLANNER'].map(k=>'LC81_TWI_'+k).sort());
-    console.log('LC95_CLEAN4C4_NATIVE_PRESET_CATALOGUE_22_OK');
+    assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_EFFECT_PLANNER','TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER'].map(k=>'LC81_TWI_'+k).sort());
+    console.log('LC95_CLEAN6K_NATIVE_PRESET_CATALOGUE_24_OK');
     assert.equal(one(db,'SELECT count(*) n FROM economic_effect WHERE id=? AND action_id=?',[effect.id,leadTask.id]).n,1);
-    assert.equal(one(db,'SELECT count(*) n FROM economic_fact').n,0);
+    assert.deepEqual(rows(db,'SELECT id,state,gross_minor,recurring_minor,investment_minor,registered_by,verifier_id FROM economic_fact ORDER BY id'),[
+      {id:moneyDraft.id,state:'void',gross_minor:130000,recurring_minor:10000,investment_minor:20000,registered_by:tid.person_id,verifier_id:registrarPerson.id},
+      {id:moneyReplacement.id,state:'confirmed',gross_minor:120000,recurring_minor:10000,investment_minor:20000,registered_by:tid.person_id,verifier_id:registrarPerson.id},
+      {id:otherMoneyDraft.id,state:'void',gross_minor:120000,recurring_minor:10000,investment_minor:20000,registered_by:registrarPerson.id,verifier_id:null}
+     ].sort((a,b)=>a.id.localeCompare(b.id)));
     assert.equal(one(db,'SELECT value FROM lc81_meta WHERE key=?',['lc9.portal_effect.basis:'+effectGrant2.grant_id]).value,initialPortalGrant);
     assert.notEqual(portalGrant2.grant_id,initialPortalGrant);assert.equal(one(db,'SELECT state FROM lc81_grant WHERE id=?',[initialPortalGrant]).state,'revoked');
-    console.log('LC95_CLEAN4C4_NATIVE_EFFECT_CHECKPOINT_NO_MONEY_FACT_OK');
+    console.log('LC95_CLEAN6K_NATIVE_EFFECT_CHECKPOINT_CONFIRMED_VOID_FACTS_OK');
     assert.equal(one(db,'SELECT count(*) n FROM action_item WHERE id IN (?,?)',[directorTask.id,leadTask.id]).n,2);
     assert.deepEqual(one(db,'SELECT owner_id,state,rev FROM action_item WHERE id=?',[leadTask.id]),{owner_id:other.id,state:'verified',rev:verified.rev});
     assert.equal(one(db,'SELECT count(*) n FROM change_event WHERE entity_type=? AND entity_id=? AND operation=?',['action_item',leadTask.id,'create']).n,1);

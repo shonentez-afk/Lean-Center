@@ -38,7 +38,23 @@ function commandCard(db,a,f,k){
  must(r.rev===f.expected_revision&&r.state==='active',409,'Карточка изменена или закрыта');return r;
 }
 const availableActions=(db,a,r)=>effectEvidence(db,r).filter(x=>recordAccess(db,a,'task',x.id));
-const summary=(db,a,r,x)=>({id:x.id,rev:x.rev,period_from:x.period_from,period_to:x.period_to,gross_minor:x.gross_minor,recurring_minor:x.recurring_minor,investment_minor:x.investment_minor,net_minor:factNet(x),state:x.state,current:factCurrent(db,r,x),registered_by:name(a,x.registered_by),verifier:name(a,x.verifier_id),evidence:x.evidence,note:x.confirmation_note||x.void_reason||null,cap:{save:x.state==='draft'&&x.registered_by===a.personId&&cap(db,a,'roi.fact.save'),confirm:x.state==='draft'&&a.personId!==x.registered_by&&a.personId!==r.owner_id&&cap(db,a,'roi.fact.confirm'),void:x.state!=='void'&&(x.state!=='confirmed'||a.personId!==x.registered_by&&a.personId!==r.owner_id)&&cap(db,a,'roi.fact.void')}});
+// The independent reviewer must not have authored the underlying calculation.
+// In the fresh protected LC9 contour every calculation event has its exact
+// server audit actor. Missing provenance is not proof of independence.
+function independentFact(db,a,r,x){
+ if(!a.personId||[x.registered_by,r.owner_id].includes(a.personId))return false;
+ if(!a.lc9)return true;
+ const snapshot=one(db,"SELECT payload_json FROM change_event WHERE id=? AND entity_type='economic_effect' AND entity_id=?",[x.actual_event_id,r.id]);
+ if(!snapshot||JSON.parse(snapshot.payload_json).reviewer_id===a.personId)return false;
+ const authors=rows(db,`SELECT e.id,c.person_id FROM change_event e
+ LEFT JOIN lc81_audit j ON j.target_id=e.id AND j.action IN('roi.create','roi.plan','roi.measure','roi.twi_basis')
+ LEFT JOIN lc81_account c ON c.id=j.actor_account_id
+ WHERE e.entity_type='economic_effect' AND e.entity_id=? AND json_extract(e.payload_json,'$.command') IN('create','plan','measure','twi_basis')`,[r.id]);
+ return authors.length>0&&authors.every(v=>v.person_id&&v.person_id!==a.personId);
+}
+const canConfirm=(db,a,r,x)=>x.state==='draft'&&cap(db,a,'roi.fact.confirm')&&independentFact(db,a,r,x)&&(!a.lc9||x.period_to<a.day&&x.actual_event_id===r.actual_event_id&&effectCurrent(db,r));
+const canVoid=(db,a,r,x)=>x.state!=='void'&&cap(db,a,'roi.fact.void')&&(!a.lc9?(x.state!=='confirmed'||independentFact(db,a,r,x)):(x.state==='draft'&&x.registered_by===a.personId&&cap(db,a,'roi.fact.save')||cap(db,a,'roi.fact.confirm')&&independentFact(db,a,r,x)));
+const summary=(db,a,r,x)=>({id:x.id,rev:x.rev,period_from:x.period_from,period_to:x.period_to,gross_minor:x.gross_minor,recurring_minor:x.recurring_minor,investment_minor:x.investment_minor,net_minor:factNet(x),state:x.state,current:factCurrent(db,r,x),registered_by:name(a,x.registered_by),verifier:name(a,x.verifier_id),evidence:x.evidence,note:x.confirmation_note||x.void_reason||null,cap:{save:x.state==='draft'&&x.registered_by===a.personId&&cap(db,a,'roi.fact.save'),confirm:canConfirm(db,a,r,x),void:canVoid(db,a,r,x)}});
 export function roiOptions(db,a){
  must(cap(db,a,'roi.create'),403,'Создание карточки эффекта недоступно');
  const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id));
@@ -143,8 +159,16 @@ export function changeRoi(db,a,f){
   const old=find(db,'economic_fact',v.fact_id);must(old?.effect_id===r.id&&old.rev===v.fact_rev,409,'Факт изменился');
   const cmd=k.split('.')[1];
   if(cmd==='save'){must(old.registered_by===a.personId,403,'Черновик изменяет регистратор');p={command:'save',...factFields(r,a,v)}}
-  else if(cmd==='confirm'){must(txt(v.note),400,'Укажите основание');p={command:'confirm',verifier_id:a.personId,note:v.note}}
-  else{must(txt(v.reason),400,'Укажите основание');p={command:'void',actor_id:a.personId,reason:v.reason}}
+  else if(cmd==='confirm'){
+   must(txt(v.note),400,'Укажите основание');
+   if(a.lc9)must(independentFact(db,a,r,old),403,'Нельзя подтверждать собственную запись или собственный расчёт');
+   p={command:'confirm',verifier_id:a.personId,note:v.note}
+  }
+  else{
+   must(txt(v.reason),400,'Укажите основание');
+   if(a.lc9)must(canVoid(db,a,r,old),403,'Нет отдельного полномочия аннулировать этот денежный факт');
+   p={command:'void',actor_id:a.personId,reason:v.reason}
+  }
   return emit(db,a,'economic_fact',old.id,'update',old.rev,p,action);
  }else throw new PilotError(400,'Неизвестная команда эффекта');
  return emit(db,a,'economic_effect',r.id,'update',r.rev,p,action);
