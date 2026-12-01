@@ -1,0 +1,319 @@
+// CLEAN-6D: a calendar year of real clean-LC9 HTTP writes.
+// A test-process Date clock only. No seed, migration, business-table INSERT,
+// production clock override, disabled authentication or artificial balances.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import {randomBytes,randomUUID,createHash} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
+import {openSecureQA} from '../server/lc81/store.mjs';
+import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {pilotSql} from '../server/lc74-store.mjs';
+import {one,rows} from '../src/core/db.js';
+import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
+import {ji2Stages} from '../src/modules/training/ji-v03.js';
+import {makeSop} from './lc4-fixture.mjs';
+
+const year=2025,from=year+'-01-01',to=year+'-12-31',endGrant='2026-01-05';
+const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
+const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const monthEnd=m=>{const d=new Date(m+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+1,0);return d.toISOString().slice(0,10)};
+const secret=()=>randomBytes(24).toString('base64url');
+const qs=o=>new URLSearchParams(o).toString();
+const digest=b=>createHash('sha256').update(b).digest('hex');
+const close=async server=>{if(server?.listening)await new Promise(r=>{server.close(r);server.closeAllConnections?.()})};
+
+test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and clean checkpoint reopen',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-year-')),dataDir=path.join(root,'clean'),copy=path.join(root,'recovered');
+ const origin='https://qa.invalid',password=secret(),items=[],people=[];
+ let store,server,base;
+ t.mock.timers.enable({apis:['Date'],now:Date.parse(from+'T10:00:00Z')});
+ const day=()=>new Date().toISOString().slice(0,10);
+ function advance(d){const n=Date.parse(d+'T10:00:00Z');assert(n>Date.now(),'Only forward test time: '+d);t.mock.timers.setTime(n)}
+ async function openServer(){server=createSecureQAServer({store,origin});await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port+'/api/lc81/'}
+ async function boot(opts={}){store=await openSecureQA({dataDir,...opts});await openServer()}
+ async function stop(){await close(server);server=null;await store?.close();store=null}
+ function req(route,u=null,body=undefined,{tick=true}={}){
+  if(tick)t.mock.timers.setTime(Date.now()+1000);
+  return fetch(base+route,{headers:{origin,'x-lc81-request':'1','content-type':'application/json',...(u?.cookie?{cookie:u.cookie}:{})},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(120000)});
+ }
+ async function ok(route,u=null,body=undefined){const r=await req(route,u,body);assert.equal(r.status,200,route+' '+await r.clone().text());return r.json()}
+ async function deny(route,u,code,body=undefined){const r=await req(route,u,body);assert.equal(r.status,code,route+' '+await r.clone().text());return r.json()}
+ const identity=(name,pw=password)=>({name,password:pw,cookie:null,user:null});
+ async function login(u){
+  const read=async()=>{const r=await req('login',null,{login:u.name,password:u.password});assert.equal(r.status,200,'Login '+u.name+' '+await r.clone().text());u.cookie=r.headers.get('set-cookie').split(';')[0];u.user=(await r.json()).user};
+  await read();
+  if(u.user.password_change_required){const next=secret();await ok('password/change',u,{current_password:u.password,new_password:next});u.password=next;await read()}
+  assert(!u.user.password_change_required,u.name);return u;
+ }
+ const owner=identity('year-setup'),admin=identity('year-admin'),head=identity('year-head'),portal=identity('year-portal');
+ try{
+  // Exactly the fresh-install wizard and three independently verified logins.
+  await boot({initialize:true,firstSetup:true,login:owner.name,password,siteTimeZone:'UTC'});
+  await login(owner);
+  const plan={request_id:randomUUID(),expected_revision:1,enterprise:{code:'YEAR-QA',name:'Обезличенное предприятие годовой LC9'},unit:{code:'YEAR-U',name:'Учебный производственный участок',kind:'Участок',branch:'production'},people:[
+   {employee_code:'YEAR-A',display_name:'Учебный администратор',login:admin.name,password,roles:['access_admin','reference_admin']},
+   {employee_code:'YEAR-H',display_name:'Учебный руководитель участка',login:head.name,password,roles:['unit_head']},
+   {employee_code:'YEAR-P',display_name:'Учебный руководитель TWI',login:portal.name,password,roles:['twi_portal_head']}
+  ]};
+  const preview=await ok('lc9/first-setup/preview',owner,plan);
+  const setup=await ok('lc9/first-setup/configure',owner,{plan,confirmation:preview.confirmation,confirmed:true});
+  assert.equal(setup.day,from);assert.equal(setup.roster.length,3);
+  const site=setup.site,unit=setup.unit_id;
+  await login(admin);await login(head);await login(portal);
+  assert((await ok('lc9/first-setup',owner)).can_close);
+  await ok('lc9/first-setup/finish',owner,{expected_revision:2,confirmed:true});
+  await deny('session',owner,401);
+  const directory=(u,type,fields)=>ok('directory/change',u,{type,operation:'create',id:null,expected_revision:0,fields});
+  const profession=await directory(admin,'profession',{code:'YEAR-PROF',name:'Учебная профессия'});
+  const work=await directory(head,'workplace',{unit_id:unit,code:'YEAR-W',name:'Рабочее место стенда'});
+  const outside=await directory(admin,'org_unit',{code:'YEAR-OTHER',name:'Отдельная область наблюдателя',kind:'Участок',parent_id:unit});
+  const shifts=[];
+  for(const n of [1,2]){
+   const shift=await directory(admin,'work_shift',{code:'YEAR-S'+n,name:'Учебная смена '+n});
+   await store.lc9ChangeOrgLinks(admin.user.id,admin.user.credential_revision,{command:'bind_shift',shift_id:shift.id,unit_id:unit,local_code:'YEAR-S'+n,valid_from:day(),valid_to:null,note:'Штатная смена годовой фикстуры'});
+   shifts.push(shift);
+  }
+  async function person(name,unit_id=unit,shift=null){
+   const p=await ok('directory/change',head,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:name.toUpperCase(),display_name:'Учебный сотрудник '+name,unit_id,profession_id:profession.id,position_id:null,shift_id:shift?.id??null},initial:{valid_from:day(),mode:shift?'shift':'day_5_2',workplace_ids:unit_id===unit?[work.id]:[],reason:'Обезличенный штат QA'}});
+   people.push(p.id);return p;
+  }
+  async function grant(p,key,scope,account=null){
+   const role=(await ok('lc9/access-requests?mode=mine',head)).roles.find(x=>x.code==='LC81_TWI_'+key);assert(role,key);
+   const request=await ok('lc9/access-request',head,{person_id:p.id,employment_id:p.employment_id,role_id:role.id,expected_policy_revision:role.policy_revision,scope,valid_to:endGrant,reason:'Годовой сценарий · независимое рабочее полномочие'});
+   if(account){
+    const receipt=await ok('lc9/access-request/change',admin,{id:request.id,expected_revision:request.rev,command:'create_account',login:account.name,note:'Отдельный вход сотрудника'});
+    account.password=receipt.issued_password;
+   }
+   const pending=(await ok('lc9/access-requests?mode=manage',admin)).items.find(v=>v.id===request.id);assert(pending);
+   const approved=await ok('lc9/access-request/change',admin,{id:request.id,expected_revision:pending.rev,command:'approve',note:'Независимое подтверждение точного профиля'});assert.equal(approved.state,'approved');return approved;
+  }
+  async function issue(name,key,scope,unit_id=unit,shift=null){
+   const p=await person(name,unit_id,shift),u=identity(name);u.person=p;
+   u.grant=await grant(p,key,scope,u);await login(u);return u;
+  }
+  const scope={kind:'unit_tree',unit_id:unit};
+  const instructor=await issue('year-instr','INSTRUCTOR',{kind:'assigned'});
+  const trainer=await issue('year-trainer','INTERNAL_TRAINER',scope);
+  const manager=await issue('year-manager','LINE_MANAGER',scope);
+  const director=await issue('year-director','EMPLOYEE',{kind:'self'});
+  const observer=await issue('year-observer','OBSERVER',{kind:'unit_tree',unit_id:outside.id},outside.id);
+  await grant(instructor.person,'SOP_AUTHOR',{kind:'self'});
+  // Only the documented stopped-owner procedure issues protected signatures
+  // and economic planning. The HTTP server is absent during this operation.
+  await stop();
+  store=await openSecureQA({dataDir,ownerMaintenance:true});
+  const appoint=(role_key,person_id,scope_unit_id)=>store.lc9OwnerWorkAppointment({role_key,person_id,scope_unit_id,valid_to:endGrant,reason:'Обезличенное защищённое назначение на год',confirmed:true});
+  await appoint('director',director.person.id,site);
+  await appoint('safety_head',manager.person.id,unit);
+  await appoint('chief_engineer',setup.roster.find(x=>x.login===head.name).person_id,unit);
+  const portalPerson=setup.roster.find(x=>x.login===portal.name).person_id;
+  await appoint('instructor_status_registrar',portalPerson,unit);
+  await appoint('twi_effect_planner',portalPerson,site);
+  await store.close();store=null;await boot();
+  const staff=[admin,head,portal,instructor,trainer,manager,director,observer];
+  const refresh=async()=>{for(const u of staff)await login(u)};
+  await refresh();
+  assert(instructor.user.workspace_actions.includes('sop.constructor'));
+  assert(portal.user.permissions.includes('roi.create'));
+  assert(!portal.user.permissions.some(k=>k.startsWith('roi.fact.')));
+  await ok('quality/instructor-status',portal,{command:'confirm',person_id:instructor.person.id,valid_from:day(),valid_to:to,basis:'Учебное внешнее основание годового статуса'});
+  const config={followups:2,segments:[],realShow:null,realTry:null,hazardous:false};
+  const keys=[];
+  const started=performance.now();
+  for(const [i,month] of months.entries()){
+   advance(month+'-05');await refresh();
+   const on=day(),suffix=month.replace('-',''),title='Учебная операция '+month;
+   const learner=await issue('year-l'+String(i+1).padStart(2,'0'),'TRAINEE',{kind:'self'},unit,shifts[i%2]);
+   const p=learner.person;
+   await ok('lc9/personnel-links',head,{command:'assign_reporting',subject_employment_id:p.employment_id,manager_employment_id:manager.person.employment_id,kind:'direct',valid_from:on,valid_to:null,note:'Явное непосредственное руководство'});
+   const op=await directory(trainer,'operation',{unit_id:unit,equipment_id:null,workplace_id:work.id,code:'YEAR-OP-'+suffix,name:title,criticality:'normal'});
+   const authority=await ok('mentor/change',trainer,{kind:'authorization',command:'register',id:null,expected_revision:0,fields:{person_id:instructor.person.id,operation_id:op.id,valid_from:on,valid_to:endGrant,external_basis:'Учебное внешнее подтверждение по конкретной операции'}});
+   // Measured FRV is saved and finalized through the real library; the SOP
+   // is then explicitly linked to its exact source revision.
+   const frvText=JSON.stringify({schemaVersion:'FRV-1.3',study:{studyId:'YEAR-'+suffix,operationId:'YEAR-OP-'+suffix},comparisonApproved:true,cycles:[{phase:'baseline',observations:[{id:'o1',actionRaw:title,valueType:'VA',durationSec:120}]},{phase:'improved',observations:[{id:'o2',actionRaw:title,valueType:'VA',durationSec:60}]}]});
+   const context=(kind,origin_id=null,origin_revision=null)=>({kind,command:'create',id:null,revision_id:null,operation_id:op.id,origin_id,origin_revision});
+   async function saveLibrary(ctx,text,title,code,observed_at){
+    const open=await ok('library/open',instructor,ctx);
+    return ok('library/save',instructor,{request_id:randomUUID(),context:ctx,expected_revision:open.expected_revision,title,code,observed_at,text});
+   }
+   const frv=await saveLibrary(context('frv'),frvText,'ФРВ '+title,null,on);
+   const finalFrv=await ok('library/finalize',instructor,{id:frv.id,expected_revision:frv.rev,note:'Учебные замеры до и после'});assert.equal(finalFrv.state,'final');
+   const sop=await makeSop(title),draft=await saveLibrary(context('sop',frv.id,finalFrv.rev),sop.text,'СОП '+title,'YEAR-SOP-'+suffix,null);
+   const revision=draft.revision_id;
+   await ok('library/passport',instructor,{id:draft.id,revision_id:revision,expected_revision:draft.rev,print_format:'portrait',changed_on:on});
+   const detail=u=>ok('sop-approval/detail?id='+revision,u);
+   const pre=await detail(instructor);assert(pre.can_submit);assert.deepEqual(pre.blockers,[]);
+   const actors={safety:manager,engineering:head,twi:trainer,director,publish:director};
+   const route={revision_id:revision,expected_revision:pre.document_rev,mode:'sequential',participants:Object.entries(actors).map(([stage,u])=>({stage,account_id:u.user.id,due_on:on})),note:'Годовой штатный маршрут '+month};
+   await ok('sop-approval/submit',instructor,route);
+   const decision=async(stage,command='approve')=>{const d=await detail(instructor);return {revision_id:revision,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command,stage,note:'Штатное решение '+stage}};
+   for(const stage of ['safety','engineering','twi','director']){const d=await detail(actors[stage]);assert.deepEqual(d.can_decide,[stage]);await ok('sop-approval/change',actors[stage],await decision(stage))}
+   const approved=await detail(trainer);assert(approved.impact.can_review);assert.deepEqual(approved.impact.scope,[]);
+   await ok('sop-approval/impact',trainer,{revision_id:revision,round_id:approved.round.id,expected_revision:approved.document_rev,expected_round_revision:approved.round.rev,expected_impact_revision:0,decision:'initial',reason:'Первая редакция новой операции'});
+   await ok('sop-approval/change',director,await decision('publish','publish'));
+   const effective=await detail(instructor);assert.equal(effective.document_state,'effective');assert.equal(effective.round.state,'effective');
+   assert.equal(effective.round.decisions.filter(q=>q.command==='approve').length,4);
+   const skillOptions=await ok('competency/options?kind=skill',trainer),choice=skillOptions.sops.find(x=>x.id===revision);assert(choice);
+   const skill=(await ok('competency/change',trainer,{command:'skill.from_sop',fields:{category_id:skillOptions.categories[0].id,revisions:[{id:choice.id,rev:choice.rev}]}})).items[0];
+   const options=await ok('training/options?operation_id='+op.id,trainer),scale=options.scales[0].id;
+   const training=await ok('training/create',trainer,{operation_id:op.id,trainee_id:p.id,authorization_id:authority.id,revision_id:revision,skill_id:skill.id,scale_id:scale,target_level:2,assigned_on:on,due_on:plus(on,10),reason:'Учебное развитие компетенции',variant:'classic',method_config:config,plan_reviewed:true,scenario:'development'});
+   const tr=u=>ok('training/detail?id='+training.id,u);
+   const command=async(u,cmd,fields)=>ok('training/change',u,{id:training.id,expected_revision:(await tr(u)).rev,command:cmd,fields});
+   await command(manager,'approve_responsible',{note:'Непосредственный руководитель'});
+   await command(head,'approve_head',{note:'Руководитель подразделения'});
+   const practicalPlan=await ok('calendar/create',trainer,{type:'practical',source_id:training.id,source_rev:(await tr(trainer)).rev,owner_id:instructor.person.id,due_on:on});
+   const stages=ji2Stages('classic',config);
+   const stage=x=>command(instructor,'stage',{stage_code:x.code,held_at:on+'T08:00',duration_minutes:10,result:'completed',notes:'Учебное наблюдение '+x.label,witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:x.phase==='practice'?'independent':x.phase==='support'?'assigned':x.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
+   for(const x of stages.filter(x=>x.phase!=='followup'))await stage(x);
+   const practicalOpen=await ok('quality/planned-practical?id='+practicalPlan.id,instructor);assert(practicalOpen.ready);assert.equal(practicalOpen.method.criteria.length,11);
+   const practical=await ok('quality/planned-practical/submit',instructor,{request_id:randomUUID(),schedule_id:practicalPlan.id,expected_revision:practicalOpen.plan.rev,assignment_rev:practicalOpen.assignment.rev,practical:{assessed_on:on,method_id:practicalOpen.method.id,responses:practicalOpen.method.criteria.map(q=>({criterion_id:q.id,value:1,note:''})),conclusion:'basic',feedback:'Учебное подтверждение навыка'}});
+   await command(trainer,'qualify',{assessed_on:on,practical_id:practical.practical_id,observation_state:'rated',level:2,valid_until:null,evidence:'Самостоятельная работа',feedback:'Уровень подтверждён отдельно'});
+   for(const kind of ['safety','theory'])await command(manager,'verify',{kind,evaluated_on:on,result:'pass',evidence:'Учебная проверка '+kind,feedback:'Проверено'});
+   await command(manager,'admit',{decided_on:on,valid_until:null,decision:'granted',evidence:'Отдельное решение руководителя',feedback:'Допуск подтверждён'});
+   for(const x of stages.filter(x=>x.phase==='followup'))await stage(x);
+   const pending=(await tr(learner)).participation.pending;assert.equal(pending.length,stages.length);
+   await command(learner,'confirm_participation',{fact_ids:pending,note:'Подтверждаю собственное участие'});
+   const trained=await tr(learner);assert.equal(trained.state,'completed');assert.equal(trained.qualification.level,2);assert.equal(trained.practical.id,practical.practical_id);assert(trained.complete);
+   const auditPlan=await ok('calendar/create',trainer,{type:'audit',source_id:training.id,source_rev:(await tr(trainer)).rev,owner_id:trainer.person.id,due_on:on});
+   const auditOpen=await ok('quality/planned-audit?id='+auditPlan.id,trainer);assert.equal(auditOpen.method.criteria.length,20);
+   const observation=auditOpen.assignment.sessions.find(x=>x.stage_code==='try4');assert(observation);
+   const answers=auditOpen.method.criteria.map((q,j)=>({criterion_id:q.id,value:j===0?0:1,note:j===0?'Учебное отклонение':''}));
+   const auditDraft={schedule_id:auditPlan.id,expected_revision:auditOpen.plan.rev,workplace_id:null,expected_draft_revision:auditOpen.draft_revision,audit:{assignment_id:training.id,assignment_rev:auditOpen.assignment.rev,method_id:auditOpen.method.id,session_id:observation.id,observed_on:on,responses:answers,feedback:'Аудит первого уровня '+month}};
+   const savedDraft=await ok('quality/planned-audit/draft',trainer,auditDraft);
+   const audit=await ok('quality/planned-audit/submit',trainer,{...auditDraft,expected_draft_revision:savedDraft.rev,request_id:randomUUID()});
+   const audited=await ok('quality/detail?kind=audit&id='+audit.audit_id,trainer);assert.equal(audited.questions.length,20);assert.equal(audited.stats.no,1);assert.equal(audited.stats.yes,19);
+   const deviation=audited.questions.find(q=>q.response==='no');assert(deviation?.response_id);
+   const corrective=await ok('tasks/create',trainer,{request_id:randomUUID(),source:{kind:'audit',id:audit.audit_id,criterion_id:deviation.id},title:'Устранить отклонение '+month,owner_id:instructor.person.id,due_on:plus(on,7),kind:'corrective',priority:'major'});
+   assert.equal((await ok('notifications?limit=50',instructor)).items.filter(x=>x.route?.id===corrective.id).length,1);
+   if(i%2===0){const start=await ok('tasks/change',instructor,{id:corrective.id,expected_revision:corrective.rev,command:'start',fields:{}});await ok('tasks/implement',instructor,{id:corrective.id,expected_revision:start.rev,result:'Выполнено, необходим повторный аудит'})}
+   // Do not falsely close a linked audit deviation without subsequent
+   // evidence. A separate independent task can be genuinely verified.
+   const standalone=await ok('tasks/create',head,{request_id:randomUUID(),source:null,title:'Проверить комплект рабочего места '+month,owner_id:p.id,due_on:on,kind:'corrective',priority:'normal'});
+   const implemented=await ok('tasks/implement',learner,{id:standalone.id,expected_revision:standalone.rev,result:'Учебный комплект проверен'});
+   await ok('tasks/change',trainer,{id:standalone.id,expected_revision:implemented.rev,command:'verify',fields:{outcome:'effective',evidence:'Независимая проверка комплекта рабочего места',audit_id:null,assessment_id:null}});
+   assert.equal((await ok('tasks/detail?id='+standalone.id,trainer)).state,'verified');
+   const selfPlan=await ok('quality/self-plan/create',trainer,{person_id:instructor.person.id,role:'instructor',reviewer_id:trainer.person.id,due_on:on});
+   const selfOpen=await ok('quality/self-plan?id='+selfPlan.id,instructor);assert(selfOpen.can_answer);assert.equal(selfOpen.method.criteria.length,16);
+   const self=await ok('quality/self-plan/submit',instructor,{id:selfPlan.id,expected_revision:selfOpen.rev,request_id:randomUUID(),responses:selfOpen.method.criteria.map(q=>({criterion_id:q.id,value:2,note:''}))});
+   const submitted=await ok('quality/self-plan?id='+selfPlan.id,trainer);assert(submitted.can_review);
+   await ok('quality/self-plan/review',trainer,{id:selfPlan.id,expected_revision:submitted.rev,command:'review',feedback:'Учебная независимая обратная связь'});
+   const reviewed=await ok('quality/self-plan?id='+selfPlan.id,instructor);assert.equal(reviewed.state,'reviewed');assert.equal(reviewed.result.id,self.fact_id);
+   // Native planning capability, never monetary registration/confirmation.
+   const planEffect={annualGross:1000,investment:200,annualCost:100};
+   const roi=await ok('roi/create',portal,{study_id:null,action_id:standalone.id,owner_id:p.id,unit_id:unit,currency:'RUB',method:'direct',title:'Учебный расчёт '+month,plan:planEffect,plan_basis:'Обезличенное предположение, не денежный факт',review_due:plus(on,20)});
+   if(i%2===0)await ok('roi/measure',portal,{id:roi.id,expected_revision:roi.rev,inputs:planEffect,evidence:'Проверенное самостоятельное мероприятие',action_ids:[standalone.id]});
+   const effect=await ok('roi/detail?id='+roi.id,portal);assert.deepEqual(effect.facts,[]);assert(!effect.cap.fact);
+   const periodQuery='matrix/periods?'+qs({unit_id:unit,month});
+   const prepared=await ok('matrix/period/prepare',trainer,{unit_id:unit,month,scale_id:i===0?scale:null});
+   const initial=await ok(periodQuery,trainer);
+   if(i>0)assert.deepEqual(initial.draft.selected,keys,'Only prior column identities are carried forward');
+   const column=initial.draft.choices.find(x=>x.skill_id===skill.id&&x.document_id===draft.id);assert(column);keys.push(column.key);
+   const selected=await ok('matrix/period/selection',trainer,{unit_id:unit,month,expected_revision:prepared.rev,keys:[...keys],reason:'Новый месячный перечень после фактического обучения'});
+   const matrixDraft=await ok(periodQuery,trainer);assert(matrixDraft.draft.can_confirm);assert.deepEqual(matrixDraft.draft.selected,keys);
+   const confirmed=await ok('matrix/period/confirm',trainer,{unit_id:unit,month,expected_revision:selected.rev,token:matrixDraft.draft.token});
+   const matrixUrl='matrix/detail?id='+confirmed.matrix_id,matrix=await ok(matrixUrl,trainer);
+   assert.equal(matrix.columns.length,i+1);assert.equal(matrix.shift_id,null);
+   const row=matrix.roster.findIndex(x=>x.person_id===p.id),col=matrix.columns.findIndex(x=>x.skill_id===skill.id);assert(row>=0&&col>=0);assert.equal(matrix.cells[row][col].actual,2);
+   const shift=await ok(matrixUrl+'&shift_id='+shifts[i%2].id,trainer);assert(shift.roster.some(x=>x.person_id===p.id));
+   await deny(matrixUrl,learner,404);await deny('training/detail?id='+training.id,observer,404);
+   await deny('quality/detail?kind=audit&id='+audit.audit_id,observer,404);
+   await deny('tasks/detail?id='+corrective.id,learner,404);
+   // Close each month on its real simulated last day. Credentials and
+   // timestamps are not extended in SQL or by client-supplied headers.
+   advance(monthEnd(month));await login(trainer);
+   const closing=await ok(matrixUrl,trainer);assert(closing.can_retire);
+   await ok('matrix/retire',trainer,{id:confirmed.matrix_id,expected_revision:closing.rev,reason:'Закрытие учебного месяца'});
+   const frozen=await ok(matrixUrl,trainer);assert.equal(frozen.state,'retired');assert.equal(frozen.snapshot.state,'frozen');assert.equal(frozen.snapshot.closed_on,monthEnd(month));
+   items.push({month,on,op:op.id,document:draft.id,revision,frv:frv.id,skill:skill.id,learner,training:training.id,practical:practical.practical_id,audit:audit.audit_id,auditResponse:deviation.response_id,self:self.fact_id,task:corrective.id,standalone:standalone.id,roi:roi.id,matrix:confirmed.matrix_id,cells:frozen.cells,columns:frozen.columns.map(c=>c.skill_id),roster:frozen.roster.map(r=>r.person_id)});
+   console.log('LC95_CLEAN6D_MONTH_COMMITTED',month,JSON.stringify({sop:1,frv:1,training:1,practical:1,audit:1,self:1,tasks:2,roi:1,matrix:1,columns:i+1}));
+  }
+  console.log('LC95_CLEAN6D_NATIVE_YEAR_WRITE_MS',Math.round(performance.now()-started));
+  advance('2026-01-01');await refresh();
+  for(const x of items)await login(x.learner);
+  const reportQuery='center/view?'+qs({kind:'analytics.read',unit_id:unit,from,to});
+  const periodQuery='matrix/periods?'+qs({unit_id:unit,month:months.at(-1)});
+  const stats=p=>p.metrics.map(m=>[m.id,m.value,m.denominator,m.availability]);
+  async function verifyYear(){
+   const report=await ok(reportQuery,trainer);
+   assert(!report.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
+   for(const id of ['training_assigned','training_completed','audit_count','practice_count','self_count','frv_final']){
+    const m=report.metrics.find(q=>q.id===id);assert(m,id);assert.notEqual(m.availability,'restricted',id);assert.equal(m.value,12,id);
+    const e=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id,offset:0}),trainer);assert.equal(e.value,12,id);assert.equal(e.items.filter(q=>q.included).length,12,id);assert(e.items.every(q=>q.route),id);
+   }
+   assert.equal(report.cohortMonths.filter(m=>m.assignments===1&&m.completed===1).length,12);
+   assert.equal(report.auditMonths.filter(m=>m.count===1).length,12);
+   const periods=await ok(periodQuery,trainer);assert.equal(periods.history.filter(q=>q.state==='closed').length,12);
+   for(const [i,x] of items.entries()){
+    const doc=await ok('library/current-card?document_id='+x.document,trainer);assert.equal(doc.revision.revision_id,x.revision);
+    const frv=(await ok('library/detail?'+qs({action:'frv.read_summary',id:x.frv}),trainer)).data;assert.equal(frv.delta,60);
+    const twi=(await ok('library/detail?'+qs({action:'sop.read_twi',id:x.revision}),trainer)).data;assert(twi.exists&&!twi.outdated);
+    const tr=await ok('training/detail?id='+x.training,x.learner);assert.equal(tr.state,'completed');assert.equal(tr.qualification.level,2);assert.equal(tr.practical.id,x.practical);
+    assert.equal((await ok('quality/detail?kind=audit&id='+x.audit,trainer)).stats.no,1);
+    assert.equal((await ok('quality/detail?kind=self&id='+x.self,instructor)).id,x.self);
+    assert.equal((await ok('tasks/detail?id='+x.task,instructor)).state,i%2===0?'implemented':'open');
+    assert.equal((await ok('tasks/detail?id='+x.standalone,trainer)).state,'verified');
+    const roi=await ok('roi/detail?id='+x.roi,portal);assert.deepEqual(roi.facts,[]);assert(!roi.cap.fact);
+    const matrix=await ok('matrix/detail?id='+x.matrix,trainer);
+    assert.deepEqual(matrix.roster.map(q=>q.person_id),x.roster);assert.deepEqual(matrix.columns.map(q=>q.skill_id),x.columns);assert.deepEqual(matrix.cells,x.cells);
+    // Shared effective SOP is readable by other units, not protected facts.
+    assert.equal((await ok('library/current-card?document_id='+x.document,observer)).revision.revision_id,x.revision);
+    await deny('training/detail?id='+x.training,observer,404);await deny('matrix/detail?id='+x.matrix,observer,404);
+    await deny('tasks/detail?id='+x.task,x.learner,404);
+   }
+   await deny(reportQuery,observer,403);
+   return stats(report);
+  }
+  const before=await verifyYear();
+  // Measured mixed HTTP traffic through the real server. Include deliberate
+  // negative requests; do not count expected 403/404 as unexpected failures.
+  // Never exceed the documented 24 simultaneous request admission limit.
+  const routes=[];
+  for(const x of items){
+   routes.push([trainer,reportQuery,200],[trainer,'matrix/detail?id='+x.matrix,200],[trainer,'quality/detail?kind=audit&id='+x.audit,200],[x.learner,'training/detail?id='+x.training,200],[instructor,'tasks/detail?id='+x.task,200],[portal,'roi/detail?id='+x.roi,200],[x.learner,'calendar/view?'+qs({mode:'plan',from,to}),200],[x.learner,'notifications?limit=50',200],[observer,'training/detail?id='+x.training,404],[observer,reportQuery,403]);
+  }
+  const results=[];
+  for(const concurrent of [1,5,12,20]){
+   const samples=[],statuses={},time=performance.now();
+   for(let offset=0;offset<routes.length;offset+=concurrent){
+    await Promise.all(routes.slice(offset,offset+concurrent).map(async([u,route,expected])=>{
+     const start=performance.now(),res=await req(route,u,undefined,{tick:false});const body=await res.json();
+     assert.equal(res.status,expected,u.name+' '+route+' '+JSON.stringify(body).slice(0,300));samples.push(performance.now()-start);statuses[res.status]=(statuses[res.status]||0)+1;
+    }));
+   }
+   samples.sort((a,b)=>a-b);const percentile=p=>Math.round(samples[Math.ceil(samples.length*p)-1]);
+   results.push({concurrent,requests:samples.length,statuses,p50_ms:percentile(.5),p95_ms:percentile(.95),p99_ms:percentile(.99),max_ms:percentile(1),elapsed_ms:Math.round(performance.now()-time)});
+  }
+  console.log('LC95_CLEAN6D_NATIVE_YEAR_HTTP_LOAD',JSON.stringify(results));
+  // Stop the HTTP endpoint, copy the exact checkpoint with all source files,
+  // then reopen without initialize or seed. Verify the complete same year.
+  await close(server);server=null;
+  const backupStarted=performance.now(),backup=await store.copyCheckpoint(copy);
+  const original=await fs.readFile(path.join(dataDir,'secure.lc81')),bytes=await fs.readFile(path.join(copy,'secure.lc81'));
+  assert.equal(digest(original),backup.sha256);assert.equal(digest(bytes),backup.sha256);assert(bytes.equals(original));
+  await store.close();store=null;
+  // Read only a detached copy. Assert the real dated facts, not just totals
+  // from a dashboard. No business mutations are performed through SQL.
+  const {SQL}=await pilotSql(),magic=Buffer.from('LC81QA1\n');assert(bytes.subarray(0,magic.length).equals(magic));
+  const db=new SQL.Database(new Uint8Array(bytes.subarray(magic.length+65)));
+  try{
+   assert(isCleanLc9(db));checkCleanLc9Schema(db);
+   assert.equal(one(db,"SELECT value FROM lc81_meta WHERE key='migrated_snapshot_sha256'"),null);
+   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",12],['audit_response','1=1',240],['mentor_self_evaluation','1=1',12],['action_item','1=1',24],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',0]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
+   for(const [type,count] of [['training_assignment',1],['audit_session',1],['assessment_session',2],['action_item',2],['competency_matrix',1],['frv_study',1],['document',1],['mentor_self_evaluation',1],['economic_effect',1]]){
+    const dated=rows(db,"SELECT substr(occurred_at,1,7) month,count(*) n FROM change_event WHERE entity_type=? AND operation='create' GROUP BY month ORDER BY month",[type]);
+    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every(x=>x.n===count),type+': '+JSON.stringify(dated));
+   }
+   assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
+  }finally{db.close()}
+  store=await openSecureQA({dataDir:copy});await openServer();await refresh();
+  for(const x of items)await login(x.learner);
+  assert.deepEqual(await verifyYear(),before);
+  await deny('login',null,401,{login:owner.name,password});
+  console.log('LC95_CLEAN6D_NATIVE_YEAR_CHECKPOINT_REOPEN_OK',JSON.stringify({months:months.length,employees:people.length+3,shifts:shifts.length,bytes:bytes.length,sha256:backup.sha256,copy_reopen_verify_ms:Math.round(performance.now()-backupStarted)}));
+ }finally{
+  await stop();t.mock.timers.reset();await fs.rm(root,{recursive:true,force:true});
+ }
+});

@@ -144,3 +144,9 @@ jobs:
           set -euo pipefail
           node --test tests/lc829-email.test.mjs
 
+      - name: CLEAN-6D fresh native LC9 year, scoped mixed load and checkpoint recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check tests/lc9-native-annual.test.mjs
+          node --test tests/lc9-native-annual.test.mjs
