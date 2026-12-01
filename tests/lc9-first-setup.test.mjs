@@ -7,9 +7,14 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {pilotSql} from '../server/lc74-store.mjs';
-import {rows,applyEvent} from '../src/core/db.js';
+import {rows,one,tx,applyEvent} from '../src/core/db.js';
+import {verifyDomainEvents} from '../src/modules/library/domain.js';
+import {makeSop} from './lc4-fixture.mjs';
+import {ji2Stages} from '../src/modules/training/ji-v03.js';
+import {progressFor} from '../src/modules/training/training-facts.js';
+import {trainingAssignmentResource} from '../server/lc81/read-policy.mjs';
 import {RETIRED_LC9_TABLES,checkCleanLc9Schema,isCleanLc9,createCleanLc9Schema} from '../src/core/lc9-clean-schema.js';
-import {trainingMethods,practicalCriteria,AUDIT_CODE,SELF_CODE,PRACTICAL_CODE,CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS} from '../src/modules/training/domain.js';
+import {trainingMethods,practicalCriteria,AUDIT_CODE,SELF_CODE,PRACTICAL_CODE,CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS,authorizationValid,externalAuthorizationBasis} from '../src/modules/training/domain.js';
 const reject=status=>e=>e?.status===status;
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -166,6 +171,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('mentor/change',trainer.actual.cookie,{...authority,fields:{...authority.fields,person_id:trainer.person.id}})).status,403);
   const nativeAuthority=await ok('mentor/change',trainer.actual.cookie,authority);
   assert(nativeAuthority.id);
+  const authorizationRows=await ok('resources?action=authorization.read',trainer.actual.cookie);
+  assert(authorizationRows.items.some(x=>x.id===nativeAuthority.id));
   console.log('LC95_CLEAN_NEW_ROLE_NATIVE_OPERATION_EXTERNAL_AUTHORITY_OK');
   // Exercise shared calendar, dashboard and annual read projections under
   // native scoped roles. These must not SELECT from removed tables.
@@ -215,16 +222,34 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
     assert.equal(rows(db,'SELECT id FROM training_assignment').length,0);
     assert.equal(rows(db,'SELECT id FROM training_session').length,0);
-    const auth=rows(db,'SELECT id,person_id,operation_id,credential_id,appointment_id FROM mentor_authorization');
-    assert.deepEqual(auth,[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id,credential_id:null,appointment_id:null}]);
+    const auth=rows(db,'SELECT id,person_id,operation_id FROM mentor_authorization');
+    assert.deepEqual(auth,[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id}]);
     assert(isCleanLc9(db));checkCleanLc9Schema(db);
     for(const name of RETIRED_LC9_TABLES)assert.equal(rows(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[name]).length,0,name);
     db.run('PRAGMA foreign_keys=ON');
-    assert.throws(()=>db.run('UPDATE mentor_authorization SET credential_id=? WHERE id=?',[randomUUID(),nativeAuthority.id]),/CHECK constraint failed/);
+    assert.throws(()=>db.run('UPDATE mentor_authorization SET credential_id=? WHERE id=?',[randomUUID(),nativeAuthority.id]),/no such column|has no column named/);
     const event={id:randomUUID(),entity_type:'mentor_credential',entity_id:randomUUID(),operation:'create',expected_revision:0,payload:{},occurred_at:new Date().toISOString()};
     assert.throws(()=>applyEvent(db,event),/Модуль исключён/);
     const attempt=(entity_type,payload)=>applyEvent(db,{...event,id:randomUUID(),entity_type,payload});
     assert.throws(()=>attempt('mentor_authorization',{credential_id:randomUUID()}),/не ссылается на сертификат/);
+    assert.throws(()=>attempt('mentor_authorization',{credential_id:null,external_basis:'Недопустимый старый формат'}),/не ссылается на сертификат/);
+    assert.throws(()=>attempt('training_assignment',{enrollment_id:null}),/не ссылается на старую программу/);
+    const eventPayload=JSON.parse(rows(db,"SELECT payload_json FROM change_event WHERE entity_type='mentor_authorization' AND entity_id=? AND operation='create'",[nativeAuthority.id])[0].payload_json);
+    assert(!Object.hasOwn(eventPayload,'credential_id')&&!Object.hasOwn(eventPayload,'appointment_id'));
+    for(const [table,columns] of [['mentor_authorization',['credential_id','appointment_id']],['training_assignment',['enrollment_id','program_task_id']],['action_item',['followup_enrollment_id']]]){
+     assert(!rows(db,'SELECT name FROM pragma_table_info(?)',[table]).some(x=>columns.includes(x.name)),table);
+    }
+    console.log('LC95_CLEAN3C_NO_RETIRED_COLUMNS_OR_EVENT_FIELDS_OK');
+    db.run('BEGIN');
+    try{
+     db.run('ALTER TABLE mentor_authorization ADD COLUMN credential_id TEXT');
+     assert.throws(()=>checkCleanLc9Schema(db),/исключённая колонка/);
+    }finally{db.run('ROLLBACK')}
+    db.run('BEGIN');
+    try{
+     db.run("UPDATE meta SET value='1' WHERE key='lc9.clean_schema'");
+     assert.throws(()=>checkCleanLc9Schema(db),/Нужна новая база LC9/);
+    }finally{db.run('ROLLBACK')}
     assert.throws(()=>attempt('training_assignment',{enrollment_id:randomUUID()}),/не ссылается на старую программу/);
     assert.throws(()=>attempt('action_item',{command:'link_followup',type:'enrollment'}),/Связь со старой программой исключена/);
     assert.throws(()=>createCleanLc9Schema(db),/только до создания данных/);
@@ -246,6 +271,46 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert(applyEvent(db,{id:randomUUID(),entity_type:'person',entity_id:extra,operation:'archive',expected_revision:1,payload:null,occurred_at:at}));
     checkCleanLc9Schema(db);
     console.log('LC95_CLEAN3B_PHYSICAL_SCHEMA_NO_RETIRED_TABLES_OR_FOREIGN_KEYS_OK');
+
+    // Positive domain smoke on this detached copy of the real new database.
+    // Reuse only the synthetic SOP content builder, NEVER its pilot fixture,
+    // database, legacy facts or accounts. This is intentionally a domain test,
+    // not proof of the protected director signing workflow.
+    const nativeAuth=one(db,'SELECT * FROM mentor_authorization WHERE id=?',[nativeAuthority.id]);
+    assert(authorizationValid(db,nativeAuth.id,saved.day));
+    assert.equal(externalAuthorizationBasis(db,nativeAuth),authority.fields.external_basis);
+    const sop=await makeSop('Рабочая операция новой базы');
+    let clock=Date.parse(saved.day+'T12:00:00Z');
+    const save=async(entity_type,payload,entity_id=randomUUID())=>{
+     const prior=one(db,'SELECT * FROM '+entity_type+' WHERE id=?',[entity_id]);
+     const e={id:randomUUID(),entity_type,entity_id,operation:prior?'update':'create',expected_revision:prior?.rev||0,payload,occurred_at:new Date(clock++).toISOString()};
+     await verifyDomainEvents([e],async ref=>ref.sha256===sop.source.sha256?sop.text:null);
+     assert(tx(db,()=>applyEvent(db,e)));return e;
+    };
+    const category=one(db,'SELECT id FROM skill_category WHERE archived=0').id;
+    const skill=(await save('skill',{category_id:category,operation_id:nativeOperation.id,name:'Навык новой установки'})).entity_id;
+    const document=await save('document',{command:'create',code:'LC9-CLEAN-SOP',title:'Рабочая операция новой базы',operation_id:nativeOperation.id,source:sop.source,projection:sop.projection});
+    const revision_id=document.id,actor_id=trainer.person.id;
+    await save('document',{command:'passport',revision_id,print_format:'portrait',changed_on:saved.day},document.entity_id);
+    for(const command of ['submit','approve','effect'])await save('document',{command,revision_id,actor_id,note:''},document.entity_id);
+    const config={followups:2,segments:[],realShow:null,realTry:null,hazardous:false};
+    const payload={trainee_id:emp.id,mentor_id:instructor.person.id,supervisor_id:null,authorization_id:nativeAuthority.id,revision_id,source:sop.source,skill_id:skill,scale_id:scales[0].id,target_level:2,assigned_by:actor_id,assigned_on:saved.day,due_on:plus(saved.day,30),reason:'Обычное TWI на новой схеме',variant:'classic',method_version:'JI-2',method_config:config,shift_id:null,plan_reviewed:true};
+    const assignment=(await save('training_assignment',payload)).entity_id;
+    const record=()=>one(db,'SELECT * FROM training_assignment WHERE id=?',[assignment]);
+    assert(!Object.hasOwn(record(),'enrollment_id')&&!Object.hasOwn(record(),'program_task_id'));
+    assert(trainingAssignmentResource(db,assignment,saved.day).assigned.includes(instructor.person.id));
+    await save('training_assignment',{command:'approve',responsible_id:actor_id,head_id:hid.person_id,approved_on:saved.day,note:'Доменная проверка согласованного назначения'},assignment);
+    const stages=ji2Stages('classic',config),stage=async(code)=>save('training_session',{assignment_id:assignment,assignment_rev:record().rev,stage_code:code,held_at:saved.day+'T08:00',duration_minutes:10,result:'completed',notes:'Факт доменной проверки',witness_id:null,mentor_ack:true,trainee_ack:true});
+    for(const x of stages.filter(x=>x.phase!=='followup'))await stage(x.code);
+    const method=trainingMethods(db,PRACTICAL_CODE).find(m=>m.state==='active');
+    const practical=await save('assessment_session',{command:'practical',assignment_id:assignment,assignment_rev:record().rev,evaluator_id:instructor.person.id,assessed_on:saved.day,method_id:method.id,responses:practicalCriteria(db,method.id).map(x=>({criterion_id:x.id,value:1,note:''})),conclusion:'basic',feedback:'Доменный результат практической оценки'});
+    assert.equal(one(db,'SELECT state FROM assessment_session WHERE id=?',[practical.entity_id]).state,'confirmed');
+    assert.equal(rows(db,'SELECT id FROM assessment_item').length,0,'Практическая оценка не выставляет компетенцию автоматически');
+    assert.equal(rows(db,'SELECT id FROM admission_decision').length,0,'Практическая оценка не выдаёт допуск автоматически');
+    for(const x of stages.filter(x=>x.phase==='followup'))await stage(x.code);
+    assert(progressFor(db,record()).complete);assert.equal(record().state,'completed');
+    checkCleanLc9Schema(db);
+    console.log('LC95_CLEAN3C_NEW_SCHEMA_NATIVE_SOP_JI2_PRACTICAL_DOMAIN_OK');
    }finally{db.close()}
   }
   console.log('LC95_CLEAN_NEW_FIRST_SETUP_METHODS_AND_WORKING_ROLE_REQUESTS_OK');

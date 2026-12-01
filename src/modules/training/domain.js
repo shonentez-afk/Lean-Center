@@ -6,6 +6,7 @@ export {variants,jiStages,progressFor,currentStandard,isCurrentStandard,certific
 import {REVISION_TITLE_SQL,documentTitle} from '../library/revision-title.js';
 // LC4: explicit facts, reviewed qualifications and separately recorded admission.
 import {invariant,one,rows,canonical,isId,foldKey} from '../../core/primitives.js';
+import {isCleanLc9} from '../../core/lc9-clean-schema.js';
 import {directoryPeople} from '../master-data/people-directory.js';
 import {matchesRoleKind} from '../master-data/role-matching.js';
 import {linkedTwi} from '../library/linked-materials.js';
@@ -89,15 +90,16 @@ export function externalInstructorEligible(db,id,day){
  return activeEmployment(db,id,day)&&rows(db,"SELECT b.code,b.name FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE r.person_id=? AND b.archived=0 AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[id,day,day]).some(r=>[r.code,r.name].some(v=>externalInstructorKeys.has(externalRoleKey(v))));
 }
 export function externalAuthorizationBasis(db,a){
- if(!a||a.credential_id!==null||a.appointment_id!==null)return null;
+ const clean=isCleanLc9(db);
+ if(!a||(!clean&&(a.credential_id!==null||a.appointment_id!==null)))return null;
  const e=one(db,"SELECT payload_json FROM change_event WHERE entity_type='mentor_authorization' AND entity_id=? AND operation='create' AND expected_revision=0",[a.id]);
  if(!e)return null;
  const p=JSON.parse(e.payload_json);
- return p.person_id===a.person_id&&p.operation_id===a.operation_id&&p.approved_by===a.approved_by&&p.valid_from===a.valid_from&&p.valid_to===a.valid_to&&p.credential_id===null&&p.appointment_id===null&&required(p.external_basis,500)?p.external_basis:null;
+ return p.person_id===a.person_id&&p.operation_id===a.operation_id&&p.approved_by===a.approved_by&&p.valid_from===a.valid_from&&p.valid_to===a.valid_to&&(clean?!Object.hasOwn(p,'credential_id')&&!Object.hasOwn(p,'appointment_id'):p.credential_id===null&&p.appointment_id===null)&&required(p.external_basis,500)?p.external_basis:null;
 }
 export function authorizationValid(db,id,day){
  const a=one(db,'SELECT * FROM mentor_authorization WHERE id=?',[id]);if(!a||!within(day,a.valid_from,a.valid_to)||!beforeRevocation(a.revoked_at,day))return false;
- if(!a.credential_id||!a.appointment_id)return !!(externalAuthorizationBasis(db,a)&&externalInstructorEligible(db,a.person_id,day)&&one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[a.operation_id]));
+ if(isCleanLc9(db)||!a.credential_id||!a.appointment_id)return !!(externalAuthorizationBasis(db,a)&&externalInstructorEligible(db,a.person_id,day)&&one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[a.operation_id]));
  const o=appointmentValid(db,a.appointment_id,day),c=certificateValid(db,a.credential_id,day);
  return !!(o&&c&&o.person_id===a.person_id&&c.person_id===a.person_id&&o.credential_id===c.id&&roleMatches(db,a.person_id,day,roleForCredential(c.role))&&one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[a.operation_id]))
 }
@@ -325,10 +327,11 @@ export function applyTrainingEvent(db,e,old){
  }
  if(t==='mentor_authorization'){
   if(old)return revoke(db,t,e,old);
-  createOnly(e,old);const external=Object.hasOwn(p,'external_basis');exact(p,['person_id','operation_id','approved_by','valid_from','valid_to','credential_id','appointment_id',...(external?['external_basis']:[])]);
+  createOnly(e,old);const clean=isCleanLc9(db),external=Object.hasOwn(p,'external_basis');exact(p,['person_id','operation_id','approved_by','valid_from','valid_to',...(clean?[]:['credential_id','appointment_id']),...(external?['external_basis']:[])]);
+  invariant(!clean||external,'В LC9 нужно внешнее основание полномочия');
   person(db,p.approved_by);active(db,'operation',p.operation_id);invariant(period(p.valid_from,p.valid_to),'Укажите период права обучать');
   if(external){
-   invariant(p.credential_id===null&&p.appointment_id===null&&required(p.external_basis,500)&&p.approved_by!==p.person_id,'Укажите подтверждённое внешнее основание без самоназначения');
+   invariant((clean||p.credential_id===null&&p.appointment_id===null)&&required(p.external_basis,500)&&p.approved_by!==p.person_id,'Укажите подтверждённое внешнее основание без самоназначения');
    invariant(externalInstructorEligible(db,p.person_id,p.valid_from),'Нужны действующее кадровое назначение и явная роль инструктора');
   }else{
    const o=appointmentValid(db,p.appointment_id,p.valid_from),c=certificateValid(db,p.credential_id,p.valid_from);
@@ -390,7 +393,7 @@ export function applyTrainingEvent(db,e,old){
  }
  if(t==='training_assignment'){
   if(!old){
-   createOnly(e,old);const revised=Object.hasOwn(p,'method_version');exact(p,['trainee_id','mentor_id','supervisor_id','authorization_id','revision_id','source','skill_id','scale_id','target_level','assigned_by','assigned_on','due_on','reason','variant','shift_id','enrollment_id','program_task_id','plan_reviewed',...(revised?['method_version','method_config']:[]),...(Object.hasOwn(p,'retraining_source_id')?['retraining_source_id']:[])]);
+   createOnly(e,old);const clean=isCleanLc9(db),revised=Object.hasOwn(p,'method_version');exact(p,['trainee_id','mentor_id','supervisor_id','authorization_id','revision_id','source','skill_id','scale_id','target_level','assigned_by','assigned_on','due_on','reason','variant','shift_id',...(clean?[]:['enrollment_id','program_task_id']),'plan_reviewed',...(revised?['method_version','method_config']:[]),...(Object.hasOwn(p,'retraining_source_id')?['retraining_source_id']:[])]);
    if(revised){invariant(p.method_version==='JI-2','Выберите действующую методику JI-2');validateJi2(p.variant,p.method_config)}else invariant(p.variant!=='fractional','Дробный инструктаж требует JI-2');
    const r=effective(db,p.revision_id);invariant(canonical(r.source)===canonical(p.source)&&p.plan_reviewed===true,'Исходник назначения должен соответствовать действующей редакции и проверенному TWI');
    invariant(period(p.assigned_on,p.due_on)&&p.due_on&&required(p.reason)&&Object.hasOwn(variants,p.variant),'Укажите даты, вид и основание обучения');
@@ -399,21 +402,21 @@ export function applyTrainingEvent(db,e,old){
    const auth=one(db,'SELECT * FROM mentor_authorization WHERE id=?',[p.authorization_id]);invariant(auth?.person_id===p.mentor_id&&auth.operation_id===r.operation_id&&authorizationValid(db,auth.id,p.assigned_on),'Выберите инструктора с действующим правом обучать этой операции');
    if(p.supervisor_id){hasRole(db,p.supervisor_id,p.assigned_on,['mentor','instructor']);invariant(p.supervisor_id!==p.trainee_id,'Наставник и обучаемый должны различаться')}
    optional(db,'work_shift',p.shift_id);exactAssignmentTarget(db,p,r);
-   if(p.enrollment_id!==null||p.program_task_id!==null){
+   if(!clean&&(p.enrollment_id!==null||p.program_task_id!==null)){
     const n=one(db,'SELECT * FROM training_enrollment WHERE id=?',[p.enrollment_id]),task=one(db,'SELECT * FROM training_program_task WHERE id=?',[p.program_task_id]);
     invariant(!sharedTrainingTask(db,p.enrollment_id,p.program_task_id),'Общая операция уже относится к программе стажировки; назначьте её там');
     invariant(n?.state==='active'&&n.trainee_id===p.trainee_id&&task?.program_id===n.program_id&&task.sop_revision_id===r.id&&task.skill_id===p.skill_id&&task.scale_id===p.scale_id&&task.target_level===p.target_level&&p.assigned_on>=n.start_on&&p.due_on<=n.due_on&&!latestTaskAssignment(db,n.id,task.id),'Назначение не соответствует заданию персональной программы')
    }
    if(Object.hasOwn(p,'retraining_source_id')){
     const prior=isId(p.retraining_source_id)&&one(db,'SELECT * FROM training_assignment WHERE id=?',[p.retraining_source_id]),standard=prior&&currentStandard(db,prior.sop_revision_id);
-    invariant(prior?.source_sha256&&prior.state!=='cancelled'&&standard?.document_id===r.document_id&&prior.trainee_id===p.trainee_id&&prior.operation_id===r.operation_id&&prior.skill_id===p.skill_id&&prior.scale_id===p.scale_id&&prior.target_level===p.target_level&&p.enrollment_id===null&&p.program_task_id===null,'Исходное назначение не соответствует повторному обучению');
+    invariant(prior?.source_sha256&&prior.state!=='cancelled'&&standard?.document_id===r.document_id&&prior.trainee_id===p.trainee_id&&prior.operation_id===r.operation_id&&prior.skill_id===p.skill_id&&prior.scale_id===p.scale_id&&prior.target_level===p.target_level&&(clean||p.enrollment_id===null&&p.program_task_id===null),'Исходное назначение не соответствует повторному обучению');
     if(prior.sop_revision_id===r.id){
      invariant(prior.state==='completed'&&p.assigned_on>=prior.assigned_on,'Повторное обучение по той же редакции требует завершённого исходного инструктажа');
      invariant(!retrainingChildren(db,prior.id).some(x=>x.state!=='cancelled'),'По исходному назначению уже оформлено повторное обучение; откройте его');
     }else invariant(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND skill_id=? AND sop_revision_id=? AND state<>'cancelled'",[p.trainee_id,p.skill_id,r.id]),'Переобучение по новой редакции уже назначено');
    }
    invariant(!one(db,"SELECT id FROM training_assignment WHERE trainee_id=? AND sop_revision_id=? AND skill_id=? AND state IN('planned','in_progress')",[p.trainee_id,r.id,p.skill_id]),'У сотрудника уже есть открытое назначение по этому навыку и редакции');
-   store(db,t,{id,trainee_id:p.trainee_id,mentor_id:p.mentor_id,supervisor_id:p.supervisor_id,operation_id:r.operation_id,sop_revision_id:r.id,twi_revision_id:r.id,due_on:p.due_on,state:'planned',rev:1,source_sha256:r.source.sha256,skill_id:p.skill_id,scale_id:p.scale_id,target_level:p.target_level,assigned_by:p.assigned_by,assigned_on:p.assigned_on,reason:p.reason,method_variant:p.variant,method_version:revised?'JI-2':'JI-1',method_config_json:revised?canonical(p.method_config):null,authorization_id:p.authorization_id,shift_id:p.shift_id,enrollment_id:p.enrollment_id,program_task_id:p.program_task_id,recorded_names_json:canonical(names(db,{trainee:p.trainee_id,instructor:p.mentor_id,supervisor:p.supervisor_id,assignedBy:p.assigned_by}))});
+   store(db,t,{id,trainee_id:p.trainee_id,mentor_id:p.mentor_id,supervisor_id:p.supervisor_id,operation_id:r.operation_id,sop_revision_id:r.id,twi_revision_id:r.id,due_on:p.due_on,state:'planned',rev:1,source_sha256:r.source.sha256,skill_id:p.skill_id,scale_id:p.scale_id,target_level:p.target_level,assigned_by:p.assigned_by,assigned_on:p.assigned_on,reason:p.reason,method_variant:p.variant,method_version:revised?'JI-2':'JI-1',method_config_json:revised?canonical(p.method_config):null,authorization_id:p.authorization_id,shift_id:p.shift_id,...(clean?{}:{enrollment_id:p.enrollment_id,program_task_id:p.program_task_id}),recorded_names_json:canonical(names(db,{trainee:p.trainee_id,instructor:p.mentor_id,supervisor:p.supervisor_id,assignedBy:p.assigned_by}))});
    return
   }
   changeOnly(e,old);

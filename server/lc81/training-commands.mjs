@@ -1,6 +1,7 @@
 // Typed protected training commands. The LC4/LC6 domain remains authoritative.
 import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {activeEmployment,activeAuthorizations,practicalMethods,practicalCriteria,admissionStatus,conclusions,verificationSourceId,verificationPass} from '../../src/modules/training/domain.js';
 import {progressFor,currentStandard,latestVerification,latestAssessment,variants,lessonSchedule,lessonScheduleHistory,observationProgress,observationHistory,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingSource,retrainingChildren} from '../../src/modules/training/training-facts.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
@@ -134,7 +135,7 @@ export function resolveTrainingCreate(db,input,access){
   must(input.rapid_confirm===true&&scenario==='rapid'&&(!repeat||repeatSame)&&input.assigned_on===access.day,422,'Оперативное согласование применяется только к самостоятельному назначению при отклонении с началом сегодня');
   must(access.personId!==input.trainee_id&&access.allows('training.approve_responsible',input.operation_id,resource),403,'Нет полномочий непосредственного руководителя / ответственного согласовать это обучение');
  }
- return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,enrollment_id:null,program_task_id:null,plan_reviewed:true,...(repeat?{retraining_source_id:input.retraining_source_id}:{})}};
+ return {source:r.source,scenario,matrixBasis,rapidConfirm:input.rapid_confirm===true,payload:{trainee_id:input.trainee_id,mentor_id:auth.person_id,supervisor_id:null,authorization_id:auth.id,revision_id:r.id,source:r.source,skill_id:input.skill_id,scale_id:input.scale_id,target_level:input.target_level,assigned_by:access.personId,assigned_on:input.assigned_on,due_on:input.due_on,reason:input.reason,variant:input.variant,method_version:'JI-2',method_config:input.method_config,shift_id:null,...(isCleanLc9(db)?{}:{enrollment_id:null,program_task_id:null}),plan_reviewed:true,...(repeat?{retraining_source_id:input.retraining_source_id}:{})}};
 }
 export function createTraining(db,resolved,access){
  const id=uuid();emit(db,access,'training_assignment',id,'create',0,resolved.payload,'training.create');

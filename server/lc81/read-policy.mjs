@@ -9,6 +9,7 @@ import {scheduleKind,scheduleScopeDate} from '../../src/modules/training/center-
 import {selfPlan,selfAttempt,selfRole,selfUnit,selfCoordinatorRole} from '../../src/modules/training/self-plan.js';
 import {taskOwnershipEvents,validTaskOwnershipPayload} from '../../src/modules/training/task-ownership.js';
 import {one,rows,isId} from '../../src/core/primitives.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 
 import {READ_ACTIONS,PERMISSIONS,DIRECTORY_COMMANDS,LIBRARY_COMMANDS,TRAINING_COMMANDS,SOP_APPROVAL_COMMANDS} from './access-contract.mjs';
 import {documentTitle} from '../../src/modules/library/revision-title.js';
@@ -318,7 +319,7 @@ function resolve(db,action,id,day){
   return {data,self:null,units:[unit_id],assigned:[]};
  }
  if(action==='training.read'){
-  const r=one(db,'SELECT a.id,a.trainee_id,a.mentor_id,a.operation_id,a.sop_revision_id,a.due_on,a.state,a.enrollment_id,o.unit_id FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE a.id=? AND o.archived=0',[id]);
+  const r=one(db,'SELECT a.id,a.trainee_id,a.mentor_id,a.operation_id,a.sop_revision_id,a.due_on,a.state,'+(isCleanLc9(db)?'':'a.enrollment_id,')+'o.unit_id FROM training_assignment a JOIN operation o ON o.id=a.operation_id WHERE a.id=? AND o.archived=0',[id]);
   if(!r||!lineage(db,r.unit_id)||!activePerson(db,r.trainee_id))return null;
   const {unit_id,mentor_id,enrollment_id,...data}=r;
   const open=r.state==='planned'||r.state==='in_progress';

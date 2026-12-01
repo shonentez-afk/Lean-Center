@@ -3,6 +3,8 @@
 import {one,rows,isId,uuid,canonical} from '../../src/core/db.js';
 import {currentStandard,progressFor,latestAssessment} from '../../src/modules/training/training-facts.js';
 import {activeEmployment,latestQualification,instructorAppointment} from '../../src/modules/training/domain.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
+import {instructorStatuses,instructorWorkPeriods,statusActive} from '../../src/modules/training/instructor-status.js';
 import {personWorkResource,trainingResource} from './read-policy.mjs';
 import {recordAccess} from './center-commands.mjs';
 import {checkedLibrarySource} from './library-commands.mjs';
@@ -46,7 +48,19 @@ function taskView(db,a,id){
  if(!t||!recordAccess(db,a,'task',id)||!who(a,t.owner_id))return null;
  return {id:t.id,title:t.title,owner_id:t.owner_id,owner:personName(db,t.owner_id),state:t.state,rev:t.rev};
 }
+// The new installation attests instructor status independently of
+// the permission to teach a specific operation. Require a live role and
+// employment in the same unit on both dates; never consult retired documents.
+function confirmedStatus(db,owner,on){
+ const work=instructorWorkPeriods(db,on,on).find(p=>p.personId===owner);
+ const found=instructorStatuses(db,owner).filter(s=>statusActive(s,on)&&work?.periods.some(p=>p.unit_id===s.unit_id));
+ return found.length===1&&activeEmployment(db,owner,on)?found[0]:null;
+}
 function instructorBasis(db,owner,trialOn,on){
+ if(isCleanLc9(db)){
+  const trial=confirmedStatus(db,owner,trialOn),current=confirmedStatus(db,owner,on);
+  return trial&&current?{person_id:owner,name:personName(db,owner),basis_kind:'external_status',trial_status:trial.id,checked_on:on,status:current.id}:null;
+ }
  const trial=instructorAppointment(db,owner,trialOn),current=instructorAppointment(db,owner,on);
  return trial&&current?{person_id:owner,name:personName(db,owner),trial_appointment:trial.id,trial_credential:trial.credential_id,checked_on:on,appointment:current.id,credential:current.credential_id}:null;
 }
@@ -138,7 +152,7 @@ export function rolloutDetail(db,a,id){
  const can_edit=canWrite(a,c)&&(!report||report.can_edit);
  const options={tasks:[],studies:[],skills:[],scales:[],people:[]};
  if(can_edit){
-  options.tasks=rows(db,"SELECT id FROM action_item WHERE state<>'cancelled' ORDER BY due_on,id").map(x=>taskView(db,a,x.id)).filter(x=>x&&instructorAppointment(db,x.owner_id,a.day));
+  options.tasks=rows(db,"SELECT id FROM action_item WHERE state<>'cancelled' ORDER BY due_on,id").map(x=>taskView(db,a,x.id)).filter(x=>x&&instructorBasis(db,x.owner_id,a.day,a.day));
   options.studies=rows(db,"SELECT id FROM frv_study WHERE operation_id=? AND state='final' ORDER BY observed_at,id",[c.r.operation_id]).flatMap(x=>{const s=study(db,a,c,x.id);return s?[studyPublic(s)]:[]});
   options.skills=rows(db,'SELECT id,name FROM skill WHERE operation_id=? AND archived=0 ORDER BY name',[c.r.operation_id]).filter(x=>a.read('skill.read',x.id));
   options.scales=rows(db,'SELECT id,name FROM rating_scale WHERE archived=0 ORDER BY name').filter(x=>scope(a,'scale.read',x.id,c.resource)&&rows(db,'SELECT value FROM rating_level WHERE scale_id=? ORDER BY value',[x.id]).map(l=>l.value).join(',')==='1,2,3,4');
@@ -165,7 +179,7 @@ export function prepareRollout(db,a,f){
  must(ctx.t.state!=='cancelled'&&ctx.baseline.state==='final'&&(!ctx.control||ctx.control.state==='final'),422,'Нужны действующая задача и завершённые фактические исследования');
  must(ctx.baseline.day<=f.trial_on&&(!ctx.control||ctx.control.day>=f.trial_on&&ctx.control.day<=a.day),422,'Проверьте даты исходного ФРВ, апробации и контрольных замеров');
  const basis=instructorBasis(db,ctx.t.owner_id,f.trial_on,a.day);
- must(basis,422,'Исполнитель задачи должен иметь действующий статус инструктора: роль, сертификат и приказ на дату апробации и текущую дату');
+ must(basis,422,isCleanLc9(db)?'Исполнитель задачи должен иметь действующую роль и внешнее подтверждение статуса инструктора на дату апробации и текущую дату':'Исполнитель задачи должен иметь действующий статус инструктора: роль, сертификат и приказ на дату апробации и текущую дату');
  const {revision_id,expected_version,roster_confirmed,...payload}=f;
  payload.instructor_basis=basis;
  payload.roster=payload.roster.map(x=>({...x,name:personName(db,x.person_id)}));

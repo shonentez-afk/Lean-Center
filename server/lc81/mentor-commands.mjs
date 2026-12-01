@@ -1,6 +1,7 @@
 // LC9 operational authority is registered from an independently confirmed
 // external basis. The retired document kinds are not protected commands.
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {personWorkResource} from './read-policy.mjs';
 import {authorizationValid,externalAuthorizationBasis,externalInstructorEligible} from '../../src/modules/training/domain.js';
 import {PilotError} from '../lc74-store.mjs';
@@ -49,7 +50,7 @@ export function changeMentor(db,a,input){
   must(externalInstructorEligible(db,f.person_id,f.valid_from),422,'Нужны действующее кадровое назначение и явная роль инструктора');
   const resource=resourceFor(db,f,a.day);
   must(allowed(a,action,f.person_id,resource)&&allowed(a,read,f.person_id,resource),403,'Запись выходит за область полномочий');
-  payload={...f,external_basis:f.external_basis.trim(),credential_id:null,appointment_id:null,approved_by:a.personId};
+  payload={...f,external_basis:f.external_basis.trim(),...(isCleanLc9(db)?{}:{credential_id:null,appointment_id:null}),approved_by:a.personId};
   entityId=uuid();
  }
  const eventId=uuid();
