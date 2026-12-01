@@ -66,7 +66,15 @@ test('LC95 CLEAN-2D.1 retired mentor role grants are denied even with a matching
   assert(retiredTwiRole({code,name}));
   db.run('UPDATE business_role SET code=?,name=? WHERE id=?',[code,name,i.roleA]);
   assert.equal(read('person.read_basic',i.personA),null,code+' '+name);
-  assert(read('task.read',i.taskA),'independent valid grant survives');
+  // A standalone task is personal, not assigned instruction. Exercise both
+  // valid scopes independently, without borrowing the retired role's scope.
+  assert.equal(read('training.read',i.trainA)?.data.id,i.trainA,'independent assigned instructor grant survives');
+  assert.equal(read('task.read',i.taskA),null,'assigned scope does not become personal task scope');
+  security.grants[1].scope={kind:'self'};
+  assert.equal(read('task.read',i.taskA)?.data.id,i.taskA,'independent personal grant survives');
+  assert.equal(read('training.read',i.trainA),null,'personal scope does not become instructor scope');
+  assert.equal(read('person.read_basic',i.personA),null,'no borrowing retired permissions');
+  security.grants[1].scope={kind:'assigned'};
  }
  db.run('UPDATE business_role SET code=?,name=? WHERE id=?',['INSTRUCTOR','Инструктор',i.roleA]);
  assert(!retiredTwiRole({code:'INSTRUCTOR',name:'Инструктор'}));
