@@ -52,6 +52,7 @@ jobs:
           for script in tests/lc83-approval-fixture.mjs tests/lc826-annual-modules-fixture.mjs tests/lc826-annual-modules.test.mjs tests/lc828-annual-preparation-fixture.mjs tests/lc828-annual-preparation.test.mjs tests/lc829-email.test.mjs tests/lc831-sop-qr.test.mjs tests/lc832-workplace-qr.test.mjs tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs tests/lc836-workplace-work.test.mjs tests/lc837-photo-capacity.test.mjs tests/lc838-photo-store.test.mjs tests/lc840-ux-regression.test.mjs tests/lc840-a3-browser.mjs tests/lc83-sop-approval.test.mjs tests/lc83-sop-approval-browser.mjs tests/lc81-secure-qa.test.mjs tests/lc81-migration.test.mjs tests/lc81-browser.mjs tests/lc81-parity-r2-browser.mjs tests/lc53-mobile-browser.mjs tests/lc74-cloud-browser.mjs; do node --check "$script"; done
           node tools/build_folder.mjs --cloud
           node --test tests/lc81-amvera-smoke.test.mjs
+          node tools/lc81-inventory.mjs
           git diff --exit-code -- package-lock.json
       - name: LC9.1 directory, organisation and navigation contracts
         shell: bash
@@ -115,7 +116,6 @@ jobs:
           set -euo pipefail
           find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
           node --test tests/lc81-read-policy.test.mjs tests/lc81-secure-qa.test.mjs tests/lc81-migration.test.mjs tests/lc83-sop-approval.test.mjs
-          node tools/lc81-inventory.mjs
           npm test
           node --test tests/lc74-server.test.mjs tests/lc74-save-state.test.mjs
           node tests/lc83-sop-approval-browser.mjs
