@@ -7,7 +7,8 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {pilotSql} from '../server/lc74-store.mjs';
-import {rows} from '../src/core/db.js';
+import {rows,applyEvent} from '../src/core/db.js';
+import {RETIRED_LC9_TABLES,checkCleanLc9Schema,isCleanLc9,createCleanLc9Schema} from '../src/core/lc9-clean-schema.js';
 import {trainingMethods,practicalCriteria,AUDIT_CODE,SELF_CODE,PRACTICAL_CODE,CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS} from '../src/modules/training/domain.js';
 const reject=status=>e=>e?.status===status;
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
@@ -166,6 +167,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const nativeAuthority=await ok('mentor/change',trainer.actual.cookie,authority);
   assert(nativeAuthority.id);
   console.log('LC95_CLEAN_NEW_ROLE_NATIVE_OPERATION_EXTERNAL_AUTHORITY_OK');
+  // Exercise shared calendar, dashboard and annual read projections under
+  // native scoped roles. These must not SELECT from removed tables.
+  const period='from='+saved.day.slice(0,7)+'-01&to='+saved.day;
+  const calendar=await ok('calendar/view?mode=calendar&'+period,trainer.actual.cookie);
+  assert(Array.isArray(calendar.items));
+  const annual=await ok('quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+saved.unit_id,trainer.actual.cookie);
+  assert(Array.isArray(annual.items));
+  const dashboard=await ok('center/view?kind=center.read&unit_id='+saved.unit_id+'&'+period,trainer.actual.cookie);
+  assert(Array.isArray(dashboard.metrics));
+  assert(!dashboard.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
   for(const {profile,account,approved,t} of issued){
    const revoke={grant_id:approved.grant_id,expected_policy_revision:profile.policy_revision,note:'Отзыв штатного рабочего доступа',confirmed:true};
    assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
@@ -206,10 +217,35 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(rows(db,'SELECT id FROM training_session').length,0);
     const auth=rows(db,'SELECT id,person_id,operation_id,credential_id,appointment_id FROM mentor_authorization');
     assert.deepEqual(auth,[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id,credential_id:null,appointment_id:null}]);
-    for(const name of ['mentor_credential','mentor_appointment','mentor_order','training_program','training_program_task','training_enrollment','training_task_result','twi_preparation','twi_preparation_shared','twi_preparation_fact','twi_supplement']){
-     const exists=rows(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[name]).length;
-     if(exists)assert.equal(rows(db,'SELECT count(*) n FROM '+name)[0].n,0,name);
-    }
+    assert(isCleanLc9(db));checkCleanLc9Schema(db);
+    for(const name of RETIRED_LC9_TABLES)assert.equal(rows(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[name]).length,0,name);
+    db.run('PRAGMA foreign_keys=ON');
+    assert.throws(()=>db.run('UPDATE mentor_authorization SET credential_id=? WHERE id=?',[randomUUID(),nativeAuthority.id]),/CHECK constraint failed/);
+    const event={id:randomUUID(),entity_type:'mentor_credential',entity_id:randomUUID(),operation:'create',expected_revision:0,payload:{},occurred_at:new Date().toISOString()};
+    assert.throws(()=>applyEvent(db,event),/Модуль исключён/);
+    const attempt=(entity_type,payload)=>applyEvent(db,{...event,id:randomUUID(),entity_type,payload});
+    assert.throws(()=>attempt('mentor_authorization',{credential_id:randomUUID()}),/не ссылается на сертификат/);
+    assert.throws(()=>attempt('training_assignment',{enrollment_id:randomUUID()}),/не ссылается на старую программу/);
+    assert.throws(()=>attempt('action_item',{command:'link_followup',type:'enrollment'}),/Связь со старой программой исключена/);
+    assert.throws(()=>createCleanLc9Schema(db),/только до создания данных/);
+    // A reintroduced retired table or FK is not silently accepted.
+    db.run('BEGIN');
+    try{
+     db.run('CREATE TABLE twi_supplement(id TEXT PRIMARY KEY)');
+     assert.throws(()=>checkCleanLc9Schema(db),/исключённая таблица/);
+    }finally{db.run('ROLLBACK')}
+    db.run('BEGIN');
+    try{
+     db.run('CREATE TABLE clean_qa_invalid_fk(id TEXT PRIMARY KEY, ref TEXT REFERENCES training_program(id))');
+     assert.throws(()=>checkCleanLc9Schema(db),/Запрещённая внешняя связь/);
+    }finally{db.run('ROLLBACK')}
+    // Detached copy only: archiving a free person must still work without
+    // the retired enrollment registry; active links remain checked.
+    const extra=randomUUID(),at=new Date().toISOString();
+    assert(applyEvent(db,{id:randomUUID(),entity_type:'person',entity_id:extra,operation:'create',expected_revision:0,payload:{employee_code:'CLEAN-ARCHIVE-QA',display_name:'Проверка архива'},occurred_at:at}));
+    assert(applyEvent(db,{id:randomUUID(),entity_type:'person',entity_id:extra,operation:'archive',expected_revision:1,payload:null,occurred_at:at}));
+    checkCleanLc9Schema(db);
+    console.log('LC95_CLEAN3B_PHYSICAL_SCHEMA_NO_RETIRED_TABLES_OR_FOREIGN_KEYS_OK');
    }finally{db.close()}
   }
   console.log('LC95_CLEAN_NEW_FIRST_SETUP_METHODS_AND_WORKING_ROLE_REQUESTS_OK');

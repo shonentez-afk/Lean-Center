@@ -19,6 +19,7 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {pilotSql,atomicReplace,PilotError,PILOT_DOCUMENT_LIMIT} from '../lc74-store.mjs';
 import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,readSnapshot} from '../../src/core/db.js';
+import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
@@ -410,6 +411,12 @@ function assignAccessRecord(db,actor,input,revision,delegated=false){
 }
 function checkPrivate(db){
  verifyDb(db);
+ // New installations must retain the clean schema generation on every
+ // checkpoint write, reopen, backup and restore. No legacy conversion.
+ if(firstSetupState(db)||isCleanLc9(db)){
+  must(!!firstSetupState(db)&&isCleanLc9(db),409,'Несовместимая схема: требуется новая база LC9');
+  checkCleanLc9Schema(db);
+ }
  checkFirstSetupIntegrity(db);
  checkShiftGrantIntegrity(db);
  must(one(db,"SELECT value FROM lc81_meta WHERE key='service_schema'")?.value==='1',503,'Неизвестная схема авторизации');
@@ -584,6 +591,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
  try{
   if(fresh){
    current=seed?await readSnapshot(SQL,seed.snapshot.manifest,seed.snapshot.bytes):createDb(SQL,domainSchema,migration);
+   if(firstSetup)createCleanLc9Schema(current);
    must(!one(current,"SELECT name FROM sqlite_master WHERE name LIKE 'lc81_%' LIMIT 1"),422,'Источник уже содержит закрытые таблицы');
    if(seed){
     must(isId(seed.siteId)&&rootUnit(current,seed.siteId)===seed.siteId&&one(current,"SELECT id FROM org_unit WHERE id=? AND kind='Предприятие'",[seed.siteId]),422,'Выберите корень предприятия');
