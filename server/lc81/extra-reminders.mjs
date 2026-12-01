@@ -88,7 +88,7 @@ export function extraReminderView(db,a,j){
 // Historical integrity is deliberately independent of current permission,
 // deadline, replacement or employment status. Old records stay auditable.
 export function extraReminderEvidence(db,j,r){
- if(isCleanLc9(db)&&isRetiredExtraReminderKind(j.kind))return false;
+ if(isRetiredExtraReminderKind(j.kind)&&isCleanLc9(db))return false;
  if(!isId(j.stage)||!date(j.basis)||!r||!one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[j.stage,j.person_id]))return false;
  if(j.kind==='matrix_period_due')return matrixReminderEvidence(db,j,r);
  if(j.kind==='sop_review_due'){

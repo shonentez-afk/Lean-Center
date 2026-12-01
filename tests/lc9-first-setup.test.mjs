@@ -1334,7 +1334,15 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const taskChoices=await ok('tasks/options',reviewerAgain.cookie,auditTaskSource);
   assert(taskChoices.owners.some(x=>x.id===instructor.person.id));
   const auditTaskPacket={request_id:randomUUID(),source:auditTaskSource,title:'Устранить отклонение аудита TWI',owner_id:instructor.person.id,due_on:saved.day,kind:'corrective',priority:'major'};
-  assert.equal((await req('tasks/create',instructorAgain.cookie,auditTaskPacket)).status,403);
+  // A role lacking task.create cannot request creation options or create
+  // an independent task. A protected audit source deliberately returns 404
+  // instead of revealing its existence to this assigned instructor.
+  assert(!instructorAfterAuthor.permissions.includes('task.create'));
+  assert.equal((await req('tasks/options',instructorAgain.cookie,auditTaskSource)).status,403);
+  const hiddenAudit=await req('tasks/create',instructorAgain.cookie,auditTaskPacket);
+  assert.equal(hiddenAudit.status,404,await hiddenAudit.clone().text());
+  assert.equal((await hiddenAudit.json()).error,'Аудит недоступен');
+  assert.equal((await req('tasks/create',instructorAgain.cookie,{...auditTaskPacket,request_id:randomUUID(),source:null})).status,403);
   const yesCriterion=audited.questions.find(q=>q.response==='yes');assert(yesCriterion);
   assert.equal((await req('tasks/create',reviewerAgain.cookie,{...auditTaskPacket,request_id:randomUUID(),source:{...auditTaskSource,criterion_id:yesCriterion.id}})).status,422);
   const auditTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);
