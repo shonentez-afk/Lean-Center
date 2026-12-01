@@ -177,6 +177,27 @@ export async function createNativeWorkBrowser(root,getServer){
     await content.locator('[data-lc9-role-section="shift_training"] [data-lc9-role-status="no_fact"]').click();
     const training=await checked(await q);assert.deepEqual(training.items.map(r=>r.source),x.trainingId?[{type:'training',id:x.trainingId}]:[]);
     await content.getByRole('heading',{name:'Обучение по СОП в закреплённых сменах · исходные записи',exact:true}).waitFor();
+    if(x.areaUnitIds){
+     assert.deepEqual(view.choice.units.map(u=>u.id).sort(),x.areaUnitIds.slice().sort());
+     const a=wait(page,'center/role-evidence','GET',{section:'production_areas',status:'fact'});
+     await content.locator('[data-lc9-role-section="production_areas"] [data-lc9-role-status="fact"]').click();
+     const areas=await checked(await a);assert.deepEqual(areas.items.map(r=>r.source.id).sort(),x.areaGrantIds.slice().sort());assert(areas.items.every(r=>r.source.type==='area_grant'&&!r.route));
+     const area=content.locator('[data-lc9-role-evidence="production_areas"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+x.filterArea+'"]')});
+     await area.getByRole('button',{name:'Исходная запись',exact:true}).click();
+     await content.getByRole('heading',{name:'Основание показателя',exact:true}).waitFor();
+     assert((await content.innerText()).includes(areas.items.find(r=>r.unit_id===x.filterArea).source.id));
+     const masters=wait(page,'center/role-evidence','GET',{section:'production_masters',status:'fact'});
+     await content.locator('[data-lc9-role-section="production_masters"] [data-lc9-role-status="fact"]').click();
+     assert.deepEqual((await checked(await masters)).items.map(r=>r.person_id),[x.masterId]);
+     await field(content,'role_unit_id').selectOption(x.filterArea);
+     const filtered=wait(page,'center/role-view','GET',{grant_id:x.grantId,unit_id:x.filterArea});
+     await content.getByRole('button',{name:'Обновить ролевой дашборд',exact:true}).click();await checked(await filtered);
+     const staff=wait(page,'center/role-evidence','GET',{section:'production_area_staff',status:'fact',unit_id:x.filterArea});
+     await content.locator('[data-lc9-role-section="production_area_staff"] [data-lc9-role-status="fact"]').click();
+     const sr=await checked(await staff);assert.deepEqual(sr.items.map(r=>r.person_id).sort(),x.areaStaffIds.slice().sort());
+     assert(sr.items.every(r=>r.detail==='График 5/2 · без смены'&&!r.route));
+     console.log('LC95_CLEAN4C3P_NATIVE_AREA_DASHBOARD_BROWSER_OK',page.viewportSize().width,x.areaGrantIds.length);
+    }
     await ready(page);assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
     console.log('LC95_CLEAN4C2A_NATIVE_BROWSER_LEADERSHIP_OK',page.viewportSize().width,x.title);
    }finally{await ctx.close()}
@@ -257,5 +278,29 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
   }
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,async close(){await browser.close();await close(proxy)}};
+ async function inspectOwnTask({login,password,id,title,day}){
+  for(const mobile of [false,true]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
+    const content=page.locator('#content');
+    for(const mode of ['plan','calendar']){
+     const nav=page.locator('#nav [data-action="'+(mode==='plan'?'plan.read':'calendar.read')+'"]'),group=nav.locator('xpath=ancestor::details');
+     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+     if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+     const opened=wait(page,'calendar/view','GET',{mode});await nav.click();const view=await checked(await opened);
+     assert.equal(view.items.filter(x=>x.route?.type==='task'&&x.route.id===id).length,1);
+     await content.getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();
+     const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();assert.equal(await row.count(),1);
+    }
+    const notified=wait(page,'notifications','GET',{limit:'30'});
+    await page.locator('#lc82-bell').click();const notices=await checked(await notified);assert.equal(notices.items.filter(n=>n.route?.id===id).length,1);
+    await ready(page);assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    console.log('LC95_CLEAN4C3P_NATIVE_OWN_PLAN_CALENDAR_NOTICE_BROWSER_OK',page.viewportSize().width);
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

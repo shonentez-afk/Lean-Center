@@ -5,6 +5,7 @@ import {grantStatus} from './admin-commands.mjs';
 import {orgLinksAdmin,changeOrgLinks} from './lc9-org-links.mjs';
 import {shiftDirectoryAllows} from './lc9-shift-boundary.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {productionReportProof,productionReportPairs,recordProductionReport} from './lc9-production-areas.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const inside=(db,root,id)=>{const seen=new Set();while(isId(id)&&!seen.has(id)){if(id===root)return !!one(db,'SELECT id FROM org_unit WHERE id=? AND archived=0',[id]);seen.add(id);id=one(db,'SELECT parent_id FROM org_unit WHERE id=? AND archived=0',[id])?.parent_id}return false};
 const active=(r,d)=>r&&r.valid_from<=d&&(!r.valid_to||r.valid_to>=d);
@@ -43,7 +44,8 @@ export function personnelLinksView(db,c){
  const places=d.places.filter(r=>gs.some(x=>x.place&&placeAllowed(db,c,x.g,emp.get(r.employment_id),work.get(r.workplace_id))));
  const reporting=d.reporting.filter(r=>gs.some(x=>x.manage&&employeeAllowed(db,c,x.g,emp.get(r.subject_employment_id))&&employeeAllowed(db,c,x.g,emp.get(r.manager_employment_id))));
  const pi=new Set(places.map(r=>r.id)),ri=new Set(reporting.map(r=>r.id)),canManage=gs.some(x=>x.manage);
- return {day:c.day,mode:canManage?'personnel':'shift',units,branches:[],people:d.people.filter(p=>people.has(p.id)),shifts:d.shifts.filter(s=>shifts.has(s.id)),workplaces,employment,shift_units,regimes,places,reporting,closures:d.closures.filter(r=>r.kind==='place'?pi.has(r.link_id):r.kind==='reporting'&&ri.has(r.link_id)),can_manage:canManage,can_place:gs.some(x=>x.place)};
+ const production_report_pairs=productionReportPairs(db,c,employment,gs.filter(x=>x.manage),(x,s,m)=>employeeAllowed(db,c,x.g,s,{live:true})&&employeeAllowed(db,c,x.g,m,{live:true}));
+ return {day:c.day,mode:canManage?'personnel':'shift',units,branches:[],people:d.people.filter(p=>people.has(p.id)),shifts:d.shifts.filter(s=>shifts.has(s.id)),workplaces,employment,shift_units,regimes,places,reporting,production_report_pairs,closures:d.closures.filter(r=>r.kind==='place'?pi.has(r.link_id):r.kind==='reporting'&&ri.has(r.link_id)),can_manage:canManage,can_place:gs.some(x=>x.place)};
 }
 export function changePersonnelLinks(db,c,f){
  const gs=grants(db,c);must(gs.length,403,'Нет полномочий на организационные связи сотрудников');
@@ -56,7 +58,13 @@ export function changePersonnelLinks(db,c,f){
  }else if(f.command==='assign_place'){
   notBackdated();const p=w(f.workplace_id);must(p&&gs.some(x=>x.place&&allowed(x,[e(f.employment_id)],p)&&active(x.g,f.valid_from)),403,'Сотрудник или рабочее место вне действующей области');
  }else if(f.command==='assign_reporting'){
-  notBackdated();must(gs.some(x=>x.manage&&allowed(x,[e(f.subject_employment_id),e(f.manager_employment_id)])&&active(x.g,f.valid_from)),403,'Обе стороны связи должны входить в одну область руководителя');
+  notBackdated();const subject=e(f.subject_employment_id),manager=e(f.manager_employment_id),authority=gs.find(x=>x.manage&&allowed(x,[subject,manager])&&active(x.g,f.valid_from));
+  must(authority,403,'Обе стороны связи должны входить в одну область руководителя');
+  if(f.kind==='direct'&&!inside(db,manager.unit_id,subject.unit_id)){
+   const proof=productionReportProof(db,c,subject,manager,authority.g);
+   must(proof&&f.valid_from===c.day,422,'Для межподразделенческой производственной связи нужны подтверждённые назначения обеих сторон и начало сегодня');
+   const result=changeOrgLinks(db,c,f,{externalProductionReport:true});recordProductionReport(db,c,result.id,proof);return result;
+  }
  }else if(f.command==='close'&&f.kind==='place'){
   const r=tableRow(db,'lc9_place_assignment',f.id),p=r&&w(r.workplace_id);
   must(r&&p&&gs.some(x=>x.place&&allowed(x,[e(r.employment_id)],p)),403,'Связь рабочего места недоступна');

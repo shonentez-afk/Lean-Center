@@ -150,7 +150,7 @@ function checkBranchIntegrity(db){
  }
 }
 const closeTables=Object.freeze({shift:'lc9_shift_unit',place:'lc9_place_assignment',reporting:'lc9_reporting_line'});
-export function changeOrgLinks(db,a,f){
+export function changeOrgLinks(db,a,f,{externalProductionReport=false}={}){
  // Trusted server context; public HTTP routes never supply the actor.
  must(a?.accountId&&isId(a.site)&&date(a.day),403,'Административный контекст недоступен');
  must(f&&typeof f==='object'&&!Array.isArray(f),400,'Неверные поля');
@@ -182,7 +182,7 @@ export function changeOrgLinks(db,a,f){
   must(exact(f,['command','subject_employment_id','manager_employment_id','kind','valid_from','valid_to','note'])&&['direct','substitute'].includes(f.kind),400,'Неверные поля подчинённости');
   const p=interval(f),s=checkedEmployment(db,f.subject_employment_id,p,a.site),m=checkedEmployment(db,f.manager_employment_id,p,a.site);
   must(s.person_id!==m.person_id,422,'Нельзя назначить сотрудника самому себе');
-  must(f.kind==='direct'?lineage(db,s.unit_id)?.units.has(m.unit_id):s.unit_id===m.unit_id,422,'Связь выходит за организационную область');
+  must(f.kind==='direct'?(lineage(db,s.unit_id)?.units.has(m.unit_id)||externalProductionReport===true&&p.valid_from===a.day):s.unit_id===m.unit_id,422,'Связь выходит за организационную область');
   if(f.kind==='substitute')must(p.valid_to!==null,422,'Для замещения нужен срок окончания');
   noCycle(db,p,s.person_id,m.person_id,f.kind);
   id=randomUUID();db.run(schema);

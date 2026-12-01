@@ -8,6 +8,7 @@ import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,conso
 import {personOrganisation} from './lc9-person-org.mjs';
 import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShiftGrantIntegrity} from './lc9-shift-grants.mjs';
 import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
+import {checkProductionReportingIntegrity} from './lc9-production-areas.mjs';
 import {shiftWorkspaceGrants,shiftWorkspace} from './lc9-shift-workspace.mjs';
 import {shiftPlanAccess,shiftPlanView,shiftPlanCreate,shiftPlanApprove} from './lc9-shift-plan-access.mjs';
 import {shiftMatrixCandidates,shiftMatrixOptions,resolveShiftMatrixBatch} from './lc9-shift-matrix.mjs';
@@ -482,6 +483,7 @@ function checkPrivate(db){
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
  checkAccessRequestsIntegrity(db);
  checkLeadershipIntegrity(db);
+ checkProductionReportingIntegrity(db);
  checkLeadershipTaskIntegrity(db);
  checkTransferRequestsIntegrity(db);
  checkTemplateIntegrity(db);

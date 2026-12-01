@@ -10,6 +10,8 @@ import {trainingAssignmentResource} from './read-policy.mjs';
 import {activityAssignments} from './training-activity.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
 import {isRequestedWorkingGrant} from './lc9-access-requests.mjs';
+import {productionMasterLinks} from './lc9-production-areas.mjs';
+import {branchAt} from './lc9-org-links.mjs';
 const commercialAreaPolicy=ROLE_PRESETS.find(p=>p.code===COMMERCIAL_AREA_ROLE).permissions;
 const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[t]);
 export const leadershipCurrentEmployment=(db,id,day)=>{
@@ -75,8 +77,17 @@ export function leadershipTree(db,c,g,p,role){
   const key=s.unit_id+':'+s.shift_id,items=validShifts.get(key)||[];
   items.push(x);validShifts.set(key,items);
  }
+ // A separate read projection, never part of first (management targets),
+ // generic security, or the real shift cohort.
+ const masters=spec.key==='production_head'?productionMasterLinks(db,c,e,root):spec.key==='production_director'?subordinateHeads.flatMap(x=>x.grant?productionMasterLinks(db,c,x.subject,x.grant.scope.unit_id):[]):[];
+ const productionMasters=[...new Map(masters.map(x=>[x.subject.person_id,x])).values()];
+ const areaGroups=new Map();
+ for(const x of productionMasters)for(const grant of x.areas){
+  const id=grant.scope.unit_id,a=areaGroups.get(id)||[];a.push({master:x,grant});areaGroups.set(id,a);
+ }
+ const productionAreas=[...areaGroups].sort(([a],[b])=>a.localeCompare(b));
  const units=new Set([root,...first.map(x=>x.subject.unit_id),...commercialHeads.map(x=>x.subject.unit_id),...shiftHeads.map(x=>x.subject.unit_id)]);
- return {spec,root,actor:e,grant:g,first,can_manage:leadershipManagePolicy(p.permissions),subordinateHeads,commercialHeads,shiftHeads,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
+ return {spec,root,actor:e,grant:g,first,can_manage:leadershipManagePolicy(p.permissions),subordinateHeads,commercialHeads,shiftHeads,productionMasters,productionAreas,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>areaGroups.has(x.id)||units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
 }
 const section=(id,title,basis,items,states)=>({id,title,basis,items,states});
 const inPeriod=(d,f)=>typeof d==='string'&&d.slice(0,10)>=f.from&&d.slice(0,10)<=f.to;
@@ -85,8 +96,56 @@ export function leadershipSections(db,c,tree,f){
  const units=new Map(tree.units.filter(x=>!f.unit_id||f.unit_id===x.id).map(x=>[x.id,x.name])),sections=[];
  const row=(x,sub)=>({key:x.link.id,label:x.subject.display_name,person:x.subject.display_name,person_id:x.subject.person_id,unit_id:x.subject.unit_id,unit:units.get(x.subject.unit_id),date:x.link.valid_to,status:x.grant?'fact':'no_fact',
   detail:(x.expected===COMMERCIAL_AREA_ROLE?'Руководитель коммерческого подразделения':sub?'Начальник цеха':'Начальник смены')+' · '+(x.grant?'Подчинённость и рабочий доступ подтверждены':x.ambiguous?'Несколько ролей без единственного подтверждённого основания':'Подчинённость есть; нет единственного действующего рабочего доступа'),source:{type:'reporting',id:x.link.id},route:null});
- if(tree.spec.report==='LC81_TWI_PRODUCTION_HEAD')sections.push(section('production_leaders','Мои начальники цехов','Действующие прямые кадровые связи и штатный профиль. Только подтверждённый доступ открывает нижестоящие смены.',tree.subordinateHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,true)),['no_fact','fact']));
+ if(tree.spec.report==='LC81_TWI_PRODUCTION_HEAD')sections.push(section('production_leaders','Мои начальники цехов','Действующие прямые кадровые связи и штатный профиль. Только подтверждённый доступ открывает нижестоящие смены и отдельные области мастеров.',tree.subordinateHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,true)),['no_fact','fact']));
  if(tree.spec.key==='commercial_director')sections.push(section('commercial_leaders','Руководители коммерческих подразделений','Явные связи через руководителей комплекса, склада или транспортного участка с отдельным подтверждённым рабочим доступом. График 5/2 не создаёт смену.',tree.commercialHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
+ if(tree.spec.branch==='production'){
+  const masterRows=[],areaRows=[],areaStaff=[],areaSop=[],areaTraining=[];let complete=true,trainingComplete=true;
+  for(const x of tree.productionMasters){
+   const selected=x.areas.filter(g=>units.has(g.scope.unit_id));
+   if(!selected.length)continue;
+   const unit_id=selected[0].scope.unit_id;
+   masterRows.push({key:x.subject.person_id,label:x.subject.display_name,person:x.subject.display_name,person_id:x.subject.person_id,unit_id,unit:units.get(unit_id),date:x.link.valid_to,status:'fact',detail:'Подтверждённая связь · отдельных областей в срезе: '+selected.length,source:{type:'reporting',id:x.link.id},route:null});
+  }
+  for(const [unit_id,group] of tree.productionAreas){
+   if(!units.has(unit_id))continue;
+   const unit=units.get(unit_id),entry=group[0],x=entry.master,grant=entry.grant;
+   if(group.length!==1){
+    areaRows.push({key:unit_id,label:unit,unit_id,unit,person:null,date:null,status:'no_fact',detail:'Неоднозначное назначение руководителей участка; детализация ограничена',source:null,route:null});complete=false;trainingComplete=false;continue;
+   }
+   areaRows.push({key:unit_id,label:unit,unit_id,unit,person:x.subject.display_name,person_id:x.subject.person_id,date:grant.valid_to,status:'fact',detail:'Самостоятельная область · подтверждённое назначение мастера; не смена цеха',source:{type:'area_grant',id:grant.id},route:null});
+   const member=(id,on)=>{
+    const p=current(db,id,on);
+    if(!p||p.unit_id!==unit_id||branchAt(db,unit_id,on)?.kind!=='production')return null;
+    const regime=confirmedRegime(db,p.id);
+    return regime==='day_5_2'&&p.shift_id===null&&!p.shift_code||regime==='shift'&&shiftUnitAt(db,p.unit_id,p.shift_id,on)?{p,regime}:null;
+   };
+   const people=rows(db,"SELECT DISTINCT person_id FROM person_assignment WHERE unit_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[unit_id,c.day,c.day]);
+   for(const r of people){
+    const p=current(db,r.person_id,c.day);if(!p||p.unit_id!==unit_id){complete=false;trainingComplete=false;continue}
+    const m=member(p.person_id,c.day);
+    areaStaff.push({key:p.id,label:p.display_name,person:p.display_name,person_id:p.person_id,unit_id,unit,date:null,status:m?'fact':'no_fact',detail:m?.regime==='day_5_2'?'График 5/2 · без смены':m?.regime==='shift'?'Подтверждённая смена участка':'Режим работы не подтверждён',source:{type:'employment',id:p.id},route:null});
+   }
+   // Only effective revisions in this exact area. Drafts, approval notes,
+   // photos and step editing are not part of this management projection.
+   for(const r of rows(db,"SELECT d.title,d.code,r.id,r.version_no,r.review_due FROM document d JOIN document_revision r ON r.document_id=d.id JOIN operation o ON o.id=d.operation_id WHERE d.kind='sop' AND d.archived=0 AND o.archived=0 AND o.unit_id=? AND r.state='effective' ORDER BY d.code,r.id",[unit_id])){
+    areaSop.push({key:r.id,label:r.code+' · '+r.title,unit_id,unit,person:null,date:r.review_due,status:'effective',detail:'Действующая редакция '+r.version_no,source:{type:'sop',id:r.id},route:null});
+   }
+   for(const t of activityAssignments(db,'o.unit_id=?',[unit_id])){
+    if(t.state==='cancelled'||t.state==='completed'&&!inPeriod(t.assigned_on,f)&&!inPeriod(t.due_on,f)&&!one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]))continue;
+    const m=member(t.trainee_id,c.day),old=member(t.trainee_id,t.assigned_on);
+    if(!m||!old||t.shift_id&&t.shift_id!==old.p.shift_id){trainingComplete=false;continue}
+    const pr=progressFor(db,t),resource=trainingAssignmentResource(db,t.id,c.day),op=one(db,'SELECT code,name FROM operation WHERE id=? AND unit_id=? AND archived=0',[t.operation_id,unit_id]);
+    if(!op||!allLocal(resource,unit_id)||!pr.facts.every(q=>member(t.trainee_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),unit_id))){trainingComplete=false;continue}
+    const lesson=lessonSchedule(db,t),due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on,status=t.state!=='completed'&&due<c.day?'overdue':pr.intro?'fact':'no_fact';
+    areaTraining.push({key:t.id,label:op.code+' · '+op.name,unit_id,unit,person:m.p.display_name,person_id:m.p.person_id,date:due,status,detail:'Отдельная область · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null});
+   }
+  }
+  sections.push(section('production_masters','Подчинённые мастера','Каждый человек учитывается один раз, независимо от количества подтверждённых областей; фильтр действует по доступным областям.',masterRows,['fact']));
+  sections.push(section('production_areas','Закреплённые производственные области','Только действующие независимые назначения мастера через подтверждённую кадровую цепочку; отзыв не переносит доступ на другие подразделения.',areaRows,['no_fact','fact']));
+  sections.push(section('production_area_staff','Сотрудники закреплённых областей','Точное текущее кадровое подразделение; режим 5/2 не создаёт смену. Только краткая проекция.',complete?areaStaff:null,['no_fact','fact']));
+  sections.push(section('production_area_sop','Действующие СОП закреплённых областей','Только действующие редакции по точному подразделению, без черновиков, подписей и редактора.',complete?areaSop:null,['effective']));
+  sections.push(section('production_area_training','Обучение закреплённых областей','Отдельно от сменной аналитики; только полные локальные основания, без личных оценок и заметок.',trainingComplete?areaTraining:null,['no_fact','overdue','fact']));
+ }
  sections.push(section('shift_leaders','Мои начальники смен','Явные связи напрямую либо через подтверждённых руководителей в своей ветке. Замещение не подменяет штатное назначение.',tree.shiftHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
  const shifts=[],training=[],members=[];let complete=true;
  for(const group of tree.shifts){

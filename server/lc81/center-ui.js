@@ -291,7 +291,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    const source=el('div'),detail=el('div'),cards=el('div',undefined,'lc81-grid'),sections=data.sections.filter(x=>mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id));
    const by=new Map(sections.map(x=>[x.id,x]));
    const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):data.choice.title;
-   const view=panel(title,el('p','На '+data.day+' · '+(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+(data.choice.leadership?' · подтверждённые подчинённые смены':' и доступные дочерние подразделения'))+' · '+s.from+' — '+s.to),
+   const view=panel(title,el('p','На '+data.day+' · '+(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+(data.choice.leadership?' · подтверждённые области и смены':' и доступные дочерние подразделения'))+' · '+s.from+' — '+s.to),
     el('p','Только один выбранный рабочий грант. Состояние на сегодня; период применяется к фактам и завершённым работам. Ограниченные данные не считаются нулями.','muted'));
    view.dataset.lc9RoleDashboard='1';
    let sourceSerial=0;
@@ -306,7 +306,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
      const action=el('div',undefined,'row');
      const main=route(detail,r.route);
      if(main instanceof Node)action.append(main);
-     if(r.source&&!r.route)action.append(button('Исходная запись',()=>hostSet(detail,panel('Основание показателя',el('p',r.label),el('p',r.detail),el('p',({reporting:'Связь подчинённости',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[r.source.type]||'Запись')+' · '+r.source.id,'muted')))));
+     if(r.source&&!r.route)action.append(button('Исходная запись',()=>hostSet(detail,panel('Основание показателя',el('p',r.label),el('p',r.detail),el('p',({reporting:'Связь подчинённости',area_grant:'Отдельное полномочие области',sop:'Действующая редакция СОП',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[r.source.type]||'Запись')+' · '+r.source.id,'muted')))));
      if(r.plan_route&&r.plan_route.id!==r.route?.id)action.append(route(detail,r.plan_route,'Открыть назначение'));
      if(id==='instructors'){
       for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
