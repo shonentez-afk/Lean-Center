@@ -133,6 +133,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    // The initial operator and the real verification logins have no legacy
    // endpoint escape hatch, even if an old browser knows its exact URL.
    if(a.first_setup)throw new PilotError(403,'Сначала завершите первичную настройку');
+   // The authenticated server-side generation, not a request flag or menu.
+   if(a.lc9&&p.startsWith('/api/lc81/history/'))throw new PilotError(404,'Маршрут недоступен в новой LC9');
    if(req.method==='POST'&&p==='/api/lc81/password/change'){
     const f=await body(req);must(keys(f,['current_password','new_password']),400,'Неверные поля пароля');
     const budgetKeys=limitKeys('password',a.id,req.socket.remoteAddress||'unknown');limited(budgetKeys);

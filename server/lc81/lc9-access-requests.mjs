@@ -87,7 +87,10 @@ export function safePersonalPreset(db,roleId,permissions){
 // Only exact, ready canonical policies are eligible; custom permissions,
 // signing roles for the director and protected administration are not.
 const workingKeys=['instructor','internal_trainer','line_manager',...LC9_LEADERSHIP_PRESETS.map(x=>x.key)];
-const workingKey=(db,key)=>workingKeys.includes(key)||isCleanLc9(db)&&key==='sop_author';
+// Exact canonical policies and the employee's unit scope only. No protected
+// signature, access administration or portal economic capability.
+const nativeWorkingKeys=['sop_author','hr','change_agent','observer'];
+const workingKey=(db,key)=>workingKeys.includes(key)||isCleanLc9(db)&&nativeWorkingKeys.includes(key);
 const workingPresetByCode=(db,code)=>[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS].find(r=>workingKey(db,r.key)&&r.code===code);
 function workingPresetOptions(db,protectedRoles){
  return rolePresetStatus(db,protectedRoles).filter(r=>workingKey(db,r.key)&&r.status==='ready');

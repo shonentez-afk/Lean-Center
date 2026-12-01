@@ -62,16 +62,18 @@ export function programResource(db){
  const roots=rows(db,'SELECT id FROM org_unit WHERE parent_id IS NULL AND archived=0');
  return roots.length===1&&lineage(db,roots[0].id)?{data:{},self:null,units:[roots[0].id],assigned:[]}:null;
 }
+// Historical LC8.4.0 projection only; never query removed tables in LC9.
 export function enrollmentResource(db,n,day){
- if(!n)return null;
+ if(isCleanLc9(db)||!n)return null;
  const tasks=rows(db,'SELECT t.sop_revision_id,d.operation_id FROM training_program_task t LEFT JOIN document_revision r ON r.id=t.sop_revision_id LEFT JOIN document d ON d.id=r.document_id WHERE t.program_id=?',[n.program_id]);
  if(!tasks.length||tasks.some(t=>t.sop_revision_id&&!t.operation_id))return null;
  const ops=tasks.filter(t=>t.sop_revision_id).map(t=>t.operation_id);
  const r=personWorkResource(db,[n.trainee_id,n.mentor_id,n.manager_id],day,[n.start_on],ops);
  return r?{...r,self:n.trainee_id,assigned:n.state==='active'?[n.mentor_id,n.manager_id]:[]}:null;
 }
+// Historical preparation projection, not a native LC9 resource.
 export function preparationResource(db,b,day){
- if(!b)return null;
+ if(isCleanLc9(db)||!b)return null;
  const records=[b.adaptation_id,b.safety_id,b.internship_id].map(id=>one(db,'SELECT * FROM training_enrollment WHERE id=?',[id]));
  if(records.some(n=>!n||n.trainee_id!==b.trainee_id))return null;
  const rr=records.map(n=>enrollmentResource(db,n,day)),manager=personWorkResource(db,[b.manager_id],day,[records[0].start_on]);
@@ -208,7 +210,7 @@ export function taskResource(db,t,day){
   }else return null;
  }
  if(t.followup_assignment_id&&!add(trainingAssignmentResource(db,t.followup_assignment_id,day)))return null;
- if(t.followup_enrollment_id&&!add(enrollmentResource(db,one(db,'SELECT * FROM training_enrollment WHERE id=?',[t.followup_enrollment_id]),day)))return null;
+ if(t.followup_enrollment_id&&(isCleanLc9(db)||!add(enrollmentResource(db,one(db,'SELECT * FROM training_enrollment WHERE id=?',[t.followup_enrollment_id]),day))))return null;
  if(t.followup_plan_id&&!add(developmentResource(db,one(db,'SELECT * FROM development_plan WHERE id=?',[t.followup_plan_id]),day)))return null;
  return {data:{},self:t.owner_id,units:[...new Set(rs.flatMap(x=>x.units))],assigned:[]};
 }
@@ -229,7 +231,7 @@ export function trainingAssignmentResource(db,id,day,extraPeople=[],extraDay=nul
  if(!a||!a.source_sha256)return null;
  const resource=trainingResource(db,a.operation_id,[a.trainee_id,a.mentor_id,a.supervisor_id,...extraPeople],day,extraDay);
  if(!resource)return null;
- const n=a.enrollment_id?enrollmentResource(db,one(db,'SELECT * FROM training_enrollment WHERE id=?',[a.enrollment_id]),day):null;
+ const n=!isCleanLc9(db)&&a.enrollment_id?enrollmentResource(db,one(db,'SELECT * FROM training_enrollment WHERE id=?',[a.enrollment_id]),day):null;
  if(a.enrollment_id&&!n)return null;
  return {...resource,units:[...new Set([...resource.units,...(n?.units||[])])],self:a.trainee_id,assigned:a.state!=='cancelled'?[a.trainee_id,a.mentor_id,a.supervisor_id].filter(Boolean):[]};
 }

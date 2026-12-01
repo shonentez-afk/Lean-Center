@@ -11,7 +11,8 @@ export const personalPlanWorkspace=(db,a)=>{
  const id=a.personId,r=id&&personWorkResource(db,[id],a.day);
  return !!r&&a.scope('plan.read',id,{...r,self:id,assigned:isCleanLc9(db)?[id]:r.assigned});
 };
-export const historyWorkspace=(db,a)=>['audit.history.read','audit.read','audit.detail'].every(k=>siteWorkspace(db,a,k));
+// RC1 is not the archive of native LC9 SOPs.
+export const historyWorkspace=(db,a)=>!isCleanLc9(db)&&['audit.history.read','audit.read','audit.detail'].every(k=>siteWorkspace(db,a,k));
 export const formsWorkspace=(db,a)=>siteWorkspace(db,a,'forms.read');
 export function reportScope(db,a,k){
  const root=programResource(db);

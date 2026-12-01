@@ -12,7 +12,9 @@ import {verifyDomainEvents} from '../src/modules/library/domain.js';
 import {makeSop} from './lc4-fixture.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {progressFor} from '../src/modules/training/training-facts.js';
-import {trainingAssignmentResource} from '../server/lc81/read-policy.mjs';
+import {trainingAssignmentResource,enrollmentResource,preparationResource} from '../server/lc81/read-policy.mjs';
+import {historyWorkspace} from '../server/lc81/workspace-scope.mjs';
+import {extraReminderView,extraReminderEvidence,isRetiredExtraReminderKind} from '../server/lc81/extra-reminders.mjs';
 import {roleWorkStatus} from '../server/lc81/lc9-role-dashboard.mjs';
 import {RETIRED_LC9_TABLES,checkCleanLc9Schema,isCleanLc9,createCleanLc9Schema} from '../src/core/lc9-clean-schema.js';
 import {trainingMethods,practicalCriteria,AUDIT_CODE,SELF_CODE,PRACTICAL_CODE,CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS,authorizationValid,externalAuthorizationBasis} from '../src/modules/training/domain.js';
@@ -126,6 +128,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const work=await create(hid.account_id,'workplace',{unit_id:saved.unit_id,code:'W001',name:'Реальное место'});assert(work.id);
   const emp=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'0004',display_name:'Обычный сотрудник',unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Первый штатный сотрудник'}});
   const options=await ok('lc9/access-requests?mode=mine',head.cookie);
+  for(const u of [admin,head]){
+   assert((await ok('session',u.cookie)).user.id);
+   for(const route of ['history/options','history/list','history/detail?id='+randomUUID(),'history/archive?id='+randomUUID()])assert.equal((await req(route,u.cookie)).status,404,route);
+   for(const route of ['history/preview','history/import'])assert.equal((await req(route,u.cookie,{})).status,404,route);
+   assert(!(await ok('session',u.cookie)).user.workspace_actions.includes('audit.history.read'));
+  }
+  console.log('LC95_CLEAN6_NATIVE_RC1_HTTP_AND_MENU_ISOLATION_OK');
   const role=options.roles.find(r=>r.code==='LC81_TWI_EMPLOYEE');assert(role);
   const request=await s.lc9RequestAccess(hid.account_id,1,{person_id:emp.id,employment_id:emp.employment_id,role_id:role.id,expected_policy_revision:role.policy_revision,scope:{kind:'self'},valid_to:plus(saved.day,365),reason:'Штатный вход и личный план'});
   await assert.rejects(s.lc9ChangeAccessRequest(hid.account_id,1,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'}),reject(403));
@@ -504,6 +513,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    const restoredMenu=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,1,null,0));assert.equal(restoredMenu.version,2);assert.equal(restoredMenu.restored_from,0);assert.deepEqual(restoredMenu.items,learnerMenu.items);
    assert.deepEqual((await ok('session',learner.cookie)).user.lc9_navigation.menu,menuBefore.lc9_navigation.menu);
    assert((await ok('lc9/admin-journal',admin.cookie)).some(x=>x.action==='menu.publish'&&x.after?.version===2));
+   // Two actual HTTP writers race the SAME menu version. Both changes
+   // are valid; precisely one wins, the other must receive CAS 409.
+   const alternatives=[changedMenu,[...learnerMenu.items].reverse()];
+   const competing=await Promise.all(alternatives.map(items=>req('lc9/native-menu',admin.cookie,menuPacket(learnerCode,restoredMenu.version,items))));
+   assert.deepEqual(competing.map(r=>r.status).sort(),[200,409]);
+   const winner=await competing.find(r=>r.status===200).json();assert.equal(winner.version,restoredMenu.version+1);
+   const persisted=(await ok('lc9/native-menu',admin.cookie)).roles.find(x=>x.code===learnerCode);assert.equal(persisted.version,winner.version);assert.deepEqual(persisted.items,winner.items);
+   const reset=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,winner.version,null,0));assert.equal(reset.version,winner.version+1);assert.deepEqual(reset.items,learnerMenu.items);
+   const afterRace=(await ok('session',learner.cookie)).user;assert.deepEqual(afterRace.permissions,menuBefore.permissions);assert.deepEqual(afterRace.workspace_actions,menuBefore.workspace_actions);assert.deepEqual(afterRace.lc9_navigation.menu,menuBefore.lc9_navigation.menu);
+   console.log('LC95_CLEAN6_NATIVE_MENU_CONCURRENT_CAS_RESTORE_OK');
    console.log('LC95_CLEAN4D2E_NATIVE_VERSIONED_MENU_PUBLISH_RESTORE_NO_GRANT_CHANGE_OK');
   }
   assert(instructorSession.workspace_actions.includes('plan.read'),'Native assigned instructor must have a personal plan workspace');
@@ -1176,6 +1195,44 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const target=await ok('roi/change',roiUser.cookie,{id:effect.id,expected_revision:measured.rev,command:'target',fields:{from:saved.day,to:plus(saved.day,30),target_minor:50000,basis:'Плановая цель, не денежный факт'}});
   const finalEffect=await effectDetail();assert.equal(finalEffect.rev,target.rev);assert(finalEffect.actual.current);assert.equal(finalEffect.actual.result.roi,450);assert.equal(finalEffect.targets.length,1);assert.equal(finalEffect.targets[0].actual_minor,null);assert.deepEqual(finalEffect.facts,[]);assert(!finalEffect.cap.fact);
   const finalReport=await ok(reportUrl,roiUser.cookie);assert.equal(finalReport.metrics.find(m=>m.id==='effect_pending').value,0);assert.equal(finalReport.metrics.find(m=>m.id==='effect_facts').value,0);assert.deepEqual(finalReport.currencies,[]);
+  // Complete the missing catalogue profiles through the normal live queue.
+  // Late issuance preserves the earlier exact cohort assertions.
+  const extraCases=[];
+  for(const [key,right] of [['HR','person.read_directory'],['CHANGE_AGENT','analytics.read'],['OBSERVER','center.read']]){
+   const t={key,right,scope:{kind:'unit_tree',unit_id:saved.unit_id}};
+   const profile=(await ok('lc9/access-requests?mode=mine',head.cookie)).roles.find(r=>r.code==='LC81_TWI_'+key);assert(profile,key);assert.deepEqual(profile.scopes,['unit_tree']);
+   const person=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'QA6-'+key,display_name:'Учебный профиль '+key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Изолированная проверка штатной роли'}});
+   const packet={person_id:person.id,employment_id:person.employment_id,role_id:profile.id,expected_policy_revision:profile.policy_revision,scope:t.scope,valid_to:plus(saved.day,30),reason:'Приёмка точного штатного профиля'};
+   assert.equal((await req('lc9/access-request',head.cookie,{...packet,scope:{kind:'unit_tree',unit_id:foreign.id}})).status,422,key);
+   assert.equal((await req('lc9/access-request',head.cookie,{...packet,scope:{kind:'self'}})).status,422,key);
+   const request=await ok('lc9/access-request',head.cookie,packet);
+   assert.equal((await req('lc9/access-request/change',head.cookie,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'})).status,403,key);
+   const name='qa6-'+key.toLowerCase().replaceAll('_','-');
+   const account=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:request.rev,command:'create_account',login:name,note:'Личный вход QA'});
+   const pending=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(v=>v.id===request.id);
+   const approved=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:pending.rev,command:'approve',note:'Независимое подтверждение точной роли'});assert.equal(approved.state,'approved');
+   const actual=await login(name,account.issued_password);assert(actual.user.permissions.includes(right),key);
+   assert.deepEqual(actual.user.lc9_navigation.profiles.map(p=>p.code),['LC81_TWI_'+key]);
+   assert(!actual.user.permissions.some(k=>k.startsWith('sop.approval.')||k.startsWith('roi.')||k==='lc9.access.admin'||k==='lc9.access.request'),key);
+   assert.equal((await req('resources?action=org.read&id='+saved.unit_id,actual.cookie)).status,200,key);
+   assert.equal((await req('resources?action=org.read&id='+foreign.id,actual.cookie)).status,404,key);
+   assert(Array.isArray((await ok('center/view?kind=analytics.read&unit_id='+saved.unit_id+'&'+period,actual.cookie)).metrics));
+   assert.equal((await req('center/view?kind=analytics.read&unit_id='+foreign.id+'&'+period,actual.cookie)).status,403,key);
+   assert.equal((await req('roi/options',actual.cookie)).status,403,key);
+   assert.equal((await req('lc9/native-menu',actual.cookie)).status,403,key);
+   assert.equal((await req('history/options',actual.cookie)).status,404,key);
+   issued.push({t,profile,person,account,actual,approved});extraCases.push({name,account,actual,key});
+  }
+  console.log('LC95_CLEAN6_NATIVE_HR_CHANGE_AGENT_OBSERVER_REAL_REQUEST_SCOPE_OK');
+  // One-year report window on the existing clean fixture, not a fabricated
+  // year of accumulated facts or a claim of production throughput.
+  const annualQuery='center/view?kind=analytics.read&unit_id='+saved.unit_id+'&from='+plus(saved.day,-364)+'&to='+saved.day;
+  const mixedReaders=[roiUser,...extraCases.map(x=>x.actual)],readStarted=Date.now();
+  for(let i=0;i<3;i++){
+   const reports=await Promise.all(mixedReaders.map(u=>ok(annualQuery,u.cookie)));
+   for(const r of reports)assert(Array.isArray(r.metrics)&&!r.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
+  }
+  console.log('LC95_CLEAN6_NATIVE_YEAR_WINDOW_MIXED_READ_SMOKE_OK',mixedReaders.length*3,Date.now()-readStarted);
   if(nativeBrowser){
    await nativeBrowser.inspectEffect({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title});
    const matrixCases=[
@@ -1191,9 +1248,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     {login:sh.name,password:sh.account.issued_password,profiles:['PRODUCTION_HEAD']},
     {login:sd.name,password:sd.account.issued_password,profiles:['PRODUCTION_DIRECTOR']},
     {login:lc.name,password:lc.account.issued_password,profiles:['COMMERCIAL_DIRECTOR']},
-    {login:shopShiftA.name,password:shopShiftA.account.issued_password,profiles:['SHIFT_HEAD']}
+    {login:shopShiftA.name,password:shopShiftA.account.issued_password,profiles:['SHIFT_HEAD']},
+    ...extraCases.map(x=>({login:x.name,password:x.account.issued_password,profiles:[x.key],exactProfiles:true}))
    ];
-   assert.equal(new Set(matrixCases.flatMap(x=>x.profiles)).size,19);
+   assert.equal(new Set(matrixCases.flatMap(x=>x.profiles)).size,22);
    await nativeBrowser.inspectRoleMatrix(matrixCases);
   }
   const stampWithRoi=(await ok('session',roiUser.cookie)).user.access_stamp;
@@ -1323,7 +1381,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await s.lc9OwnerAccessRevoke({grant_id:accessGrant,reason:'Преемник проверил вход',confirmed:true});
   assert(!s.session(aid.account_id,1).lc9_admin.access);assert(s.session(aid.account_id,1).lc9_admin.reference);assert(s.session(employee.id,worker.user.credential_revision).lc9_admin.access);
   await stop();await boot({});
-  await s.copyCheckpoint(copy);copyStore=await openSecureQA({dataDir:copy});assert.equal(copyStore.authenticate('setup',password),null);
+  const backup=await s.copyCheckpoint(copy);copyStore=await openSecureQA({dataDir:copy});assert.equal(copyStore.authenticate('setup',password),null);
+  assert(/^[a-f0-9]{64}$/.test(backup.sha256));
+  for(const x of extraCases){const restored=copyStore.authenticate(x.name,fixtureSecret(x.account.issued_password));assert(restored);assert(!restored.permissions.includes(issued.find(y=>y.account.id===x.account.id).t.right));assert(!restored.lc9_navigation.profiles.some(p=>p.code==='LC81_TWI_'+x.key));}
+  console.log('LC95_CLEAN6_NATIVE_CLEAN_CHECKPOINT_ROLE_REVOCATIONS_REOPEN_OK');
   // Inspect the persisted new database, never seed it with a pilot fixture.
   {
    const bytes=await fs.readFile(path.join(copy,'secure.lc81')),magic=Buffer.from('LC81QA1\n'),{SQL}=await pilotSql(),db=new SQL.Database(new Uint8Array(bytes.subarray(magic.length+65)));
@@ -1378,7 +1439,14 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(one(db,'SELECT count(*) n FROM training_session WHERE assignment_id=?',[localTraining.id]).n,1);
     assert.equal(one(db,'SELECT duration_minutes FROM training_session WHERE assignment_id=?',[localTraining.id]).duration_minutes,10);
     console.log('LC95_CLEAN4D1_NATIVE_AREA_FACT_CHECKPOINT_OK');
-    assert(isCleanLc9(db));checkCleanLc9Schema(db);
+     assert(isCleanLc9(db));checkCleanLc9Schema(db);
+     // Old-shaped inputs must be rejected before touching removed tables.
+     assert.equal(enrollmentResource(db,{program_id:randomUUID()},saved.day),null);
+     assert.equal(preparationResource(db,{adaptation_id:randomUUID()},saved.day),null);
+     assert.equal(historyWorkspace(db,{scope:()=>true}),false);
+     for(const kind of ['credential_due','appointment_due']){assert(isRetiredExtraReminderKind(kind));assert.equal(extraReminderView(db,{}, {kind}),null);assert.equal(extraReminderEvidence(db,{kind},{}),false);}
+     assert(!isRetiredExtraReminderKind('authorization_due'));
+     console.log('LC95_CLEAN6_NATIVE_RETIRED_PROJECTIONS_FAIL_CLOSED_OK');
     for(const name of RETIRED_LC9_TABLES)assert.equal(rows(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[name]).length,0,name);
     db.run('PRAGMA foreign_keys=ON');
     assert.throws(()=>db.run('UPDATE mentor_authorization SET credential_id=? WHERE id=?',[randomUUID(),nativeAuthority.id]),/no such column|has no column named/);

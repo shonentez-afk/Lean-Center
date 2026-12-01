@@ -483,7 +483,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   }
  }
  async function inspectReportLink({login,password,id,unitId,day}){
-  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+  for(const width of [1440,390]){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
   try{
    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
@@ -495,7 +496,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const scope={kind:'analytics.read',unit_id:unitId,from:day.slice(0,7)+'-01',to:day},view=wait(page,'center/view','GET',scope);
    await controls.getByRole('button',{name:'Обновить',exact:true}).click();const report=await checked(await view);await ready(page);
    const metric=report.metrics.find(m=>m.id==='effect_pending');assert.equal(metric.value,1);
-   const metricRow=content.locator('tbody tr').filter({has:page.getByRole('cell',{name:metric.label,exact:true})});
+   // Exact DOM text, not the responsive ARIA name with data-label prefix.
+   const metricRow=content.locator('tbody tr').filter({has:page.getByText(metric.label,{exact:true})});
    await metricRow.waitFor({state:'visible'});assert.equal(await metricRow.count(),1);
    const query={...scope,id:'effect_pending',offset:'0'};
    const [e]=await Promise.all([wait(page,'center/evidence','GET',query),metricRow.getByRole('button',{name:'Раскрыть расчёт',exact:true}).click()]);
@@ -505,8 +507,10 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await evidence.getByRole('button',{name:'Открыть эффект',exact:true}).click();await checked(await check);assert.equal((await checked(await card)).id,id);await ready(page);
    const back=wait(page,'center/evidence','GET',query);await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
    assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);assert.deepEqual(errors,[]);
-   console.log('LC95_CLEAN4D2D2_NATIVE_ANALYTICS_EXACT_SOURCE_RETURN_BROWSER_OK');
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),width+' report overflow');
+   console.log('LC95_CLEAN4D2D2_NATIVE_ANALYTICS_EXACT_SOURCE_RETURN_BROWSER_OK',width);
   }finally{await ctx.close()}
+  }
  }
  async function changeTemporary({login,temporary,newPassword,width}){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:844}}),page=await ctx.newPage(),errors=[];
@@ -539,6 +543,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      await page.locator('#workspace').waitFor();await ready(page);
      const profiles=u.lc9_navigation.profiles.map(p=>p.code);
      for(const p of x.profiles){assert(profiles.includes('LC81_TWI_'+p),x.login+' '+p);covered.add(p)}
+     if(x.exactProfiles)assert.deepEqual(profiles,x.profiles.map(p=>'LC81_TWI_'+p));
      const keys=await page.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action));
      assert.equal(new Set(keys).size,keys.length,x.login);assert(keys.every(k=>u.workspace_actions.includes(k)),x.login);
      const layout=new Map([...(u.lc9_navigation.menu||[]),...(u.lc9_menu||[])].map(m=>[m.action,m]));
@@ -546,12 +551,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert(!u.lc9_navigation.start||keys.includes(u.lc9_navigation.start),x.login+' start');
      assert.equal(await page.locator('#nav [aria-current=page]').count(),u.lc9_navigation.start?1:0);
      if(!u.lc9_admin.access){assert(!keys.some(k=>k.startsWith('lc9.admin.')||k==='lc9.access.manage'));assert.equal((await ctx.request.get(origin+'/api/lc81/lc9/native-menu')).status(),403)}
+     assert(!keys.includes('audit.history.read'),x.login+' legacy history menu');
+     assert.equal((await ctx.request.get(origin+'/api/lc81/history/options')).status(),404,x.login+' legacy history route');
      if(!u.permissions.includes('sop.approval.director'))assert(!u.permissions.includes('sop.approval.publish'));
      assert(!u.password_change_required);assert.deepEqual(errors,[],x.login);
      assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),x.login+' overflow '+width);
     }finally{await ctx.close()}
    }
-   assert.equal(covered.size,19);console.log('LC95_CLEAN4D2F_NATIVE_ROLE_MATRIX_BROWSER_OK',width,covered.size,cases.length);
+   assert.equal(covered.size,22);console.log('LC95_CLEAN6_NATIVE_ROLE_MATRIX_22_BROWSER_OK',width,covered.size,cases.length);
   }
  }
  return {origin,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};

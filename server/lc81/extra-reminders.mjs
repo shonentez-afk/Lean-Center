@@ -1,6 +1,7 @@
 // Deadline reminders are live projections of native records. A queue
 // entry never creates an obligation, renews a certificate or grants access.
 import {one,rows,isId} from '../../src/core/db.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
@@ -9,10 +10,14 @@ import {currentSopReviewRows,currentSopReviewRow,sopReviewOwner,localReviewEmplo
 import {matrixReminderTargets,matrixReminderView,matrixReminderEvidence} from './matrix-cycle.mjs';
 
 export const EXTRA_CATEGORIES=['sop_review','audit','task','credential','admission','matrix'];
-export const EXTRA_SOURCES=Object.freeze({
+const LIVE_EXTRA_SOURCES=Object.freeze({
  sop_review_due:'document_revision',schedule_due:'schedule_event',task_due:'action_item',
- credential_due:'mentor_credential',appointment_due:'mentor_appointment',authorization_due:'mentor_authorization',admission_due:'admission_decision',matrix_period_due:'lc9_matrix_period'
+ authorization_due:'mentor_authorization',admission_due:'admission_decision',matrix_period_due:'lc9_matrix_period'
 });
+// Historical LC8.4.0 queue integrity only, never a live reminder.
+const LEGACY_EXTRA_SOURCES=Object.freeze({credential_due:'mentor_credential',appointment_due:'mentor_appointment'});
+export const EXTRA_SOURCES=Object.freeze({...LIVE_EXTRA_SOURCES,...LEGACY_EXTRA_SOURCES});
+export const isRetiredExtraReminderKind=kind=>Object.hasOwn(LEGACY_EXTRA_SOURCES,kind);
 export const EXTRA_KIND_CATEGORY=Object.freeze({sop_review_due:'sop_review',schedule_due:'audit',task_due:'task',credential_due:'credential',appointment_due:'credential',authorization_due:'credential',admission_due:'admission',matrix_period_due:'matrix'});
 const find=(db,t,id)=>one(db,'SELECT * FROM '+t+' WHERE id=?',[id]);
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
@@ -47,7 +52,7 @@ export function extraReminderTargets(db,clock,horizons){
  return out;
 }
 export function extraReminderView(db,a,j){
- if(['credential_due','appointment_due'].includes(j.kind))return null; // historical evidence only
+ if(isRetiredExtraReminderKind(j.kind))return null; // historical evidence only
  if(!a?.personId||j.person_id!==a.personId||j.account_id!==a.accountId||a.employmentFor(a.personId)!==j.stage)return null;
  const kind=j.kind,category=EXTRA_KIND_CATEGORY[kind],overdue=j.basis<a.day;
  if(kind==='matrix_period_due')return matrixReminderView(db,a.impactActor(a.accountId),j);
@@ -57,7 +62,7 @@ export function extraReminderView(db,a,j){
   if(!r||!a.effective(r.id)||r.review_due!==j.basis||owner.person_id!==a.personId||owner.employment_id!==j.stage)return null;
   return make('актуализация СОП',a.reviewTitle?.(r.id)??r.code,'Вы ответственный за актуализацию действующей редакции'+(r.review_basis==='legacy_passport'?' · срок из старого паспорта, дата согласования не подтверждена':''),{type:'sop',id:r.id},overdue?'Пересмотр просрочен; СОП продолжает действовать':'Требуется пересмотр');
  }
- const source=EXTRA_SOURCES[kind],r=source&&find(db,source,j.target_id);
+ const source=LIVE_EXTRA_SOURCES[kind],r=source&&find(db,source,j.target_id);
  if(!r||ownerOf(kind,r)!==a.personId||dateOf(kind,r)!==j.basis)return null;
  const t=a.impactActor(a.accountId);if(!t)return null;
  if(kind==='schedule_due'){
@@ -83,6 +88,7 @@ export function extraReminderView(db,a,j){
 // Historical integrity is deliberately independent of current permission,
 // deadline, replacement or employment status. Old records stay auditable.
 export function extraReminderEvidence(db,j,r){
+ if(isCleanLc9(db)&&isRetiredExtraReminderKind(j.kind))return false;
  if(!isId(j.stage)||!date(j.basis)||!r||!one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[j.stage,j.person_id]))return false;
  if(j.kind==='matrix_period_due')return matrixReminderEvidence(db,j,r);
  if(j.kind==='sop_review_due'){

@@ -8,7 +8,8 @@ import {PilotError} from '../lc74-store.mjs';
 import {approvalReminderTargets,approvalReminderView} from './sop-approval.mjs';
 import {familiarizationBackgroundTargets,familiarizationBackgroundView,familiarizationMissingAccounts} from './sop-familiarization.mjs';
 import {recordAccess} from './center-commands.mjs';
-import {EXTRA_CATEGORIES,EXTRA_SOURCES,EXTRA_KIND_CATEGORY,extraReminderTargets,extraReminderView,extraReminderEvidence} from './extra-reminders.mjs';
+import {EXTRA_CATEGORIES,EXTRA_SOURCES,EXTRA_KIND_CATEGORY,extraReminderTargets,extraReminderView,extraReminderEvidence,isRetiredExtraReminderKind} from './extra-reminders.mjs';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -223,6 +224,7 @@ export function checkBackgroundIntegrity(db){
  for(const q of rows(db,'SELECT * FROM lc822_notification_preference'))must(validPrefs(JSON.parse(q.settings_json))&&instant(q.updated_at),503,'Повреждены настройки уведомлений');
  for(const j of rows(db,'SELECT j.*,a.person_id account_person FROM lc822_notification_job j JOIN lc81_account a ON a.id=j.account_id')){
   must(isId(j.id)&&isId(j.target_id)&&j.account_person===j.person_id&&kinds.includes(j.kind)&&instant(j.created_at)&&instant(j.next_attempt_at)&&j.next_attempt_at>=j.created_at&&(!j.finished_at||instant(j.finished_at)&&j.finished_at>=j.created_at)&&(!j.read_at||instant(j.read_at)&&j.read_at>=j.finished_at),503,'Повреждено фоновое задание');
+  must(!isCleanLc9(db)||!isRetiredExtraReminderKind(j.kind),503,'В чистой LC9 обнаружено исключённое фоновое задание');
   must(Object.hasOwn(EXTRA_SOURCES,j.kind)?isId(j.stage)&&date(j.basis):j.kind==='approval_due'?['safety','engineering','twi','director','publish'].includes(j.stage)&&date(j.basis):j.stage===''&&(j.kind==='familiarization_catchup'?j.basis==='required':date(j.basis)),503,'Повреждено основание фонового задания');
   const source=EXTRA_SOURCES[j.kind]??(j.kind==='approval_due'?'lc83_sop_round':j.kind==='training_due'?'training_assignment':'lc83_sop_familiarization');
   const evidence=exists(db,source)&&one(db,'SELECT * FROM '+source+' WHERE id=?',[j.target_id]);
