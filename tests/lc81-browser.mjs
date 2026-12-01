@@ -107,6 +107,17 @@ try{
  const mentorNav=m.p.locator('#nav [data-action="credential.read"]'),mentorGroup=m.p.locator('#nav details').filter({has:m.p.locator('[data-action="credential.read"]')});
  if(!await mentorGroup.evaluate(e=>e.open))await mentorGroup.locator('summary').click();
  await mentorNav.click();
+ assert.equal(await button(m.p,'Подготовка к сертификации').count(),0);
+ // Test the actual HTTPS dispatcher with a fully authorized manager, not
+ // an unauthenticated request or a hidden button. Old endpoints must be gone.
+ const removedCandidateRoutes=await m.p.evaluate(async()=>{
+  const requests=[['GET','mentor/candidate-options'],['GET','mentor/candidate'],['POST','mentor/candidate'],['POST','mentor/candidate-void']];
+  const result=[];
+  for(const [method,path] of requests){const r=await fetch('/api/lc81/'+path,{method,credentials:'same-origin',cache:'no-store',...(method==='POST'?{headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:'{}'}:{})});result.push({path,method,status:r.status,body:await r.json()})}
+  return result;
+ });
+ assert(removedCandidateRoutes.every(r=>r.status===404&&r.body.error==='Маршрут не найден'),JSON.stringify(removedCandidateRoutes));
+ console.log('LC95_CLEAN_CANDIDATE_EXAM_ROUTES_ABSENT_MANAGER_OK');
  await button(m.p,'Зарегистрировать документ').click();
  await m.p.locator('#content select[name=person_id]').selectOption(p2);
  await m.p.locator('#content select[name=kind]').selectOption('certificate');

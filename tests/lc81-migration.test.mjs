@@ -1365,24 +1365,8 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await store.saveRevisionChange(manager.id,1,{...review,decision:'retrain'});
   await assert.rejects(store.saveRevisionChange(manager.id,1,{...review,decision:'retrain'}),/изменились/);
   await assert.rejects(store.revisionChange(worker.id,1,x.f.doc.id,x.revision.revision),/недоступ|прав/);
-  const from=day.slice(0,4)+'-01-01',candidate=x.personB;
-  assert(store.candidateOptions(manager.id,1).people.some(z=>z.id===candidate));
-  const evidence=(kind,fields,reference='QA '+kind)=>({person_id:candidate,kind,held_on:day,reference,fields});
-  const ji=evidence('ji',{revision_id:x.revision.revision,trainee_id:x.f.trainee,present:true,confirmed:true});
-  await assert.rejects(store.recordCandidateEvidence(worker.id,1,ji),/сертифицированный ВТ|недоступ/);
-  const registered=await store.recordCandidateEvidence(manager.id,1,ji);
-  await assert.rejects(store.recordCandidateEvidence(manager.id,1,ji),/уже зарегистрировано/);
-  await store.recordCandidateEvidence(manager.id,1,evidence('sop',{revision_id:x.revision.revision,contribution:'QA участие в разработке'}));
-  await assert.rejects(store.recordCandidateEvidence(manager.id,1,evidence('app13',{answers:Array(16).fill(1)})),/все критерии/);
-  await store.recordCandidateEvidence(manager.id,1,evidence('app13',{answers:[...Array(14).fill(1),0,0,0]}));
-  await store.recordCandidateEvidence(manager.id,1,evidence('app14',{answers:Array(16).fill(1)}));
-  const ce=store.candidateEvidence(manager.id,1,candidate,from,day);
-  assert.equal(ce.checks[0].actual,1);assert.equal(ce.checks[1].actual,1);assert.equal(ce.checks[2].actual,1);assert.equal(ce.checks[3].actual,14/17);assert(ce.checks[3].ok);assert(ce.checks[4].ok);
-  assert.equal(ce.checks[5].actual,0);
-  assert(!store.listResources(manager.id,'credential.read').some(c=>c.person_id===candidate),'Candidate evidence is not a certificate');
-  await store.voidCandidateEvidence(manager.id,1,{id:registered.id,reason:'QA исправление'});
-  const afterVoid=store.candidateEvidence(manager.id,1,candidate,from,day);
-  assert.equal(afterVoid.checks[1].actual,0);assert(afterVoid.saved.some(v=>v.id===registered.id&&v.voided));
+  // Removed candidate/exam service must not be callable even by a site manager.
+  for(const name of ['candidateOptions','candidateEvidence','recordCandidateEvidence','voidCandidateEvidence'])assert.equal(typeof store[name],'undefined',name);
   const expedited=await store.createTraining(manager.id,1,{...create,trainee_id:x.personB,scenario:'rapid',rapid_confirm:true});
   assert.equal(expedited.rapid_confirmed,true);
   const ed=store.trainingDetail(manager.id,1,expedited.id);
@@ -1410,7 +1394,7 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   assert.equal(store.personCard(worker.id,1,x.f.trainee).own_competences.find(c=>c.assessment_id===assessed.qualification_id).actual,2);
   assert.equal(store.trainingDetail(manager.id,1,second.id).scenario,'rapid');
   assert.deepEqual(store.trainingDetail(manager.id,1,second.id).rapid_control,control);
-  assert.equal(store.candidateEvidence(manager.id,1,candidate,from,day).checks[1].actual,0);
+  for(const name of ['candidateOptions','candidateEvidence','recordCandidateEvidence','voidCandidateEvidence'])assert.equal(typeof store[name],'undefined',name);
   const reopenedRollout=store.rolloutDetail(manager.id,1,rolloutRev);
   assert.deepEqual(reopenedRollout.report,staleRollout);assert.equal(reopenedRollout.versions.length,2);
  }finally{await store.close()}
