@@ -29,7 +29,32 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
  const stop=async()=>{await close(server);server=null;await s?.close();s=null};
  const req=(url,cookie=null,data=undefined,other={})=>fetch(base+url,{headers:{'content-type':'application/json',origin,'x-lc81-request':'1',...(cookie?{cookie}:{}),...other},...(data===undefined?{}:{method:'POST',body:JSON.stringify(data)})});
  async function ok(url,cookie,data=undefined){const res=await req(url,cookie,data);assert.equal(res.status,200,await res.clone().text());return res.json()}
- async function login(name,secret=password){const res=await req('login',null,{login:name,password:secret});assert.equal(res.status,200,await res.clone().text());const b=await res.json();return {cookie:res.headers.get('set-cookie').split(';')[0],user:b.user}}
+ // Fixture secrets are rotated through the actual HTTP/browser contract,
+ // not by modifying the database or disabling the security check.
+ const rotated=new Map(),fixtureSecret=secret=>rotated.get(secret)??secret;
+ async function rawLogin(name,secret){const res=await req('login',null,{login:name,password:secret});assert.equal(res.status,200,await res.clone().text());const b=await res.json();return {cookie:res.headers.get('set-cookie').split(';')[0],user:b.user}}
+ async function login(name,secret=password){
+  const issued=fixtureSecret(secret),a=await rawLogin(name,issued);
+  if(!a.user.password_change_required)return a;
+  const limited=await ok('session',a.cookie);
+  assert(limited.user.password_change_required);assert.equal(limited.recovery,null);assert.deepEqual(limited.user.permissions,[]);assert.deepEqual(limited.user.workspace_actions,[]);
+  assert.equal((await req('resources?action=sop.read_effective',a.cookie)).status,403);
+  const next=randomBytes(24).toString('base64url');
+  if(name==='ordinary'){
+   const twin=await rawLogin(name,issued);assert(twin.user.password_change_required);
+   for(const route of ['lc9/first-setup','calendar/view','notifications?limit=30','library/info?kind=sop','center/role-options','admin/lc9-effective-access'])assert.equal((await req(route,a.cookie)).status,403,route);
+   for(const route of ['library/save','sop-approval/submit','lc9/admin-account','notifications/read'])assert.equal((await req(route,a.cookie,{})).status,403,route);
+   assert.equal((await req('password/change',a.cookie,{current_password:issued,new_password:issued})).status,422);
+   if(nativeBrowser)await nativeBrowser.changeTemporary({login:name,temporary:issued,newPassword:next,width:a.user.credential_revision===1?1440:390});
+   else await ok('password/change',a.cookie,{current_password:issued,new_password:next});
+   assert.equal((await req('session',twin.cookie)).status,401);
+   assert.equal((await req('login',null,{login:name,password:issued})).status,401);
+   console.log('LC95_CLEAN5_TEMPORARY_PASSWORD_HTTP_BLOCK_ROTATE_ALL_SESSIONS_OK',a.user.credential_revision);
+  }else await ok('password/change',a.cookie,{current_password:issued,new_password:next});
+  assert.equal((await req('session',a.cookie)).status,401);rotated.set(secret,next);
+  const fresh=await rawLogin(name,next);assert(!fresh.user.password_change_required);assert.equal(fresh.user.credential_revision,a.user.credential_revision+1);
+  return fresh;
+ }
  const plan={request_id:randomUUID(),expected_revision:1,enterprise:{code:'P001',name:'Учебное предприятие LC9'},unit:{code:'U001',name:'Участок LC9',kind:'Участок',branch:'production'},people:[
   {employee_code:'0001',display_name:'Первый администратор',login:'first-admin',password,roles:['access_admin','reference_admin']},
   {employee_code:'0002',display_name:'Первый руководитель',login:'first-head',password,roles:['unit_head']},
@@ -38,7 +63,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
  try{
   if(process.env.LC9_NATIVE_BROWSER==='1'){
    const {createNativeWorkBrowser}=await import('./lc9-native-work-browser.mjs');
-   nativeBrowser=await createNativeWorkBrowser(root,()=>server);origin=nativeBrowser.origin;
+   nativeBrowser=await createNativeWorkBrowser(root,()=>server,fixtureSecret);origin=nativeBrowser.origin;
   }
   // Existing even if otherwise blank legacy checkpoint cannot opt into the
   // new wizard; it never receives the new marker or a new bootstrap secret.
@@ -108,7 +133,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual(s.session(employee.id,1).permissions,[]);
   const pending=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(v=>v.id===request.id);
   const approved=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:pending.rev,command:'approve',note:'Отдельное подтверждение роли'});
-  assert.equal(approved.state,'approved');const worker=await login('ordinary',employee.issued_password);
+  assert.equal(approved.state,'approved');const initialWorker=await login('ordinary',employee.issued_password);
+  const resetWorker=await ok('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:employee.id,expected_revision:initialWorker.user.credential_revision,note:'Проверка обязательной смены после сброса',confirmed:true});
+  assert(resetWorker.issued_password);assert.equal((await req('session',initialWorker.cookie)).status,401);
+  assert.equal((await req('login',null,{login:'ordinary',password:fixtureSecret(employee.issued_password)})).status,401);
+  assert(s.session(employee.id,resetWorker.credential_revision).password_change_required);
+  const worker=await login('ordinary',resetWorker.issued_password);rotated.set(employee.issued_password,fixtureSecret(resetWorker.issued_password));
+  assert.equal(worker.user.credential_revision,4);
   assert(worker.user.permissions.includes('task.implement_own'));assert(!worker.user.permissions.includes('person.read_directory'));assert(!worker.user.permissions.includes('lc9.access.admin'));
   assert.equal((await req('lc9/first-setup',worker.cookie)).status,403);
   // No bootstrap or imported pilot data: issue actual ordinary TWI roles
@@ -158,7 +189,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
      assert.equal((await req('forms/export',actual.cookie,{kind:'batch',items:[{kind,id:randomUUID()}]})).status,400,kind);
     }
    }
-   assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:account.id,expected_revision:1,note:'Запрещённый сброс',confirmed:true})).status,403);
+   assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:account.id,expected_revision:actual.user.credential_revision,note:'Запрещённый сброс',confirmed:true})).status,403);
    issued.push({t,profile,person,account,actual,approved});
   }
   // Exercise an actual working operation and an external instructor
@@ -229,6 +260,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const protectedGrants=[directorGrant,safetyGrant,engineerGrant,registrarGrant,combinedRegistrarGrant];
   await stop();await boot({});
   admin=await login('first-admin');head=await login('first-head');
+  assert(s.session(registrarAccount.id,1).password_change_required,'temporary marker survives checkpoint reopening');
   const directorLogin=await login('ordinary',employee.issued_password),safetyLogin=await login('ordinary-twi-2',manager.account.issued_password),registrarLogin=await login('status-only',registrarAccount.issued_password),combinedRegistrar=await login('first-twi',newer);
   trainer.actual=await login('ordinary-twi-1',trainer.account.issued_password);
   instructor.actual=await login('ordinary-twi-0',instructor.account.issued_password);
@@ -241,7 +273,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const u of [safetyLogin,head,registrarLogin,trainer.actual,instructor.actual,admin])assert(!u.user.permissions.includes('sop.approval.director'));
   assert(registrarLogin.user.permissions.includes('instructor.status.confirm')&&registrarLogin.user.permissions.includes('instructor.status.close'));
   assert(!registrarLogin.user.permissions.includes('authorization.register')&&!registrarLogin.user.permissions.includes('training.admit'));
-  assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:employee.id,expected_revision:1,note:'Запрещённый сброс подписанта',confirmed:true})).status,403);
+  assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:employee.id,expected_revision:directorLogin.user.credential_revision,note:'Запрещённый сброс подписанта',confirmed:true})).status,403);
   const protectedRevoke={grant_id:directorGrant.grant_id,expected_policy_revision:directorGrant.policy_revision,note:'Запрещённый отзыв подписанта',confirmed:true};
   assert.equal((await req('lc9/admin-revoke',admin.cookie,protectedRevoke)).status,403);
   const statusRequest={command:'confirm',person_id:instructor.person.id,valid_from:saved.day,valid_to:plus(saved.day,30),basis:'Внешнее основание годового статуса'};
@@ -259,7 +291,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const otherAnnual=await ok(foreignAnnual,combinedRegistrar.cookie);
   assert(otherAnnual.units.some(x=>x.id===foreign.id));
   assert.deepEqual(otherAnnual.people,[]);
-  assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:registrarAccount.id,expected_revision:1,note:'Запрещённый сброс регистратора',confirmed:true})).status,403);
+  assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:registrarAccount.id,expected_revision:registrarLogin.user.credential_revision,note:'Запрещённый сброс регистратора',confirmed:true})).status,403);
   assert.equal((await req('quality/instructor-status',registrarLogin.cookie,statusRequest)).status,409);
   const closeStatus={command:'close',id:status.id,expected_revision:status.rev,reason:'Проверка отдельного права закрытия внешнего статуса'};
   assert.equal((await req('quality/instructor-status',trainer.actual.cookie,closeStatus)).status,403);
@@ -892,7 +924,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const shopPerson=await leadershipPeople('C3P-H','Учебный начальник цеха QA',shop.id),shopDirector=await leadershipPeople('C3P-D','Учебный директор производства QA',shop.id);
   const shopP1=await leadershipPeople('C3P-P1','Учебный начальник смены A QA',shop.id,shopS1),shopP2=await leadershipPeople('C3P-P2','Учебный начальник смены B QA',shop.id,shopS2);
   const sh=await issueLead(shopPerson,'PRODUCTION_HEAD',unitScope(shop.id),'c3p-head'),sd=await issueLead(shopDirector,'PRODUCTION_DIRECTOR',unitScope(shop.id),'c3p-director');
-  await issueLead(shopP1,'SHIFT_HEAD',shiftScope(shopS1),'c3p-shift-a');await issueLead(shopP2,'SHIFT_HEAD',shiftScope(shopS2),'c3p-shift-b');
+  const shopShiftA=await issueLead(shopP1,'SHIFT_HEAD',shiftScope(shopS1),'c3p-shift-a');await issueLead(shopP2,'SHIFT_HEAD',shiftScope(shopS2),'c3p-shift-b');
   const shopDirectorLink=await leadLink(shopPerson,shopDirector);
   await leadLink(shopP1,shopPerson);await leadLink(shopP2,shopPerson);
   const masterRelation={command:'assign_reporting',subject_employment_id:master.employment_id,manager_employment_id:shopPerson.employment_id,kind:'direct',valid_from:saved.day,valid_to:null,note:'Учебная подтверждённая связь отдельных областей'};
@@ -1144,7 +1176,26 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const target=await ok('roi/change',roiUser.cookie,{id:effect.id,expected_revision:measured.rev,command:'target',fields:{from:saved.day,to:plus(saved.day,30),target_minor:50000,basis:'Плановая цель, не денежный факт'}});
   const finalEffect=await effectDetail();assert.equal(finalEffect.rev,target.rev);assert(finalEffect.actual.current);assert.equal(finalEffect.actual.result.roi,450);assert.equal(finalEffect.targets.length,1);assert.equal(finalEffect.targets[0].actual_minor,null);assert.deepEqual(finalEffect.facts,[]);assert(!finalEffect.cap.fact);
   const finalReport=await ok(reportUrl,roiUser.cookie);assert.equal(finalReport.metrics.find(m=>m.id==='effect_pending').value,0);assert.equal(finalReport.metrics.find(m=>m.id==='effect_facts').value,0);assert.deepEqual(finalReport.currencies,[]);
-  if(nativeBrowser)await nativeBrowser.inspectEffect({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title});
+  if(nativeBrowser){
+   await nativeBrowser.inspectEffect({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title});
+   const matrixCases=[
+    {login:'first-admin',password,profiles:['ACCESS_ADMIN','REFERENCE_ADMIN']},
+    {login:'first-head',password,profiles:['UNIT_HEAD','CHIEF_ENGINEER']},
+    {login:'first-twi',password:newer,profiles:['TWI_PORTAL_HEAD','TWI_EFFECT_PLANNER','INSTRUCTOR_STATUS_REGISTRAR']},
+    {login:'ordinary',password:employee.issued_password,profiles:['EMPLOYEE','DIRECTOR']},
+    {login:'ordinary-twi-0',password:instructor.account.issued_password,profiles:['INSTRUCTOR','SOP_AUTHOR']},
+    {login:'ordinary-twi-1',password:trainer.account.issued_password,profiles:['INTERNAL_TRAINER']},
+    {login:'ordinary-twi-2',password:manager.account.issued_password,profiles:['LINE_MANAGER','SAFETY_HEAD']},
+    {login:'status-only',password:registrarAccount.issued_password,profiles:['INSTRUCTOR_STATUS_REGISTRAR']},
+    {login:'native-learner',password:learnerAccount.issued_password,profiles:['TRAINEE']},
+    {login:sh.name,password:sh.account.issued_password,profiles:['PRODUCTION_HEAD']},
+    {login:sd.name,password:sd.account.issued_password,profiles:['PRODUCTION_DIRECTOR']},
+    {login:lc.name,password:lc.account.issued_password,profiles:['COMMERCIAL_DIRECTOR']},
+    {login:shopShiftA.name,password:shopShiftA.account.issued_password,profiles:['SHIFT_HEAD']}
+   ];
+   assert.equal(new Set(matrixCases.flatMap(x=>x.profiles)).size,19);
+   await nativeBrowser.inspectRoleMatrix(matrixCases);
+  }
   const stampWithRoi=(await ok('session',roiUser.cookie)).user.access_stamp;
   await stop();await boot({ownerMaintenance:true});
   await s.lc9OwnerWorkRevoke({grant_id:effectGrant.grant_id,reason:'Снять только экономическое полномочие',confirmed:true});
@@ -1170,13 +1221,32 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
 
 
   await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
+  const replacement={grant_id:directorGrant.grant_id,expected_policy_revision:directorGrant.policy_revision,person_id:registrarPerson.id,valid_to:plus(saved.day,30),reason:'Подтверждённая замена единственного подписанта',confirmed:true};
+  await assert.rejects(async()=>s.lc9OwnerWorkReplace(replacement),reject(403));
+  assert.equal((await req('lc9/owner-work-replace',admin.cookie,replacement)).status,404);
   await stop();await boot({ownerMaintenance:true});
-  for(const g of protectedGrants)assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');
+  await assert.rejects(s.lc9OwnerWorkReplace({...replacement,expected_policy_revision:directorGrant.policy_revision+1}),reject(409));
+  await assert.rejects(s.lc9OwnerWorkReplace({...replacement,person_id:aid.person_id}),reject(403));
+  assert(s.session(employee.id,worker.user.credential_revision).permissions.includes('sop.approval.director'),'failed replacement rolls back revoke');
+  const replacedDirector=await s.lc9OwnerWorkReplace(replacement);
+  assert.equal(replacedDirector.old_grant_id,directorGrant.grant_id);assert.notEqual(replacedDirector.grant_id,directorGrant.grant_id);
+  assert(!s.session(employee.id,worker.user.credential_revision).permissions.includes('sop.approval.director'));
+  assert(s.session(registrarAccount.id,registrarLogin.user.credential_revision).permissions.includes('sop.approval.director'));
+  await stop();await boot({ownerMaintenance:true});
+  assert(s.session(registrarAccount.id,registrarLogin.user.credential_revision).permissions.includes('sop.approval.director'),'replacement survives checkpoint');
+  assert(!s.session(employee.id,worker.user.credential_revision).permissions.includes('sop.approval.director'));
+  const newDirector=await login('status-only',registrarAccount.issued_password);
+  assert(newDirector.user.permissions.includes('sop.approval.director'));assert(!newDirector.user.password_change_required);
+  const oldDirector=await login('ordinary',employee.issued_password);
+  assert(!oldDirector.user.permissions.includes('sop.approval.director'));
+  assert.equal((await ok('library/current-card?document_id='+nativeDraft.id,newDirector.cookie)).revision.revision_id,nativeRevision);
+  console.log('LC95_CLEAN5_ATOMIC_SIGNER_REPLACEMENT_ROLLBACK_REOPEN_OK');
+  for(const g of [...protectedGrants.filter(g=>g.grant_id!==directorGrant.grant_id),replacedDirector])assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');
   await stop();await boot({});
   admin=await login('first-admin');head=await login('first-head');
-  assert(!s.session(employee.id,1).permissions.includes('sop.approval.director'));
+  assert(!s.session(employee.id,worker.user.credential_revision).permissions.includes('sop.approval.director'));
   assert(!s.session(tid.account_id,2).permissions.includes('instructor.status.confirm'));
-  assert(!s.session(registrarAccount.id,1).permissions.includes('instructor.status.confirm'));
+  assert(!s.session(registrarAccount.id,registrarLogin.user.credential_revision).permissions.includes('instructor.status.confirm'));
   // Revoke authoring separately from instructor access; no residual floor.
   const instructorAgain=await login('ordinary-twi-0',instructor.account.issued_password);
   assert((await ok('session',instructorAgain.cookie)).user.workspace_actions.includes('sop.constructor'));
@@ -1189,7 +1259,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    const revoke={grant_id:approved.grant_id,expected_policy_revision:profile.policy_revision,note:'Отзыв штатного рабочего доступа',confirmed:true};
    assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
    assert.equal((await ok('lc9/admin-revoke',admin.cookie,revoke)).state,'revoked');
-   assert(!s.session(account.id,1).permissions.includes(t.right));
+   assert(!s.session(account.id,2).permissions.includes(t.right));
    if(t.key==='INTERNAL_TRAINER'){
     const revokedTrainer=await login('ordinary-twi-1',trainer.account.issued_password);
     assert.equal((await ok('center/role-options',revokedTrainer.cookie)).choices.length,0);
@@ -1240,7 +1310,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await assert.rejects(s.lc9OwnerAccessRevoke({grant_id:accessGrant,reason:'Вход не проверен',confirmed:true}),reject(409));
   await login('ordinary',employee.issued_password);
   await s.lc9OwnerAccessRevoke({grant_id:accessGrant,reason:'Преемник проверил вход',confirmed:true});
-  assert(!s.session(aid.account_id,1).lc9_admin.access);assert(s.session(aid.account_id,1).lc9_admin.reference);assert(s.session(employee.id,1).lc9_admin.access);
+  assert(!s.session(aid.account_id,1).lc9_admin.access);assert(s.session(aid.account_id,1).lc9_admin.reference);assert(s.session(employee.id,worker.user.credential_revision).lc9_admin.access);
   await stop();await boot({});
   await s.copyCheckpoint(copy);copyStore=await openSecureQA({dataDir:copy});assert.equal(copyStore.authenticate('setup',password),null);
   // Inspect the persisted new database, never seed it with a pilot fixture.
@@ -1392,7 +1462,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await stop();
   const file=path.join(dataDir,'secure.lc81'),magic=Buffer.from('LC81QA1\n'),packed=await fs.readFile(file),{SQL}=await pilotSql(),db=new SQL.Database(new Uint8Array(packed.subarray(magic.length+65)));
   try{db.run("UPDATE lc81_grant SET state='revoked',revoked_at=? WHERE id=?",[new Date().toISOString(),successor.grant_id]);const bytes=Buffer.from(db.export());await fs.writeFile(file,Buffer.concat([magic,Buffer.from(createHash('sha256').update(bytes).digest('hex')+'\n'),bytes]))}finally{db.close()}
-  await boot({ownerMaintenance:true});assert(!s.session(employee.id,1).lc9_admin.access);
+  await boot({ownerMaintenance:true});assert(!s.session(employee.id,worker.user.credential_revision).lc9_admin.access);
   const recovered=await s.lc9OwnerAccessAppointment({mode:'recover',person_id:aid.person_id,login:null,password:null,reason:'Восстановление утраченного доступа владельцем',confirmed:true});
   assert.equal(recovered.account_id,aid.account_id);
   const restored=await login('first-admin');assert(restored.user.lc9_admin.access&&restored.user.lc9_admin.reference);

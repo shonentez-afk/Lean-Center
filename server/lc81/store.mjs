@@ -41,6 +41,7 @@ import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
+import {passwordChangeRequired,requirePasswordChange,checkTemporaryPasswordIntegrity} from './lc9-temporary-password.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,canConductAssignedPractical,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
@@ -80,7 +81,7 @@ import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-perso
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
 import {taskOwnershipIntegrity} from '../../src/modules/training/task-ownership.js';
 import {firstSetupState,firstSetupPending,initializeFirstSetup,setupActor,setupSession,viewFirstSetup,previewFirstSetup,configureFirstSetup,finishFirstSetup,resetFirstSetupLogin,needsSetupLoginReceipt,confirmSetupLogin,protectLastAccessAdmin,ownerAccessAppointment,ownerAccessRevoke,checkFirstSetupIntegrity} from './lc9-first-setup.mjs';
-import {ownerWorkAppointment,ownerWorkRevoke,checkOwnerWorkRoleIntegrity} from './lc9-owner-work-roles.mjs';
+import {ownerWorkAppointment,ownerWorkRevoke,ownerWorkReplace,checkOwnerWorkRoleIntegrity} from './lc9-owner-work-roles.mjs';
 import {PORTAL_EFFECT_CODE} from './lc9-portal-effect-boundary.mjs';
 import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
@@ -134,6 +135,8 @@ function sanitized(db,a){
 // union stays the same (e.g. one of two units is revoked). The scope epoch
 // includes changes to organizational/assigned resource relationships.
 function sessionView(db,a,withWorkspace=true){
+ // No working permission or projection before changing an issued secret.
+ if(passwordChangeRequired(db,a.id))return {id:a.id,person_id:a.person_id,login:a.login,state:a.state,display_name:activePerson(db,a.person_id)?.display_name||'Сотрудник',admin:false,credential_revision:a.credential_revision,permissions:[],workspace_actions:[],lc9_menu:null,lc9:true,lc9_admin:{access:false,reference:false,request:false},notifications_enabled:false,password_change_required:true,access_stamp:'lc9-password:'+a.credential_revision};
  const view=sanitized(db,a);view.lc9=!!firstSetupState(db);
  if(firstSetupPending(db))view.first_setup='verification';
  const lc9_admin=administrativeCapabilities(db,lc9AdminContext(db,a));
@@ -429,6 +432,7 @@ function createAccountRecord(db,actor,input,revision,delegated=false){
  must(typeof generate==='boolean'&&(generate?input.password===null:validPassword(input.password)),422,'Укажите стойкий пароль');
  const secret=generate?generatePassword():input.password,id=uuid();
  db.run("INSERT INTO lc81_account(id,person_id,login,password_hash,state,bootstrap,created_at) VALUES(?,?,?,?,'active',0,?)",[id,person_id,name,hashPassword(secret),at()]);
+ if(isCleanLc9(db)&&firstSetupState(db)?.phase==='closed')requirePasswordChange(db,id);
  audit(db,actor,'account.create',id);return {id,login:name,...(generate?{issued_password:secret}:{})};
 }
 function grantRecord(db,actor,input,revision,delegated=false){
@@ -479,6 +483,7 @@ function checkPrivate(db){
   checkCleanLc9Schema(db);
  }
  checkFirstSetupIntegrity(db);
+ checkTemporaryPasswordIntegrity(db);
  checkShiftGrantIntegrity(db);
  must(one(db,"SELECT value FROM lc81_meta WHERE key='service_schema'")?.value==='1',503,'Неизвестная схема авторизации');
  const tz=one(db,'SELECT value FROM lc81_meta WHERE key=?',[SITE_ZONE_KEY])?.value;
@@ -787,11 +792,12 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   lc9FirstSetupFinish(actor,revision,f){return mutate(db=>finishFirstSetup(db,actor,revision,f,setupContext(db,actor)))},
   lc9FirstSetupReset(actor,revision,f){return mutate(db=>resetFirstSetupLogin(db,actor,revision,f,setupContext(db,actor)))},
   // Only called by the login handler after verification of the actual secret.
-  lc9ConfirmLogin(actor,revision){if(!read(db=>needsSetupLoginReceipt(db,actor,revision,setupContext(db,actor))))return Promise.resolve();return mutate(db=>confirmSetupLogin(db,actor,revision,setupContext(db,actor)))},
+  lc9ConfirmLogin(actor,revision){if(!read(db=>!passwordChangeRequired(db,actor)&&needsSetupLoginReceipt(db,actor,revision,setupContext(db,actor))))return Promise.resolve();return mutate(db=>confirmSetupLogin(db,actor,revision,setupContext(db,actor)))},
   // Not routed over HTTP; the offline owner opens the exclusive writer.
   lc9OwnerAccessAppointment(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerAccessAppointment(db,f,setupContext(db,s.actor))})},
   lc9OwnerAccessRevoke(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerAccessRevoke(db,f,setupContext(db,s.actor))})},
   lc9OwnerWorkAppointment(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerWorkAppointment(db,f,setupContext(db,s.actor))})},
+  lc9OwnerWorkReplace(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerWorkReplace(db,f,setupContext(db,s.actor))})},
   lc9OwnerWorkRevoke(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerWorkRevoke(db,f,setupContext(db,s.actor))})},
   adminData(actor,revision){return read(db=>{
    requireAdmin(db,actor,revision);

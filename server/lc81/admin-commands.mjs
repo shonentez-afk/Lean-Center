@@ -3,6 +3,7 @@
 import {one,rows,isId,uuid,applyEvent,recordPayload} from '../../src/core/db.js';
 import {normalizeLogin,validPassword,hashPassword,generatePassword,verifyPassword} from './credentials.mjs';
 import {PilotError} from '../lc74-store.mjs';
+import {clearPasswordChange,requirePasswordChange} from './lc9-temporary-password.mjs';
 import {isIndependent,bindingRecord} from './lc9-grant-binding.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {shiftRoleCode,safeShiftPolicy,shiftGrantEffective} from './lc9-shift-grants.mjs';
@@ -28,13 +29,13 @@ export function changeOwnPassword(db,a,f,audit){
  must(exact(f,['current_password','new_password'])&&validPassword(f.new_password),422,'Новый пароль: от 12 до 128 байт');
  must(verifyPassword(f.current_password,a.password_hash),403,'Текущий пароль неверен');
  must(f.current_password!==f.new_password,422,'Новый пароль должен отличаться');
- const result=secret(db,a,f.new_password);audit('account.password.change',a.id);return result;
+ const result=secret(db,a,f.new_password);clearPasswordChange(db,a.id);audit('account.password.change',a.id);return result;
 }
 export function resetAccountPassword(db,f,audit){
  must(exact(f,['id','expected_revision','password','generate'])&&typeof f.generate==='boolean'&&(f.generate?f.password===null:validPassword(f.password)),422,'Укажите стойкий пароль');
  const r=target(db,f.id,f.expected_revision),password=f.generate?generatePassword():f.password;
  must(!verifyPassword(password,r.password_hash),422,'Новый пароль должен отличаться');
- const result=secret(db,r,password);audit('account.password.reset',r.id);return {...result,login:r.login,...(f.generate?{issued_password:password}:{})};
+ const result=secret(db,r,password);requirePasswordChange(db,r.id);audit('account.password.reset',r.id);return {...result,login:r.login,...(f.generate?{issued_password:password}:{})};
 }
 export function renameAccount(db,f,audit){
  must(exact(f,['id','expected_revision','login']),400,'Неверные реквизиты входа');

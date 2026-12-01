@@ -119,8 +119,10 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     }finally{loginBusy--}
    }
    const {a,key,recovery}=getSession(req,p==='/api/lc81/session');
-   if(req.method==='GET'&&p==='/api/lc81/session'){reply(res,200,{user:a,mode:'LC8.1-QA',sourceCommit,recovery});return}
+   if(req.method==='GET'&&p==='/api/lc81/session'){reply(res,200,{user:a,mode:'LC8.1-QA',sourceCommit,recovery:a.password_change_required?null:recovery});return}
    if(req.method==='POST'&&p==='/api/lc81/logout'){sessions.delete(key);reply(res,200,{ok:true},undefined,{'Set-Cookie':cookie('',0)});return}
+   // All protected routes, not merely the menu, require a personal password.
+   if(a.password_change_required&&!(req.method==='POST'&&p==='/api/lc81/password/change'))throw new PilotError(403,'Сначала смените временный пароль');
    if(req.method==='GET'&&p==='/api/lc81/lc9/first-setup'){reply(res,200,store.lc9FirstSetup(a.id,a.credential_revision));return}
    if(req.method==='POST'&&['preview','configure','finish','reset'].some(k=>p==='/api/lc81/lc9/first-setup/'+k)){
     const method={preview:'lc9FirstSetupPreview',configure:'lc9FirstSetupConfigure',finish:'lc9FirstSetupFinish',reset:'lc9FirstSetupReset'}[p.split('/').at(-1)];

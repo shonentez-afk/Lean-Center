@@ -6,6 +6,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {ROLE_PRESETS,LC9_EFFECT_PRESET,rolePresetStatus} from './role-presets.mjs';
 import {PORTAL_HEAD_CODE,PORTAL_EFFECT_CODE,portalEffectBasis,portalEffectKey} from './lc9-portal-effect-boundary.mjs';
 import {grantStatus} from './admin-commands.mjs';
+import {passwordChangeRequired} from './lc9-temporary-password.mjs';
 
 const must=(v,status,message)=>{if(!v)throw new PilotError(status,message)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -81,6 +82,25 @@ export function ownerWorkRevoke(db,f,c){
  c.audit('lc9.owner_work.revoke',g.id);c.audit('lc9.owner_work.revoke_reason',event);
  return {id:g.id,state:'revoked'};
 }
+// Atomic succession: revoke the old grant and appoint its exact replacement
+// in the SAME writer transaction. Any validation/checkpoint failure rolls
+// back both changes. Existing approval rounds and historic signatures are
+// not transferred or rewritten.
+const replacementPrefix='lc9.owner_work.replacement:';
+export function ownerWorkReplace(db,f,c){
+ must(isCleanLc9(db)&&exact(f,['grant_id','expected_policy_revision','person_id','valid_to','reason','confirmed'])&&isId(f.grant_id)&&isId(f.person_id)&&Number.isSafeInteger(f.expected_policy_revision)&&f.confirmed===true&&reason(f.reason)&&(f.valid_to===null||date(f.valid_to)&&f.valid_to>=c.day),400,'Укажите действующее полномочие, преемника, срок и основание');
+ const old=live(db,c.site,c.day).find(g=>g.id===f.grant_id),r=old&&receipt(db,old.id);
+ must(old&&r&&['safety_head','chief_engineer','director'].includes(r.role_key),404,'Действующий подписант недоступен');
+ must(old.policy_revision===f.expected_policy_revision,409,'Версия полномочия изменилась');
+ must(old.person_id!==f.person_id,422,'Выберите другого сотрудника');
+ const successor=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[f.person_id]);
+ must(successor&&!passwordChangeRequired(db,successor.id),422,'Преемнику необходим действующий личный вход с установленным личным паролем');
+ ownerWorkRevoke(db,{grant_id:old.id,reason:f.reason,confirmed:true},c);
+ const next=ownerWorkAppointment(db,{role_key:r.role_key,person_id:f.person_id,scope_unit_id:r.unit_id,valid_to:f.valid_to,reason:f.reason,confirmed:true},c);
+ db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?)',[replacementPrefix+next.grant_id,old.id]);
+ c.audit('lc9.owner_work.replace',next.grant_id);
+ return {...next,old_grant_id:old.id};
+}
 export function checkOwnerWorkRoleIntegrity(db,site,day,setup,managerRole){
  if(!isCleanLc9(db))return;
  const ownerActor=setup.actor;
@@ -109,6 +129,12 @@ export function checkOwnerWorkRoleIntegrity(db,site,day,setup,managerRole){
   byId.delete(g.id);
  }
  must(byId.size===0,503,'Повреждена запись защищённого полномочия');
+ const replaced=new Set();
+ for(const v of rows(db,'SELECT key,value FROM lc81_meta WHERE substr(key,1,?)=?',[replacementPrefix.length,replacementPrefix])){
+  const id=v.key.slice(replacementPrefix.length),old=all.find(g=>g.id===v.value),next=all.find(g=>g.id===id),a=receipt(db,v.value),b=receipt(db,id);
+  must(isId(id)&&isId(v.value)&&old&&next&&old.state==='revoked'&&a&&b&&a.role_key===b.role_key&&['safety_head','chief_engineer','director'].includes(b.role_key)&&a.unit_id===b.unit_id&&old.person_id!==next.person_id&&!replaced.has(old.id)&&!!one(db,"SELECT id FROM lc81_audit WHERE action='lc9.owner_work.replace' AND actor_account_id=? AND target_id=?",[ownerActor,id]),503,'Повреждена история замены подписанта');
+  replaced.add(old.id);
+ }
  for(const r of rows(db,"SELECT key FROM lc81_meta WHERE key LIKE 'lc9.portal_effect.basis:%'"))must(effectIds.has(r.key),503,'Нет экономического полномочия для сохранённого основания');
  const active=all.filter(g=>grantStatus(db,g,day,site)==='effective');
  must(active.filter(g=>g.permissions.includes('sop.approval.director')).length<=1,503,'Более одного действующего директора');

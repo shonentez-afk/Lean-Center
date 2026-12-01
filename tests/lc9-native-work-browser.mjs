@@ -13,7 +13,7 @@ const specs={
  audit:{label:'Аудит первого уровня',heading:'Аудит первого уровня',trigger:'Провести аудит первого уровня',options:'quality/planned-audit',submit:'quality/planned-audit/submit'},
  self:{label:'Самооценка TWI',heading:'Самооценка TWI',trigger:null,options:'quality/self-plan',submit:'quality/self-plan/submit'}
 };
-export async function createNativeWorkBrowser(root,getServer){
+export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secret=>secret){
  const key=path.join(root,'native-work-key.pem'),cert=path.join(root,'native-work-cert.pem');
  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-days','1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
  const proxy=https.createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},(req,res)=>{
@@ -39,7 +39,7 @@ export async function createNativeWorkBrowser(root,getServer){
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
   try{
    await page.goto(origin);
-   await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
    await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
    const action=mode==='plan'?'plan.read':'calendar.read',nav=page.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
@@ -116,7 +116,7 @@ export async function createNativeWorkBrowser(root,getServer){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
-    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
     await checked(await logged);
     await page.locator('#workspace').waitFor();await ready(page);
@@ -199,7 +199,7 @@ export async function createNativeWorkBrowser(root,getServer){
    const mobile=x.mobile??(i===1),ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
-    await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(x.password);
+    await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(fixtureSecret(x.password));
     const logged=wait(page,'login','POST'),opened=wait(page,'center/role-view','GET',{grant_id:x.grantId});
     await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);
     const view=await checked(await opened);assert.equal(view.choice.grant_id,x.grantId);assert(view.choice.leadership);
@@ -260,7 +260,7 @@ export async function createNativeWorkBrowser(root,getServer){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
   try{
-   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const logged=wait(page,'login','POST'),opened=wait(page,'center/role-view','GET',{grant_id:grantId});
    await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);assert((await checked(await opened)).choice.can_manage);
    await ready(page);const content=page.locator('#content');
@@ -293,7 +293,7 @@ export async function createNativeWorkBrowser(root,getServer){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
   try{
-   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
    const nav=page.locator('#nav [data-action="lc9.access.request"]'),group=nav.locator('xpath=ancestor::details');
    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
@@ -314,7 +314,7 @@ export async function createNativeWorkBrowser(root,getServer){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
-    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
     const nav=page.locator('#nav [data-action="roi.read"]'),group=nav.locator('xpath=ancestor::details');
     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
@@ -336,7 +336,7 @@ export async function createNativeWorkBrowser(root,getServer){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
-    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
     const content=page.locator('#content');
     for(const mode of ['plan','calendar']){
@@ -369,7 +369,7 @@ export async function createNativeWorkBrowser(root,getServer){
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
     await page.goto(origin);
-    await page.locator('#login [name=login]').fill(person.login);await page.locator('#login [name=password]').fill(person.password);
+    await page.locator('#login [name=login]').fill(person.login);await page.locator('#login [name=password]').fill(fixtureSecret(person.password));
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
     const session=(await checked(await logged)).user;
     assert.equal(session.lc9_navigation.start,'plan.read');assert.equal(session.lc9_navigation.learner_only,person.learner);
@@ -413,7 +413,7 @@ export async function createNativeWorkBrowser(root,getServer){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:844}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
-    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);
     await page.locator('#content [name="role_grant_id"]').waitFor();await ready(page);
     const nav=page.locator('#nav'),picker=nav.locator('#lc9-workspace-choice'),open=nav.getByRole('button',{name:'Открыть пространство',exact:true}),content=page.locator('#content');
@@ -452,7 +452,7 @@ export async function createNativeWorkBrowser(root,getServer){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
    try{
-    await page.goto(origin);await page.locator('#login [name=login]').fill(adminLogin);await page.locator('#login [name=password]').fill(adminPassword);
+    await page.goto(origin);await page.locator('#login [name=login]').fill(adminLogin);await page.locator('#login [name=password]').fill(fixtureSecret(adminPassword));
     const w=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await page.locator('#workspace').waitFor();await ready(page);
     const nav=page.locator('#nav'),content=page.locator('#content'),link=nav.locator('[data-action="lc9.access.manage"]');
     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
@@ -474,7 +474,7 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
    const other=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),p=await other.newPage();
    try{
-    await p.goto(origin);await p.locator('#login [name=login]').fill(learnerLogin);await p.locator('#login [name=password]').fill(learnerPassword);
+    await p.goto(origin);await p.locator('#login [name=login]').fill(learnerLogin);await p.locator('#login [name=password]').fill(fixtureSecret(learnerPassword));
     const w=wait(p,'login','POST');await p.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await ready(p);
     assert.deepEqual(await p.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
     assert.equal(await p.locator('#nav details[data-group="Ещё"] [data-action="sop.read_effective"]').count(),1);
@@ -486,7 +486,7 @@ export async function createNativeWorkBrowser(root,getServer){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
   try{
-   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const w=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await page.locator('#workspace').waitFor();await ready(page);
    const link=page.locator('#nav [data-action="analytics.read"]'),content=page.locator('#content');
    await openSection(link);const loaded=wait(page,'center/view','GET',{kind:'analytics.read'});await link.click();await checked(await loaded);await ready(page);
@@ -495,9 +495,11 @@ export async function createNativeWorkBrowser(root,getServer){
    const scope={kind:'analytics.read',unit_id:unitId,from:day.slice(0,7)+'-01',to:day},view=wait(page,'center/view','GET',scope);
    await controls.getByRole('button',{name:'Обновить',exact:true}).click();const report=await checked(await view);await ready(page);
    const metric=report.metrics.find(m=>m.id==='effect_pending');assert.equal(metric.value,1);
-   const metricRow=content.locator('tbody tr').filter({has:content.getByText(metric.label,{exact:true})});
-   const query={...scope,id:'effect_pending',offset:'0'},e=wait(page,'center/evidence','GET',query);
-   await metricRow.getByRole('button',{name:'Раскрыть расчёт',exact:true}).click();assert((await checked(await e)).items.some(x=>x.route?.id===id));await ready(page);
+   const metricRow=content.locator('tbody tr').filter({has:page.getByRole('cell',{name:metric.label,exact:true})});
+   await metricRow.waitFor({state:'visible'});assert.equal(await metricRow.count(),1);
+   const query={...scope,id:'effect_pending',offset:'0'};
+   const [e]=await Promise.all([wait(page,'center/evidence','GET',query),metricRow.getByRole('button',{name:'Раскрыть расчёт',exact:true}).click()]);
+   assert((await checked(e)).items.some(x=>x.route?.id===id));await ready(page);
    const evidence=content.getByRole('heading',{name:metric.label,exact:true}).locator('xpath=..');
    const check=wait(page,'center/evidence','GET',query),card=wait(page,'roi/detail','GET',{id});
    await evidence.getByRole('button',{name:'Открыть эффект',exact:true}).click();await checked(await check);assert.equal((await checked(await card)).id,id);await ready(page);
@@ -506,5 +508,51 @@ export async function createNativeWorkBrowser(root,getServer){
    console.log('LC95_CLEAN4D2D2_NATIVE_ANALYTICS_EXACT_SOURCE_RETURN_BROWSER_OK');
   }finally{await ctx.close()}
  }
- return {origin,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ async function changeTemporary({login,temporary,newPassword,width}){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:844}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(String(e)));
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(temporary);
+   const [response]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);assert((await checked(response)).user.password_change_required);
+   const heading=page.getByRole('heading',{name:'Обязательная смена временного пароля',exact:true});
+   await heading.waitFor();await ready(page);assert(!await page.locator('#nav').isVisible());assert.equal(await page.locator('#lc82-bell').count(),0);
+   assert.equal((await ctx.request.get(origin+'/api/lc81/resources?action=sop.read_effective')).status(),403);
+   await page.reload();await heading.waitFor();await ready(page);
+   const content=page.locator('#content');await field(content,'current_password').fill(temporary);await field(content,'new_password').fill(newPassword);await field(content,'new_password_confirm').fill(newPassword);
+   const [changed]=await Promise.all([wait(page,'password/change','POST'),content.getByRole('button',{name:'Сменить временный пароль',exact:true}).click()]);await checked(changed);
+   await page.locator('#login-panel').waitFor();
+   await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(newPassword);
+   const [relogged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);assert(!(await checked(relogged)).user.password_change_required);
+   await page.locator('#workspace').waitFor();await ready(page);assert(await page.locator('#nav [data-action]').count()>0);assert.deepEqual(errors,[]);
+   console.log('LC95_CLEAN5_TEMPORARY_PASSWORD_BROWSER_OK',width);
+  }finally{await ctx.close()}
+ }
+ async function inspectRoleMatrix(cases){
+  for(const width of [1440,390]){
+   const covered=new Set();
+   for(const x of cases){
+    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:844}}),page=await ctx.newPage(),errors=[];
+    page.on('pageerror',e=>errors.push(String(e)));
+    try{
+     await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(fixtureSecret(x.password));
+     const [w]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);const {user:u}=await checked(w);
+     await page.locator('#workspace').waitFor();await ready(page);
+     const profiles=u.lc9_navigation.profiles.map(p=>p.code);
+     for(const p of x.profiles){assert(profiles.includes('LC81_TWI_'+p),x.login+' '+p);covered.add(p)}
+     const keys=await page.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action));
+     assert.equal(new Set(keys).size,keys.length,x.login);assert(keys.every(k=>u.workspace_actions.includes(k)),x.login);
+     const layout=new Map([...(u.lc9_navigation.menu||[]),...(u.lc9_menu||[])].map(m=>[m.action,m]));
+     for(const k of keys)assert(layout.get(k)?.place!=='hidden',x.login+' '+k);
+     assert(!u.lc9_navigation.start||keys.includes(u.lc9_navigation.start),x.login+' start');
+     assert.equal(await page.locator('#nav [aria-current=page]').count(),u.lc9_navigation.start?1:0);
+     if(!u.lc9_admin.access){assert(!keys.some(k=>k.startsWith('lc9.admin.')||k==='lc9.access.manage'));assert.equal((await ctx.request.get(origin+'/api/lc81/lc9/native-menu')).status(),403)}
+     if(!u.permissions.includes('sop.approval.director'))assert(!u.permissions.includes('sop.approval.publish'));
+     assert(!u.password_change_required);assert.deepEqual(errors,[],x.login);
+     assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),x.login+' overflow '+width);
+    }finally{await ctx.close()}
+   }
+   assert.equal(covered.size,19);console.log('LC95_CLEAN4D2F_NATIVE_ROLE_MATRIX_BROWSER_OK',width,covered.size,cases.length);
+  }
+ }
+ return {origin,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

@@ -105,7 +105,7 @@ async function run(fn){
 }
 function closeProtectedViews(){if($('lc82-bell')){$('lc82-bell').textContent='🔔 Уведомления';$('lc82-bell').setAttribute('aria-label','Уведомления');noticeCounterAt=0}for(const d of document.querySelectorAll('dialog.lc81-password-dialog,dialog.lc72-context-dialog,dialog.lc82-notification-dialog')){if(d.open)d.close();else d.remove()}libraryUI?.clear();$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren()}
 function showLogin(){recovery.clear();remarksUI?.reset();authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;activeWorkspace='';navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.remove('lc9-setup-mode');$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
-function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('shell').classList.toggle('lc9-setup-mode',!!a.first_setup);$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;$('identity').replaceChildren(el('span',a.display_name+' · '+a.login,'lc81-login-name'),...(!a.first_setup?[button('Изменить пароль',ownPasswordDialog)]:[]),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{if(!user?.first_setup)await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
+function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('shell').classList.toggle('lc9-setup-mode',!!a.first_setup||!!a.password_change_required);$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;$('identity').replaceChildren(el('span',a.display_name+' · '+a.login,'lc81-login-name'),...(!a.first_setup&&!a.password_change_required?[button('Изменить пароль',ownPasswordDialog)]:[]),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{if(!user?.first_setup&&!user?.password_change_required)await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
 function panel(title,...children){const n=el('section',undefined,'panel');n.append(el('h2',title),...children);return n}
 function table(headers,values,{wide=false}={}){
  const wrap=el('div',undefined,'tablewrap lc81-rows'),t=el('table'),h=el('thead'),tr=el('tr');
@@ -239,6 +239,16 @@ async function openNotifications(){
   }
  }
  await load();
+}
+function requiredPasswordPanel(){
+ const old=input('current_password','Временный пароль','password'),next=input('new_password','Новый пароль (12–128 байт)','password'),repeat=input('new_password_confirm','Повторите новый пароль','password');
+ old.querySelector('input').autocomplete='current-password';next.querySelector('input').autocomplete='new-password';repeat.querySelector('input').autocomplete='new-password';
+ const f=form([old,next,repeat],'Сменить временный пароль',async f=>{
+  if(value(f,'new_password')!==value(f,'new_password_confirm'))throw Error('Пароли не совпадают');
+  await api('password/change',{current_password:value(f,'current_password'),new_password:value(f,'new_password')});
+  f.reset();f.lcResetForm?.();showLogin();note('Временный пароль заменён. Войдите с новым личным паролем.');
+ });
+ return panel('Обязательная смена временного пароля',el('p','Рабочие данные и действия станут доступны только после установки личного пароля и повторного входа. Прежние сеансы будут завершены.'),f);
 }
 function ownPasswordDialog(){
  if(!discard())return;
@@ -1084,8 +1094,9 @@ async function render(){
   const fresh=await api('session');if(serial!==sequence)return;
   if(user&&user.access_stamp!==fresh.user.access_stamp){authGeneration++;closeProtectedViews();}
   if(user?.first_setup==='verification'&&!fresh.user.first_setup){showUser(fresh.user);page=landingPage(fresh.user)}else user=fresh.user;
-  recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
+  if(user.password_change_required)recovery.clear();else recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version&&/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')){version.textContent='LC8.1 · QA · '+fresh.sourceCommit.slice(0,7);version.title='Исходный коммит: '+fresh.sourceCommit;}
+  if(user.password_change_required){$('nav').replaceChildren();$('nav').hidden=true;$('menu').hidden=true;$('page-heading').replaceChildren(el('h1','Безопасность учётной записи'));$('content').replaceChildren(requiredPasswordPanel());return}
   if(user.first_setup){$('nav').replaceChildren();$('nav').hidden=true;$('menu').hidden=true;$('page-heading').replaceChildren(el('h1','Первичная настройка'));const n=await firstSetupPanel();if(serial===sequence)$('content').replaceChildren(n);return}
   $('nav').hidden=false;$('menu').hidden=false;buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
   if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');const templates=page==='admin.roles'?await templateUI.screen(data.people):null;if(serial===sequence)$('content').replaceChildren(...(templates?[templates]:[]),...adminPanel(data));return}
@@ -1208,12 +1219,12 @@ async function checkAccess(mask=false){
    networkFailed=false;
    const fresh=data.user;
    if(fresh.id!==account||fresh.credential_revision!==user.credential_revision){showLogin();note('Учётная запись изменилась. Войдите снова.',true);return}
-   recovery.configure(data.recovery,fresh.id);
+   if(fresh.password_change_required)recovery.clear();else recovery.configure(data.recovery,fresh.id);
    if(fresh.access_stamp!==user.access_stamp||JSON.stringify(fresh.workspace_actions)!==JSON.stringify(user.workspace_actions)){
     const unsaved=dirty()||saving||saveFailed||!$('issued').hidden;
     authGeneration++;sequence++;closeProtectedViews();checking=false;saving=false;saveFailed=false;
     if(user.first_setup==='verification'&&!fresh.first_setup){showUser(fresh);page=landingPage(fresh)}else user=fresh;
-    if(!user.first_setup)buildNav();accessRefreshPending=true;
+    if(!user.first_setup&&!user.password_change_required)buildNav();accessRefreshPending=true;
     maskAccess(false);
     note(unsaved?'Полномочия изменились. Прежние данные и неподтверждённые формы закрыты. Проверьте результаты сохранения в разрешённых разделах.':'Полномочия изменились. Прежние данные закрыты.');
     if(!busy){accessRefreshPending=false;try{await render()}catch(e){if(e.status===401)showLogin();if(e.name!=='AbortError')note(e.message||'Ошибка',true)}}
@@ -1319,13 +1330,13 @@ async function openScannedWorkplace(){
  }
 }
 async function afterNotificationLogin(){
- if(user?.first_setup)return;
+ if(user?.first_setup||user?.password_change_required)return;
  try{await reconcilePushDevice(api,user?.notifications_enabled===true)}catch(e){if(e.name!=='AbortError')note('Не удалось проверить подключённое устройство. Откройте настройки Web Push.',true)}
  if(scannedWorkplace)await openScannedWorkplace();else if(scannedSop)await openScannedSop();else await openClickedNotice();
 }
 const pendingHash=el('div',undefined,'lc81-pending-hash');pendingHash.hidden=true;pendingHash.append(el('span','Есть ожидающая ссылка. Сохраните изменения, затем откройте её.'),button('Открыть ожидающую ссылку',()=>{if(dirty()){note('Сначала сохраните или закройте текущую форму.',true);return}hashQueued=true;queueMicrotask(drainHash)}));$('status').after(pendingHash);
 function drainHash(){
- if(!user){pendingHash.hidden=true;return}
+ if(!user||user.first_setup||user.password_change_required){pendingHash.hidden=true;return}
  if(!hashQueued)return;
  if(busy||checking||accessCheck||accessRefreshPending||document.documentElement.classList.contains('lc81-access-check'))return;
  const fn=scannedWorkplace?openScannedWorkplace:scannedSop?openScannedSop:clickedNotice?openClickedNotice:null;
