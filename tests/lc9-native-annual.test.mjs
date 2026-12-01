@@ -16,6 +16,7 @@ import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {makeSop} from './lc4-fixture.mjs';
 import {assertNativeMatrixWorkbook} from './lc9-matrix-export-check.mjs';
+import {BUILTIN_SOP} from '../src/modules/training/builtin-forms.js';
 import {sopTwiSignature} from '../src/modules/library/linked-materials.js';
 
 const year=2025,from=year+'-01-01',to=year+'-12-31',endGrant='2026-01-05';
@@ -239,6 +240,41 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    await deny(matrixUrl,learner,404);await deny('training/detail?id='+training.id,observer,404);
    await deny('quality/detail?kind=audit&id='+audit.audit_id,observer,404);
    await deny('tasks/detail?id='+corrective.id,learner,404);
+   // Each month records the separate Appendix 4 SOP evaluation. In January
+   // use two independent criterion-linked tasks and a real next-day review
+   // to prove both successful and unsuccessful effectiveness.
+   const eo=await ok('sop-evaluation/options',trainer),em=eo.methods[0],er=eo.revisions.find(r=>r.id===revision);
+   assert.equal(eo.methods.length,1);assert(er);assert.equal(em.source_sha256,BUILTIN_SOP.source_sha256);
+   assert.deepEqual(em.criteria.map(q=>({code:q.position,question:q.question})),BUILTIN_SOP.criteria);
+   const ep={revision_id:revision,method_id:em.id,source_sha256:er.source_sha256,evaluated_on:on,place:'Учебное рабочее место',responses:em.criteria.map((q,j)=>({criterion_id:q.id,value:j===0||j===1?0:1,note:j===0||j===1?'Учебное замечание':''}))};
+   const evaluation=await ok('sop-evaluation/create',trainer,ep),evalUrl=id=>'sop-evaluation/detail?kind=sop_evaluation&id='+id;
+   const sourceEvaluation=await ok(evalUrl(evaluation.id),trainer);
+   assert.equal(sourceEvaluation.yes,18);assert.equal(sourceEvaluation.total,20);assert.equal(sourceEvaluation.score,0.9);
+   await deny(evalUrl(evaluation.id),learner,404);await deny(evalUrl(evaluation.id),observer,404);
+   const sopTasks=[];let repeatEvaluation=null;
+   if(i===0){
+    for(const q of sourceEvaluation.questions.filter(q=>q.value===0)){
+     const task=await ok('tasks/create',trainer,{request_id:randomUUID(),source:{kind:'sop_evaluation',id:evaluation.id,criterion_id:q.id},title:'Уточнить требование СОП '+q.position,owner_id:instructor.person.id,due_on:plus(on,7),kind:'corrective',priority:'major'});
+     const implemented=await ok('tasks/implement',instructor,{id:task.id,expected_revision:task.rev,result:'Выполнена мера, требуется независимая оценка'});
+     const current=await ok('tasks/detail?id='+task.id,trainer);assert(current.cap.verify);assert.equal(current.state,'implemented');assert.deepEqual(current.evidence.sop,[]);
+     const verify=(u,evidence_id,outcome)=>req('tasks/change',u,{id:task.id,expected_revision:implemented.rev,command:'verify',fields:{outcome,evidence:'Учебная повторная проверка',audit_id:null,assessment_id:null,sop_evaluation_id:evidence_id,weighted_event_id:null}});
+     assert.equal((await verify(trainer,evaluation.id,'effective')).status,403);
+     assert.equal((await verify(instructor,null,'effective')).status,403);
+     sopTasks.push({id:task.id,rev:implemented.rev,criterion:q.id,position:q.position});
+    }
+    advance(plus(on,1));await login(trainer);await login(instructor);
+    repeatEvaluation=await ok('sop-evaluation/create',trainer,{...ep,evaluated_on:day(),responses:ep.responses.map((q,j)=>({...q,value:j===1?0:1,note:j===1?'Отклонение сохраняется':''}))});
+    assert.equal((await ok(evalUrl(repeatEvaluation.id),trainer)).score,0.95);
+    for(const task of sopTasks){
+     const current=await ok('tasks/detail?id='+task.id,trainer);
+     assert(current.evidence.sop.some(x=>x.id===repeatEvaluation.id));assert(!current.evidence.sop.some(x=>x.id===evaluation.id));
+     const packet={id:task.id,expected_revision:task.rev,command:'verify',fields:{outcome:'effective',evidence:'Повторная оценка конкретного критерия',audit_id:null,assessment_id:null,sop_evaluation_id:repeatEvaluation.id,weighted_event_id:null}};
+     if(task.position===2){await deny('tasks/change',trainer,422,packet);packet.fields.outcome='ineffective'}
+     await ok('tasks/change',trainer,packet);task.expected=task.position===1?'verified':'ineffective';
+     assert.equal((await ok('tasks/detail?id='+task.id,trainer)).state,task.expected);
+    }
+    console.log('LC95_CLEAN6H_NATIVE_SOP_ACTION_POSITIVE_NEGATIVE_REPEAT_EVIDENCE_OK');
+   }
    // Close each month on its real simulated last day. Credentials and
    // timestamps are not extended in SQL or by client-supplied headers.
    advance(monthEnd(month));await login(trainer);
@@ -247,7 +283,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const frozen=await ok(matrixUrl,trainer);assert.equal(frozen.state,'retired');assert.equal(frozen.snapshot.state,'frozen');assert.equal(frozen.snapshot.closed_on,monthEnd(month));
    // Check both ends of the year's real archive, including after recovery.
    if(i===0||i===11)await assertNativeMatrixWorkbook(await req('forms/export',trainer,{kind:'matrix',id:confirmed.matrix_id,appendix:null}),frozen);
-   items.push({month,on,op:op.id,document:draft.id,revision,frv:frv.id,skill:skill.id,learner,training:training.id,practical:practical.practical_id,audit:audit.audit_id,auditResponse:deviation.response_id,self:self.fact_id,task:corrective.id,standalone:standalone.id,roi:roi.id,matrix:confirmed.matrix_id,cells:frozen.cells,columns:frozen.columns.map(c=>c.skill_id),roster:frozen.roster.map(r=>r.person_id)});
+   items.push({month,on,op:op.id,document:draft.id,revision,frv:frv.id,skill:skill.id,learner,training:training.id,practical:practical.practical_id,audit:audit.audit_id,auditResponse:deviation.response_id,self:self.fact_id,task:corrective.id,standalone:standalone.id,roi:roi.id,evaluation:evaluation.id,sopTasks,repeatEvaluation:repeatEvaluation?.id??null,matrix:confirmed.matrix_id,cells:frozen.cells,columns:frozen.columns.map(c=>c.skill_id),roster:frozen.roster.map(r=>r.person_id)});
    console.log('LC95_CLEAN6D_MONTH_COMMITTED',month,JSON.stringify({sop:1,frv:1,training:1,practical:1,audit:1,self:1,tasks:2,roi:1,matrix:1,columns:i+1}));
   }
   console.log('LC95_CLEAN6D_NATIVE_YEAR_WRITE_MS',Math.round(performance.now()-started));
@@ -263,6 +299,9 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     const m=report.metrics.find(q=>q.id===id);assert(m,id);assert.notEqual(m.availability,'restricted',id);assert.equal(m.value,12,id);
     const e=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id,offset:0}),trainer);assert.equal(e.value,12,id);assert.equal(e.items.filter(q=>q.included).length,12,id);assert(e.items.every(q=>q.route),id);
    }
+   const sopMetric=report.metrics.find(q=>q.id==='sop_evaluations');assert.equal(sopMetric.value,13);
+   const evalEvidence=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id:'sop_evaluations',offset:0}),trainer);
+   assert.equal(evalEvidence.value,13);assert.equal(evalEvidence.items.filter(q=>q.included).length,13);
    assert.equal(report.cohortMonths.filter(m=>m.assignments===1&&m.completed===1).length,12);
    assert.equal(report.auditMonths.filter(m=>m.count===1).length,12);
    const periods=await ok(periodQuery,trainer);assert.equal(periods.history.filter(q=>q.state==='closed').length,12);
@@ -275,6 +314,10 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     assert.equal((await ok('quality/detail?kind=self&id='+x.self,instructor)).id,x.self);
     assert.equal((await ok('tasks/detail?id='+x.task,instructor)).state,i%2===0?'implemented':'open');
     assert.equal((await ok('tasks/detail?id='+x.standalone,trainer)).state,'verified');
+    const evaluation=await ok('sop-evaluation/detail?kind=sop_evaluation&id='+x.evaluation,trainer);
+    assert.equal(evaluation.revision_id,x.revision);assert.equal(evaluation.total,20);assert.equal(evaluation.score,0.9);
+    for(const t of x.sopTasks){const task=await ok('tasks/detail?id='+t.id,trainer);assert.equal(task.state,t.expected);assert.equal(task.verification.length,1);assert(evaluation.tasks.some(v=>v.id===t.id))}
+    if(x.repeatEvaluation)assert.equal((await ok('sop-evaluation/detail?kind=sop_evaluation&id='+x.repeatEvaluation,trainer)).score,0.95);
     const roi=await ok('roi/detail?id='+x.roi,portal);assert.deepEqual(roi.facts,[]);assert(!roi.cap.fact);
     const matrix=await ok('matrix/detail?id='+x.matrix,trainer);
     assert.deepEqual(matrix.roster.map(q=>q.person_id),x.roster);assert.deepEqual(matrix.columns.map(q=>q.skill_id),x.columns);assert.deepEqual(matrix.cells,x.cells);
@@ -322,10 +365,10 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   try{
    assert(isCleanLc9(db));checkCleanLc9Schema(db);
    assert.equal(one(db,"SELECT value FROM lc81_meta WHERE key='migrated_snapshot_sha256'"),null);
-   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",12],['audit_response','1=1',240],['mentor_self_evaluation','1=1',12],['action_item','1=1',24],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',0]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
-   for(const [type,count] of [['training_assignment',1],['audit_session',1],['assessment_session',2],['action_item',2],['competency_matrix',1],['frv_study',1],['document',1],['mentor_self_evaluation',1],['economic_effect',1]]){
+   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",12],['audit_response','1=1',240],['mentor_self_evaluation','1=1',12],['action_item','1=1',26],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',0]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
+   for(const [type,count] of [['training_assignment',1],['audit_session',1],['assessment_session',2],['action_item',2],['sop_evaluation',1],['competency_matrix',1],['frv_study',1],['document',1],['mentor_self_evaluation',1],['economic_effect',1]]){
     const dated=rows(db,"SELECT substr(occurred_at,1,7) month,count(*) n FROM change_event WHERE entity_type=? AND operation='create' GROUP BY month ORDER BY month",[type]);
-    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every(x=>x.n===count),type+': '+JSON.stringify(dated));
+    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every((x,i)=>x.n===count+(i===0?(type==='action_item'?2:type==='sop_evaluation'?1:0):0)),type+': '+JSON.stringify(dated));
    }
    assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
   }finally{db.close()}

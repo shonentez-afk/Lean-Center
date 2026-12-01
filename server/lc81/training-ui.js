@@ -1298,15 +1298,16 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const d=await api('sop-evaluation/options'),n=panel('Новая корпоративная оценка СОП'),sub=el('div');
   if(d.can_install)n.append(button('Установить утверждённый чек-лист из 20 критериев',async()=>{await api('sop-evaluation/install',{kind:'builtin'});note('Методика зарегистрирована');await sopEvaluationEditor(host)}));
   if(!d.methods.length||!d.revisions.length){n.append(el('p','Нужны доступная редакция СОП и действующая методика.'));setContent(host,n);return}
-  const revision=pick('revision_id','Редакция СОП',opts(d.revisions,'label')),method=pick('method_id','Методика',d.methods.map(x=>[x.id,'Версия '+x.version+' · '+x.criteria.length+' критериев']));
+  const revision=pick('revision_id','Редакция СОП',opts(d.revisions,'label')),method=pick('method_id','Методика',d.methods.map(x=>[x.id,(x.title||'Методика оценки СОП')+' · версия '+x.version+' · '+x.criteria.length+' критериев']));
   n.append(revision,method,button('Открыть чек-лист',()=>{
    const rev=d.revisions.find(x=>x.id===revision.querySelector('select').value),m=d.methods.find(x=>x.id===method.querySelector('select').value);
    if(!rev||!m)throw Error('Выберите редакцию и методику');
-   const answers=m.criteria.flatMap((q,i)=>[pick('answer_'+i,q.position+'. '+q.question,[['1','Да'],['0','Нет']]),input('note_'+i,'Комментарий','text',false)]);
+   const answers=m.criteria.flatMap((q,i)=>[pick('answer_'+i,q.position+'. '+q.question,[['1','1 — замечаний нет'],['0','0 — требование не выполнено']]),input('note_'+i,'Комментарий к пункту '+q.position,'text',false)]);
    sub.replaceChildren(form([el('p','Оценщик — текущий сотрудник. Все критерии требуют ответа. '+rev.label),dt('evaluated_on','Дата оценки',d.day),input('place','Место проведения'),...answers],'Зарегистрировать оценку',async f=>{
     if(revision.querySelector('select').value!==rev.id||method.querySelector('select').value!==m.id)throw Error('Выбранная редакция или методика изменилась. Откройте чек-лист заново.');
-    await api('sop-evaluation/create',{revision_id:rev.id,method_id:m.id,source_sha256:rev.source_sha256,evaluated_on:value(f,'evaluated_on'),place:value(f,'place'),responses:m.criteria.map((q,i)=>({criterion_id:q.id,value:Number(value(f,'answer_'+i)),note:value(f,'note_'+i)}))});
-    note('Оценка зарегистрирована');await render();
+    const responses=m.criteria.map((q,i)=>{const answer=value(f,'answer_'+i);if(!['0','1'].includes(answer))throw Error('Выберите оценку пункта '+q.position);return {criterion_id:q.id,value:Number(answer),note:value(f,'note_'+i)}});
+    const result=await api('sop-evaluation/create',{revision_id:rev.id,method_id:m.id,source_sha256:rev.source_sha256,evaluated_on:value(f,'evaluated_on'),place:value(f,'place'),responses});
+    f.lcResetForm?.();note('Оценка зарегистрирована');await sopEvaluationCard(host,'sop_evaluation',result.id);
    }));
   }),sub);setContent(host,n);
  }
@@ -1315,6 +1316,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const d=await api('sop-evaluation/detail?kind='+encodeURIComponent(kind)+'&id='+encodeURIComponent(id)),weighted=kind==='weighted_sop',sub=el('div');
   const n=panel(weighted?'Исторический взвешенный чек-лист':'Корпоративная оценка СОП',el('p',[d.sop,d.date,d.actor||'Оценщик не указан',d.method,d.place,scoreText(d.score)].filter(Boolean).join(' · ')),button('Открыть редакцию СОП',()=>openLinked(sub,{type:'sop',id:d.revision_id})));
   if(d.actor===null&&weighted)n.append(el('p','Оценщик не зарегистрирован. Мероприятие по этому снимку недоступно.'));
+   if(!weighted)n.append(el('p','Итого: '+d.yes+' из '+d.total+' · '+scoreText(d.score)+' · замечаний: '+(d.total-d.yes)+'. 1 — замечаний нет; 0 — требование не выполнено.','muted'));
   n.append(table(['№','Требование','Оценка',...(weighted?['Вес','Источник']:[]),'Комментарий','Действие'],d.questions.map(q=>[q.position,q.question,q.value??'—',...(weighted?[q.weight,q.source]:[]),q.note,q.can_task?button('Создать мероприятие',()=>taskEditor(sub,{kind,id,criterion_id:q.id})):'—'])));
   if(d.tasks.length)n.append(panel('Связанные мероприятия',table(['Задача','Срок','Состояние',''],d.tasks.map(t=>[t.title,t.due_on,taskStates[t.state]||t.state,button('Открыть',()=>taskCard(sub,t.id))]))));
   n.append(sub);n.append(assistant({type:kind,id}));setContent(host,n);

@@ -1,7 +1,7 @@
 // Corporate binary evaluations and Stage43 weighted snapshots remain
 // distinct, immutable records. Never mix their denominators or criteria.
 import {createHash} from 'node:crypto';
-import {one,rows,isId,uuid,applyEvent} from '../../src/core/db.js';
+import {one,rows,isId,uuid,applyEvent,canonical} from '../../src/core/db.js';
 import {sopMethods,sopCriteria,validDate} from '../../src/modules/library/sop-review.js';
 import {corporateEvaluations,corporateAnswers,weightedHistory} from '../../src/modules/library/sop-assessment-review.js';
 import {BUILTIN_SOP} from '../../src/modules/training/builtin-forms.js';
@@ -58,7 +58,7 @@ export function sopEvaluationOptions(db,a){
  const revisions=rows(db,"SELECT r.id,r.state,d.operation_id,r.payload_json FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.kind='sop' AND d.archived=0 AND r.state IN('draft','effective') ORDER BY d.code,r.version_no").flatMap(r=>{
   const x=source(a,r.id);return x&&canEvaluate(db,a,r,a.day)?[{id:r.id,label:x.code+' · '+x.title+' · v'+x.version_no+' · '+(r.state==='draft'?'Черновик':'Действует'),source_sha256:JSON.parse(r.payload_json).source.sha256}]:[];
  });
- const methods=sopMethods(db).filter(m=>m.state==='active').map(m=>({id:m.id,version:m.version_no,criteria:sopCriteria(db,m.id).map(q=>({id:q.id,position:q.position,question:q.question}))}));
+ const methods=sopMethods(db).filter(m=>m.state==='active').map(m=>{const meta=JSON.parse(m.methodology_json);return {id:m.id,version:m.version_no,title:meta.title,source_sha256:meta.source_sha256,criteria:sopCriteria(db,m.id).map(q=>({id:q.id,position:q.position,question:q.question}))}});
  return {day:a.day,revisions,methods,can_install:site(db,a,'sop.method.install')&&!methods.length};
 }
 function emit(db,a,type,p,action){
@@ -66,6 +66,21 @@ function emit(db,a,type,p,action){
  try{applyEvent(db,{id:event,entity_type:type,entity_id:id,operation:'create',expected_revision:0,payload:p,occurred_at:a.at})}
  catch(e){throw new PilotError(422,'Проверка оценки СОП: '+String(e.message||'ошибка').split('\n')[0].slice(0,240))}
  a.audit(action,event);return {id,rev:1};
+}
+// The same reference-data provisioning as the three other approved LC9
+// forms. No evaluation, signature, training or role grant is manufactured.
+// Never silently replace a previously registered or customized methodology.
+export function seedWorkingSop(db,at){
+ const methods=sopMethods(db);
+ if(methods.length){
+  const active=methods.filter(m=>m.state==='active'),m=active[0];
+  const criteria=m?sopCriteria(db,m.id):[];
+  must(active.length===1&&canonical(JSON.parse(m.methodology_json))===canonical(BUILTIN_SOP)&&criteria.length===BUILTIN_SOP.criteria.length&&criteria.every((q,i)=>q.position===BUILTIN_SOP.criteria[i].code&&q.question===BUILTIN_SOP.criteria[i].question),409,'Действующая методика оценки СОП не совпадает с приложением 4');
+  return m.id;
+ }
+ const id=uuid();
+ applyEvent(db,{id:uuid(),entity_type:'checklist_version',entity_id:id,operation:'create',expected_revision:0,payload:BUILTIN_SOP,occurred_at:at});
+ return id;
 }
 export function installSopMethod(db,a,f){
  must(a.personId&&site(db,a,'sop.method.install'),403,'Установка методики недоступна');

@@ -14,7 +14,14 @@ export async function assertNativeMatrixWorkbook(input,d){
  assert(sheet.getCell('A1').value.includes(d.unit));
  assert(sheet.getCell('A2').value.includes(d.base_on));assert(sheet.getCell('A2').value.includes(d.day));assert(sheet.getCell('A2').value.includes(d.target_on));
  const keys=['base','actual','target','need'],right=d.columns.length+4,start=7;
- const sum=(cell,z,k)=>{assert.equal(cell.value.result,z[k+'Count']?z[k]:'');assert(cell.value.formula.includes('COUNT('));assert(cell.value.formula.includes('SUM('))};
+ // ExcelJS omits an empty string formula cache on serialization. Treat
+ // only that absent cache as blank, never a numeric zero or other value.
+ const sum=(cell,z,k)=>{
+  const v=cell.value;assert(v&&typeof v.formula==='string',cell.address);
+  assert(v.formula.includes('COUNT(')&&v.formula.includes('SUM('),cell.address);
+  if(z[k+'Count'])assert.equal(v.result,z[k],cell.address+' '+k);
+  else assert(v.result===undefined||v.result==='',cell.address+' must be blank; got '+JSON.stringify(v.result));
+ };
  for(const [i,r] of d.roster.entries()){
   const row=start+i;assert.equal(sheet.getCell(row,1).value,i+1);assert.equal(sheet.getCell(row,2).value,r.name);assert.equal(sheet.getCell(row,3).value,r.position??null);
   for(const [j,x] of d.cells[i].entries()){
