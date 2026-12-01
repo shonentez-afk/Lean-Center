@@ -116,7 +116,16 @@ test('LC9.3E fact chronology follows event registration, not UUIDs, even at iden
 test('unknown actions, invalid IDs, duplicate policies, ambiguous accounts and corrupt hierarchy deny',t=>{
  const {db,i,security,read}=fixture(t);
  for(const action of ['sop.approve_final','sop.review_ot','sop.publish','account.manage','snapshot','__proto__','person.write'])assert.equal(read(action,i.personA),null);
- assert.equal(READ_ACTIONS.length,39);assert.equal(read('person.read_basic',i.personA,'2026-02-30'),null);
+ // CLEAN-2B removes the two protected registers from the closed contract.
+ assert.equal(READ_ACTIONS.length,37);
+ for(const action of ['order.read','supplement.read']){
+  assert(!READ_ACTIONS.includes(action),action);
+  security.policies[0].permissions.push(action);
+  assert.equal(read(action,i.personA),null,'retired permission must remain denied even in a stale policy: '+action);
+  security.policies[0].permissions.pop();
+ }
+ assert(read('person.read_basic',i.personA),'ordinary scoped reads still work');
+ assert.equal(read('person.read_basic',i.personA,'2026-02-30'),null);
  assert.equal(read('person.read_basic',i.personA,day,uuid()),null);
  security.policies.push({...security.policies[0]});assert.equal(read('person.read_basic',i.personA),null);security.policies.pop();
  security.accounts.push({id:uuid(),person_id:i.personA,state:'active'});assert.equal(read('person.read_basic',i.personA),null);security.accounts.pop();
