@@ -490,7 +490,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const w=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await page.locator('#workspace').waitFor();await ready(page);
    const link=page.locator('#nav [data-action="analytics.read"]'),content=page.locator('#content');
-   await openSection(link);const loaded=wait(page,'center/view','GET',{kind:'analytics.read'});await link.click();await checked(await loaded);await ready(page);
+   // Mobile navigation is collapsed after login. Open it before waiting
+   // for the report request, as in the other native work scenarios.
+   const menu=page.locator('#menu');
+   if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+   await openSection(link);await link.waitFor({state:'visible'});
+   const [loaded]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);
+   await checked(loaded);await ready(page);
    const controls=content.getByRole('heading',{name:'Область и период',exact:true}).locator('xpath=..');await controls.waitFor();
    await field(controls,'unit_id').selectOption(unitId);await field(controls,'from').fill(day.slice(0,7)+'-01');await field(controls,'to').fill(day);
    const scope={kind:'analytics.read',unit_id:unitId,from:day.slice(0,7)+'-01',to:day},view=wait(page,'center/view','GET',scope);
