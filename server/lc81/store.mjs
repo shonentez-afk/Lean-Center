@@ -72,6 +72,7 @@ import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-perso
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
 import {taskOwnershipIntegrity} from '../../src/modules/training/task-ownership.js';
 import {firstSetupState,firstSetupPending,initializeFirstSetup,setupActor,setupSession,viewFirstSetup,previewFirstSetup,configureFirstSetup,finishFirstSetup,resetFirstSetupLogin,needsSetupLoginReceipt,confirmSetupLogin,protectLastAccessAdmin,ownerAccessAppointment,ownerAccessRevoke,checkFirstSetupIntegrity} from './lc9-first-setup.mjs';
+import {ownerWorkAppointment,ownerWorkRevoke,checkOwnerWorkRoleIntegrity} from './lc9-owner-work-roles.mjs';
 import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
@@ -453,6 +454,7 @@ function checkPrivate(db){
  checkTransferRequestsIntegrity(db);
  checkTemplateIntegrity(db);
  checkConsoleIntegrity(db);
+ if(isCleanLc9(db))checkOwnerWorkRoleIntegrity(db,cfg.site,day(db),firstSetupState(db).actor);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -726,6 +728,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   // Not routed over HTTP; the offline owner opens the exclusive writer.
   lc9OwnerAccessAppointment(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerAccessAppointment(db,f,setupContext(db,s.actor))})},
   lc9OwnerAccessRevoke(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerAccessRevoke(db,f,setupContext(db,s.actor))})},
+  lc9OwnerWorkAppointment(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerWorkAppointment(db,f,setupContext(db,s.actor))})},
+  lc9OwnerWorkRevoke(f){must(ownerMaintenance,403,'Только локальная процедура владельца');return mutate(db=>{const s=firstSetupState(db);must(s?.phase==='closed',403,'Мастер не закрыт');return ownerWorkRevoke(db,f,setupContext(db,s.actor))})},
   adminData(actor,revision){return read(db=>{
    requireAdmin(db,actor,revision);
    return {clock:siteClock(db),setup:{operations:one(db,'SELECT count(*) n FROM operation WHERE archived=0').n,sop:one(db,"SELECT count(*) n FROM document WHERE archived=0 AND kind='sop'").n,frv:one(db,"SELECT count(*) n FROM frv_study WHERE state<>'archived'").n},accounts:rows(db,'SELECT * FROM lc81_account ORDER BY login').map(a=>({...sanitized(db,a),employment_active:a.bootstrap===1||employment(db,a.person_id,day(db)).length===1})),

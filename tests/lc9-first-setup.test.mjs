@@ -108,7 +108,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('lc9/first-setup',worker.cookie)).status,403);
   // No bootstrap or imported pilot data: issue actual ordinary TWI roles
   // through the same independent request/approval flow after closure.
-  for(const key of ['DIRECTOR','SAFETY_HEAD','CHIEF_ENGINEER','ACCESS_ADMIN','REFERENCE_ADMIN','UNIT_HEAD'])assert(!options.roles.some(r=>r.code==='LC81_TWI_'+key),key);
+  for(const key of ['DIRECTOR','SAFETY_HEAD','CHIEF_ENGINEER','INSTRUCTOR_STATUS_REGISTRAR','ACCESS_ADMIN','REFERENCE_ADMIN','UNIT_HEAD'])assert(!options.roles.some(r=>r.code==='LC81_TWI_'+key),key);
   const roleCases=[
    {key:'INSTRUCTOR',scope:{kind:'assigned'},right:'training.stage'},
    {key:'INTERNAL_TRAINER',scope:{kind:'unit_tree',unit_id:saved.unit_id},right:'audit.create'},
@@ -184,6 +184,62 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const dashboard=await ok('center/view?kind=center.read&unit_id='+saved.unit_id+'&'+period,trainer.actual.cookie);
   assert(Array.isArray(dashboard.metrics));
   assert(!dashboard.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
+  // Protected roles are issued after real initial setup, not through the
+  // ordinary access queue or a hidden bootstrap HTTP session.
+  const ownerRequest=(role_key,person_id,scope_unit_id)=>({role_key,person_id,scope_unit_id,valid_to:plus(saved.day,365),reason:'Явное основание для защищённой рабочей роли',confirmed:true});
+  const manager=issued.find(x=>x.t.key==='LINE_MANAGER'),directorRequest=ownerRequest('director',emp.id,saved.site);
+  await assert.rejects(async()=>s.lc9OwnerWorkAppointment(directorRequest),reject(403));
+  assert.equal((await req('lc9/owner-work-appointment',admin.cookie,directorRequest)).status,404);
+  await stop();await boot({ownerMaintenance:true});
+  await assert.rejects(s.lc9OwnerWorkAppointment({...directorRequest,scope_unit_id:saved.unit_id}),reject(422));
+  await assert.rejects(s.lc9OwnerWorkAppointment(ownerRequest('director',aid.person_id,saved.site)),reject(403));
+  await assert.rejects(s.lc9OwnerWorkAppointment(ownerRequest('director',trainer.person.id,saved.site)),reject(409));
+  const directorGrant=await s.lc9OwnerWorkAppointment(directorRequest);
+  await assert.rejects(s.lc9OwnerWorkAppointment(ownerRequest('director',manager.person.id,saved.site)),reject(409));
+  await assert.rejects(s.lc9OwnerWorkAppointment(ownerRequest('chief_engineer',emp.id,saved.site)),reject(409));
+  const safetyGrant=await s.lc9OwnerWorkAppointment(ownerRequest('safety_head',manager.person.id,saved.unit_id));
+  const engineerGrant=await s.lc9OwnerWorkAppointment(ownerRequest('chief_engineer',hid.person_id,saved.unit_id));
+  const registrarGrant=await s.lc9OwnerWorkAppointment(ownerRequest('instructor_status_registrar',tid.person_id,saved.unit_id));
+  const protectedGrants=[directorGrant,safetyGrant,engineerGrant,registrarGrant];
+  await stop();await boot({});
+  admin=await login('first-admin');head=await login('first-head');
+  const directorLogin=await login('ordinary',employee.issued_password),safetyLogin=await login('ordinary-twi-2',manager.account.issued_password),registrarLogin=await login('first-twi',newer);
+  trainer.actual=await login('ordinary-twi-1',trainer.account.issued_password);
+  instructor.actual=await login('ordinary-twi-0',instructor.account.issued_password);
+  assert(directorLogin.user.permissions.includes('sop.approval.director'));
+  assert(directorLogin.user.permissions.includes('sop.approval.publish'));
+  assert(directorLogin.user.permissions.includes('sop.approval.withdraw'));
+  assert(!directorLogin.user.permissions.includes('instructor.status.confirm'));
+  assert(safetyLogin.user.permissions.includes('sop.approval.safety'));
+  assert(head.user.permissions.includes('sop.approval.engineering'));
+  for(const u of [safetyLogin,head,registrarLogin,trainer.actual,instructor.actual,admin])assert(!u.user.permissions.includes('sop.approval.director'));
+  assert(registrarLogin.user.permissions.includes('instructor.status.confirm')&&registrarLogin.user.permissions.includes('instructor.status.close'));
+  assert(!registrarLogin.user.permissions.includes('authorization.register')&&!registrarLogin.user.permissions.includes('training.admit'));
+  assert.equal((await req('lc9/admin-account',admin.cookie,{command:'reset_password',account_id:employee.id,expected_revision:1,note:'Запрещённый сброс подписанта',confirmed:true})).status,403);
+  const protectedRevoke={grant_id:directorGrant.grant_id,expected_policy_revision:directorGrant.policy_revision,note:'Запрещённый отзыв подписанта',confirmed:true};
+  assert.equal((await req('lc9/admin-revoke',admin.cookie,protectedRevoke)).status,403);
+  const statusRequest={command:'confirm',person_id:instructor.person.id,valid_from:saved.day,valid_to:plus(saved.day,30),basis:'Внешнее основание годового статуса'};
+  for(const u of [trainer.actual,instructor.actual,directorLogin,admin])assert.equal((await req('quality/instructor-status',u.cookie,statusRequest)).status,403);
+  const status=await ok('quality/instructor-status',registrarLogin.cookie,statusRequest);
+  assert(status.id);
+  const annualConfirmed=await ok('quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+saved.unit_id+'&person_id='+instructor.person.id,registrarLogin.cookie);
+  assert.equal(annualConfirmed.items.length,1);assert.equal(annualConfirmed.items[0].required,3);
+  assert(annualConfirmed.items[0].confirmations.some(x=>x.id===status.id));
+  assert.equal((await req('quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+foreign.id,registrarLogin.cookie)).status,403);
+  assert.equal((await req('quality/instructor-status',registrarLogin.cookie,statusRequest)).status,409);
+  const closeStatus={command:'close',id:status.id,expected_revision:status.rev,reason:'Проверка отдельного права закрытия внешнего статуса'};
+  assert.equal((await req('quality/instructor-status',trainer.actual.cookie,closeStatus)).status,403);
+  assert.equal((await ok('quality/instructor-status',registrarLogin.cookie,closeStatus)).rev,2);
+  const closedStatus=await ok('quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+saved.unit_id+'&person_id='+instructor.person.id,registrarLogin.cookie);
+  assert(closedStatus.items[0].confirmations.some(x=>x.id===status.id&&x.closed_on===saved.day));
+  console.log('LC95_CLEAN4A_OWNER_ROLES_AND_NATIVE_EXTERNAL_STATUS_OK');
+  await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
+  await stop();await boot({ownerMaintenance:true});
+  for(const g of protectedGrants)assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');
+  await stop();await boot({});
+  admin=await login('first-admin');head=await login('first-head');
+  assert(!s.session(employee.id,1).permissions.includes('sop.approval.director'));
+  assert(!s.session(tid.account_id,2).permissions.includes('instructor.status.confirm'));
   for(const {profile,account,approved,t} of issued){
    const revoke={grant_id:approved.grant_id,expected_policy_revision:profile.policy_revision,note:'Отзыв штатного рабочего доступа',confirmed:true};
    assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
