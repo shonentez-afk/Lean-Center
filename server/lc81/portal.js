@@ -32,6 +32,8 @@ const adminPages=Object.freeze({admin:'Начало работы','admin.enterpr
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const titleFor=key=>{
  if(user?.lc9){
+  if(user.lc9_navigation?.learner_only&&key==='person.read_basic')return 'Моя карточка и компетенции';
+  if(user.lc9_navigation&&key==='remarks.read')return 'Замечания по СОП';
   if(key==='audit.read')return 'Аудит первого уровня';
   if(key==='authorization.read')return 'Полномочия инструкторов';
   if(key==='mentoring.view')return user.role_dashboards?.some(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER')?'Мои инструкторы':'Инструкторы подразделений';
@@ -42,7 +44,7 @@ const titleFor=key=>{
  }
  return adminPages[key]||actions[key]||'Личное рабочее пространство';
 };
-const landingPage=a=>a.admin?'admin':a.lc9_admin?.access?'lc9.admin.overview':a.lc9_admin?.reference&&a.workspace_actions?.includes('org.read')?'org.read':a.workspace_actions?.includes('lc9.shift.read')?'lc9.shift.read':a.workspace_actions?.includes('center.read')?'center.read':a.workspace_actions?.includes('lc9.leadership.read')?'lc9.leadership.read':a.permissions.includes('person.read_directory')?'person.read_directory':a.workspace_actions?.includes('sop.constructor')?'sop.constructor':'person.read_basic';
+const landingPage=a=>a.lc9_navigation?(a.lc9_navigation.start??''):a.admin?'admin':a.lc9_admin?.access?'lc9.admin.overview':a.lc9_admin?.reference&&a.workspace_actions?.includes('org.read')?'org.read':a.workspace_actions?.includes('lc9.shift.read')?'lc9.shift.read':a.workspace_actions?.includes('center.read')?'center.read':a.workspace_actions?.includes('lc9.leadership.read')?'lc9.leadership.read':a.permissions.includes('person.read_directory')?'person.read_directory':a.workspace_actions?.includes('sop.constructor')?'sop.constructor':'person.read_basic';
 const lc9AdminPages=Object.freeze({'lc9.admin.overview':'Обзор','lc9.admin.accounts':'Учётные записи','lc9.access.manage':'Доступ','lc9.admin.integrations':'Интеграции','lc9.admin.journal':'Журнал'});
 const actions={...lc9AdminPages,'lc9.shift.read':'Моя смена','lc9.leadership.read':'Мой контур управления','lc9.access.request':'Мои запросы доступа','remarks.read':'Замечания сотрудников','sop.approvals':'Согласование СОП',...{'person.read_basic':'Сотрудники','sop.read_effective':'Каталог СОП','training.read':'План производственного обучения','task.read':'Мои задачи / мероприятия',"org.read":"Структура предприятия","operation.read":"Операции","sop.read_history":"Редакции и черновики СОП","sop.read_steps":"Шаги действующих СОП","frv.read":"ФРВ","development.read":"Планы развития","audit.read":"Аудиты","roi.read":"Экономический эффект","calendar.read":"Календарь","plan.read":"Мой план","center.read":"Дашборд","analytics.read":"Аналитика","metrics.read":"Дерево показателей"},'person.read_directory':'Сотрудники — справочник','equipment.read':'Оборудование','workplace.read':'Рабочие места','sop.constructor':'Конструктор СОП','sop.read_twi':'Планы инструктажа TWI','sop.read_linked_frv':'ФРВ по СОП','matrix.read':'Матрицы компетенций','authorization.read':'Полномочия наставников','self.read':'Самооценки TWI','bank.read':'Банк вопросов','skill.read':'Каталог навыков','requirement.read':'Требования по профессиям','coverage.read':'Покрытие компетенций','assessment.read':'Оценки компетенций','profession.read':'Профессии','position.read':'Должности','shift.read':'Смены','category.read':'Категории навыков','scale.read':'Шкалы оценивания','role.read':'Роли сотрудников','employment.read':'Кадровые назначения','role_assignment.read':'Назначения ролей','forms.read':'Бланки и методики','sop.evaluation.read':'Оценки СОП','journal.view':'Журнал инструктажей','retraining.view':'Переобучение','import.view':'Импорт XLSX','assistant.read':'ИИ-помощник','instruction.view':'Проведение инструктажей TWI','mentoring.view':'Наставники и ВТ','audit.history.read':'Исторический RC1'};
 const directoryActions={'person.read_directory':'person','org.read':'org_unit','equipment.read':'equipment','workplace.read':'workplace','operation.read':'operation','profession.read':'profession','position.read':'position','shift.read':'work_shift','category.read':'skill_category','scale.read':'rating_scale','role.read':'business_role'};
@@ -839,7 +841,8 @@ function buildNav(){
  const nav=$('nav');if(navAccount===user.id){for(const group of nav.querySelectorAll('details[data-group]'))navOpen.set(group.dataset.group,group.open)}else{navAccount=user.id;navOpen.clear()}
  nav.replaceChildren();const available=new Set((user.workspace_actions||[]).filter(k=>k==='admin'&&user.admin||Object.hasOwn(actions,k)));
  const selected=[];
- const layout=new Map((user.lc9_menu||[]).filter(x=>available.has(x.action)).map(x=>[x.action,x]));
+ const layout=new Map([...(user.lc9_navigation?.menu||[]),...(user.lc9_menu||[])].filter(x=>available.has(x.action)).map(x=>[x.action,x]));
+ const groups=user.lc9_navigation?navGroups.map(([name,keys])=>[name==='Наставники и ВТ'?'Качество обучения TWI':name,keys]):navGroups;
  if(user.admin){
   const group=el('details',undefined,'nav-section');group.dataset.group='Администрирование';group.open=navOpen.get(group.dataset.group)??true;group.append(el('summary','Администрирование','navgroup'));
   for(const act of Object.keys(adminPages)){available.add(act);selected.push(act);group.append(navButton(act,available))}nav.append(group);
@@ -848,11 +851,11 @@ function buildNav(){
   const name=user.admin?'Администрирование LC9':'Администрирование',group=el('details',undefined,'nav-section');group.dataset.group=name;group.open=navOpen.get(name)??true;group.append(el('summary',name,'navgroup'));
   for(const act of Object.keys(lc9AdminPages))if(available.has(act)){selected.push(act);group.append(navButton(act,available))}nav.append(group);
  }
- const groupFor=act=>isAdminPage(act)||Object.hasOwn(lc9AdminPages,act)?'Администрирование':layout.get(act)?.place==='more'?'Ещё':layout.get(act)?.group||navGroups.find(([,keys])=>keys.some(k=>(pageActions[k]||[]).includes(act)))?.[0]||'Рабочие разделы';
+ const groupFor=act=>isAdminPage(act)||Object.hasOwn(lc9AdminPages,act)?'Администрирование':layout.get(act)?.place==='more'?'Ещё':layout.get(act)?.group||groups.find(([,keys])=>keys.some(k=>(pageActions[k]||[]).includes(act)))?.[0]||'Рабочие разделы';
  // Custom order and default sections share one group, not parallel menus.
- const orderedGroups=[...new Set([...layout.values()].filter(x=>x.place==='main').map(x=>x.group).concat(navGroups.map(([name])=>name)))];
+ const orderedGroups=[...new Set([...layout.values()].filter(x=>x.place==='main').map(x=>x.group).concat(groups.map(([name])=>name)))];
  for(const name of orderedGroups){
-  const keys=navGroups.find(([n])=>n===name)?.[1]||[];
+  const keys=groups.find(([n])=>n===name)?.[1]||[];
   const custom=[...layout.values()].filter(x=>x.place==='main'&&x.group===name).map(x=>x.action);
   const list=[...new Set([...custom,...keys.flatMap(k=>pageActions[k]||[]).filter(a=>!layout.has(a))])].filter(a=>available.has(a)&&!selected.includes(a));
   if(!list.length)continue;
@@ -865,7 +868,7 @@ function buildNav(){
  for(const act of available)if(!selected.includes(act)&&layout.get(act)?.place!=='hidden'){selected.push(act);nav.append(navButton(act,available))}
  // Keep all authorized actions in available, even hidden ones: Back/Forward,
  // plan links and notifications still reauthorize and open those sections.
- if(!available.has(page))page=user.admin?'admin':selected.includes('person.read_directory')?'person.read_directory':selected.includes('sop.constructor')?'sop.constructor':selected[0]||'';
+ if(!available.has(page))page=user.lc9_navigation?(available.has(user.lc9_navigation.start)?user.lc9_navigation.start:selected[0]||''):user.admin?'admin':selected.includes('person.read_directory')?'person.read_directory':selected.includes('sop.constructor')?'sop.constructor':selected[0]||'';
  const wait=el('p','Выполняется операция. Переходы временно недоступны.','lc81-nav-wait');wait.id='lc81-nav-wait';wait.hidden=true;nav.prepend(wait);
  const current=nav.querySelector('[data-action="'+page+'"]');if(current){current.classList.add('active');current.setAttribute('aria-current','page');if(current.closest('details'))current.closest('details').open=true}
  const head=$('page-heading'),left=el('div');left.append(el('div',groupFor(page),'eyebrow'),el('h1',titleFor(page)));const tools=el('div',undefined,'row');if(user.permissions.includes('assistant.read')&&assistantSections[page])tools.append(button('ИИ-помощник раздела',()=>assistantUI.section(assistantSections[page])));tools.append(el('span','Подтверждение сервером','pill'));head.replaceChildren(left,tools);refreshIndicator();
@@ -1110,7 +1113,7 @@ async function render(){
    $('content').replaceChildren(page==='training.read'?trainingUI.training(data.items,user):trainingUI.matrices(data.items,user));return;
   }
   if(page==='person.read_basic'){
-   const host=el('div'),content=panel('Сотрудники',data.items.length?table(['Сотрудник','Действия'],data.items.map(r=>[r.display_name,r.can_card?button('Карточка',()=>trainingUI.card(host,r.id)):'Только чтение'])):el('p','Нет доступных записей'),host);
+   const host=el('div'),content=panel(titleFor('person.read_basic'),data.items.length?table(['Сотрудник','Действия'],data.items.map(r=>[r.display_name,r.can_card?button('Карточка',()=>trainingUI.card(host,r.id)):'Только чтение'])):el('p','Нет доступных записей'),host);
    if(user.person_id&&(user.permissions.includes('matrix.read')||['person.read_basic','assessment.read','development.read'].every(k=>user.permissions.includes(k))))content.prepend(button('Мои месячные матрицы',()=>trainingUI.scopedMatrixPanel(host),'primary'));
    $('content').replaceChildren(content);return;
   }

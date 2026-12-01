@@ -314,5 +314,36 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
   }
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+
+ async function inspectNavigation(people){
+  for(const person of people)for(const width of [1440,390]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);
+    await page.locator('#login [name=login]').fill(person.login);await page.locator('#login [name=password]').fill(person.password);
+    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
+    const session=(await checked(await logged)).user;
+    assert.equal(session.lc9_navigation.start,'plan.read');assert.equal(session.lc9_navigation.learner_only,person.learner);
+    await page.locator('#content').getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await ready(page);
+    const nav=page.locator('#nav');
+    assert.equal(await nav.locator('[data-action="plan.read"][aria-current="page"]').count(),1);
+    assert.equal(await nav.locator('[data-action="center.read"],[data-action="lc9.leadership.read"],[data-action="mentoring.view"]').count(),0);
+    const keys=await nav.locator('[data-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.action));
+    assert.equal(keys.length,new Set(keys).size);assert(keys.every(a=>session.workspace_actions.includes(a)));
+    assert(!((await nav.textContent()).includes('Наставники и ВТ')));
+    if(person.learner){
+     for(const a of ['sop.constructor','sop.read_history','frv.read','instruction.view'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),0,a);
+     assert.equal(await nav.locator('[data-action="person.read_basic"]').textContent(),'Моя карточка и компетенции');
+     for(const a of ['calendar.read','sop.read_effective','remarks.read'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),1,a);
+    }else{
+     assert.equal(await nav.locator('[data-action="instruction.view"]').count(),1);
+     assert.equal(await nav.locator('[data-action="sop.constructor"]').count(),1);
+    }
+    assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_NAV_BROWSER_OK',width,person.learner?'learner':'instructor');
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,inspectNavigation,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

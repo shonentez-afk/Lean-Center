@@ -362,6 +362,12 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const learnerPending=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(v=>v.id===learnerRequest.id);
   await ok('lc9/access-request/change',admin.cookie,{id:learnerRequest.id,expected_revision:learnerPending.rev,command:'approve',note:'Независимое подтверждение'});
   const learner=await login('native-learner',learnerAccount.issued_password);
+  assert.equal(learner.user.lc9_navigation.start,'plan.read');assert(learner.user.lc9_navigation.learner_only);
+  assert.deepEqual(learner.user.lc9_navigation.profiles,[{code:'LC81_TWI_TRAINEE',workspace:'learner'}]);
+  assert(learner.user.lc9_navigation.menu.some(x=>x.action==='sop.constructor'&&x.place==='hidden'));
+  // Presentation is not a new security boundary; keep the existing author floor until a separate authorization change.
+  assert(learner.user.workspace_actions.includes('sop.constructor'));
+  assert(!learner.user.workspace_actions.includes('center.read'));
   assert(!learner.user.permissions.includes('training.practical'));
   await ok('lc9/personnel-links',head.cookie,{command:'assign_reporting',subject_employment_id:traineePerson.employment_id,manager_employment_id:manager.person.employment_id,kind:'direct',valid_from:saved.day,valid_to:null,note:'Непосредственный руководитель нового обучаемого'});
   const skillOptions=await ok('competency/options?kind=skill',reviewer.cookie);
@@ -394,6 +400,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const planDetail=u=>ok('calendar/detail?id='+livePlan.id,u.cookie);
   const ownPractical=()=>ok('quality/planned-practical?id='+livePlan.id,author.cookie);
   const instructorSession=(await ok('session',author.cookie)).user;
+  assert.equal(instructorSession.lc9_navigation.start,'plan.read');assert(!instructorSession.lc9_navigation.learner_only);
+  assert.equal((await ok('session',reviewer.cookie)).user.lc9_navigation.start,'center.read');
+  if(nativeBrowser)await nativeBrowser.inspectNavigation([{login:'native-learner',password:learnerAccount.issued_password,learner:true},{login:'ordinary-twi-0',password:instructor.account.issued_password,learner:false}]);
+  console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_START_EXACT_ROLE_CROSSWALK_OK');
   assert(instructorSession.workspace_actions.includes('plan.read'),'Native assigned instructor must have a personal plan workspace');
   assert(instructorSession.workspace_actions.includes('calendar.read'),'Native assigned instructor must have a calendar workspace');
   const liveAgenda=async(mode,u=author)=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),u.cookie)).items.filter(x=>x.route?.type==='schedule'&&x.route.id===livePlan.id);
@@ -626,6 +636,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const x of [lp,ld,lc]){
    assert.deepEqual([...x.actual.user.permissions].sort(),['lc9.leadership.manage','lc9.leadership.read']);
    const session=(await ok('session',x.actual.cookie)).user;assert(session.workspace_actions.includes('lc9.leadership.read'));assert(!session.workspace_actions.includes('center.read'));
+   assert.equal(session.lc9_navigation.start,'lc9.leadership.read');
    assert(!session.permissions.some(k=>k.startsWith('sop.approval.')||['training.admit','training.qualify','training.stage','person.read_directory','training.detail','lc9.org.manage'].includes(k)));
    assert([403,404].includes((await req('resources?action=person.read_directory',x.actual.cookie)).status));
    assert([403,404].includes((await req('training/detail?id='+liveTraining.id,x.actual.cookie)).status));

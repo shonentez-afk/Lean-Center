@@ -11,13 +11,13 @@ export const LC9_PROFILES=Object.freeze({
  internal_trainer:profile('Внутренний тренер','unit_tree',['twi_dashboard',...common,'instructors',...lead.slice(0,4),'audit','sop','remarks','tasks','analytics_twi'],author),
  shift_head:profile('Начальник смены','shift',['my_shift',...common,'people','units','training','matrix','sop','tasks','analytics_shift']),
  unit_head:profile('Руководитель подразделения','unit_tree',['unit_dashboard',...common,...lead]),
- production_head:profile('Начальник производства','reporting_tree',['production_summary',...common,'my_shifts','units','tasks','analytics_production']),
+ production_head:profile('Начальник цеха','reporting_tree',['production_summary',...common,'my_shifts','units','tasks','analytics_production']),
  chief_engineer:profile('Главный инженер','unit_tree',['technical_summary',...common,'sop','units','tasks','analytics_technical']),
  production_director:profile('Директор производства','production_tree',['production_summary',...common,'production_leaders','units','tasks','analytics_production']),
  safety_head:profile('Охрана труда','unit_tree',['safety_summary',...common,'sop','workplaces','tasks','analytics_safety']),
  director:profile('Директор предприятия','unit_tree',['enterprise_dashboard',...common,'units','sop','tasks','analytics_enterprise']),
  commercial_director:profile('Коммерческий директор','commercial_tree',['commercial_summary',...common,'units','tasks','analytics_commercial']),
- twi_portal_head:profile('Руководитель портала TWI','unit_tree',['portal_dashboard','roi','tasks','analytics_twi','units',...common]),
+ twi_portal_head:profile('Руководитель портала TWI','unit_tree',['portal_dashboard','tasks','analytics_twi','units',...common],['roi']),
  reference_admin:profile('Администратор справочников','reference_scope',['references','import_xlsx','reference_requests','reference_history']),
  access_admin:profile('Администратор доступа и настроек','access_scope',['admin_overview','accounts','access','integrations','admin_history'])
 });
@@ -38,4 +38,59 @@ export function composeLc9Navigation(workspaces,activeKey){
  const shared=new Set(['my_plan','calendar','sop']);
  const sections=[...new Set([...primary,...others.flatMap(w=>get(w).filter(id=>shared.has(id)))])];
  return {start:primary[0]??null,sections};
+}
+
+// CLEAN-4D2A. The earlier symbolic contract is not the live list of grants.
+// This exact-code crosswalk covers all native presets, including auxiliary
+// profiles and the independent economic capability. Presentation only:
+// a profile name, a landing route or a hidden entry grants no access.
+const native=(workspace,priority,starts)=>Object.freeze({workspace,priority,starts:Object.freeze(starts)});
+export const LC9_NATIVE_PROFILES=Object.freeze(Object.fromEntries(Object.entries({
+ EMPLOYEE:native('employee',80,['plan.read','person.read_basic']),
+ TRAINEE:native('learner',70,['plan.read','person.read_basic']),
+ INSTRUCTOR:native('instructor',60,['plan.read','instruction.view','person.read_basic']),
+ INTERNAL_TRAINER:native('internal_trainer',20,['center.read','plan.read']),
+ LINE_MANAGER:native('line_manager',20,['center.read','plan.read']),
+ SHIFT_HEAD:native('shift_head',10,['lc9.shift.read','plan.read']),
+ UNIT_HEAD:native('unit_head',20,['center.read','plan.read']),
+ HR:native('hr',45,['person.read_directory','org.read']),
+ CHANGE_AGENT:native('change_agent',45,['analytics.read','center.read']),
+ SAFETY_HEAD:native('safety_head',20,['center.read','plan.read','sop.approvals']),
+ CHIEF_ENGINEER:native('chief_engineer',20,['center.read','plan.read','sop.approvals']),
+ DIRECTOR:native('director',20,['center.read','plan.read','sop.approvals']),
+ SOP_AUTHOR:native('sop_author',50,['sop.constructor','plan.read']),
+ OBSERVER:native('observer',45,['center.read','analytics.read']),
+ INSTRUCTOR_STATUS_REGISTRAR:native('instructor_status_registrar',45,['authorization.read','person.read_directory']),
+ TWI_PORTAL_HEAD:native('twi_portal_head',20,['center.read','plan.read']),
+ REFERENCE_ADMIN:native('reference_admin',5,['org.read','import.view']),
+ ACCESS_ADMIN:native('access_admin',0,['lc9.admin.overview']),
+ PRODUCTION_HEAD:native('production_head',30,['lc9.leadership.read','plan.read']),
+ PRODUCTION_DIRECTOR:native('production_director',30,['lc9.leadership.read','plan.read']),
+ COMMERCIAL_DIRECTOR:native('commercial_director',30,['lc9.leadership.read','plan.read']),
+ TWI_EFFECT_PLANNER:native('economic_capability',90,[])
+}).map(([code,p])=>['LC81_TWI_'+code,p])));
+const nativeDashboardProfiles=new Set(['INTERNAL_TRAINER','LINE_MANAGER','UNIT_HEAD','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','TWI_PORTAL_HEAD'].map(k=>'LC81_TWI_'+k));
+const learnerPrimary=['plan.read','person.read_basic','calendar.read','sop.read_effective','remarks.read'];
+const learnerHidden=['sop.read_steps','sop.read_history','sop.constructor','sop.read_linked_frv','sop.approvals','frv.read','instruction.view'];
+// Inputs are produced by sessionView from live grants and the actual
+// server-computed workspace list. Never use profile aliases or HR positions.
+// No per-grant action/scope union is constructed here. The exact dashboard
+// choice must exist for that grant before it becomes a proposed landing.
+export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],admin=false,menu=[]}={}){
+ const actions=new Set(available),custom=new Map((menu||[]).map(x=>[x.action,x]));
+ const known=grants.filter(g=>Object.hasOwn(LC9_NATIVE_PROFILES,g.code));
+ const learnerOnly=!admin&&grants.length>0&&grants.some(g=>g.code==='LC81_TWI_TRAINEE')&&grants.every(g=>g.scope==='self'&&['LC81_TWI_TRAINEE','LC81_TWI_EMPLOYEE'].includes(g.code));
+ const defaults=learnerOnly?[...learnerPrimary.filter(a=>actions.has(a)).map(action=>({action,group:action==='person.read_basic'?'Люди и компетенции':'Ежедневная работа',place:'main'})),...learnerHidden.filter(a=>actions.has(a)).map(action=>({action,group:'СОП и улучшения',place:'hidden'}))]:[];
+ const hidden=new Set([...defaults,...(menu||[])].filter(x=>x.place==='hidden'&&(custom.get(x.action)?.place??x.place)==='hidden').map(x=>x.action));
+ const visible=a=>actions.has(a)&&!hidden.has(a);
+ const choices=[...known].sort((a,b)=>LC9_NATIVE_PROFILES[a.code].priority-LC9_NATIVE_PROFILES[b.code].priority||a.code.localeCompare(b.code)||a.id.localeCompare(b.id));
+ const profiles=[...new Set(choices.map(g=>g.code))].map(code=>({code,workspace:LC9_NATIVE_PROFILES[code].workspace}));
+ let start=admin&&visible('admin')?'admin':null;
+ for(const g of choices){
+  if(start)break;
+  const p=LC9_NATIVE_PROFILES[g.code];
+  start=p.starts.find(a=>visible(a)&&(!(a==='center.read'&&nativeDashboardProfiles.has(g.code)||a==='lc9.leadership.read')||dashboardChoices.some(x=>x.grant_id===g.id&&x.profile===g.code&&!!x.leadership===(a==='lc9.leadership.read'))))??null;
+ }
+ if(!start)start=['plan.read','calendar.read','person.read_directory','person.read_basic','sop.read_effective',...available].find(visible)??null;
+ return {profiles,start,learner_only:learnerOnly,menu:defaults};
 }

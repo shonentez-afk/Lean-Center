@@ -24,6 +24,7 @@ import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,r
 import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
+import {nativeNavigationPlan} from './lc9-navigation.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
 import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity} from './lc9-leadership-management.mjs';
@@ -161,8 +162,10 @@ function sessionView(db,a,withWorkspace=true){
  if(!work.includes('plan.read')&&sopPersonalPlanAvailable(db,approval,access))work.push('plan.read');
  const workspace_actions=[...new Set([...work,...(a.person_id?[...SHARED_LIBRARY_WORKSPACES,'sop.approvals','remarks.read']:[])])].sort();
  const effectiveIds=new Set(effective.map(g=>g[0]));
- const lc9_menu=effectiveTemplateMenu(db,sec.grants.filter(g=>effectiveIds.has(g.id)),sec.policies,workspace_actions);
- const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
+ const liveGrants=sec.grants.filter(g=>effectiveIds.has(g.id));
+ const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
+ if(isCleanLc9(db))view.lc9_navigation=nativeNavigationPlan({grants:liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind})),available:workspace_actions,dashboardChoices:view.role_dashboards,admin:view.admin,menu:lc9_menu});
+ const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,...(view.lc9_navigation?[view.lc9_navigation]:[]),view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
  return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
 }
 function auditView(db){return rows(db,"SELECT a.id,a.actor_account_id,a.action,a.target_id,a.occurred_at,m.value reason FROM lc81_audit a LEFT JOIN lc81_meta m ON m.key='reason:'||a.target_id ORDER BY a.occurred_at DESC,a.id LIMIT 100")}
