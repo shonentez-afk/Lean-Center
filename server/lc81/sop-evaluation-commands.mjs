@@ -47,7 +47,7 @@ export function sopEvaluationDetail(db,a,kind,id){
  const r=evaluationAccess(db,a,kind,id),can=!!a.personId&&!!e.actor_id&&scoped(a,'task.create',id,r);
  const questions=weighted?e.questions.map(q=>({id:String(q.id),position:q.id,question:q.req,value:q.score,weight:q.weight,note:q.comment,source:q.scoreSource,can_task:can&&q.scoreSource==='manual'&&q.score<1})):corporateAnswers(db,id).map(q=>({id:q.id,position:q.position,question:q.question,value:q.value,note:q.note,can_task:can&&q.value===0}));
  const tasks=rows(db,'SELECT id,title,due_on,state FROM action_item WHERE '+(weighted?'source_weighted_event_id':'source_evaluation_id')+'=? ORDER BY due_on,id',[id]).filter(t=>{const r=taskResource(db,one(db,'SELECT * FROM action_item WHERE id=?',[t.id]),a.day);return a.read('task.read',t.id)&&r&&a.scope('task.detail',t.id,r)});
- return {...v,place:weighted?null:e.place,questions,tasks};
+ return {...v,place:weighted?null:e.place,questions,tasks,can_export:a.lc9===true&&!weighted&&!!a.personId&&scoped(a,'forms.export',id,r)};
 }
 function canEvaluate(db,a,r,on){
  const res=a.personId&&r&&personWorkResource(db,[a.personId],a.day,[on],[r.operation_id]);

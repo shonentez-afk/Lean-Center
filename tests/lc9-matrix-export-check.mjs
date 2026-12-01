@@ -11,6 +11,7 @@ export async function assertNativeMatrixWorkbook(input,d){
  const book=new (excelJS().Workbook)();await book.xlsx.load(bytes);
  const sheet=book.getWorksheet('Матрица компетенций'),detail=book.getWorksheet('Расшифровка');
  assert(sheet&&detail);assert.equal(sheet.views[0].xSplit,3);assert.equal(sheet.views[0].ySplit,6);
+ assert.equal(sheet.pageSetup.orientation,'landscape');assert.equal(sheet.pageSetup.paperSize,8);assert.equal(sheet.pageSetup.fitToWidth,1);
  assert(sheet.getCell('A1').value.includes(d.unit));
  assert(sheet.getCell('A2').value.includes(d.base_on));assert(sheet.getCell('A2').value.includes(d.day));assert(sheet.getCell('A2').value.includes(d.target_on));
  const keys=['base','actual','target','need'],right=d.columns.length+4,start=7;
@@ -21,7 +22,7 @@ export async function assertNativeMatrixWorkbook(input,d){
   const formula=cell.formula,result=cell.result;
   assert(typeof formula==='string'&&formula.includes('COUNT(')&&formula.includes('SUM('),cell.address);
   if(z[k+'Count'])assert.equal(result,z[k],cell.address+' '+k);
-  else assert(result===undefined||result===null||result==='',cell.address+' must be blank; got '+JSON.stringify(result));
+  else assert.equal(result,'—',cell.address+' must distinguish unknown from 0');
  };
  for(const [i,r] of d.roster.entries()){
   const row=start+i;assert.equal(sheet.getCell(row,1).value,i+1);assert.equal(sheet.getCell(row,2).value,r.name);assert.equal(sheet.getCell(row,3).value,r.position??null);

@@ -9,6 +9,7 @@ import {sopCriterionSource,sopEvidence,sopEffect} from '../library/sop-assessmen
 import {rc1Annulment} from './rc1-import.js';
 import {matchedComparison} from './mentor-comparison.js';
 import {applyPlannedAssessment,scheduleKind,plannedAuditFacts,scheduleDisplayState} from './center-planning.js';
+import {selfPlan,selfRole,selfUnit} from './self-plan.js';
 import {validDate} from '../library/sop-review.js';
 import {taskOwnershipEvents,validTaskOwnershipPayload,previousTaskOwner} from './task-ownership.js';
 export const ACTION_KINDS={corrective:'Корректирующее мероприятие',instructor_training:'Переобучение инструктора TWI',trainee_training:'Повторное производственное обучение',development:'Индивидуальное развитие'};
@@ -160,6 +161,18 @@ export function applyLC5Event(db,e,old){
   if(a.finding_id){const unresolved=one(db,"SELECT id FROM action_item WHERE finding_id=? AND state<>'verified' AND state<>'cancelled'",[a.finding_id]);if(!unresolved&&p.outcome==='effective')db.run("UPDATE finding SET state='resolved' WHERE id=?",[a.finding_id])}return
  }
  if(t==='schedule_event'){
+  if(p.command==='reschedule'){
+   exact(p,['command','previous_due_on','due_on','reason',...(Object.hasOwn(p,'business_offset_minutes')?['business_offset_minutes']:[])]);
+   invariant(isCleanLc9(db)&&e.operation==='update'&&old?.state==='planned'&&['audit','practical','self_eval'].includes(scheduleKind(old))&&old.due_on===p.previous_due_on&&p.due_on!==old.due_on&&typeof p.reason==='string'&&p.reason.trim().length>0&&p.reason.length<=1000,'Переносится только открытое назначение с указанием прежней даты и основания');
+   validateDueDate(e,p.due_on);
+   invariant(!one(db,"SELECT id FROM schedule_event WHERE kind=? AND source_id=? AND due_on=? AND id<>?",[old.kind,old.source_id,p.due_on,id]),'На выбранную дату уже существует план этого источника');
+   if(scheduleKind(old)==='self_eval'){
+    const v=selfPlan(db,id);invariant(v&&['assigned','draft','returned'].includes(v.state)&&selfUnit(db,v.person_id,p.due_on)===v.unit_id&&selfRole(db,v.person_id,v.role,p.due_on),'Самооценка или назначение рабочей роли изменились');
+    // Keep saved answers and attempt history; invalidate an old open form.
+    db.run('UPDATE lc9_self_plan SET rev=rev+1,updated_at=? WHERE schedule_id=?',[e.occurred_at,id]);
+   }else invariant(one(db,"SELECT id FROM training_assignment WHERE id=? AND state<>'cancelled' AND approval_json IS NOT NULL AND source_sha256 IS NOT NULL",[old.source_id]),'Исходное обучение больше недоступно');
+   update(db,t,id,{due_on:p.due_on});return;
+  }
   if(p.command==='plan_assessment'||old&&['practical','self_eval'].includes(scheduleKind(old)))return applyPlannedAssessment(db,e,old,{validateDueDate,day,person,exact,insert,update});
   if(!old){exact(p,['assignment_id','owner_id','due_on',...(Object.hasOwn(p,'business_offset_minutes')?['business_offset_minutes']:[])]);person(db,p.owner_id);validateDueDate(e,p.due_on);invariant(e.operation==='create'&&one(db,"SELECT id FROM training_assignment WHERE id=? AND state<>'cancelled' AND source_sha256 IS NOT NULL",[p.assignment_id]),'Укажите назначение, ответственного и дату аудита');const previous=one(db,"SELECT * FROM schedule_event WHERE kind='audit' AND source_id=? AND due_on=?",[p.assignment_id,p.due_on]);invariant(!previous,previous?.state==='cancelled'?'На эту дату сохранён отменённый план аудита. История не перезаписывается; выберите другую дату.':previous?.state==='done'?'На эту дату уже есть завершённый план аудита или план с аннулированным подтверждением. Откройте его историю или выберите другую дату.':'Аудит этого назначения на выбранную дату уже запланирован');insert(db,t,{id,kind:'audit',owner_id:p.owner_id,source_id:p.assignment_id,due_on:p.due_on,state:'planned',source_type:'training_assignment',created_at:e.occurred_at,rev:1});return}
   if(p.command==='replan'){

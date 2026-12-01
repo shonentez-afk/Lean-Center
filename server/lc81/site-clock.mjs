@@ -28,7 +28,7 @@ export function siteClock(db,instant=new Date()){
 // Preserve the exact existing versioned event formats. No retroactive date
 // conversion on replay, no offset on event kinds that don't accept it.
 export function civilPayload(type,p,offset){
- const schedule=type==='schedule_event'&&(p?.command==='plan_assessment'||p?.command==='replan'||!Object.hasOwn(p||{},'command')&&Object.hasOwn(p||{},'assignment_id'));
+ const schedule=type==='schedule_event'&&(p?.command==='plan_assessment'||['replan','reschedule'].includes(p?.command)||!Object.hasOwn(p||{},'command')&&Object.hasOwn(p||{},'assignment_id'));
  const finish=type==='training_enrollment'&&p?.command==='finish';
  return schedule||finish||['economic_effect','economic_fact'].includes(type)||type==='action_item'&&p?.command==='implement'?{...p,business_offset_minutes:offset}:p;
 }

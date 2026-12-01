@@ -555,7 +555,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function matrix(host,id,filters={}){
   if(!discard())return;
-  const query=new URLSearchParams({id,...filters}),d=await api('matrix/detail?'+query),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+' · пустая ячейка: нет сопоставимого факта.','muted'));
+  const query=new URLSearchParams({id,...filters}),d=await api('matrix/detail?'+query),n=panel(d.code+' · '+d.title+' · v'+d.version_no,el('p',[d.unit,d.shift||'Все строки сохранённого состава',d.author?'Разработал: '+d.author:null].filter(Boolean).join(' · ')),el('p','Исходный срез '+d.base_on+' · факт '+d.day+' · цель '+d.target_on+(d.monthly?' · —: нет сопоставимого факта. 0 — известный нулевой итог.':' · пустая ячейка: нет сопоставимого факта.'),'muted'));
   n.append(button('← К списку матриц',()=>render()));
   if(d.monthly)n.append(button('Настроить / история периодов',()=>matrixPeriodsPanel(host,d.unit_id,d.monthly)));
   if(d.can_plan_monthly)n.append(button('Потребности и массовое обучение',()=>monthlyNeedsPanel(host,id),'primary'));
@@ -958,6 +958,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    const save=button('Сохранить черновик',async()=>{const r=await api('quality/self-plan/draft',{id,expected_revision:rev,responses:responses(f)});rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
    const bar=el('div',undefined,'row');bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2';bar.append(save,f.lastElementChild);f.append(bar);n.append(f);update();
   }else if(d.can_answer)n.append(el('p','Действующая форма изменилась. Отправка недоступна.'));
+  if(d.can_reschedule)n.append(groups('Перенести назначение',[dt('due_on','Новая дата',d.due_on),input('reason','Основание переноса')],'Сохранить новую дату',async f=>{await api('calendar/change',{id,expected_revision:d.schedule_rev,command:'reschedule',fields:{due_on:value(f,'due_on'),reason:value(f,'reason')}});f.lcResetForm?.();note('Срок изменён, сохранённый черновик не потерян');await selfPlanEditor(host,id,back)}));
+  if(d.moves?.length)n.append(panel('История переносов',table(['Было','Стало','Основание'],d.moves.map(x=>[x.from,x.to,x.reason]))));
   if(d.can_cancel)n.append(button('Отменить назначение',async()=>{if(!confirm('Отменить назначение? Отправленные попытки сохранятся.'))return;await api('calendar/change',{id,expected_revision:d.schedule_rev,command:'cancel',fields:{}});note('Назначение отменено');await selfPlanEditor(host,id,back)}));
   setContent(host,n);
  }
@@ -1320,6 +1322,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('sop-evaluation/detail?kind='+encodeURIComponent(kind)+'&id='+encodeURIComponent(id)),weighted=kind==='weighted_sop',sub=el('div');
   const n=panel(weighted?'Исторический взвешенный чек-лист':'Корпоративная оценка СОП',el('p',[d.sop,d.date,d.actor||'Оценщик не указан',d.method,d.place,scoreText(d.score)].filter(Boolean).join(' · ')),button('Открыть редакцию СОП',()=>openLinked(sub,{type:'sop',id:d.revision_id})));
+  if(d.can_export)n.append(button('Печатная форма оценки СОП XLSX',()=>downloadForm('sop_evaluation',id)));
   if(d.actor===null&&weighted)n.append(el('p','Оценщик не зарегистрирован. Мероприятие по этому снимку недоступно.'));
    if(!weighted)n.append(el('p','Итого: '+d.yes+' из '+d.total+' · '+scoreText(d.score)+' · замечаний: '+(d.total-d.yes)+'. 1 — замечаний нет; 0 — требование не выполнено.','muted'));
   n.append(table(['№','Требование','Оценка',...(weighted?['Вес','Источник']:[]),'Комментарий','Действие'],d.questions.map(q=>[q.position,q.question,q.value??'—',...(weighted?[q.weight,q.source]:[]),q.note,q.can_task?button('Создать мероприятие',()=>taskEditor(sub,{kind,id,criterion_id:q.id})):'—'])));
@@ -1338,7 +1341,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    if(canCreate)controls.append(button('Новая оценка СОП',()=>sopEvaluationEditor(host),'primary'));
    if(canInstall&&!canCreate)controls.append(button('Установить утверждённую методику',async()=>{await api('sop-evaluation/install',{kind:'builtin'});note('Методика зарегистрирована');await load()}));
    const paging=el('div',undefined,'row');if(offset)paging.append(button('Предыдущие 100',()=>load(Math.max(0,offset-100))));if(d.next!==null)paging.append(button('Следующие 100',()=>load(d.next)));
-   out.replaceChildren(el('p','Записей: '+d.total+' · Сравнивайте только одну версию методики / одинаковый набор требований и весов.'),d.items.length?table(['Дата','СОП','Оценщик','Методика','Результат',''],d.items.map(x=>[x.date,x.sop,x.actor,x.method,scoreText(x.score),button('Открыть оценку',()=>sopEvaluationCard(host,x.kind,x.id))])):empty(),paging);
+   out.replaceChildren(el('p','Записей: '+d.total+' · Сравнивайте только одну версию методики / одинаковый набор требований и весов.'),d.items.length?table(['Дата','СОП','Оценщик','Методика','Результат',''],d.items.map(x=>[x.date,x.sop,x.actor,x.method,scoreText(x.score),(()=>{const b=button('Открыть оценку',()=>sopEvaluationCard(host,x.kind,x.id));b.dataset.evaluationId=x.id;return b})()])):empty(),paging);
   }
   kind.querySelector('select').addEventListener('change',()=>run(()=>load(0,true)));
   const root=panel('Оценки СОП',el('p','Бинарная корпоративная оценка и взвешенная методика Stage43 не объединяются. Исторические снимки не редактируются. По подтверждённому отклонению создаётся мероприятие.'),controls,kind,from,to,method,q,button('Применить фильтр',()=>load()),out,host);

@@ -2,6 +2,7 @@
 // their existing transaction. No historic backfill or new task authority.
 import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {taskOwnerAtEvent} from '../../src/modules/training/task-ownership.js';
@@ -44,7 +45,7 @@ const evidence=(db,e,recipient=null)=>{
  if(t==='schedule_event'){
   const r=find(db,t,update&&p.command==='replan'?e.id:e.entity_id);
   if(!r||!['audit','practical','self_eval'].includes(scheduleKind(r)))return null;
-  if(create||update&&['replan','return_self','review_self'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:r.owner_id};
+  if(create||update&&['replan','reschedule','return_self','review_self'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:r.owner_id};
   if(update&&scheduleKind(r)==='self_eval'&&isId(p.reviewer_id)&&['complete_assessment','assign_self_reviewer'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:p.reviewer_id};
   if(update&&p.command==='cancel')return {kind:'schedule_cancelled',family:'schedule',target:r,person:r.owner_id};
  }
@@ -129,9 +130,9 @@ export function domainNoticeView(db,a,n){
   state=r.state==='cancelled'?'Отменено':!currentTraining(db,r)?'Редакция больше не действует':r.state==='completed'?'Завершено':!r.approval_json?'Ожидает согласования':r.state==='in_progress'?'В работе':'Назначено';
  }else if(n.family==='schedule'){
   category='audit';const k=scheduleKind(r),s=scheduleDisplayState(db,r),source=k==='self_eval'?null:find(db,'training_assignment',r.source_id);
-  label=n.kind==='schedule_cancelled'?scheduleLabels[k]+': отмена':scheduleLabels[k]+': назначено';
+  label=n.kind==='schedule_cancelled'?scheduleLabels[k]+': отмена':scheduleLabels[k]+(p.command==='reschedule'?': перенос':': назначено');
   title=source&&recordAccess(db,t,'training',source.id)?t.read('operation.read',source.operation_id)?.data.name||scheduleLabels[k]:scheduleLabels[k];
-  reason='Вы назначены ответственным за плановое событие';due=r.due_on;state=scheduleStateLabel(db,r);
+  reason=p.command==='reschedule'?'Дата перенесена с '+p.previous_due_on+' на '+p.due_on:'Вы назначены ответственным за плановое событие';due=p.command==='reschedule'?p.due_on:r.due_on;state=scheduleStateLabel(db,r);
   pending=latest&&n.kind==='schedule_assigned'&&['planned','needs_replan'].includes(s)&&(k==='self_eval'||currentTraining(db,source));
   if(k==='self_eval'&&['complete_assessment','assign_self_reviewer'].includes(p.command)){const plan=selfPlan(db,r.id);label='Самооценка TWI: требуется обратная связь';reason='Вы назначены независимым проверяющим';pending=latest&&plan?.reviewer_id===n.person_id&&plan.state==='submitted';state=pending?'Ожидает обратной связи':'История';due=null;}
   if(k==='self_eval'&&p.command==='return_self'){label='Самооценка TWI: возвращена';reason='Откройте новую попытку';}
@@ -156,7 +157,7 @@ export function domainNoticeView(db,a,n){
  // not earlier historical results. Existing recipients keep authorized
  // history, with stale actionable status cleared.
  if(!pending&&n.initial_account_id!==a.accountId)return null;
- return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state,category,deliverable:latest&&(pending||n.kind==='training_changed'&&(p.command==='cancel'||currentTraining(db,r)&&(p.command!=='schedule_lesson'||p.scheduled_on===null))||['schedule_cancelled','audit_result','practical_result','task_result','task_cancelled'].includes(n.kind)||p.command==='review_self'),route:{type:link.type,id:link.id}};
+ return {label,title,reason,due_on:due,pending,overdue:!!(pending&&due&&due<a.day),state,category,...(isCleanLc9(db)&&n.family==='schedule'&&pending&&due?{action_receipt:'schedule:'+r.id+':'+due}:{}),deliverable:latest&&(pending||n.kind==='training_changed'&&(p.command==='cancel'||currentTraining(db,r)&&(p.command!=='schedule_lesson'||p.scheduled_on===null))||['schedule_cancelled','audit_result','practical_result','task_result','task_cancelled'].includes(n.kind)||p.command==='review_self'),route:{type:link.type,id:link.id}};
 }
 export function checkDomainNoticeIntegrity(db){
  if(!exists(db))return;

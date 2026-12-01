@@ -32,8 +32,8 @@ export function createFinalUI({api,button,panel,table,el,input,select,note,disca
    if(!discard())return;const q=queryReport(),r=await api('analytics/report',q);if(JSON.stringify(q)!==JSON.stringify(queryReport()))return;links.replaceChildren();renderTables(r,out,links);
   },'primary'),out,links);return root;
  }
- async function analytics(shared,onlyKind=null){
-  const o=await api('analytics/subjects'),reports=o.reports.filter(r=>!onlyKind||r.id===onlyKind),root=panel(onlyKind==='effect'?'Подробный отчёт ROI':'Расширенные отчёты LC7',el('p','Исходные расчёты, версии методик, фильтры и первичные факты. Полный отчёт доступен только при наличии прав на все необходимые регистры предприятия. Отдельные показатели ограниченной области остаются в общем обзоре.'));
+ async function analytics(shared,onlyKind=null,operationalOnly=false){
+  const o=await api('analytics/subjects'),reports=o.reports.filter(r=>(!onlyKind||r.id===onlyKind)&&(!operationalOnly||r.id!=='effect')),root=panel(onlyKind==='effect'?'Подробный отчёт ROI':'Расширенные отчёты LC7',el('p','Исходные расчёты, версии методик, фильтры и первичные факты. Полный отчёт доступен только при наличии прав на все необходимые регистры предприятия. Отдельные показатели ограниченной области остаются в общем обзоре.'));
   if(!reports.length){root.append(el('p','Нет разрешённых полных отчётов.'));return root}
   const controls=el('div'),out=el('div'),links=el('div'),tabs=el('div',undefined,'row');
   let generation=0;

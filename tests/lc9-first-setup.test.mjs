@@ -11,6 +11,7 @@ import {rows,one,tx,applyEvent} from '../src/core/db.js';
 import {verifyDomainEvents} from '../src/modules/library/domain.js';
 import {makeSop} from './lc4-fixture.mjs';
 import {assertNativeMatrixWorkbook} from './lc9-matrix-export-check.mjs';
+import {assertNativeSopEvaluationWorkbook} from './lc9-sop-evaluation-export-check.mjs';
 import {BUILTIN_SOP} from '../src/modules/training/builtin-forms.js';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {progressFor} from '../src/modules/training/training-facts.js';
@@ -478,6 +479,22 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual((await roleEvidence('practical','no_fact')).items.map(x=>x.route),[{type:'schedule',id:livePlan.id}]);
   assert.equal((await req('calendar/create',reviewer.cookie,{type:'practical',source_id:liveTraining.id,source_rev:(await liveDetail(reviewer)).rev,owner_id:instructor.person.id,due_on:plus(saved.day,1)})).status,409);
   const planDetail=u=>ok('calendar/detail?id='+livePlan.id,u.cookie);
+  const movePractical={id:livePlan.id,expected_revision:livePlan.rev,command:'reschedule',fields:{due_on:plus(saved.day,2),reason:'Учебный перенос практической оценки'}};
+  assert.equal((await req('calendar/change',learner.cookie,movePractical)).status,403);
+  assert((await planDetail(reviewer)).cap.reschedule);
+  const movedPractical=await ok('calendar/change',reviewer.cookie,movePractical);
+  assert.equal(movedPractical.id,livePlan.id);
+  assert.equal((await planDetail(author)).date,movePractical.fields.due_on);
+  assert.equal((await req('calendar/change',reviewer.cookie,movePractical)).status,409);
+  for(const mode of ['plan','calendar']){
+   const forDay=async day=>(await ok('calendar/view?mode='+mode+'&from='+day+'&to='+day,author.cookie)).items.filter(x=>x.key==='schedule:'+livePlan.id);
+   assert.equal((await forDay(saved.day)).length,0);
+   assert.equal((await forDay(movePractical.fields.due_on)).length,1);
+  }
+  const backPractical=await ok('calendar/change',reviewer.cookie,{...movePractical,expected_revision:movedPractical.rev,fields:{due_on:saved.day,reason:'Восстановление исходной даты проверки'}});
+  const movedDetail=await planDetail(reviewer);assert.equal(movedDetail.rev,backPractical.rev);assert.equal(movedDetail.moves.length,2);
+  assert.equal(movedDetail.moves[0].from,saved.day);assert.equal(movedDetail.moves[1].to,saved.day);
+  console.log('LC95_CLEAN6L_PRACTICAL_MOVE_SAME_ID_LIVE_CALENDAR_CAS_OK');
   const ownPractical=()=>ok('quality/planned-practical?id='+livePlan.id,author.cookie);
   const instructorSession=(await ok('session',author.cookie)).user;
   assert.equal(instructorSession.lc9_navigation.start,'plan.read');assert(!instructorSession.lc9_navigation.learner_only);
@@ -637,6 +654,18 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   }
   assert.equal((await req(foreignAnnual,registrarLogin.cookie)).status,403);
   console.log('LC95_CLEAN4B3_NATIVE_PLANNED_L1_20_DRAFT_ATOMIC_ANNUAL_3_1_2_OK');
+  const cancelPlan=await ok('calendar/create',auditOwner.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(auditOwner)).rev,owner_id:trainer.person.id,due_on:plus(saved.day,3)});
+  const auditMove={id:cancelPlan.id,expected_revision:cancelPlan.rev,command:'reschedule',fields:{due_on:plus(saved.day,4),reason:'Перенос учебного аудита'}};
+  const movedAudit=await ok('calendar/change',auditOwner.cookie,auditMove);assert.equal(movedAudit.id,cancelPlan.id);
+  assert.equal((await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie)).date,auditMove.fields.due_on);
+  const cancelledAudit=await ok('calendar/change',auditOwner.cookie,{id:cancelPlan.id,expected_revision:movedAudit.rev,command:'cancel',fields:{}});
+  const cancelledDetail=await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie);
+  assert.equal(cancelledDetail.state,'cancelled');assert.equal(cancelledDetail.rev,cancelledAudit.rev);assert.equal(cancelledDetail.moves.length,1);assert(!cancelledDetail.cap.reschedule);
+  for(const mode of ['plan','calendar']){
+   const entries=(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),auditOwner.cookie)).items.filter(x=>x.key==='schedule:'+cancelPlan.id);
+   assert(entries.every(x=>!x.pending));
+  }
+  console.log('LC95_CLEAN6L_AUDIT_MOVE_CANCEL_HISTORY_OK');
   const selfChoices=await ok('quality/self-plan-options',auditOwner.cookie);
   const selfChoice=selfChoices.choices.find(x=>x.person_id===instructor.person.id&&x.role==='instructor');assert(selfChoice?.reviewers.some(x=>x.id===trainer.person.id));
   const liveSelfPlan=await ok('quality/self-plan/create',auditOwner.cookie,{person_id:instructor.person.id,role:'instructor',reviewer_id:trainer.person.id,due_on:saved.day});
@@ -651,9 +680,17 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const selfDraftPacket={id:liveSelfPlan.id,expected_revision:selfOpen.rev,responses:selfAnswers.map((r,i)=>i===0?r:{...r,value:null,note:''})};
   const selfDraft=await ok('quality/self-plan/draft',author.cookie,selfDraftPacket);assert.equal(selfDraft.state,'draft');
   const restoredSelf=await selfDetail(author);assert.deepEqual(restoredSelf.draft,selfDraftPacket.responses);
-  assert.equal((await req('quality/self-plan/submit',author.cookie,{...selfDraftPacket,expected_revision:selfDraft.rev,request_id:randomUUID()})).status,422);
+  const selfCal=await ok('calendar/detail?id='+liveSelfPlan.id,auditOwner.cookie);
+  assert(selfCal.cap.reschedule);
+  const movedSelf=await ok('calendar/change',auditOwner.cookie,{id:liveSelfPlan.id,expected_revision:selfCal.rev,command:'reschedule',fields:{due_on:plus(saved.day,1),reason:'Перенос самооценки с сохранением черновика'}});
+  const afterSelfMove=await selfDetail(author);assert.equal(afterSelfMove.rev,selfDraft.rev+1);assert.deepEqual(afterSelfMove.draft,selfDraftPacket.responses);
+  assert.equal((await req('quality/self-plan/submit',author.cookie,{...selfDraftPacket,expected_revision:selfDraft.rev,request_id:randomUUID()})).status,409);
+  await ok('calendar/change',auditOwner.cookie,{id:liveSelfPlan.id,expected_revision:movedSelf.rev,command:'reschedule',fields:{due_on:saved.day,reason:'Возврат даты учебного сценария'}});
+  const restoredSelf2=await selfDetail(author);assert.equal(restoredSelf2.rev,selfDraft.rev+2);assert.deepEqual(restoredSelf2.draft,selfDraftPacket.responses);
+  console.log('LC95_CLEAN6L_SELF_MOVE_RETAIN_DRAFT_INVALIDATE_OLD_FORM_OK');
+  assert.equal((await req('quality/self-plan/submit',author.cookie,{...selfDraftPacket,expected_revision:restoredSelf2.rev,request_id:randomUUID()})).status,422);
   assert.equal((await selfDetail(author)).state,'draft');
-  const selfPacket={id:liveSelfPlan.id,expected_revision:selfDraft.rev,request_id:randomUUID(),responses:selfAnswers};
+  const selfPacket={id:liveSelfPlan.id,expected_revision:restoredSelf2.rev,request_id:randomUUID(),responses:selfAnswers};
   assert.equal((await req('quality/self-plan/submit',auditOwner.cookie,selfPacket)).status,403);
   const browserSelf=nativeBrowser?await nativeBrowser.submit({kind:'self',login:instructor.account.login||'ordinary-twi-0',password:instructor.account.issued_password,id:liveSelfPlan.id,day:saved.day,packet:selfPacket}):null;
   const acceptedSelfPacket=browserSelf?.packet||selfPacket;
@@ -1281,6 +1318,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await stop();await boot({});
   roiUser=await login('first-twi',newer);
   let cashReviewer=await login('status-only',registrarAccount.issued_password);
+  admin=await login('first-admin');
+  await ok('session',admin.cookie);
   assert(roiUser.user.permissions.includes('roi.fact.create')&&roiUser.user.permissions.includes('roi.fact.confirm'));
   assert(cashReviewer.user.permissions.includes('roi.fact.confirm')&&!cashReviewer.user.permissions.includes('roi.fact.create'));
   assert(!cashReviewer.user.permissions.some(k=>['roi.create','roi.plan','roi.measure','sop.approval.director','lc9.access.admin'].includes(k)));
@@ -1549,11 +1588,17 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('sop-evaluation/create',reviewerAgain.cookie,{...evaluationPacket,responses:evaluationPacket.responses.slice(0,19)})).status,422);
   assert.equal((await req('sop-evaluation/create',reviewerAgain.cookie,{...evaluationPacket,responses:evaluationPacket.responses.map((q,i)=>i===0?{...q,value:0.5}:q)})).status,422);
   assert.equal((await req('sop-evaluation/create',learnerForTask.cookie,evaluationPacket)).status,403);
-  const nativeEvaluation=await ok('sop-evaluation/create',reviewerAgain.cookie,evaluationPacket);
+  const nativeEvaluation=nativeBrowser?await nativeBrowser.submitSopEvaluation({login:'ordinary-twi-1',password:trainer.account.issued_password,packet:evaluationPacket}):await ok('sop-evaluation/create',reviewerAgain.cookie,evaluationPacket);
   const evaluationUrl='sop-evaluation/detail?kind=sop_evaluation&id='+nativeEvaluation.id;
   const nativeEvaluationDetail=await ok(evaluationUrl,reviewerAgain.cookie);
   assert.equal(nativeEvaluationDetail.revision_id,nativeRevision);assert.equal(nativeEvaluationDetail.total,20);assert.equal(nativeEvaluationDetail.yes,18);assert.equal(nativeEvaluationDetail.score,0.9);
   assert.deepEqual(nativeEvaluationDetail.questions.map(q=>q.value),evaluationPacket.responses.map(q=>q.value));assert.equal(nativeEvaluationDetail.questions.filter(q=>q.can_task).length,2);
+  assert(nativeEvaluationDetail.can_export);
+  const sopExport={kind:'sop_evaluation',id:nativeEvaluation.id,appendix:null};
+  await assertNativeSopEvaluationWorkbook(await req('forms/export',reviewerAgain.cookie,sopExport),nativeEvaluationDetail);
+  for(const u of [learnerForTask,instructorAgain])assert.equal((await req('forms/export',u.cookie,sopExport)).status,404);
+  if(nativeBrowser)await nativeBrowser.inspectSopEvaluation({login:'ordinary-twi-1',password:trainer.account.issued_password,detail:nativeEvaluationDetail});
+  console.log('LC95_CLEAN6N_SOP_BINARY_PRINT_EXPORT_PERMISSIONS_OK');
   assert.equal((await req(evaluationUrl,learnerForTask.cookie)).status,404);assert.equal((await req(evaluationUrl,instructorAgain.cookie)).status,404);
   console.log('LC95_CLEAN6H_NATIVE_APP4_EXACT_BINARY_SOP_EVALUATION_OK');
   const deviation=audited.questions.find(q=>q.response==='no');assert(deviation?.response_id);

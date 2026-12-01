@@ -197,7 +197,7 @@ export function matrixWorkbook(ExcelJS,config,projection,day,{nativeHeader=null}
  const sheets={base:w.addWorksheet('Исходный срез'),target:w.addWorksheet('Целевые уровни'),need:w.addWorksheet('Потребности'),details:w.addWorksheet('Расшифровка')};
  for(const [k,a] of Object.entries(sheets).filter(([k])=>k!=='details')){a.columns=[{width:30},...columns.map(()=>({width:18}))];a.addRow(['Сотрудник',...columns.map(c=>c.title)]);a.views=[{state:'frozen',xSplit:1,ySplit:1}]}
  sheets.details.columns=[{width:28},{width:45},{width:14},{width:14},{width:14},{width:18},{width:28},{width:30}];sheets.details.addRow(['Сотрудник','СОП / навык','Исходный','Факт','Цель','Известный прирост','Причина отсутствия факта','Допуск']);
- function sumCell(row,col,range,summary,k,fill=null){const count=summary[k==='base'?'baseCount':k==='actual'?'actualCount':k==='target'?'targetCount':'needCount'];return set(s,row,col,{formula:'IF(COUNT('+range+')=0,"",SUM('+range+'))',result:count?summary[k]:''},fill,true)}
+ function sumCell(row,col,range,summary,k,fill=null){const count=summary[k==='base'?'baseCount':k==='actual'?'actualCount':k==='target'?'targetCount':'needCount'],unknown=nativeHeader?'—':'';return set(s,row,col,{formula:'IF(COUNT('+range+')=0,"'+unknown+'",SUM('+range+'))',result:count?summary[k]:unknown},fill,true)}
  const start=7,end=start+roster.length-1;
  roster.forEach((r,i)=>{
   const rr=start+i,aux=i+2,a=projection.byPerson.get(r.person_id);set(s,rr,1,i+1);set(s,rr,2,r.name,null,r.instructor).alignment={vertical:'middle',horizontal:'left',wrapText:true};set(s,rr,3,r.position).alignment={vertical:'middle',horizontal:'left',wrapText:true};

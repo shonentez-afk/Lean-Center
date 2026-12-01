@@ -9,6 +9,7 @@ import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
 import {assertNativeMatrixWorkbook,matrixCellText} from './lc9-matrix-export-check.mjs';
 import {assertNativeEffectWorkbook} from './lc9-effect-export-check.mjs';
+import {assertNativeSopEvaluationWorkbook} from './lc9-sop-evaluation-export-check.mjs';
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const specs={
  practical:{label:'Практическая оценка',heading:'Назначенная практическая оценка',trigger:'Провести назначенную практическую оценку',options:'quality/planned-practical',submit:'quality/planned-practical/submit'},
@@ -786,5 +787,40 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6J_NATIVE_EXPLICIT_RESTART_BROWSER_OK');
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,submitMoneyFact,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ async function sopBrowser(login,password,width,fn){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
+   const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   const content=page.locator('#content'),nav=page.locator('#nav [data-action="sop.evaluation.read"]');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+   await openSection(nav);await nav.click();await content.getByRole('heading',{name:'Оценки СОП',exact:true}).waitFor();
+   const result=await fn(page,content);assert.deepEqual(errors,[]);return result;
+  }finally{await ctx.close()}
+ }
+ async function submitSopEvaluation({login,password,packet}){
+  return sopBrowser(login,password,1440,async(page,content)=>{
+   const [options]=await Promise.all([wait(page,'sop-evaluation/options','GET'),content.getByRole('button',{name:'Новая оценка СОП',exact:true}).click()]);await checked(options);
+   await field(content,'revision_id').selectOption(packet.revision_id);await field(content,'method_id').selectOption(packet.method_id);
+   await content.getByRole('button',{name:'Открыть чек-лист',exact:true}).click();
+   await field(content,'evaluated_on').fill(packet.evaluated_on);await field(content,'place').fill(packet.place);
+   for(const [i,q] of packet.responses.entries()){await field(content,'answer_'+i).selectOption(String(q.value));await field(content,'note_'+i).fill(q.note)}
+   const [response]=await Promise.all([wait(page,'sop-evaluation/create','POST'),content.getByRole('button',{name:'Зарегистрировать оценку',exact:true}).click()]);
+   assert.deepEqual(response.request().postDataJSON(),packet);
+   return checked(response);
+  });
+ }
+ async function inspectSopEvaluation({login,password,detail}){
+  for(const width of [1440,390])await sopBrowser(login,password,width,async(page,content)=>{
+   await field(content,'sop_eval_from').fill(detail.date);await field(content,'sop_eval_to').fill(detail.date);
+   await content.getByRole('button',{name:'Применить фильтр',exact:true}).click();
+   const [read]=await Promise.all([wait(page,'sop-evaluation/detail','GET',{kind:'sop_evaluation',id:detail.id}),content.locator('[data-evaluation-id="'+detail.id+'"]').click()]);
+   const d=await checked(read);assert.deepEqual(d.questions,detail.questions);assert.equal(d.score,detail.score);
+   const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).click()]);
+   assert.equal(response.status(),200);await assertNativeSopEvaluationWorkbook(await download.path(),d);
+   console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
+  });
+ }
+ return {origin,inspectBlockedSigner,restartSigner,submitMoneyFact,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

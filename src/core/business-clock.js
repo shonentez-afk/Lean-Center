@@ -5,7 +5,7 @@ export function businessDay(instant=new Date(),offsetMinutes=-instant.getTimezon
 }
 export function economicEventPayload(type,payload,instant=new Date()){
  if(type==='action_item'&&payload?.command==='verify')return {...payload,verification_date_basis:'implementation-civil-v1'};
- const scheduleCreation=type==='schedule_event'&&(payload?.command==='plan_assessment'||payload?.command==='replan'||!Object.hasOwn(payload||{},'command')&&Object.hasOwn(payload||{},'assignment_id'));
+ const scheduleCreation=type==='schedule_event'&&(payload?.command==='plan_assessment'||['replan','reschedule'].includes(payload?.command)||!Object.hasOwn(payload||{},'command')&&Object.hasOwn(payload||{},'assignment_id'));
  const enrollmentFinish=type==='training_enrollment'&&payload?.command==='finish';
  return (['economic_effect','economic_fact'].includes(type)||type==='action_item'&&payload?.command==='implement'||scheduleCreation||enrollmentFinish)?{...payload,business_offset_minutes:-instant.getTimezoneOffset()}:payload
 }

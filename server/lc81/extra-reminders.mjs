@@ -68,7 +68,7 @@ export function extraReminderView(db,a,j){
  if(kind==='schedule_due'){
   if(!usablePlan(db,r)||!recordAccess(db,t,'schedule',r.id))return null;
   const k=scheduleKind(r),s=k==='self_eval'?null:find(db,'training_assignment',r.source_id);
-  return make(scheduleLabels[k],s&&recordAccess(db,t,'training',s.id)?t.read('operation.read',s.operation_id)?.data.name??scheduleLabels[k]:scheduleLabels[k],'Вы назначены ответственным за плановое событие',{type:'schedule',id:r.id},scheduleStateLabel(db,r));
+  return {...make(scheduleLabels[k],s&&recordAccess(db,t,'training',s.id)?t.read('operation.read',s.operation_id)?.data.name??scheduleLabels[k]:scheduleLabels[k],'Вы назначены ответственным за плановое событие',{type:'schedule',id:r.id},scheduleStateLabel(db,r)),...(isCleanLc9(db)?{action_receipt:'schedule:'+r.id+':'+j.basis}:{})};
  }
  if(kind==='task_due'){
   const full=actionRows(db,r.id)[0];if(!full||!pendingTask(db,full)||!recordAccess(db,t,'task',r.id))return null;

@@ -8,6 +8,7 @@ import {personWorkResource} from './read-policy.mjs';
 import {createSelf,qualityDetail} from './quality-commands.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
 import {civilPayload} from './site-clock.mjs';
+import {scheduleMoveAllowed} from './center-commands.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const text=(v,n)=>typeof v==='string'&&v.length<=n;
@@ -85,7 +86,7 @@ export function listSelfPlans(db,a,person=null){
 export function selfPlanDetail(db,a,id){
  const {p,s}=access(db,a,id),d=view(db,a,p,s),m=method(db);
  const history=(d.can_read_answers||p.person_id===a.personId)?selfAttempts(db,id).filter(x=>a.read('self.read',x.fact_id)).map(x=>({attempt_no:x.attempt_no,fact_id:x.fact_id,submitted_at:x.submitted_at,reviewed_at:x.reviewed_at,disposition:x.disposition,feedback:x.feedback})):[];
- return {...d,method:d.can_answer&&m?.id===p.method_id?m:null,draft:d.can_answer&&p.draft_json?JSON.parse(p.draft_json):null,history,
+ return {...d,can_reschedule:scheduleMoveAllowed(db,a,s),moves:rows(db,"SELECT occurred_at,payload_json FROM change_event WHERE entity_type='schedule_event' AND entity_id=? AND json_extract(payload_json,'$.command')='reschedule' ORDER BY expected_revision,id",[s.id]).map(e=>{const p=JSON.parse(e.payload_json);return {from:p.previous_due_on,to:p.due_on,reason:p.reason,at:e.occurred_at}}),method:d.can_answer&&m?.id===p.method_id?m:null,draft:d.can_answer&&p.draft_json?JSON.parse(p.draft_json):null,history,
   result:d.can_read_answers&&s.completed_self_id&&a.read('self.read',s.completed_self_id)?qualityDetail(db,a,'self',s.completed_self_id):null,
   reviewer_options:d.can_set_reviewer?directoryPeople(db,a.day).filter(x=>x.id!==p.reviewer_id&&availableReviewer(db,a,x.id,p.person_id,p.unit_id)).map(x=>({id:x.id,name:x.display_name})):[]};
 }

@@ -24,6 +24,8 @@ import {assessmentDetail} from './competency-commands.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {formsWorkspace} from './workspace-scope.mjs';
 import {rolloutExport,rolloutWorkbook} from './operation-rollout.mjs';
+import {sopEvaluationDetail} from './sop-evaluation-commands.mjs';
+import {BUILTIN_SOP} from '../../src/modules/training/builtin-forms.js';
 const must=(x,s,m)=>{if(!x)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const allowed=(a,k,id,r)=>!!r&&a.scope(k,id,r);
@@ -205,7 +207,36 @@ function scopedMatrixBook(v,native=false){
  basis.addRows([['Вид выписки',title],['Подразделение',v.unit],['Период',v.month],['Версия',v.version],['Дата состояния',v.day],['Закрыто',v.closed_on],['Строк',roster.length],['Примечание','Только разрешённая проекция; без сведений об оценщиках, инструкторах других смен, других строках и внутренних идентификаторах.']]);
  return book;
 }
+// Print-ready registered corporate checklist. The source criteria and
+// values are the same immutable authorized record displayed in the portal;
+// no manufactured signature or re-scoring of an old version.
+function sopEvaluationWorkbook(db,a,id){
+ const d=sopEvaluationDetail(db,a,'sop_evaluation',id);
+ must(d.can_export,404,'Выгрузка оценки СОП недоступна');
+ const raw=find(db,'sop_evaluation',id),method=methodOf(db,raw.method_id);
+ must(method.source_sha256===BUILTIN_SOP.source_sha256&&d.questions.length===20&&d.questions.every((q,i)=>q.position===BUILTIN_SOP.criteria[i].code&&q.question===BUILTIN_SOP.criteria[i].question&&[0,1].includes(q.value)),422,'Методика не соответствует зарегистрированному приложению 4');
+ const X=excelJS(),book=new X.Workbook(),s=book.addWorksheet('Оценка СОП',{pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0}});
+ s.columns=[{width:7},{width:76},{width:11},{width:50}];
+ const line=(i,t,bold=false)=>{s.mergeCells(i,1,i,4);const x=s.getCell(i,1);x.value=t;x.font={name:'Arial',size:i===1?14:10,bold};x.alignment={wrapText:true,vertical:'middle'};s.getRow(i).height=Math.max(24,Math.ceil(String(t).length/115)*14+10)};
+ line(1,'Приложение 4. Чек-лист оценки СОП',true);
+ line(2,'СОП: '+d.sop);line(3,'Оценщик: '+(d.actor||'—')+' · Дата: '+d.date);line(4,'Место: '+d.place+' · '+d.method);
+ line(5,'1 — замечаний нет; 0 — требование не выполнено. Зарегистрированная выписка без подписи.');
+ s.addRow(['№','Требование','Оценка','Комментарий']);
+ for(const q of d.questions){const row=s.addRow([q.position,q.question,q.value,q.note||'']);row.height=Math.max(26,Math.ceil(q.question.length/72)*14+10,Math.ceil((q.note||'').length/46)*14+10);}
+ s.addRow(['','ИТОГО',d.yes,'из '+d.total+' · замечаний: '+(d.total-d.yes)]);
+ s.addRow(['','Результат',d.score,'Доля выполненных требований']);s.getCell(s.rowCount,3).numFmt='0%';
+ s.addRow(['','Подпись оценщика','','']);s.getRow(s.rowCount).height=27;
+ for(let i=6;i<=s.rowCount;i++){const row=s.getRow(i);row.eachCell({includeEmpty:true},c=>{c.font={name:'Arial',size:10,bold:i===6||i>=27};c.alignment={vertical:'middle',wrapText:true,horizontal:c.col===1||c.col===3?'center':'left'};const b={style:'thin',color:{argb:'FFB4B4B4'}};c.border={top:b,bottom:b,left:b,right:b};if(i===6)c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFE7E9EC'}}})}
+ s.views=[{state:'frozen',ySplit:6}];s.pageSetup.printTitlesRow='6:6';s.pageSetup.printArea='A1:D'+s.rowCount;
+ const basis=book.addWorksheet('Основание');basis.columns=[{width:35},{width:95}];basis.addRows([['ID оценки',id],['ID редакции',d.revision_id],['SHA256 редакции',raw.source_sha256],['ID методики',raw.method_id],['SHA256 формы',method.source_sha256],['Статус','Зарегистрированный факт; подпись не сформирована']]);
+ return book;
+}
 export function prepareForm(db,a,f,c=null){
+ if(f?.kind==='sop_evaluation'){
+  must(exact(f,['kind','id','appendix'])&&f.appendix===null&&isId(f.id),400,'Выберите зарегистрированную оценку СОП');
+  const book=sopEvaluationWorkbook(db,a,f.id);a.audit('forms.export.sop_evaluation',f.id);
+  return {book,extension:'xlsx',filename:'TWI-03-4-'+f.id.slice(0,8)+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+ }
  if(f?.kind==='matrix_scoped'){
   must(c&&exact(f,['kind','scope_kind','grant_id','id','token'])&&['self','shift'].includes(f.scope_kind)&&isId(f.id)&&(f.scope_kind==='self'?f.grant_id===null:isId(f.grant_id))&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token),400,'Выберите разрешённый разрез и его актуальный снимок');
   const view=scopedMatrix(db,c,a,{kind:f.scope_kind,grant_id:f.grant_id,id:f.id});

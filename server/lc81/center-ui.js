@@ -24,7 +24,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  // The destination still goes through its own protected endpoint.
  function checkedSource(host,row,{read,current,match,back,stale,label}){
   if(!row.route)return '—';
-  return button(label||typeLabels[row.route.type]||'Открыть источник',async()=>{
+  const control=button(label||typeLabels[row.route.type]||'Открыть источник',async()=>{
    if(!discard()||!current())return;
    host.replaceChildren(empty('Проверка доступа к источнику…'));
    try{
@@ -39,6 +39,8 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(host.isConnected)host.scrollIntoView({block:'nearest'});
    }catch(e){if(current())stale();throw e}
   });
+  if(row.route.type==='schedule')control.dataset.scheduleId=row.route.id;
+  return control;
  }
  const fmt=n=>n===null||n===undefined?'—':Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
  const money=(minor,c)=>minor===null||minor===undefined?'—':fmt(minor/100)+' '+c;
@@ -112,7 +114,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
   if(d.type==='self_eval')return selfPlanEditor(host,id,()=>selfPlansPanel(host));
   const cmd=async(command,fields,f=null)=>{
-   if(!place)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');
+   if(!place){if(!d.lc9)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});f?.lcResetForm?.();note('План обновлён');return scheduleCard(host,id)}
    await api(query('calendar/change',{workplace_id:place.id}),{id:d.id,expected_revision:d.rev,command,fields});
    f?.lcResetForm?.();note('План обновлён');await place.back();
   };
@@ -126,6 +128,8 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   if(d.source)n.append(route(sub,d.source,'Открыть источник планирования'));
   if(d.fact)n.append(route(sub,d.fact,'Открыть зарегистрированный факт'));
   if(d.cap.complete)n.append(d.candidates.length?section('Подтвердить выполнение',[pick('fact_id','Фактическая запись',opts(d.candidates,'label'))],'Связать факт и завершить',f=>cmd('complete',{fact_id:value(f,'fact_id')},f)):empty('Для завершения нужен зарегистрированный после планирования факт того же источника и ответственного.'));
+  if(d.cap.reschedule&&!place)n.append(section('Перенести назначение',[date('due_on','Новая дата',d.date<d.day?d.day:d.date),input('reason','Основание переноса')],'Сохранить новую дату',f=>cmd('reschedule',{due_on:value(f,'due_on'),reason:value(f,'reason')},f)));
+  if(d.moves?.length)n.append(panel('История переносов',table(['Было','Стало','Основание'],d.moves.map(x=>[x.from,x.to,x.reason]))));
   if(d.cap.replan)n.append(section('Перепланировать аудит',[date('due_on','Новая дата',d.day)],'Перепланировать',f=>cmd('replan',{due_on:value(f,'due_on')},f)));
   if(d.cap.cancel)n.append(button('Отменить план',async()=>{if(confirm('Отменить этот план? Фактическая история останется.'))await cmd('cancel',{})}));
   n.append(sub);hostSet(host,n);
@@ -521,7 +525,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   async function draw(){
    const serial=++drawSerial,s=scope();saveSelection();
    const data=await api(query('center/view',{kind,...s}));if(serial!==drawSerial)return;
-   const sub=el('div'),evidence=el('div'),metrics=focus==='roi'?data.metrics.filter(m=>m.id.startsWith('effect_')):data.metrics;
+   const sub=el('div'),evidence=el('div'),metrics=focus==='roi'?data.metrics.filter(m=>m.id.startsWith('effect_')):nativeLinks()&&kind==='analytics.read'?data.metrics.filter(m=>!m.id.startsWith('effect_')):data.metrics;
    let evidenceSerial=0;
    const show=async(id,offset=0,selected=s)=>{
     if(!discard()||serial!==drawSerial)return;
@@ -574,7 +578,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(kind==='analytics.read'){
      if(focus!=='roi')addMonthlyCharts();
      if(focus!=='roi'&&data.auditGroups?.length)header.append(panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—']))));
-     if(data.currencies!==null)header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
+     if(data.currencies!==null&&(!nativeLinks()||focus==='roi'))header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
     }
     if(focus==='roi'&&Array.isArray(data.draft_currencies))header.append(panel('Денежные суммы на проверке · не подтверждённый эффект',data.draft_currencies.length?table(['Валюта','Черновиков','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.draft_currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За выбранный период нет денежных фактов на проверке')));
     if(focus==='roi'&&data.currencies===null)header.append(panel('Подтверждённые денежные факты',empty('Итоги недоступны: нет полного подтверждённого доступа к источникам. Не заменяются нулём.')));
