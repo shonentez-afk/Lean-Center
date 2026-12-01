@@ -609,7 +609,22 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
    await openSection(link);await link.waitFor({state:'visible'});
    const [loaded]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);
-   await checked(loaded);await ready(page);
+   const operational=await checked(loaded);await ready(page);
+   await content.getByRole('heading',{name:'Аналитика за период',exact:true}).waitFor();
+   // LC9 financial detail has exactly one entry point, ROI. The protected
+   // shared projection may still serve authorized aggregates and ROI,
+   // but the general analytics UI must not expose the financial report.
+   const hiddenMetric=operational.metrics.find(m=>m.id==='effect_pending');assert(hiddenMetric);
+   assert.equal(await content.getByText(hiddenMetric.label,{exact:true}).count(),0);
+   assert.equal(await content.getByRole('button',{name:'Экономическая эффективность',exact:true}).count(),0);
+   assert.equal(await content.getByRole('heading',{name:'Подробный отчёт ROI',exact:true}).count(),0);
+   assert.equal(await content.getByRole('heading',{name:'Подтверждённые денежные факты · валюты не суммируются',exact:true}).count(),0);
+   const roiLink=page.locator('#nav [data-action="roi.read"]');
+   if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+   await openSection(roiLink);await roiLink.waitFor({state:'visible'});await roiLink.click();
+   await content.getByRole('heading',{name:'Экономический эффект',exact:true}).waitFor();
+   const [roiLoaded]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).click()]);
+   await checked(roiLoaded);await content.getByRole('heading',{name:'Подробный отчёт ROI',exact:true}).waitFor();await ready(page);
    const controls=content.getByRole('heading',{name:'Область и период',exact:true}).locator('xpath=..');await controls.waitFor();
    await field(controls,'unit_id').selectOption(unitId);await field(controls,'from').fill(day.slice(0,7)+'-01');await field(controls,'to').fill(day);
    const scope={kind:'analytics.read',unit_id:unitId,from:day.slice(0,7)+'-01',to:day},view=wait(page,'center/view','GET',scope);
@@ -627,6 +642,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const back=wait(page,'center/evidence','GET',query);await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
    assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);assert.deepEqual(errors,[]);
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),width+' report overflow');
+   console.log('LC95_CLEAN6K2_NATIVE_ROI_SINGLE_ENTRY_EXACT_SOURCE_RETURN_BROWSER_OK',width);
+   // Preserve the established CI marker for protected source drill-down.
    console.log('LC95_CLEAN4D2D2_NATIVE_ANALYTICS_EXACT_SOURCE_RETURN_BROWSER_OK',width);
   }finally{await ctx.close()}
   }
