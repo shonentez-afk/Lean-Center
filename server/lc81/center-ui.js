@@ -183,7 +183,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   async function draw(priorPeriod=null){
    const native=nativeLinks(),token=++drawToken;
    const period=priorPeriod||(personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:calendarView==='week'?weekBounds(weekDate.querySelector('input').value):bounds(month.querySelector('input').value));
-   if(priorPeriod){if(personal){from.querySelector('input').value=period.from;to.querySelector('input').value=period.to}else if(calendarView==='week')weekDate.querySelector('input').value=period.from;else month.querySelector('input').value=period.from.slice(0,7)}
+   if(priorPeriod){if(personal){from.querySelector('input').value=period.from;to.querySelector('input').value=period.to}else if(calendarView==='week'){const w=weekDate.querySelector('input');if(w.value<period.from||w.value>period.to)w.value=period.from}else month.querySelector('input').value=period.from.slice(0,7)}
    if(selectedDay&&(selectedDay<period.from||selectedDay>period.to))selectedDay='';
    const endpoint=query('calendar/view',{mode,...period,...(personId?{person_id:personId}:{})});
    if(native)out.replaceChildren(empty('Проверка событий выбранного периода…'));
