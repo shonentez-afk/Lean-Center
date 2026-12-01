@@ -1377,7 +1377,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const auditTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);
   const replayTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);assert(replayTask.duplicate);assert.equal(replayTask.id,auditTask.id);
   assert.equal((await ok('resources?action=task.read&id='+auditTask.id,instructorAgain.cookie)).data.id,auditTask.id);
-  const ownAuditTask=await ok('tasks/detail?id='+auditTask.id,instructorAgain.cookie);assert(ownAuditTask.cap.start&&ownAuditTask.cap.implement);assert(!ownAuditTask.cap.verify&&!ownAuditTask.cap.handoff);
+  const ownAuditTask=await ok('tasks/detail?id='+auditTask.id,instructorAgain.cookie);assert(ownAuditTask.cap.start&&ownAuditTask.cap.implement);assert(!ownAuditTask.cap.verify&&!ownAuditTask.cap.handoff);assert.equal(ownAuditTask.source_link,null,'own task does not grant access to its audit');
   assert.equal((await req('tasks/detail?id='+auditTask.id,learnerForTask.cookie)).status,404);
   assert.equal((await req('quality/detail?kind=audit&id='+recordedAudit.audit_id,instructorAgain.cookie)).status,404);
   const taskAgenda=(u,mode,id)=>ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),u.cookie).then(x=>x.items.filter(t=>t.route?.type==='task'&&t.route.id===id));
@@ -1390,6 +1390,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(implementedAuditTask.state,'implemented');
   const pendingVerification=await ok('tasks/detail?id='+auditTask.id,reviewerAgain.cookie);
   assert(pendingVerification.cap.verify);assert.equal(pendingVerification.state,'implemented');assert(!pendingVerification.evidence.audits.some(x=>x.id===recordedAudit.audit_id));
+  assert.deepEqual(pendingVerification.source_link,{type:'audit',id:recordedAudit.audit_id});
+  assert((await ok('quality/detail?kind=audit&id='+recordedAudit.audit_id,reviewerAgain.cookie)).related_tasks.some(x=>x.id===auditTask.id&&x.relation==='source'&&x.state==='implemented'));
   assert.equal((await req('tasks/change',reviewerAgain.cookie,{id:auditTask.id,expected_revision:implementedAuditTask.rev,command:'verify',fields:{outcome:'effective',evidence:'Исходный аудит не является повторной проверкой',audit_id:recordedAudit.audit_id,assessment_id:null}})).status,403);
   const transferable=await ok('tasks/create',head.cookie,{request_id:randomUUID(),source:null,title:'Проверить рабочую инструкцию после передачи',owner_id:traineePerson.id,due_on:saved.day,kind:'corrective',priority:'normal'});
   assert.equal((await req('tasks/detail?id='+transferable.id,instructorAgain.cookie)).status,404);

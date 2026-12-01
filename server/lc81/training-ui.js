@@ -967,6 +967,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(el('p','Наблюдалось '+d.stats.observed+' / '+d.stats.expected+' · Да '+d.stats.yes+' · Нет '+d.stats.no+' · Результат '+(d.stats.pct===null?'нет сопоставимого факта':d.stats.pct.toFixed(1)+'%')+' · '+(d.state==='void'?'Аннулирован':'Зарегистрирован')),table(['№','Раздел','Критерий','Ответ','Комментарий','Рекомендация','Действие'],d.questions.map(q=>[q.position,q.section,q.question,d.labels[q.response]||q.response,q.note,q.recommendation,d.can_task&&q.response==='no'?button('Создать мероприятие',()=>taskEditor(sub,{kind:'audit',id:d.id,criterion_id:q.id})):'—'])),el('p',d.summary||''));
    if(d.can_void)n.append(groups('Аннулировать ошибочную запись',[input('reason','Основание')],'Аннулировать',async f=>{await api('quality/void',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Запись аннулирована');await render()}));
    if(d.void_reason)n.append(el('p','Основание аннулирования: '+d.void_reason));
+   if(d.related_tasks?.length)n.append(panel('Связанные мероприятия',table(['Мероприятие','Связь','Состояние',''],d.related_tasks.map(t=>[t.title,t.relation==='source'?'Исходное отклонение':'Повторная проверка',t.state_label,button('Открыть мероприятие',()=>openLinked(sub,{type:'task',id:t.id}))]))));
   }else n.append(table(['№','Раздел','Критерий','Уровень','Комментарий','Действие'],d.questions.map(q=>[q.position,q.section,q.question,q.value===null?'—':q.value==='unassessed'?d.unassessed_label:q.value+' · '+(d.levels[q.value]||'—'),q.note,d.can_task?button('Мероприятие',()=>taskEditor(sub,{kind:'self_eval',id:d.id,criterion_id:q.id})):'—'])),el('p',d.feedback||''));
   if(kind==='self'){if(d.review_feedback)n.append(el('p','Обратная связь: '+d.review_feedback));if(d.plan_id)n.append(button('К назначению',()=>selfPlanEditor(host,d.plan_id)))}
   n.append(sub);appendExports(n,d);n.append(assistant({type:kind,id}));setContent(host,n);
@@ -1010,6 +1011,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  async function taskCard(host,id){
   if(!discard())return;const d=await api('tasks/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+d.due_on),el('p','Ответственный: '+(d.owner||'—')+' · сотрудник: '+(d.subject||'—')),el('p','Источник: '+d.source));
   if(d.remark_id)n.append(button('Открыть исходное замечание',()=>openLinked(sub,{type:'remark',id:d.remark_id})));
+  if(d.source_link)n.append(button(d.source_link.type==='audit'?'Открыть исходный аудит':'Открыть исходную оценку СОП',()=>openLinked(sub,d.source_link)));
   const command=(c,get)=>async f=>{await api('tasks/change',{id:d.id,expected_revision:d.rev,command:c,fields:get(f)});note('Изменения подтверждены');await render()};
   if(d.result)n.append(el('p','Результат: '+d.result));
   if(d.followup)n.append(el('p',d.followup));
@@ -1024,7 +1026,10 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.cap.implement)n.append(groups('Выполнить своё мероприятие',[input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:d.id,expected_revision:d.rev,result:value(f,'result')});note('Факт выполнения подтверждён');await render()}));
   if(d.cap.verify)n.append(groups('Независимая проверка эффекта',[pick('outcome','Результат проверки',[['effective','Эффект подтверждён'],['ineffective','Неэффективно'],['insufficient','Недостаточно данных']]),pick('audit_id','Последующий аудит',opts(d.evidence.audits,'label'),'',false),pick('assessment_id','Последующая практическая оценка',opts(d.evidence.practical,'label'),'',false),pick('sop_evaluation_id','Повторная корпоративная оценка СОП',opts((d.evidence.sop||[]).filter(x=>x.kind==='sop_evaluation'),'label'),'',false),pick('weighted_event_id','Повторный взвешенный чек-лист',opts((d.evidence.sop||[]).filter(x=>x.kind==='weighted_sop'),'label'),'',false),input('evidence','Обоснование и подтверждение')],'Зарегистрировать проверку',command('verify',f=>({outcome:value(f,'outcome'),audit_id:value(f,'audit_id')||null,assessment_id:value(f,'assessment_id')||null,sop_evaluation_id:value(f,'sop_evaluation_id')||null,weighted_event_id:value(f,'weighted_event_id')||null,evidence:value(f,'evidence')}))));
   if(d.cap.cancel)n.append(groups('Отменить мероприятие',[input('reason','Основание')],'Отменить',command('cancel',f=>({reason:value(f,'reason')}))));
-  if(d.verification.length)n.append(table(['Дата проверки','Результат','Основание'],d.verification.map(v=>[v.checked_at,v.outcome,v.evidence_note])));
+  if(d.verification.length){
+   const links=Object.hasOwn(d,'source_link'),outcomes={effective:'Эффект подтверждён',ineffective:'Неэффективно',insufficient:'Недостаточно данных'};
+   n.append(table(['Дата проверки','Результат','Основание',...(links?['Повторное наблюдение']:[])],d.verification.map(v=>[v.checked_at,links?(outcomes[v.outcome]||v.outcome):v.outcome,v.evidence_note,...(links?[v.evidence_link?button(v.evidence_link.type==='audit'?'Открыть повторный аудит':'Открыть повторную оценку СОП',()=>openLinked(sub,v.evidence_link)):'—']:[])])));
+  }
   n.append(sub);n.append(assistant({type:'task',id}));setContent(host,n);
  }
  async function annualPanel(host,filter={year:'',person_id:'',unit_id:''}){

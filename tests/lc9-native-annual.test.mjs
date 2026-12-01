@@ -275,6 +275,52 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     }
     console.log('LC95_CLEAN6H_NATIVE_SOP_ACTION_POSITIVE_NEGATIVE_REPEAT_EVIDENCE_OK');
    }
+   // Real repeat L1 observation: a new approved training and newly
+   // registered stages, NOT another audit of yesterday's session. January
+   // demonstrates effectiveness; March demonstrates a persisting deviation.
+   let auditRepeat=null,repeatedTraining=null,auditTaskState=i%2===0?'implemented':'open';
+   if(i===0||i===2){
+    if(day()===on)advance(plus(on,1));
+    await refresh();await login(learner);
+    const repeatOn=day(),taskUrl='tasks/detail?id='+corrective.id;
+    const pendingTask=await ok(taskUrl,trainer);
+    assert.equal(pendingTask.state,'implemented');assert.deepEqual(pendingTask.source_link,{type:'audit',id:audit.audit_id});assert.deepEqual(pendingTask.evidence.audits,[]);
+    const checkPacket=(audit_id,outcome='effective')=>({id:corrective.id,expected_revision:pendingTask.rev,command:'verify',fields:{outcome,evidence:'Учебная независимая проверка после выполнения меры',audit_id,assessment_id:null}});
+    await deny('tasks/change',trainer,403,checkPacket(audit.audit_id));
+    await deny('tasks/change',trainer,422,checkPacket(null));
+    await deny('tasks/change',instructor,403,checkPacket(null));
+    assert.equal((await ok(taskUrl,instructor)).source_link,null);
+    repeatedTraining=await ok('training/create',trainer,{operation_id:op.id,trainee_id:p.id,authorization_id:authority.id,revision_id:revision,skill_id:skill.id,scale_id:scale,target_level:2,assigned_on:repeatOn,due_on:plus(repeatOn,10),reason:'Повторное обучение и фактическое наблюдение после меры',variant:'classic',method_config:config,plan_reviewed:true,scenario:'development',retraining_source_id:training.id});
+    const rt=u=>ok('training/detail?id='+repeatedTraining.id,u);
+    const rcmd=async(u,cmd,fields)=>ok('training/change',u,{id:repeatedTraining.id,expected_revision:(await rt(u)).rev,command:cmd,fields});
+    await rcmd(manager,'approve_responsible',{note:'Согласован повторный инструктаж'});
+    await rcmd(head,'approve_head',{note:'Согласован руководителем'});
+    // Stop at the observed fourth trial. Do not mark the second training
+    // complete or invent qualification, practical evaluation or admission.
+    for(const x of stages){
+     await rcmd(instructor,'stage',{stage_code:x.code,held_at:repeatOn+'T08:00',duration_minutes:10,result:'completed',notes:'Повторное учебное наблюдение '+x.label,witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:x.phase==='practice'?'independent':'ready',step_position:null,next_action:'',summary:null}});
+     if(x.code==='try4')break;
+    }
+    const repeated=await rt(trainer);assert.equal(repeated.state,'in_progress');
+    const repeatPlan=await ok('calendar/create',trainer,{type:'audit',source_id:repeatedTraining.id,source_rev:repeated.rev,owner_id:trainer.person.id,due_on:repeatOn});
+    const repeatOpen=await ok('quality/planned-audit?id='+repeatPlan.id,trainer),repeatSession=repeatOpen.assignment.sessions.find(x=>x.stage_code==='try4');
+    assert(repeatSession&&repeatSession.id!==observation.id);assert.equal(repeatSession.held_at.slice(0,10),repeatOn);assert.equal(repeatOpen.method.id,auditOpen.method.id);
+    const repeatPacket={schedule_id:repeatPlan.id,expected_revision:repeatOpen.plan.rev,workplace_id:null,expected_draft_revision:repeatOpen.draft_revision,audit:{assignment_id:repeatedTraining.id,assignment_rev:repeatOpen.assignment.rev,method_id:repeatOpen.method.id,session_id:repeatSession.id,observed_on:repeatOn,responses:repeatOpen.method.criteria.map((q,j)=>({criterion_id:q.id,value:i===2&&j===0?0:1,note:i===2&&j===0?'Отклонение сохраняется':''})),feedback:'Новое независимое наблюдение после меры'}};
+    const repeatDraft=await ok('quality/planned-audit/draft',trainer,repeatPacket);
+    auditRepeat=await ok('quality/planned-audit/submit',trainer,{...repeatPacket,expected_draft_revision:repeatDraft.rev,request_id:randomUUID()});
+    const repeatUrl='quality/detail?kind=audit&id='+auditRepeat.audit_id,observed=await ok(repeatUrl,trainer);
+    assert.equal(observed.questions.length,20);assert.equal(observed.stats.no,i===2?1:0);
+    const evidenceTask=await ok(taskUrl,trainer);assert.deepEqual(evidenceTask.evidence.audits.map(x=>x.id),[auditRepeat.audit_id]);
+    if(i===2)await deny('tasks/change',trainer,422,checkPacket(auditRepeat.audit_id));
+    await ok('tasks/change',trainer,checkPacket(auditRepeat.audit_id,i===0?'effective':'ineffective'));
+    auditTaskState=i===0?'verified':'ineffective';
+    const result=await ok(taskUrl,trainer);assert.equal(result.state,auditTaskState);assert.equal(result.verification.length,1);assert.deepEqual(result.verification[0].evidence_link,{type:'audit',id:auditRepeat.audit_id});
+    assert((await ok(repeatUrl,trainer)).related_tasks.some(x=>x.id===corrective.id&&x.relation==='verification'&&x.state===auditTaskState));
+    assert((await ok('quality/detail?kind=audit&id='+audit.audit_id,trainer)).related_tasks.some(x=>x.id===corrective.id&&x.relation==='source'&&x.state===auditTaskState));
+    const ownerView=await ok(taskUrl,instructor);assert.equal(ownerView.state,auditTaskState);assert.equal(ownerView.source_link,null);assert.equal(ownerView.verification[0].evidence_link,null);
+    await deny(repeatUrl,observer,404);await deny(repeatUrl,learner,404);
+    console.log('LC95_CLEAN6I_NATIVE_L1_REPEAT_EFFECT',month,auditTaskState);
+   }
    // Close each month on its real simulated last day. Credentials and
    // timestamps are not extended in SQL or by client-supplied headers.
    advance(monthEnd(month));await login(trainer);
@@ -283,8 +329,8 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const frozen=await ok(matrixUrl,trainer);assert.equal(frozen.state,'retired');assert.equal(frozen.snapshot.state,'frozen');assert.equal(frozen.snapshot.closed_on,monthEnd(month));
    // Check both ends of the year's real archive, including after recovery.
    if(i===0||i===11)await assertNativeMatrixWorkbook(await req('forms/export',trainer,{kind:'matrix',id:confirmed.matrix_id,appendix:null}),frozen);
-   items.push({month,on,op:op.id,document:draft.id,revision,frv:frv.id,skill:skill.id,learner,training:training.id,practical:practical.practical_id,audit:audit.audit_id,auditResponse:deviation.response_id,self:self.fact_id,task:corrective.id,standalone:standalone.id,roi:roi.id,evaluation:evaluation.id,sopTasks,repeatEvaluation:repeatEvaluation?.id??null,matrix:confirmed.matrix_id,cells:frozen.cells,columns:frozen.columns.map(c=>c.skill_id),roster:frozen.roster.map(r=>r.person_id)});
-   console.log('LC95_CLEAN6D_MONTH_COMMITTED',month,JSON.stringify({sop:1,frv:1,training:1,practical:1,audit:1,self:1,tasks:2,roi:1,matrix:1,columns:i+1}));
+   items.push({month,on,op:op.id,document:draft.id,revision,frv:frv.id,skill:skill.id,learner,training:training.id,practical:practical.practical_id,audit:audit.audit_id,auditResponse:deviation.response_id,auditRepeat:auditRepeat?.audit_id??null,repeatedTraining:repeatedTraining?.id??null,auditTaskState,self:self.fact_id,task:corrective.id,standalone:standalone.id,roi:roi.id,evaluation:evaluation.id,sopTasks,repeatEvaluation:repeatEvaluation?.id??null,matrix:confirmed.matrix_id,cells:frozen.cells,columns:frozen.columns.map(c=>c.skill_id),roster:frozen.roster.map(r=>r.person_id)});
+   console.log('LC95_CLEAN6D_MONTH_COMMITTED',month,JSON.stringify({sop:1,frv:1,training:auditRepeat?2:1,completed:1,practical:1,audit:auditRepeat?2:1,sopEvaluation:repeatEvaluation?2:1,self:1,tasks:2+sopTasks.length,roi:1,matrix:1,columns:i+1}));
   }
   console.log('LC95_CLEAN6D_NATIVE_YEAR_WRITE_MS',Math.round(performance.now()-started));
   advance('2026-01-01');await refresh();
@@ -295,15 +341,20 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   async function verifyYear(){
    const report=await ok(reportQuery,trainer);
    assert(!report.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
-   for(const id of ['training_assigned','training_completed','audit_count','practice_count','self_count','frv_final']){
-    const m=report.metrics.find(q=>q.id===id);assert(m,id);assert.notEqual(m.availability,'restricted',id);assert.equal(m.value,12,id);
-    const e=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id,offset:0}),trainer);assert.equal(e.value,12,id);assert.equal(e.items.filter(q=>q.included).length,12,id);assert(e.items.every(q=>q.route),id);
+   for(const [id,count] of [['training_assigned',14],['training_completed',12],['audit_count',14],['practice_count',12],['self_count',12],['frv_final',12]]){
+    const m=report.metrics.find(q=>q.id===id);assert(m,id);assert.notEqual(m.availability,'restricted',id);assert.equal(m.value,count,id);
+    const e=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id,offset:0}),trainer);assert.equal(e.value,count,id);assert.equal(e.items.filter(q=>q.included).length,count,id);assert(e.items.every(q=>q.route),id);
+   }
+   const actionMetric=report.metrics.find(q=>q.id==='actions_verified');assert.equal(actionMetric.value,14);assert.equal(actionMetric.denominator,20);
+   const actionEvidence=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id:'actions_verified',offset:0}),trainer);
+   for(const x of items.filter(x=>x.auditRepeat)){
+    const row=actionEvidence.items.find(q=>q.route?.type==='task'&&q.route.id===x.task);assert(row);assert.equal(row.included,x.auditTaskState==='verified');
    }
    const sopMetric=report.metrics.find(q=>q.id==='sop_evaluations');assert.equal(sopMetric.value,13);
    const evalEvidence=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id:'sop_evaluations',offset:0}),trainer);
    assert.equal(evalEvidence.value,13);assert.equal(evalEvidence.items.filter(q=>q.included).length,13);
-   assert.equal(report.cohortMonths.filter(m=>m.assignments===1&&m.completed===1).length,12);
-   assert.equal(report.auditMonths.filter(m=>m.count===1).length,12);
+   assert.deepEqual(report.cohortMonths.map(m=>[m.id,m.assignments,m.completed]),items.map(x=>[x.month,x.auditRepeat?2:1,1]));
+   assert.deepEqual(report.auditMonths.map(m=>[m.id,m.count]),items.map(x=>[x.month,x.auditRepeat?2:1]));
    const periods=await ok(periodQuery,trainer);assert.equal(periods.history.filter(q=>q.state==='closed').length,12);
    for(const [i,x] of items.entries()){
     const doc=await ok('library/current-card?document_id='+x.document,trainer);assert.equal(doc.revision.revision_id,x.revision);
@@ -312,7 +363,14 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     const tr=await ok('training/detail?id='+x.training,x.learner);assert.equal(tr.state,'completed');assert.equal(tr.qualification.level,2);assert.equal(tr.practical.id,x.practical);
     assert.equal((await ok('quality/detail?kind=audit&id='+x.audit,trainer)).stats.no,1);
     assert.equal((await ok('quality/detail?kind=self&id='+x.self,instructor)).id,x.self);
-    assert.equal((await ok('tasks/detail?id='+x.task,instructor)).state,i%2===0?'implemented':'open');
+    const task=await ok('tasks/detail?id='+x.task,instructor);assert.equal(task.state,x.auditTaskState);
+    if(x.auditRepeat){
+     const verified=await ok('tasks/detail?id='+x.task,trainer),repeat=await ok('quality/detail?kind=audit&id='+x.auditRepeat,trainer);
+     assert.deepEqual(verified.source_link,{type:'audit',id:x.audit});assert.deepEqual(verified.verification[0].evidence_link,{type:'audit',id:x.auditRepeat});
+     assert.equal(repeat.stats.no,x.auditTaskState==='verified'?0:1);assert(repeat.related_tasks.some(t=>t.id===x.task&&t.relation==='verification'&&t.state===x.auditTaskState));
+     assert.equal((await ok('training/detail?id='+x.repeatedTraining,x.learner)).state,'in_progress');
+     assert.equal(task.source_link,null);assert.equal(task.verification[0].evidence_link,null);
+    }
     assert.equal((await ok('tasks/detail?id='+x.standalone,trainer)).state,'verified');
     const evaluation=await ok('sop-evaluation/detail?kind=sop_evaluation&id='+x.evaluation,trainer);
     assert.equal(evaluation.revision_id,x.revision);assert.equal(evaluation.total,20);assert.equal(evaluation.score,0.9);
@@ -365,10 +423,15 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   try{
    assert(isCleanLc9(db));checkCleanLc9Schema(db);
    assert.equal(one(db,"SELECT value FROM lc81_meta WHERE key='migrated_snapshot_sha256'"),null);
-   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",12],['audit_response','1=1',240],['mentor_self_evaluation','1=1',12],['action_item','1=1',26],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',0]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
+   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['training_assignment',"state='in_progress'",2],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",14],['audit_response','1=1',280],['mentor_self_evaluation','1=1',12],['action_item','1=1',26],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',0]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
    for(const [type,count] of [['training_assignment',1],['audit_session',1],['assessment_session',2],['action_item',2],['sop_evaluation',1],['competency_matrix',1],['frv_study',1],['document',1],['mentor_self_evaluation',1],['economic_effect',1]]){
     const dated=rows(db,"SELECT substr(occurred_at,1,7) month,count(*) n FROM change_event WHERE entity_type=? AND operation='create' GROUP BY month ORDER BY month",[type]);
-    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every((x,i)=>x.n===count+(i===0?(type==='action_item'?2:type==='sop_evaluation'?1:0):0)),type+': '+JSON.stringify(dated));
+    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every((x,i)=>x.n===count+(i===0?(type==='action_item'?2:type==='sop_evaluation'?1:0):0)+((i===0||i===2)&&['training_assignment','audit_session'].includes(type)?1:0)),type+': '+JSON.stringify(dated));
+   }
+   for(const x of items.filter(x=>x.auditRepeat)){
+    const v=one(db,'SELECT audit_id,outcome,verifier_id FROM action_verification WHERE action_id=?',[x.task]);
+    assert.deepEqual(v,{audit_id:x.auditRepeat,outcome:x.auditTaskState==='verified'?'effective':'ineffective',verifier_id:trainer.person.id});
+    assert.equal(one(db,'SELECT f.state FROM finding f JOIN action_item a ON a.finding_id=f.id WHERE a.id=?',[x.task]).state,x.auditTaskState==='verified'?'resolved':'open');
    }
    assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
   }finally{db.close()}

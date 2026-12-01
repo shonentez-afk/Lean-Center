@@ -111,12 +111,32 @@ export function voidAudit(db,a,f){
  must(t.rev===f.expected_revision&&t.state==='final',409,'Аудит изменён');
  return emit(db,a,'audit_session',t.id,'update',t.rev,{command:'void',reason:f.reason},'audit.void');
 }
+// Links are read projections, not delegated authority. Recheck both the
+// audit/assessment and the independently scoped task for every direction.
+function visibleAuditRoute(db,a,id){
+ if(!id)return null;
+ const t=find(db,'audit_session',id),r=auditResource(db,t,a.day);
+ return t&&!isHistoricalRC1(db,id)&&a.read('audit.read',id)&&allowed(a,'audit.detail',id,r)?{type:'audit',id}:null;
+}
+function visibleSopEvaluationRoute(db,a,kind,id){
+ return id&&evaluationAccess(db,a,kind,id)?{type:kind,id}:null;
+}
+function auditRelatedTasks(db,a,id){
+ const ids=rows(db,`SELECT a.id FROM action_item a JOIN finding f ON f.id=a.finding_id JOIN audit_response ar ON ar.id=f.audit_response_id WHERE ar.audit_id=?
+ UNION SELECT action_id AS id FROM action_verification WHERE audit_id=? ORDER BY id`,[id,id]);
+ return ids.flatMap(({id:taskId})=>{
+  const task=actionRows(db,taskId)[0],r=taskResource(db,task,a.day);
+  if(!task||!a.read('task.read',taskId)||!allowed(a,'task.detail',taskId,r))return [];
+  const state=actionStatus(db,task);
+  return [{id:taskId,title:task.title,state,state_label:ACTION_STATES[state],relation:task.audit_id===id?'source':'verification'}];
+ });
+}
 export function qualityDetail(db,a,kind,id){
  if(kind==='audit'){
   const t=find(db,'audit_session',id),r=auditResource(db,t,a.day);
   must(t&&!isHistoricalRC1(db,t.id)&&a.read('audit.read',id)&&allowed(a,'audit.detail',id,r),404,'Аудит недоступен; исторический RC1 открывается в архиве');
   const d=auditDetails(db,id);
-  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?auditTitle(db):d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r)};
+  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?auditTitle(db):d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r),...(isCleanLc9(db)?{related_tasks:auditRelatedTasks(db,a,id)}:{})};
  }
  must(kind==='self',400,'Неизвестный вид');
  const s=find(db,'mentor_self_evaluation',id),r=selfResource(db,s,a.day);
@@ -244,12 +264,15 @@ export function taskDetail(db,a,id){
  const canVerify=cap('task.verify')&&a.personId!==t.owner_id&&!previousTaskOwner(db,id,a.personId)&&status==='implemented';
  const handoff=handoffOptions(db,a,t,r,open);
  const ownership=a.personId&&a.handoffAllowed(id,r)?taskOwnershipEvents(db,id).map(h=>({at:h.at,previous:name(a,h.previous_owner_id),owner:name(a,h.owner_id),actor:name(a,h.actor_id),reason:h.reason})):[];
+ const native=isCleanLc9(db);
+ const source_link=native?(visibleAuditRoute(db,a,t.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',t.source_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',t.source_weighted_event_id)):null;
+ const verification=native?rows(db,'SELECT checked_at,outcome,evidence_note,audit_id,sop_evaluation_id,weighted_event_id FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]).map(v=>({checked_at:v.checked_at,outcome:v.outcome,evidence_note:v.evidence_note,evidence_link:visibleAuditRoute(db,a,v.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',v.sop_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',v.weighted_event_id)})):rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]);
 
  return {id,rev:t.rev,title:t.title,owner:name(a,t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
   cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!['trainee_training','instructor_training'].includes(t.kind)||!!t.followup_assignment_id),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
   handoff,ownership,
   candidates:cap('task.link')&&open?linkedCandidates(db,a,t,r):{type:null,items:[]},evidence:canVerify?taskEvidence(db,a,t,r):{audits:[],practical:[]},
-  verification:rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id])};
+  verification,...(native?{source_link}:{})};
 }
 export function changeTask(db,a,f){
  must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify','handoff'].includes(f.command),400,'Неверная команда задачи');
