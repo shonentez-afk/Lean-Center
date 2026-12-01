@@ -30,7 +30,15 @@ let noticeCounterFetch=null,noticeCounterAt=0;
 const recovery=createPrivateRecovery();
 const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта','admin.remark-routing':'Ответственные за замечания'});
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
-const titleFor=key=>adminPages[key]||actions[key]||'Личное рабочее пространство';
+const titleFor=key=>{
+ if(user?.lc9){
+  if(key==='audit.read')return 'Аудит первого уровня';
+  if(key==='authorization.read')return 'Полномочия инструкторов';
+  if(key==='mentoring.view')return user.role_dashboards?.some(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER')?'Мои инструкторы':'Инструкторы подразделений';
+  if(key==='center.read'&&user.role_dashboards?.length)return user.role_dashboards.length===1?user.role_dashboards[0].title:'Ролевой дашборд';
+ }
+ return adminPages[key]||actions[key]||'Личное рабочее пространство';
+};
 const landingPage=a=>a.admin?'admin':a.lc9_admin?.access?'lc9.admin.overview':a.lc9_admin?.reference&&a.workspace_actions?.includes('org.read')?'org.read':a.workspace_actions?.includes('lc9.shift.read')?'lc9.shift.read':a.workspace_actions?.includes('center.read')?'center.read':a.permissions.includes('person.read_directory')?'person.read_directory':a.workspace_actions?.includes('sop.constructor')?'sop.constructor':'person.read_basic';
 const lc9AdminPages=Object.freeze({'lc9.admin.overview':'Обзор','lc9.admin.accounts':'Учётные записи','lc9.access.manage':'Доступ','lc9.admin.integrations':'Интеграции','lc9.admin.journal':'Журнал'});
 const actions={...lc9AdminPages,'lc9.shift.read':'Моя смена','lc9.access.request':'Мои запросы доступа','remarks.read':'Замечания сотрудников','sop.approvals':'Согласование СОП',...{'person.read_basic':'Сотрудники','sop.read_effective':'Каталог СОП','training.read':'План производственного обучения','task.read':'Мои задачи / мероприятия',"org.read":"Структура предприятия","operation.read":"Операции","sop.read_history":"Редакции и черновики СОП","sop.read_steps":"Шаги действующих СОП","frv.read":"ФРВ","development.read":"Планы развития","audit.read":"Аудиты","roi.read":"Экономический эффект","calendar.read":"Календарь","plan.read":"Мой план","center.read":"Дашборд","analytics.read":"Аналитика","metrics.read":"Дерево показателей"},'person.read_directory':'Сотрудники — справочник','equipment.read':'Оборудование','workplace.read':'Рабочие места','sop.constructor':'Конструктор СОП','sop.read_twi':'Планы инструктажа TWI','sop.read_linked_frv':'ФРВ по СОП','matrix.read':'Матрицы компетенций','authorization.read':'Полномочия наставников','self.read':'Самооценки TWI','bank.read':'Банк вопросов','skill.read':'Каталог навыков','requirement.read':'Требования по профессиям','coverage.read':'Покрытие компетенций','assessment.read':'Оценки компетенций','profession.read':'Профессии','position.read':'Должности','shift.read':'Смены','category.read':'Категории навыков','scale.read':'Шкалы оценивания','role.read':'Роли сотрудников','employment.read':'Кадровые назначения','role_assignment.read':'Назначения ролей','forms.read':'Бланки и методики','sop.evaluation.read':'Оценки СОП','journal.view':'Журнал инструктажей','retraining.view':'Переобучение','import.view':'Импорт XLSX','assistant.read':'ИИ-помощник','instruction.view':'Проведение инструктажей TWI','mentoring.view':'Наставники и ВТ','audit.history.read':'Исторический RC1'};
@@ -801,6 +809,11 @@ async function openLinkedRecord(host,r){
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);
  if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id);
  if(r.type==='sop')return libraryUI.card(host,r.id);
+ if(r.type==='operation'){
+  const {data}=await api('resources?action=operation.read&id='+encodeURIComponent(r.id));
+  const n=panel('Операция · '+data.code,el('h3',data.name),el('p','Исходная запись операции · критичность: '+data.criticality));
+  host.replaceChildren(n);host.scrollIntoView({block:'nearest'});return;
+ }
  if(r.type==='remark')return remarksUI.detail(host,r.id);
  if(r.type==='sop_approval')return approvalUI.detail(host,r.id,r.round_id,null,false);
  if(r.type==='familiarization')return openFamiliarization(host,{kind:'visible',revision_id:r.id,...(r.person_id?{person_id:r.person_id}:{})});
@@ -1039,6 +1052,7 @@ async function render(){
    const d=await api('resources?action=training.read');if(serial===sequence)$('content').replaceChildren(trainingUI.training(d.items,user,'instruction'));return;
   }
   if(page==='mentoring.view'){
+   if(user.lc9&&user.role_dashboards?.some(x=>x.instructors)){const n=await centerUI.roleDashboard('instructors');if(serial===sequence)$('content').replaceChildren(n);return}
    const d=await api('mentor/workspace'),host=el('div'),root=panel('Инструкторы и внутренние тренеры',el('p','Роли, полномочия по операциям и открытые обучения по доступным данным. Количества не включают скрытые записи.'),
     table(['Сотрудник','Подразделение','Доступные роли','Действующие права обучать','Открытые обучения','Действия'],d.items.map(x=>[x.name,x.unit,x.roles.join(', '),x.authorizations.filter(r=>r.valid).length,x.training,x.can_card?button('Карточка сотрудника',()=>trainingUI.card(host,x.id)):'—'])),host);
    const links=el('div',undefined,'row');
@@ -1057,7 +1071,7 @@ async function render(){
    const data=await api('resources?action=sop.read_effective');if(serial===sequence)$('content').replaceChildren(libraryUI.linked(data.items,page));return;
   }
   if(['center.read','analytics.read','metrics.read'].includes(page)){
-   const content=await centerUI.report(page);if(page==='analytics.read')content.firstElementChild.after(await finalUI.analytics(content.lc81ReportScope));
+   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.length?await centerUI.roleDashboard():await centerUI.report(page);if(page==='analytics.read')content.firstElementChild.after(await finalUI.analytics(content.lc81ReportScope));
    if(page==='center.read'&&user.permissions.includes('operation.create')&&user.workspace_actions.includes('sop.constructor')){
     const info=await api('library/info?kind=sop');
     if(!info.operations.length){

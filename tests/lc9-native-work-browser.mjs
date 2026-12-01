@@ -103,5 +103,54 @@ export async function createNativeWorkBrowser(root,getServer){
    return {packet:submitted,result};
   }finally{await ctx.close()}
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},async close(){await browser.close();await close(proxy)}};
+ async function inspectDashboard({login,password,grantId,instructorId,trainingId,revisionId,day}){
+  for(const mobile of [false,true]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
+    await checked(await logged);
+    await page.locator('#workspace').waitFor();await ready(page);
+    const session=await checked(await ctx.request.get(origin+'/api/lc81/session'));assert(session.user.role_dashboards.some(x=>x.grant_id===grantId));
+    const action=mobile?'mentoring.view':'center.read',nav=page.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+    if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+    if(mobile)assert.equal(await nav.textContent(),'Мои инструкторы');
+    const opened=wait(page,'center/role-view','GET',{grant_id:grantId});
+    await nav.click();const view=await checked(await opened);
+    assert.equal(view.choice.grant_id,grantId);assert.equal(view.day,day);
+    const content=page.locator('#content');
+    await content.getByRole('heading',{name:mobile?'Мои инструкторы':'Дашборд внутреннего тренера',exact:true}).waitFor();
+    await ready(page);
+    const instructorSection=content.locator('[data-lc9-role-section="instructors"]');
+    assert.equal(await instructorSection.locator('[data-lc9-role-status="no_assignment"]').textContent(),'Нет назначения · 0');
+    assert.equal(await instructorSection.locator('[data-lc9-role-status="no_fact"]').textContent(),'Нет факта · 0');
+    assert.equal(await instructorSection.locator('[data-lc9-role-status="overdue"]').textContent(),'Просрочено · 0');
+    assert.equal(await instructorSection.locator('[data-lc9-role-status="fact"]').textContent(),'Факт зарегистрирован · 1');
+    if(!mobile){
+     const w=wait(page,'center/role-evidence','GET',{section:'sop',status:'effective'});
+     await content.locator('[data-lc9-role-section="sop"] [data-lc9-role-status="effective"]').click();
+     const e=await checked(await w);assert(e.items.some(x=>x.route?.id===revisionId));
+     const row=content.locator('[data-lc9-role-evidence="sop"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+revisionId+'"]')});
+     const card=wait(page,'library/card','GET',{id:revisionId});await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+     assert.equal((await checked(await card)).revision.revision_id,revisionId);
+     await content.getByRole('heading',{name:/Карточка СОП ·/}).waitFor();
+    }else{
+     const row=content.locator('[data-lc9-role-evidence="instructors"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+instructorId+'"]')});
+     await row.waitFor();const evidence=wait(page,'center/role-evidence','GET',{section:'training',person_id:instructorId});
+     await row.getByRole('button',{name:'Назначения (1)',exact:true}).click();const e=await checked(await evidence);
+     assert.deepEqual(e.items.map(x=>x.route),[{type:'training',id:trainingId}]);
+     const tr=content.locator('[data-lc9-role-evidence="training"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+trainingId+'"]')});
+     const detail=wait(page,'training/detail','GET',{id:trainingId});await tr.getByRole('button',{name:'Открыть обучение',exact:true}).click();
+     assert.equal((await checked(await detail)).id,trainingId);
+    }
+    await ready(page);assert.deepEqual(errors,[]);
+    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2);
+    assert(!overflow,'Role dashboard overflows viewport '+page.viewportSize().width);
+    console.log('LC95_CLEAN4C1_NATIVE_BROWSER_ROLE_DASHBOARD_OK',page.viewportSize().width,mobile?'instructor-training':'sop-revision');
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,async close(){await browser.close();await close(proxy)}};
 }

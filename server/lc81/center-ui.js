@@ -6,7 +6,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
  const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка'};
- const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
+ const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',operation:'Открыть операцию',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
  const fill=(f,v)=>{f.querySelector('input,select').value=v??'';return f};
  const date=(k,l,v)=>fill(input(k,l,'date'),v);
  const pick=(k,l,items,v='',required=true)=>{const f=fill(select(k,l,[['','— Выберите —'],...items]),v);f.querySelector('select').required=required;return f};
@@ -202,6 +202,82 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const priority={urgent:'Сначала проверить',review:'Требуется решение',plan:'Запланировать / настроить'};
  const basis={event:'Факт за период',cohort:'Когорта периода',current:'Текущее состояние'};
  const metricTable=(metrics,show)=>table(['Показатель','Значение','Основание','Действия'],metrics.map(m=>[m.label,metricText(m),basis[m.basis]||m.basis,m.availability==='restricted'?'—':button('Раскрыть расчёт',()=>show(m.id))]));
+ async function roleDashboard(mode='dashboard'){
+  const d=await api('center/role-options'),choices=d.choices.filter(x=>mode!=='instructors'||x.instructors),root=el('div'),out=el('div'),common=el('div');
+  if(!choices.length)return panel('Ролевой дашборд',empty('Нет действующего полномочия для этого рабочего пространства.'));
+  const role=select('role_grant_id','Рабочая роль и закреплённая область',choices.map(x=>[x.grant_id,x.role+' · '+x.unit]));
+  const unit=select('role_unit_id','Подразделение',[['','Вся область выбранной роли']]);
+  const from=date('role_from','С даты',d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
+  const roleField=role.querySelector('select'),unitField=unit.querySelector('select');
+  const preferred=choices.find(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER');
+  if(mode==='instructors'&&preferred)roleField.value=preferred.grant_id;
+  const selected=()=>choices.find(x=>x.grant_id===roleField.value);
+  const setUnits=()=>{const c=selected();unitField.replaceChildren(new Option('Вся область выбранной роли',''),...c.units.map(x=>new Option(x.name,x.id)));unitField.value=''};
+  setUnits();
+  const scope=()=>({grant_id:roleField.value,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
+  let serial=0;
+  async function draw(){
+   const token=++serial,s=scope(),data=await api(query('center/role-view',s));if(token!==serial)return;
+   const source=el('div'),detail=el('div'),cards=el('div',undefined,'lc81-grid'),sections=data.sections.filter(x=>mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id));
+   const by=new Map(sections.map(x=>[x.id,x]));
+   const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):data.choice.title;
+   const view=panel(title,el('p','На '+data.day+' · '+(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+' и доступные дочерние подразделения')+' · '+s.from+' — '+s.to),
+    el('p','Только один выбранный рабочий грант. Состояние на сегодня; период применяется к фактам и завершённым работам. Ограниченные данные не считаются нулями.','muted'));
+   view.dataset.lc9RoleDashboard='1';
+   let sourceSerial=0;
+   async function show(id,status='',personId='',offset=0){
+    if(!discard()||token!==serial)return;
+    const seq=++sourceSerial,v=await api(query('center/role-evidence',{...s,section:id,status,person_id:personId,offset}));
+    if(seq!==sourceSerial||token!==serial)return;
+    const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
+    n.dataset.lc9RoleEvidence=id;
+    const showPerson=(target,p,label)=>by.get(target)?.availability==='available'?button(label,()=>show(target,'',p)):null;
+    const records=v.items.map(r=>{
+     const action=el('div',undefined,'row');
+     const main=route(detail,r.route);
+     if(main instanceof Node)action.append(main);
+     if(r.plan_route&&r.plan_route.id!==r.route?.id)action.append(route(detail,r.plan_route,'Открыть назначение'));
+     if(id==='instructors'){
+      for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
+     }
+     const state=el('span',r.status_label);state.dataset.lc9RoleState=r.status;
+     const label=el('span',r.label);label.dataset.lc9RoleRecord=r.key;
+     return [label,r.unit,r.person,state,r.date,r.detail,action.childNodes.length?action:'—'];
+    });
+    n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
+    const paging=el('div',undefined,'row');
+    if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit))));
+    if(v.offset+v.limit<v.total)paging.append(button('Следующие записи',()=>show(id,status,personId,offset+v.limit)));
+    n.append(paging);source.replaceChildren(n);detail.replaceChildren();if(source.isConnected)source.scrollIntoView({block:'nearest'});
+   }
+   for(const section of sections){
+    const n=panel(section.title,el('p',section.basis,'muted'));n.dataset.lc9RoleSection=section.id;
+    if(section.availability==='restricted'){n.append(empty('Нет полной области чтения источников. Показатель недоступен.'));}
+    else{
+     const controls=el('div',undefined,'row');
+     for(const st of section.statuses){
+      const b=button(st.label+' · '+st.count,()=>show(section.id,st.key),'lc81-number-link');
+      b.dataset.lc9RoleStatus=st.key;controls.append(b);
+     }
+     n.append(controls,button('Все записи · '+section.total,()=>show(section.id)));
+    }
+    cards.append(n);
+   }
+   view.append(cards,source,detail);out.replaceChildren(view);
+   if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
+  }
+  const changed=()=>{serial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
+  roleField.addEventListener('change',()=>{setUnits();changed()});
+  for(const field of [unitField,from.querySelector('input'),to.querySelector('input')])field.addEventListener('change',changed);
+  const controls=panel('Ролевая область и период',role,unit,from,to,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary'));
+  root.append(controls,out);
+  if(mode==='dashboard'){
+   const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),
+    button('Открыть общие показатели',async()=>{if(discard())common.replaceChildren(await report('center.read'))}),common);
+   root.append(extra);
+  }
+  await draw();return root;
+ }
  async function report(kind){
   const d=await api(query('center/options',{kind})),unit=select('unit_id','Подразделение (точное)',[...(d.all?[['','Всё предприятие']]:[]),...opts(d.units)]),from=date('from','С даты',d.day.slice(0,7)+'-01'),to=date('to','По дату',d.day),out=el('div'),root=el('div');
   let preset=reportSelection?.preset||'month';
@@ -373,5 +449,5 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }
- return {resetReports,focusMetric,calendar,report,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
+ return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id)};
 }

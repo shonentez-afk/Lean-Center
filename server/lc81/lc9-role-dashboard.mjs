@@ -1,0 +1,223 @@
+// LC9 CLEAN-4C1: native role dashboard, a complete cohort within ONE live
+// canonical grant. Read-only projections of existing business facts, never
+// a second task, person, document, assessment, or KPI registry.
+import {one,rows,isId} from '../../src/core/db.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
+import {instructorWorkPeriods} from '../../src/modules/training/instructor-status.js';
+import {authorizationValid} from '../../src/modules/training/domain.js';
+import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
+import {scheduleDisplayState} from '../../src/modules/training/center-planning.js';
+import {metricScopeValid} from '../../src/modules/training/metric-catalog.js';
+import {actionStatus} from '../../src/modules/training/audit-domain.js';
+import {readAuthorized,canReadPersonCard,canUseTrainingResource,trainingAssignmentResource} from './read-policy.mjs';
+import {grantStatus} from './admin-commands.mjs';
+import {recordAccess} from './center-commands.mjs';
+import {annualCohort,annualReadable,annualRow} from './lc9-annual-coverage.mjs';
+import {currentSopReviewRows,sopReviewOwner} from './sop-review-owner.mjs';
+import {approvalPlanItems} from './sop-approval.mjs';
+import {PilotError} from '../lc74-store.mjs';
+
+const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
+const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+const profile=(title,instructors=false,stages=[])=>({title,instructors,stages});
+const PROFILES=Object.freeze({
+ LC81_TWI_INTERNAL_TRAINER:profile('Дашборд внутреннего тренера',true,['twi']),
+ LC81_TWI_UNIT_HEAD:profile('Дашборд руководителя подразделения',true),
+ LC81_TWI_LINE_MANAGER:profile('Дашборд непосредственного руководителя',true),
+ LC81_TWI_TWI_PORTAL_HEAD:profile('Дашборд руководителя портала TWI',true),
+ LC81_TWI_CHIEF_ENGINEER:profile('Дашборд главного инженера',false,['engineering']),
+ LC81_TWI_SAFETY_HEAD:profile('Дашборд охраны труда',false,['safety']),
+ LC81_TWI_DIRECTOR:profile('Дашборд директора предприятия',false,['director','publish'])
+});
+const STATUS=Object.freeze({no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена'});
+const WORK=['no_assignment','no_fact','overdue','fact'];
+const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
+const route=(type,id)=>({type,id});
+const scopedRoute=x=>x?route(x.type,x.id):null;
+const inPeriod=(d,f)=>typeof d==='string'&&d.slice(0,10)>=f.from&&d.slice(0,10)<=f.to;
+// A fact, an assignment and a missed deadline are different conditions.
+// The date of the current enterprise snapshot is explicit, never browser time.
+export function roleWorkStatus({assigned=true,fact=false,due_on=null,closed=false},day){
+ if(!assigned)return 'no_assignment';
+ if(!closed&&due_on&&due_on<day)return 'overdue';
+ return fact?'fact':'no_fact';
+}
+function liveChoices(db,c){
+ if(!isCleanLc9(db)||!c.personId||c.bootstrap)return [];
+ const all=[];
+ for(const g of c.security?.grants||[]){
+  const r=one(db,'SELECT code,name FROM business_role WHERE id=? AND archived=0',[g.role_id]),cfg=r&&Object.hasOwn(PROFILES,r.code)?PROFILES[r.code]:null;
+  const p=c.security.policies.find(x=>x.role_id===g.role_id&&x.revision===g.policy_revision);
+  if(!cfg||g.scope?.kind!=='unit_tree'||!p||!['center.read','org.read'].every(k=>p.permissions.includes(k))||grantStatus(db,g,c.day,c.site)!=='effective')continue;
+  const security={...c.security,grants:[g]},a={
+   day:c.day,personId:c.personId,accountId:c.accountId,permissions:p.permissions,
+   read:(k,id)=>readAuthorized(db,security,c.accountId,k,id,c.day),
+   scope:(k,id,resource)=>canUseTrainingResource(db,security,c.accountId,k,id,c.day,resource),
+   allows:(k,id,resource)=>canUseTrainingResource(db,security,c.accountId,k,id,c.day,resource),
+   canCard:id=>canReadPersonCard(db,security,c.accountId,id,c.day)
+  };
+  const root=a.read('org.read',g.scope.unit_id);
+  if(!root||!a.scope('center.read',g.scope.unit_id,unitResource(g.scope.unit_id)))continue;
+  const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id)&&a.scope('center.read',u.id,unitResource(u.id)));
+  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:g.scope.unit_id,unit:root.data.name,units,instructors:cfg.instructors};
+  all.push({choice,cfg,a,g});
+ }
+ return all.sort((x,y)=>x.choice.title.localeCompare(y.choice.title,'ru')||x.choice.unit.localeCompare(y.choice.unit,'ru')||x.g.id.localeCompare(y.g.id));
+}
+export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
+const sec=(id,title,basis,items,states=WORK)=>({id,title,basis,items,states});
+const summarize=s=>({id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:s.states.map(k=>({key:k,label:STATUS[k],count:s.items===null?null:s.items.filter(x=>x.status===k).length}))});
+function build(db,c,f){
+ const list=liveChoices(db,c);
+ must(list.length,403,'Ролевой дашборд недоступен');
+ must(exact(f,['grant_id','unit_id','from','to'])&&isId(f.grant_id)&&(f.unit_id===''||isId(f.unit_id))&&typeof f.from==='string'&&f.from&&metricScopeValid({...f,day:c.day}),400,'Неверная область или период ролевого дашборда');
+ const found=list.find(x=>x.g.id===f.grant_id);
+ must(found,404,'Рабочая роль недоступна');
+ const {choice,cfg,a,g}=found;
+ must(!f.unit_id||choice.units.some(x=>x.id===f.unit_id),403,'Подразделение вне выбранной рабочей роли');
+ const units=new Map(choice.units.filter(x=>!f.unit_id||x.id===f.unit_id).map(x=>[x.id,x.name])),unit=id=>units.get(id)??null;
+ const rights=(...ks)=>ks.every(k=>a.permissions.includes(k)&&[...units.keys()].every(id=>a.scope(k,id,unitResource(id))));
+ const person=id=>a.read('person.read_directory',id)?.data||a.read('person.read_basic',id)?.data||null;
+ const card=id=>a.canCard(id)?route('person',id):null;
+ const ops=rows(db,'SELECT id,unit_id,code,name FROM operation WHERE archived=0 ORDER BY name,id').filter(o=>units.has(o.unit_id));
+ const opMap=new Map(ops.map(o=>[o.id,o])),opsOK=rights('operation.read')&&ops.every(o=>a.read('operation.read',o.id));
+ const sections=[];
+ const labelFor=(t,op)=>[person(t.trainee_id)?.display_name,op?.name].filter(Boolean).join(' · ');
+ const relevant=t=>t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]));
+ const candidates=opsOK&&rights('training.read','training.detail')?rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' ORDER BY due_on,id").filter(t=>opMap.has(t.operation_id)&&relevant(t)):null;
+ let training=null;
+ if(candidates){
+  training=[];
+  for(const t of candidates){
+   const op=opMap.get(t.operation_id),pr=progressFor(db,t),lesson=lessonSchedule(db,t);
+   const v=recordAccess(db,a,'training',t.id),learner=person(t.trainee_id),teacher=person(t.mentor_id);
+   if(!v||!learner||!teacher||!pr.facts.every(q=>a.scope('training.detail',t.id,trainingAssignmentResource(db,t.id,a.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10))))){training=null;break}
+   const closed=t.state==='completed',due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on;
+   training.push({key:t.id,label:labelFor(t,op),unit_id:op.unit_id,unit:unit(op.unit_id),date:due,person_id:t.mentor_id,person:teacher.display_name,has_fact:pr.intro,status:roleWorkStatus({fact:pr.intro,due_on:due,closed},a.day),
+    detail:(closed?'Обучение завершено':!t.approval_json?'Ожидает согласования':pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,route:scopedRoute(v)});
+  }
+ }
+ if(cfg.instructors){
+  let roster=rights('person.read_directory','role_assignment.read')?[]:null;
+  if(roster){
+   const cohort=instructorWorkPeriods(db,a.day,a.day).filter(x=>x.periods.some(p=>units.has(p.unit_id)));
+   for(const p of cohort){
+    const who=person(p.personId),emp=p.periods.filter(x=>units.has(x.unit_id)),roleRows=rows(db,"SELECT r.id FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE r.person_id=? AND b.archived=0 AND r.valid_from<=? AND (r.valid_to IS NULL OR r.valid_to>=?)",[p.personId,a.day,a.day]);
+    if(!who||new Set(emp.map(x=>x.unit_id)).size!==1||!roleRows.length||!roleRows.every(x=>a.read('role_assignment.read',x.id))){roster=null;break}
+    roster.push({id:p.personId,name:who.display_name,unit_id:emp[0].unit_id});
+   }
+  }
+  let authored=roster&&opsOK&&rights('sop.read_history')?[]:null;
+  if(authored){
+   // Author of a revision is the actor of its registered create/revise event,
+   // not its approver, editor, publication signer, or review owner.
+   const byId=new Map(roster.map(x=>[x.id,x]));
+   const records=rows(db,"SELECT DISTINCT r.id,r.created_at,r.state,d.operation_id,ac.person_id FROM lc81_audit la JOIN lc81_account ac ON ac.id=la.actor_account_id JOIN document_revision r ON r.id=la.target_id JOIN document d ON d.id=r.document_id WHERE la.action IN('sop.create','sop.revise') AND d.kind='sop' AND substr(r.created_at,1,10) BETWEEN ? AND ? ORDER BY r.created_at,r.id",[f.from,f.to]).filter(x=>opMap.has(x.operation_id)&&byId.has(x.person_id));
+   for(const x of records){
+    const v=a.read('sop.read_history',x.id),p=byId.get(x.person_id),op=opMap.get(x.operation_id);
+    if(!v){authored=null;break}
+    authored.push({key:x.id,label:v.data.code+' · '+v.data.title,person:p.name,person_id:p.id,unit_id:op.unit_id,unit:unit(op.unit_id),date:x.created_at.slice(0,10),status:'fact',detail:'Редакция '+v.data.version_no+' · '+(STATUS[x.state]||x.state),route:route('sop',x.id)});
+   }
+   if(authored)for(const p of roster)if(!authored.some(x=>x.person_id===p.id))authored.push({key:'sop:'+p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status:'no_fact',detail:'Нет зарегистрированных новых редакций в выбранном периоде. Это не отсутствие задания и не просрочка.',route:card(p.id)});
+  }
+  const instructors=roster&&training?roster.map(p=>{
+   const list=training.filter(x=>x.person_id===p.id),status=!list.length?'no_assignment':list.some(x=>x.status==='overdue')?'overdue':list.some(x=>x.status==='no_fact')?'no_fact':'fact';
+   let auth=null;
+   if(opsOK&&rights('authorization.read')){
+    const q=rows(db,'SELECT id,operation_id FROM mentor_authorization WHERE person_id=?',[p.id]).filter(x=>opMap.has(x.operation_id));
+    if(q.every(x=>a.read('authorization.read',x.id)))auth=q.filter(x=>authorizationValid(db,x.id,a.day)).length;
+   }
+   const sopCount=authored===null?null:authored.filter(x=>x.person_id===p.id&&x.status==='fact').length;
+   return {key:p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status,detail:'Назначений: '+list.length+' · вводная часть проведена: '+list.filter(x=>x.has_fact).length+' · просрочено: '+list.filter(x=>x.status==='overdue').length+' · действующих полномочий по операциям: '+(auth??'недоступно')+' · новых редакций СОП за период: '+(sopCount??'недоступно'),
+    assignments:list.length,facts:list.filter(x=>x.has_fact).length,missing:list.filter(x=>x.status==='no_fact').length,late:list.filter(x=>x.status==='overdue').length,sop_count:sopCount,route:card(p.id)};
+  }):null;
+  sections.push(sec('instructors',choice.profile==='LC81_TWI_INTERNAL_TRAINER'?'Мои инструкторы':'Инструкторы подразделений','Действующие роли и кадровые назначения на сегодня; приоритет: просрочка, нет факта, нет назначения, факт. Только выбранные подразделения.',instructors));
+  sections.push(sec('training','Обучение по СОП','Все открытые обучения плюс завершённые с назначением, сроком или фактом в выбранном периоде. Факт — завершённая вводная часть JI; срок — занятия или всего обучения.',training,['no_fact','overdue','fact']));
+  for(const [id,title,sourceType,kind,factType,factColumn,required] of [
+   ['practical','Практическая оценка','practical_assignment','assessment','assessment','completed_assessment_id',['assessment.read','assessment.detail']],
+   ['audit','Аудит первого уровня','training_assignment','audit','audit','completed_audit_id',['audit.read','audit.detail']]
+  ]){
+   let items=training&&rights('calendar.read','calendar.detail',...required)?[]:null;
+   if(items)for(const t of candidates){
+    const source=training.find(x=>x.key===t.id),plans=rows(db,'SELECT * FROM schedule_event WHERE kind=? AND source_type=? AND source_id=? ORDER BY due_on,id',[kind,sourceType,t.id]).filter(s=>!['cancelled','replanned'].includes(scheduleDisplayState(db,s)));
+    if(!plans.length){items.push({...source,key:id+':'+t.id,date:null,status:'no_assignment',detail:'Нет действующего назначения оценки / аудита. Источник — обучение.',route:source.route});continue}
+    for(const s of plans){
+     const v=recordAccess(db,a,'schedule',s.id),state=scheduleDisplayState(db,s);
+     const fact=state==='done'&&s[factColumn]?recordAccess(db,a,factType,s[factColumn]):null;
+     if(!v||state==='done'&&!fact){items=null;break}
+     items.push({...source,key:s.id,date:s.due_on,status:roleWorkStatus({fact:!!fact,due_on:s.due_on,closed:state==='done'},a.day),
+      detail:state==='needs_replan'?'Факт аннулирован · требуется перепланирование':fact?'Принятый сервером результат':s.due_on<a.day?'Срок прошёл, принятого результата нет':'Назначение открыто, принятого результата нет',route:scopedRoute(fact||v),plan_route:scopedRoute(v)});
+    }
+    if(!items)break;
+   }
+   sections.push(sec(id,title,'По тем же назначениям обучения: нет плана, открытый план без принятого результата, просроченный план, принятый факт. Отменённые планы не считаются назначениями.',items));
+  }
+  sections.push(sec('sop_activity','Разработка СОП инструкторами','Точные события создания / новой редакции за период. Отсутствие такой записи не означает невыполненное задание.',authored,['no_fact','fact']));
+  const year=a.day.slice(0,4);
+  const annual=rights('authorization.read','audit.read','audit.detail','person.read_basic')?annualCohort(db,a,year).filter(x=>x.periods.some(p=>units.has(p.unit_id))):null;
+  const annualItems=annual&&annual.every(x=>annualReadable(db,a,x))?annual.map(g=>{
+   const y=annualRow(a,g);
+   return {key:y.person_id,label:y.person,person:y.person,person_id:y.person_id,unit_id:null,unit:null,date:year+'-12-31',status:y.required===null?'unconfirmed':y.remaining===0?'fact':y.actual>0?'remaining':'no_fact',
+    detail:y.required===null?y.status:'Норма '+y.required+' · зачтено '+y.actual+' · осталось '+y.remaining,route:{type:'annual_l1',id:y.person_id,year,unit_id:f.unit_id}};
+  }):null;
+  sections.push(sec('annual','Годовой контроль L1','Текущий календарный год, независимо от выбранного периода. Только полная доступная история по сотруднику, без частичного знаменателя.',annualItems,['unconfirmed','no_fact','remaining','fact']));
+ }
+ // Full revision history is available only under the selected role. Narrow
+ // signatories get current published revisions, never hidden draft counts.
+ const history=rights('sop.read_history'),published=rights('sop.read_effective');
+ let sop=opsOK&&(history||published)?[]:null;
+ if(sop){
+  const current=new Map(currentSopReviewRows(db).filter(r=>units.has(r.unit_id)).map(r=>[r.id,r]));
+  const versions=rows(db,"SELECT r.id,r.state,r.version_no,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.kind='sop' AND d.archived=0 AND r.state IN('effective','draft','review','approved') ORDER BY d.code,r.version_no DESC").filter(x=>opMap.has(x.operation_id)&&(history||x.state==='effective'));
+  for(const r of versions){
+   const op=opMap.get(r.operation_id),v=a.read(history?'sop.read_history':'sop.read_effective',r.id);
+   if(!v){sop=null;break}
+   const cr=current.get(r.id),owner=history&&cr?sopReviewOwner(db,cr,a.day):null,ownerName=owner?.person_id?person(owner.person_id)?.display_name:null;
+   if(owner?.person_id&&!ownerName){sop=null;break}
+   let status=r.state,detail=op.name+' · редакция '+r.version_no,date=null;
+   if(history&&cr){
+    date=cr.review_due;
+    status=date&&date<a.day?'overdue':!owner?.person_id?'no_assignment':!date?'no_fact':'effective';
+    detail+=' · '+(ownerName?'Ответственный: '+ownerName:'Ответственный не назначен')+' · '+(date?'Актуализация до '+date:'Нет основания срока актуализации');
+   }else if(!history)detail+=' · только действующие редакции; черновики и ответственность не входят в область прав';
+   sop.push({key:r.id,label:v.data.code+' · '+v.data.title,unit_id:op.unit_id,unit:unit(op.unit_id),date,status,detail,route:route('sop',r.id)});
+  }
+  if(sop)for(const op of ops)if(!versions.some(r=>r.operation_id===op.id)){
+   sop.push({key:'operation:'+op.id,label:op.code+' · '+op.name,unit_id:op.unit_id,unit:unit(op.unit_id),date:null,status:'no_fact',detail:history?'Нет действующей или открытой редакции СОП':'Нет действующей СОП; состояние черновиков не раскрывается',route:route('operation',op.id)});
+  }
+ }
+ sections.push(sec('sop','Состояние СОП в закреплённых подразделениях',history?'Действующие и открытые редакции; срок пересмотра, ответственный и операции без СОП. Действующая и новая открытая редакция учитываются отдельно.':'Только опубликованные СОП и операции без действующей СОП. Не выводятся сведения о закрытых черновиках и подписантах.',sop,history?['no_assignment','no_fact','overdue','effective','draft','review','approved']:['no_fact','effective']));
+ if(cfg.stages.length){
+  const list=c.approval?approvalPlanItems(db,c.approval,{mode:'plan',from:'0001-01-01',to:'9999-12-31'}):[];
+  const approvals=list.flatMap(x=>{
+   const stage=x.route?.stage;if(!cfg.stages.includes(stage))return [];
+   const r=one(db,'SELECT d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=?',[x.route.id]),op=r&&opMap.get(r.operation_id);
+   if(!op||!a.read('operation.read',op.id)||c.approval.eligible(stage,c.accountId,op.id)?.grant_id!==g.id)return [];
+   return [{key:x.key,label:x.title,unit_id:op.unit_id,unit:unit(op.unit_id),date:x.date,status:x.overdue?'overdue':x.pending?'no_fact':'planned',detail:x.type+' · '+x.state,route:x.route}];
+  });
+  sections.push(sec('approvals','Мои решения по СОП','Только активный этап и точный подписной грант выбранной рабочей роли.',approvals,['no_fact','overdue','planned']));
+ }
+ if(cfg.instructors){
+  let tasks=rights('task.read','task.detail')?[]:null;
+  if(tasks)for(const t of rows(db,"SELECT * FROM action_item WHERE state IN('open','in_progress','implemented','ineffective') ORDER BY due_on,id")){
+   const e=rows(db,'SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[t.owner_id,a.day,a.day]);
+   if(e.length!==1||!units.has(e[0].unit_id))continue;
+   const v=recordAccess(db,a,'task',t.id),p=person(t.owner_id);if(!v||!p){tasks=null;break}
+   tasks.push({key:t.id,label:t.title,person:p.display_name,person_id:t.owner_id,unit_id:e[0].unit_id,unit:unit(e[0].unit_id),date:t.due_on,status:t.due_on&&t.due_on<a.day?'overdue':'open',detail:actionStatus(db,t),route:scopedRoute(v)});
+  }
+  sections.push(sec('tasks','Открытые мероприятия','Ответственные по текущим кадровым назначениям выбранных подразделений; без скрытых источников.',tasks,['open','overdue']));
+ }
+ return {day:a.day,choice,scope:f,sections};
+}
+export function roleDashboardView(db,c,f){
+ const b=build(db,c,f);
+ return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.map(summarize)};
+}
+export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0){
+ must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверный фильтр источников');
+ const b=build(db,c,f),s=b.sections.find(x=>x.id===section);
+ must(s&&s.items!==null&&(status===''||s.states.includes(status)),404,'Источники показателя недоступны');
+ if(personId)must(b.sections.find(x=>x.id==='instructors')?.items?.some(x=>x.person_id===personId),404,'Инструктор вне рабочей области');
+ const items=s.items.filter(x=>(!status||x.status===status)&&(!personId||x.person_id===personId));
+ return {day:b.day,section:s.id,title:s.title,basis:s.basis,status,person_id:personId,total:items.length,offset,limit:50,items:items.slice(offset,offset+50).map(x=>({...x,status_label:STATUS[x.status]}))};
+}

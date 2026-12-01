@@ -13,6 +13,7 @@ import {makeSop} from './lc4-fixture.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {progressFor} from '../src/modules/training/training-facts.js';
 import {trainingAssignmentResource} from '../server/lc81/read-policy.mjs';
+import {roleWorkStatus} from '../server/lc81/lc9-role-dashboard.mjs';
 import {RETIRED_LC9_TABLES,checkCleanLc9Schema,isCleanLc9,createCleanLc9Schema} from '../src/core/lc9-clean-schema.js';
 import {trainingMethods,practicalCriteria,AUDIT_CODE,SELF_CODE,PRACTICAL_CODE,CORPORATE_SCALE_NAME,CORPORATE_SCALE_LEVELS,authorizationValid,externalAuthorizationBasis} from '../src/modules/training/domain.js';
 const reject=status=>e=>e?.status===status;
@@ -257,6 +258,41 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // Use only the synthetic SOP content builder, not the pilot data or domain
   // event writer. All business mutations and decisions use authenticated HTTP.
   const author=instructor.actual,reviewer=trainer.actual;
+  // CLEAN-4C1: choose one real current role grant, not permission unions.
+  const nativeDashOptions=await ok('center/role-options',reviewer.cookie);
+  const trainerDash=nativeDashOptions.choices.find(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER');
+  assert.equal(trainerDash.grant_id,trainer.approved.grant_id);
+  assert(trainerDash.units.some(x=>x.id===saved.unit_id));assert(!trainerDash.units.some(x=>x.id===foreign.id));
+  const nativeDashScope={grant_id:trainerDash.grant_id,unit_id:'',from:saved.day.slice(0,7)+'-01',to:saved.day};
+  const roleQuery=(endpoint,scope,extra={})=>'center/role-'+endpoint+'?'+new URLSearchParams({...scope,...extra});
+  const roleView=(u=reviewer,scope={})=>ok(roleQuery('view',{...nativeDashScope,...scope}),u.cookie);
+  const roleEvidence=(section,state='',u=reviewer,scope={},extra={})=>ok(roleQuery('evidence',{...nativeDashScope,...scope},{section,status:state,...extra}),u.cookie);
+  const sectionState=(view,section,state)=>view.sections.find(x=>x.id===section)?.statuses.find(x=>x.key===state)?.count;
+  assert.equal((await ok('center/role-options',author.cookie)).choices.length,0);
+  assert(!((await ok('session',author.cookie)).user.workspace_actions.includes('center.read')));
+  assert(!((await ok('session',author.cookie)).user.workspace_actions.includes('mentoring.view')));
+  assert.equal((await req(roleQuery('view',nativeDashScope),author.cookie)).status,403);
+  assert.equal((await req(roleQuery('view',{...nativeDashScope,unit_id:foreign.id}),reviewer.cookie)).status,403);
+  assert.equal((await req(roleQuery('view',{...nativeDashScope,grant_id:directorGrant.grant_id}),reviewer.cookie)).status,404);
+  assert.equal((await req(roleQuery('evidence',{...nativeDashScope,unit_id:foreign.id},{section:'sop',status:'no_fact'}),reviewer.cookie)).status,403);
+  assert.equal(sectionState(await roleView(),'instructors','no_assignment'),1);
+  assert.deepEqual((await roleEvidence('instructors','no_assignment')).items.map(x=>x.route),[{type:'person',id:instructor.person.id}]);
+  assert((await roleEvidence('sop','no_fact')).items.some(x=>x.route?.type==='operation'&&x.route.id===nativeOperation.id));
+  const protectedDirectorScope={grant_id:directorGrant.grant_id,unit_id:saved.unit_id};
+  const protectedSafetyScope={grant_id:safetyGrant.grant_id,unit_id:saved.unit_id};
+  const protectedEngineeringScope={grant_id:engineerGrant.grant_id,unit_id:saved.unit_id};
+  const safetyChoices=(await ok('center/role-options',safetyLogin.cookie)).choices;
+  assert(safetyChoices.some(x=>x.grant_id===safetyGrant.grant_id));
+  assert(safetyChoices.some(x=>x.grant_id===manager.approved.grant_id));
+  assert(!((await roleView(safetyLogin,protectedSafetyScope)).sections.some(x=>x.id==='training'||x.id==='instructors')));
+  assert(!((await roleView(directorLogin,protectedDirectorScope)).sections.some(x=>x.id==='training'||x.id==='instructors')));
+  assert.equal((await req(roleQuery('evidence',{...nativeDashScope,...protectedSafetyScope},{section:'training',status:''}),safetyLogin.cookie)).status,404);
+  assert.equal(roleWorkStatus({assigned:false,fact:false},saved.day),'no_assignment');
+  assert.equal(roleWorkStatus({fact:false,due_on:saved.day},saved.day),'no_fact');
+  assert.equal(roleWorkStatus({fact:false,due_on:saved.day},plus(saved.day,1)),'overdue');
+  assert.equal(roleWorkStatus({fact:true,closed:true,due_on:saved.day},plus(saved.day,1)),'fact');
+  assert.equal(roleWorkStatus({fact:true,closed:false,due_on:saved.day},plus(saved.day,1)),'overdue');
+  console.log('LC95_CLEAN4C1_NATIVE_ROLE_SCOPE_NO_ASSIGNMENT_AND_DATE_BOUNDARY_OK');
   const authorCookie=author.cookie;
   const nativeCtx={kind:'sop',command:'create',id:null,revision_id:null,operation_id:nativeOperation.id,origin_id:null,origin_revision:null};
   const nativeSource=await makeSop('Первая инструкция LC9');
@@ -265,6 +301,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const nativeDraft=await ok('library/save',authorCookie,{request_id:randomUUID(),context:nativeCtx,expected_revision:initialOpen.expected_revision,title:'Первая инструкция LC9',code:'LC9-NATIVE-PROTECTED-SOP',observed_at:null,text:nativeSource.text});
   assert.equal(nativeDraft.state,'draft');
   const nativeRevision=nativeDraft.revision_id;
+  assert((await roleEvidence('sop','draft')).items.some(x=>x.route?.id===nativeRevision));
+  const directorDraftView=await roleEvidence('sop','',directorLogin,protectedDirectorScope);
+  assert(!JSON.stringify(directorDraftView).includes(nativeRevision),'Narrow signatory cannot see hidden draft in dashboard');
+  assert(directorDraftView.items.some(x=>x.route?.type==='operation'&&x.route.id===nativeOperation.id));
   await ok('library/passport',authorCookie,{id:nativeDraft.id,revision_id:nativeRevision,expected_revision:nativeDraft.rev,print_format:'portrait',changed_on:saved.day});
   const nativeDetail=u=>ok('sop-approval/detail?id='+nativeRevision,u.cookie);
   const nativeEffective=async u=>(await ok('resources?action=sop.read_effective',u.cookie)).items.some(r=>r.revision_id===nativeRevision||r.id===nativeRevision);
@@ -285,6 +325,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const u of [author,registrarLogin,admin])assert([403,404].includes((await req('sop-approval/change',u.cookie,deniedDecision)).status));
   for(const stage of ['safety','engineering','twi','director']){
    const d=await nativeDetail(routeActors[stage]);assert.deepEqual(d.can_decide,[stage]);
+   const selectedScope={safety:protectedSafetyScope,engineering:protectedEngineeringScope,twi:{},director:protectedDirectorScope}[stage];
+   const pendingSop=await roleEvidence('approvals','no_fact',routeActors[stage],selectedScope);
+   assert(pendingSop.items.some(x=>x.route?.id===nativeRevision&&x.route.round_id===d.round.id&&x.route.stage===stage),'Exact active approval in '+stage+' role');
    await ok('sop-approval/change',routeActors[stage].cookie,await decisionFields(stage));
    assert.equal(await nativeEffective(author),false);
   }
@@ -304,6 +347,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(finalNative.round.decisions.filter(x=>x.command==='approve').length,4);
   assert.equal(finalNative.round.decisions.filter(x=>x.command==='publish').length,1);
   assert(finalNative.impact.record.activated_at);assert.equal(await nativeEffective(author),true);
+  assert((await roleEvidence('sop','effective')).items.some(x=>x.route?.id===nativeRevision));
+  assert((await roleEvidence('sop_activity','fact')).items.some(x=>x.route?.id===nativeRevision&&x.person_id===instructor.person.id));
+  assert((await roleEvidence('sop','effective',directorLogin,protectedDirectorScope)).items.some(x=>x.route?.id===nativeRevision));
+  assert.equal((await roleEvidence('approvals','',directorLogin,protectedDirectorScope)).total,0);
+  console.log('LC95_CLEAN4C1_NATIVE_SOP_STATES_AND_EXACT_APPROVER_SCOPE_OK');
   console.log('LC95_CLEAN4B_NATIVE_HTTP_INSTRUCTOR_SOP_SCOPED_IMPACT_DIRECTOR_PUBLISH_OK');
   // CLEAN-4B2: separate ordinary trainee, explicit direct manager, live
   // instructor and two signatures. No pilot data or domain test writes.
@@ -329,9 +377,19 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await trainingCommand(safetyLogin,'approve_responsible',{note:'Непосредственный руководитель'});
   await trainingCommand(head,'approve_head',{note:'Руководитель подразделения'});
   assert((await liveDetail(author)).approved);
+  const noFactDash=await roleView();
+  assert.equal(sectionState(noFactDash,'instructors','no_fact'),1);
+  assert.equal(sectionState(noFactDash,'training','no_fact'),1);
+  assert.equal(sectionState(noFactDash,'practical','no_assignment'),1);
+  assert.equal(sectionState(noFactDash,'audit','no_assignment'),1);
+  assert((await roleEvidence('training','no_fact')).items.some(x=>x.route.id===liveTraining.id));
+  assert((await roleEvidence('practical','no_assignment')).items.some(x=>x.route.id===liveTraining.id));
+  assert.equal(sectionState(await roleView(safetyLogin,{grant_id:manager.approved.grant_id,unit_id:saved.unit_id}),'training','no_fact'),1);
   const practicalOptions=await ok('calendar/options?type=practical&source_id='+liveTraining.id,reviewer.cookie);
   assert.deepEqual(practicalOptions.owners.map(x=>x.id),[instructor.person.id]);
   const livePlan=await ok('calendar/create',reviewer.cookie,{type:'practical',source_id:liveTraining.id,source_rev:(await liveDetail(reviewer)).rev,owner_id:instructor.person.id,due_on:saved.day});
+  assert.equal(sectionState(await roleView(),'practical','no_fact'),1);
+  assert.deepEqual((await roleEvidence('practical','no_fact')).items.map(x=>x.route),[{type:'schedule',id:livePlan.id}]);
   assert.equal((await req('calendar/create',reviewer.cookie,{type:'practical',source_id:liveTraining.id,source_rev:(await liveDetail(reviewer)).rev,owner_id:instructor.person.id,due_on:plus(saved.day,1)})).status,409);
   const planDetail=u=>ok('calendar/detail?id='+livePlan.id,u.cookie);
   const ownPractical=()=>ok('quality/planned-practical?id='+livePlan.id,author.cookie);
@@ -478,6 +536,27 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual([afterQuality.practical.id,afterQuality.qualification.id,afterQuality.admission],[completedNative.practical.id,completedNative.qualification.id,completedNative.admission]);
   assert.equal((await ok(annualPath,auditOwner.cookie)).items[0].actual,1,'Self-evaluation is not an L1 audit');
   console.log('LC95_CLEAN4B3_NATIVE_SELF_16_DRAFT_RETURN_REVIEW_IMMUTABLE_SEPARATE_FROM_ANNUAL_OK');
+  const finalDash=await roleView(),exactUnitDash=await roleView(reviewer,{unit_id:saved.unit_id});
+  for(const view of [finalDash,exactUnitDash]){
+   assert.equal(sectionState(view,'instructors','fact'),1);assert.equal(sectionState(view,'training','fact'),1);
+   assert.equal(sectionState(view,'practical','fact'),1);assert.equal(sectionState(view,'audit','fact'),1);
+   assert.equal(sectionState(view,'sop','effective'),1);
+  }
+  const drillInstructor=(await roleEvidence('instructors','fact')).items[0];
+  assert.equal(drillInstructor.person_id,instructor.person.id);assert.equal(drillInstructor.assignments,1);assert.equal(drillInstructor.facts,1);assert.equal(drillInstructor.sop_count,1);
+  const drillTraining=await roleEvidence('training','fact',reviewer,{}, {person_id:instructor.person.id});
+  assert.deepEqual(drillTraining.items.map(x=>x.route),[{type:'training',id:liveTraining.id}]);
+  const drillPractical=(await roleEvidence('practical','fact')).items[0];
+  assert.deepEqual(drillPractical.route,{type:'assessment',id:recordedPractical.practical_id});assert.equal(drillPractical.plan_route.id,livePlan.id);
+  const drillAudit=(await roleEvidence('audit','fact')).items[0];
+  assert.deepEqual(drillAudit.route,{type:'audit',id:recordedAudit.audit_id});assert.equal(drillAudit.plan_route.id,liveAuditPlan.id);
+  assert((await roleEvidence('annual','')).items.some(x=>x.person_id===instructor.person.id&&x.detail.includes('зачтено 1')&&x.detail.includes('осталось 2')));
+  assert.equal((await roleEvidence('training','fact',reviewer,{}, {offset:50})).items.length,0);
+  assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'training',status:'fact',person_id:registrarPerson.id}),reviewer.cookie)).status,404);
+  assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'training',status:'fact'}),registrarLogin.cookie)).status,403);
+  assert(!((await ok('session',learner.cookie)).user.workspace_actions.includes('center.read')));
+  if(nativeBrowser)await nativeBrowser.inspectDashboard({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,instructorId:instructor.person.id,trainingId:liveTraining.id,revisionId:nativeRevision,day:saved.day});
+  console.log('LC95_CLEAN4C1_NATIVE_ROLE_DASHBOARD_EXACT_FACTS_AND_DRILLDOWN_OK');
 
 
   await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
@@ -493,6 +572,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert.equal((await req('lc9/admin-revoke',head.cookie,revoke)).status,403);
    assert.equal((await ok('lc9/admin-revoke',admin.cookie,revoke)).state,'revoked');
    assert(!s.session(account.id,1).permissions.includes(t.right));
+   if(t.key==='INTERNAL_TRAINER'){
+    const revokedTrainer=await login('ordinary-twi-1',trainer.account.issued_password);
+    assert.equal((await ok('center/role-options',revokedTrainer.cookie)).choices.length,0);
+    assert.equal((await req(roleQuery('view',nativeDashScope),revokedTrainer.cookie)).status,403);
+   }
   }
   // Future employment change must not strand the sole access administrator.
   const old=s.employmentDetail(hid.account_id,1,aid.employment_id);

@@ -22,6 +22,7 @@ import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,r
 import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
+import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS,SHARED_LIBRARY_WORKSPACES} from './shared-library.mjs';
@@ -141,6 +142,13 @@ function sessionView(db,a,withWorkspace=true){
  const epoch=types.length?one(db,'SELECT count(*) n FROM change_event WHERE entity_type IN ('+types.map(()=>'?').join(',')+')',types).n:0;
  const currentEmployment=a.person_id?employment(db,a.person_id,d)[0]?.id??null:null;
  const access=trainingAccess(db,a,d),work=workspaceActions(db,access,a.bootstrap===1),approval=approvalAccess(db,a,d);
+ if(isCleanLc9(db)){
+  const choices=roleDashboardOptions(db,lc9AdminContext(db,a)).choices;
+  view.role_dashboards=choices.map(({units,...choice})=>choice);
+  const pos=work.indexOf('mentoring.view'),roster=choices.some(x=>x.instructors);
+  if(pos>=0&&!roster)work.splice(pos,1);
+  if(pos<0&&roster)work.push('mentoring.view');
+ }
  if(shiftWork&&shiftWorkspaceGrants(db,lc9AdminContext(db,a)).length)work.push('lc9.shift.read');
  if(lc9_admin.request)work.push('lc9.access.request');
  if(lc9_admin.access)work.push('lc9.access.manage','lc9.admin.overview','lc9.admin.accounts','lc9.admin.integrations','lc9.admin.journal');
@@ -1118,6 +1126,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   createSchedule(actor,revision,input){return mutate(db=>createSchedule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   changeSchedule(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'audit',input?.id);return changeSchedule(db,a,input)})},
   centerOptions(actor,revision,kind){return read(db=>centerOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
+  roleDashboardOptions(actor,revision){return read(db=>roleDashboardOptions(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
+  roleDashboardView(actor,revision,scope){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope)})},
+  roleDashboardEvidence(actor,revision,scope,section,status,person,offset){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset)})},
   historyOptions(actor,revision){return read(db=>historyOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   historyList(actor,revision,offset){return read(db=>historyList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),offset))},
   historyDetail(actor,revision,id){return read(db=>historyDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
