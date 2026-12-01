@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {PilotError} from '../lc74-store.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
-import {leadershipSpec,leadershipManagePolicy,leadershipUnitAllowed,leadershipGrantRecord} from './lc9-leadership-boundary.mjs';
+import {leadershipSpec,leadershipManagePolicy,leadershipUnitAllowed,leadershipGrantRecord,leadershipReportRoles,COMMERCIAL_AREA_ROLE} from './lc9-leadership-boundary.mjs';
 import {leadershipTree,leadershipCurrentEmployment,leadershipPrincipalGrants,leadershipLiveGrants} from './lc9-leadership-dashboard.mjs';
 import {changeOrgLinks,shiftUnitAt} from './lc9-org-links.mjs';
 import {shiftBasisRecord} from './lc9-shift-grants.mjs';
@@ -51,11 +51,11 @@ function reportLimit(db,c,tree,e,g,link=null){
 }
 function eligible(db,c,tree){
  const currentLinks=links(db,'direct').filter(r=>end(r)>=c.day);
- const candidates=[];
- for(const a of rows(db,"SELECT DISTINCT a.person_id FROM person_assignment a JOIN role_assignment r ON r.person_id=a.person_id JOIN business_role b ON b.id=r.role_id WHERE b.code=? AND b.archived=0 AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[tree.spec.report,c.day,c.day,c.day,c.day])){
+ const candidates=[],roles=leadershipReportRoles(tree.spec);
+ for(const a of rows(db,"SELECT DISTINCT a.person_id FROM person_assignment a JOIN role_assignment r ON r.person_id=a.person_id JOIN business_role b ON b.id=r.role_id WHERE b.code IN ("+roles.map(()=>'?').join(',')+") AND b.archived=0 AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[...roles,c.day,c.day,c.day,c.day])){
   const e=leadershipCurrentEmployment(db,a.person_id,c.day);
   if(!e||e.person_id===c.personId||!inBranch(db,c,tree,e.unit_id)||currentLinks.some(r=>r.subject_employment_id===e.id))continue;
-  const grants=leadershipPrincipalGrants(db,c,e,tree.spec.report);
+  const grants=roles.flatMap(k=>leadershipPrincipalGrants(db,c,e,k));
   if(grants.length!==1)continue;
   const g=grants[0],limit=reportLimit(db,c,tree,e,g);
   if(limit<c.day||g.scope.kind==='shift'&&tree.shifts.some(s=>s.some(x=>x.grant.scope.unit_id===g.scope.unit_id&&x.grant.scope.shift_id===g.scope.shift_id)))continue;
@@ -133,7 +133,7 @@ export function leadershipManagement(db,c,grantId,offset=0){
  must(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверная страница поручений');
  const probe=uuid(),recipients=tree.first.filter(x=>!!prospectiveRecipient(db,c,tree,x,probe)).map(x=>({person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link)}));
  const t=taskRows(db,c,tree),sort=t.visible.sort((a,b)=>a.t.due_on.localeCompare(b.t.due_on)||a.t.id.localeCompare(b.t.id));
- return {day:c.day,grant_id:tree.grant.id,role:tree.spec.name,branch:tree.spec.branch,subordinate_role:tree.spec.report==='LC81_TWI_SHIFT_HEAD'?'Начальник смены':'Начальник производства',
+ return {day:c.day,grant_id:tree.grant.id,role:tree.spec.name,branch:tree.spec.branch,subordinate_role:tree.spec.key==='commercial_director'?'Начальник смены или руководитель подразделения':tree.spec.report==='LC81_TWI_SHIFT_HEAD'?'Начальник смены':'Начальник цеха',can_substitute:tree.spec.report==='LC81_TWI_SHIFT_HEAD',
   links:directRows(db,c,tree),candidates:eligible(db,c,tree),substitutions:substitutions(db,c,tree),recipients,tasks:{total:sort.length,offset,limit:50,restricted:t.restricted,items:sort.slice(offset,offset+50).map(v=>taskView(db,c,tree,v,recipients))}};
 }
 export function leadershipTaskSection(db,c,tree,f){
@@ -231,6 +231,6 @@ export function checkLeadershipTaskIntegrity(db){
   const g=one(db,'SELECT g.*,b.code,a.person_id FROM lc81_grant g JOIN business_role b ON b.id=g.role_id JOIN lc81_account a ON a.id=g.account_id WHERE g.id=?',[m.grant_id]),s=g&&leadershipSpec(g.code),basis=g&&leadershipGrantRecord(db,g.id);
   const target=one(db,'SELECT g.*,b.code,a.person_id FROM lc81_grant g JOIN business_role b ON b.id=g.role_id JOIN lc81_account a ON a.id=g.account_id WHERE g.id=?',[m.owner_grant_id]),l=exists(db,'lc9_reporting_line')&&one(db,'SELECT * FROM lc9_reporting_line WHERE id=?',[m.reporting_id]);
   const e=one(db,"SELECT * FROM change_event WHERE id=? AND entity_type='action_item' AND entity_id=? AND operation='create'",[m.creation_event_id,id]),p=e&&JSON.parse(e.payload_json);
-  must(g&&s&&basis&&g.account_id===m.account_id&&g.person_id===m.actor_id&&basis.branch===m.branch&&basis.unit_id===m.unit_id&&target?.code===s.report&&target.person_id===m.owner_id&&m.owner_id!==m.actor_id&&l?.kind==='direct'&&l.manager_employment_id===g.employment_id&&l.subject_employment_id===target.employment_id&&p?.owner_id===m.owner_id&&p.title===t.title&&p.due_on===t.due_on&&p.response_id===null&&p.subject_id===null&&p.kind==='corrective'&&!!one(db,"SELECT id FROM lc81_audit WHERE action='task.create' AND actor_account_id=? AND target_id=?",[m.account_id,m.creation_event_id]),503,'Нет исходного полномочия и события поручения');
+  must(g&&s&&basis&&g.account_id===m.account_id&&g.person_id===m.actor_id&&basis.branch===m.branch&&basis.unit_id===m.unit_id&&leadershipReportRoles(s).includes(target?.code)&&target.person_id===m.owner_id&&m.owner_id!==m.actor_id&&l?.kind==='direct'&&l.manager_employment_id===g.employment_id&&l.subject_employment_id===target.employment_id&&p?.owner_id===m.owner_id&&p.title===t.title&&p.due_on===t.due_on&&p.response_id===null&&p.subject_id===null&&p.kind==='corrective'&&!!one(db,"SELECT id FROM lc81_audit WHERE action='task.create' AND actor_account_id=? AND target_id=?",[m.account_id,m.creation_event_id]),503,'Нет исходного полномочия и события поручения');
  }
 }

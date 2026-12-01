@@ -54,9 +54,9 @@ function liveChoices(db,c){
   const p=c.security.policies.find(x=>x.role_id===g.role_id&&x.revision===g.policy_revision);
   const leader=r&&p&&leadershipSpec(r.code)?leadershipTree(db,c,g,p,r):null;
   if(leader){
-   const {spec,root,units,subordinateHeads,shiftHeads}=leader,rootName=units.find(x=>x.id===root)?.name;
+   const {spec,root,units,subordinateHeads,commercialHeads,shiftHeads}=leader,rootName=units.find(x=>x.id===root)?.name;
    if(!rootName)continue;
-   const scope_revision=createHash('sha256').update(JSON.stringify([units,...[...subordinateHeads,...shiftHeads].map(x=>[x.link.id,x.link.rev,x.subject.id,x.grant?.id??null])])).digest('hex');
+   const scope_revision=createHash('sha256').update(JSON.stringify([units,...[...subordinateHeads,...commercialHeads,...shiftHeads].map(x=>[x.link.id,x.link.rev,x.subject.id,x.grant?.id??null])])).digest('hex');
    all.push({choice:{grant_id:g.id,profile:r.code,role:r.name,title:spec.title,unit_id:root,unit:rootName,units,instructors:false,leadership:true,can_manage:leader.can_manage,branch:spec.branch,scope_revision},leader,g});continue;
   }
   if(!cfg||g.scope?.kind!=='unit_tree'||!p||!['center.read','org.read'].every(k=>p.permissions.includes(k))||grantStatus(db,g,c.day,c.site)!=='effective')continue;

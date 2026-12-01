@@ -1,7 +1,7 @@
 import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
 import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKnownShift} from './lc9-org-links.mjs';
 import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingIntegrity} from './lc9-grant-binding.mjs';
-import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor} from './lc9-access-requests.mjs';
+import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor,additionalManagerAreaAllowed} from './lc9-access-requests.mjs';
 import {managedTemplate,templateAllowsGrant,templateCatalog,createTemplate,saveTemplateDraft,templatePreview,publishTemplate,effectiveTemplateMenu,checkTemplateIntegrity} from './lc9-role-templates.mjs';
 import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,consoleJournal,aiSettings,changeAiSetting,checkConsoleIntegrity,canCreateConsoleLogin,recordIntegrationChange} from './lc9-admin-console.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
@@ -412,7 +412,8 @@ function grantRecord(db,actor,input,revision,delegated=false){
  if(assignment.role_id===config(db).manager)must(s.kind==='unit_tree'&&s.unit_id===config(db).site,422,'Управляющий назначается на площадку');
  const end=input.valid_to;
  must(end===null||typeof end==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(end)&&Number.isFinite(Date.parse(end+'T00:00:00Z'))&&new Date(end+'T00:00:00Z').toISOString().slice(0,10)===end&&end>=d,422,'Неверный срок');
- const leader=leadershipSpec(roleRow(db,assignment.role_id).code),leaderBasis=leader?leadershipBasis(db,leader.code,s,emp,d):null;
+ const roleCode=roleRow(db,assignment.role_id).code,leader=leadershipSpec(roleCode),leaderBasis=leader?leadershipBasis(db,leader.code,s,emp,d):null;
+ if(isCleanLc9(db)&&roleCode==='LC81_TWI_LINE_MANAGER'&&s.kind==='unit_tree'&&s.unit_id!==emp.unit_id)must(delegated&&additionalManagerAreaAllowed(db,emp,s.unit_id,d)&&end!==null&&(!emp.valid_to||end<=emp.valid_to)&&(!assignment.valid_to||end<=assignment.valid_to),422,'Дополнительная область требует независимого запроса, точной отдельной области и срока');
  if(leader)must(delegated&&leaderBasis&&leadershipPolicy(JSON.parse(p.permissions_json))&&end!==null&&(!emp.valid_to||end<=emp.valid_to)&&(!assignment.valid_to||end<=assignment.valid_to),422,'Руководящий доступ требует независимого запроса, точной ветки и конечного срока');
  const basis=shift?chooseShiftBasis(db,emp.id,s,d,end,assignment.role_id):null;
  if(shift)must(basis&&(!assignment.valid_to||end!==null&&end<=assignment.valid_to),422,'Нет действующего основания смены или срок выходит за его границы');

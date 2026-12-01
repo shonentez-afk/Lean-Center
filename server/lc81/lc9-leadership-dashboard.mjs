@@ -2,12 +2,15 @@
 // Never impersonate a subordinate or use their grant to open a generic card.
 import {one,rows} from '../../src/core/primitives.js';
 import {grantStatus} from './admin-commands.mjs';
-import {LEADERSHIP_PERMISSION,leadershipSpec,leadershipPolicy,leadershipManagePolicy,leadershipUnitAllowed} from './lc9-leadership-boundary.mjs';
+import {LEADERSHIP_PERMISSION,leadershipSpec,leadershipPolicy,leadershipManagePolicy,leadershipUnitAllowed,leadershipReportRoles,COMMERCIAL_AREA_ROLE} from './lc9-leadership-boundary.mjs';
 import {shiftBasisRecord,safeShiftPolicy} from './lc9-shift-grants.mjs';
 import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
 import {trainingAssignmentResource} from './read-policy.mjs';
 import {activityAssignments} from './training-activity.mjs';
+import {ROLE_PRESETS} from './role-presets.mjs';
+import {isRequestedWorkingGrant} from './lc9-access-requests.mjs';
+const commercialAreaPolicy=ROLE_PRESETS.find(p=>p.code===COMMERCIAL_AREA_ROLE).permissions;
 const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[t]);
 export const leadershipCurrentEmployment=(db,id,day)=>{
  const e=rows(db,"SELECT a.*,p.display_name FROM person_assignment a JOIN person p ON p.id=a.person_id WHERE p.archived=0 AND p.id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=?",[id,day,day]);
@@ -21,7 +24,7 @@ export const leadershipLiveGrants=(db,c,e,code)=>{
 export function leadershipPrincipalGrants(db,c,subject,expected){
  return leadershipLiveGrants(db,c,subject,expected).filter(g=>expected==='LC81_TWI_SHIFT_HEAD'?
    g.scope.kind==='shift'&&g.scope.unit_id===subject.unit_id&&g.scope.shift_id===subject.shift_id&&safeShiftPolicy(db,g.role_id,g.permissions)&&g.permissions.includes('lc9.shift.read')&&shiftBasisRecord(db,g.id)?.kind==='own':
-   g.scope.kind==='unit_tree'&&g.scope.unit_id===subject.unit_id&&leadershipPolicy(g.permissions));
+   g.scope.kind==='unit_tree'&&g.scope.unit_id===subject.unit_id&&(expected===COMMERCIAL_AREA_ROLE?g.permissions.length===commercialAreaPolicy.length&&commercialAreaPolicy.every(k=>g.permissions.includes(k))&&isRequestedWorkingGrant(db,g,subject.person_id):leadershipPolicy(g.permissions)));
 }
 function direct(db,c,e,expected,root,branch){
  if(!exists(db,'lc9_reporting_line'))return [];
@@ -35,20 +38,45 @@ function direct(db,c,e,expected,root,branch){
  }
  return out;
 }
+// Commercial intermediaries use the existing exact line-manager role. A
+// reporting link alone, a job title, or another grant in a sibling unit
+// cannot open its descendants. Ambiguous dual-role links are not traversed.
+function directReports(db,c,e,roles,root,branch){
+ const groups=new Map();
+ for(const x of roles.flatMap(k=>direct(db,c,e,k,root,branch))){
+  const a=groups.get(x.link.id)||[];a.push(x);groups.set(x.link.id,a);
+ }
+ return [...groups.values()].map(a=>{
+  const confirmed=a.filter(x=>x.grant);
+  return confirmed.length===1?confirmed[0]:a.length===1?a[0]:{...a[0],grant:null,ambiguous:true};
+ });
+}
 export function leadershipTree(db,c,g,p,role){
  const spec=leadershipSpec(role.code),e=current(db,c.personId,c.day);
  if(!spec||!e||g.employment_id!==e.id||!leadershipPolicy(p.permissions)||!p.permissions.includes(LEADERSHIP_PERMISSION)||grantStatus(db,g,c.day,c.site)!=='effective')return null;
  const root=g.scope.unit_id;
- const first=direct(db,c,e,spec.report,root,spec.branch);
- const subordinateHeads=spec.report==='LC81_TWI_PRODUCTION_HEAD'?first:[],shiftHeads=spec.report==='LC81_TWI_SHIFT_HEAD'?first:first.flatMap(x=>x.grant?direct(db,c,x.subject,'LC81_TWI_SHIFT_HEAD',x.grant.scope.unit_id,spec.branch):[]);
+ const first=directReports(db,c,e,leadershipReportRoles(spec),root,spec.branch);
+ const subordinateHeads=spec.report==='LC81_TWI_PRODUCTION_HEAD'?first:[],commercialHeads=[];
+ let shiftHeads=spec.report==='LC81_TWI_SHIFT_HEAD'?first.filter(x=>x.expected==='LC81_TWI_SHIFT_HEAD'):first.flatMap(x=>x.grant?direct(db,c,x.subject,'LC81_TWI_SHIFT_HEAD',x.grant.scope.unit_id,spec.branch):[]);
+ if(spec.key==='commercial_director'){
+  const queue=first.filter(x=>x.expected===COMMERCIAL_AREA_ROLE),seen=new Set([e.id]);
+  while(queue.length){
+   const x=queue.shift();if(seen.has(x.subject.id))continue;seen.add(x.subject.id);commercialHeads.push(x);
+   if(!x.grant)continue;
+   for(const child of directReports(db,c,x.subject,leadershipReportRoles(spec),x.grant.scope.unit_id,spec.branch)){
+    if(child.expected===COMMERCIAL_AREA_ROLE)queue.push(child);else if(!seen.has(child.subject.id)){seen.add(child.subject.id);shiftHeads.push(child)}
+   }
+  }
+  shiftHeads=[...new Map(shiftHeads.map(x=>[x.link.id,x])).values()];
+ }
  const validShifts=new Map();
  for(const x of shiftHeads){
   const s=x.grant?.scope;if(!s||!leadershipUnitAllowed(db,root,s.unit_id,spec.branch,c.day))continue;
   const key=s.unit_id+':'+s.shift_id,items=validShifts.get(key)||[];
   items.push(x);validShifts.set(key,items);
  }
- const units=new Set([root,...first.map(x=>x.subject.unit_id),...shiftHeads.map(x=>x.subject.unit_id)]);
- return {spec,root,actor:e,grant:g,first,can_manage:leadershipManagePolicy(p.permissions),subordinateHeads,shiftHeads,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
+ const units=new Set([root,...first.map(x=>x.subject.unit_id),...commercialHeads.map(x=>x.subject.unit_id),...shiftHeads.map(x=>x.subject.unit_id)]);
+ return {spec,root,actor:e,grant:g,first,can_manage:leadershipManagePolicy(p.permissions),subordinateHeads,commercialHeads,shiftHeads,shifts:[...validShifts.values()],units:rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>units.has(x.id)&&leadershipUnitAllowed(db,root,x.id,spec.branch,c.day))};
 }
 const section=(id,title,basis,items,states)=>({id,title,basis,items,states});
 const inPeriod=(d,f)=>typeof d==='string'&&d.slice(0,10)>=f.from&&d.slice(0,10)<=f.to;
@@ -56,9 +84,10 @@ const allLocal=(r,unit)=>!!r&&r.units.length>0&&r.units.every(x=>x===unit)&&(!r.
 export function leadershipSections(db,c,tree,f){
  const units=new Map(tree.units.filter(x=>!f.unit_id||f.unit_id===x.id).map(x=>[x.id,x.name])),sections=[];
  const row=(x,sub)=>({key:x.link.id,label:x.subject.display_name,person:x.subject.display_name,person_id:x.subject.person_id,unit_id:x.subject.unit_id,unit:units.get(x.subject.unit_id),date:x.link.valid_to,status:x.grant?'fact':'no_fact',
-  detail:(sub?'Начальник производства':'Начальник смены')+' · '+(x.grant?'Подчинённость и рабочий доступ подтверждены':'Подчинённость есть; нет единственного действующего рабочего доступа'),source:{type:'reporting',id:x.link.id},route:null});
- if(tree.spec.report==='LC81_TWI_PRODUCTION_HEAD')sections.push(section('production_leaders','Мои начальники производства','Действующие прямые кадровые связи и штатный профиль. Только подтверждённый доступ открывает нижестоящие смены.',tree.subordinateHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,true)),['no_fact','fact']));
- sections.push(section('shift_leaders','Мои начальники смен','Действующие прямые связи; для директора производства — через подтверждённого начальника производства. Замещение не подменяет штатное назначение.',tree.shiftHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
+  detail:(x.expected===COMMERCIAL_AREA_ROLE?'Руководитель коммерческого подразделения':sub?'Начальник цеха':'Начальник смены')+' · '+(x.grant?'Подчинённость и рабочий доступ подтверждены':x.ambiguous?'Несколько ролей без единственного подтверждённого основания':'Подчинённость есть; нет единственного действующего рабочего доступа'),source:{type:'reporting',id:x.link.id},route:null});
+ if(tree.spec.report==='LC81_TWI_PRODUCTION_HEAD')sections.push(section('production_leaders','Мои начальники цехов','Действующие прямые кадровые связи и штатный профиль. Только подтверждённый доступ открывает нижестоящие смены.',tree.subordinateHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,true)),['no_fact','fact']));
+ if(tree.spec.key==='commercial_director')sections.push(section('commercial_leaders','Руководители коммерческих подразделений','Явные связи через руководителей комплекса, склада или транспортного участка с отдельным подтверждённым рабочим доступом. График 5/2 не создаёт смену.',tree.commercialHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
+ sections.push(section('shift_leaders','Мои начальники смен','Явные связи напрямую либо через подтверждённых руководителей в своей ветке. Замещение не подменяет штатное назначение.',tree.shiftHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
  const shifts=[],training=[],members=[];let complete=true;
  for(const group of tree.shifts){
   const scope=group[0].grant.scope;

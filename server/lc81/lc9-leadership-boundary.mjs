@@ -9,11 +9,13 @@ import {PilotError} from '../lc74-store.mjs';
 export const LEADERSHIP_PERMISSION='lc9.leadership.read';
 export const LEADERSHIP_MANAGE='lc9.leadership.manage';
 export const LEADERSHIP_SPECS=Object.freeze([
- {key:'production_head',code:'LC81_TWI_PRODUCTION_HEAD',name:'Начальник производства',title:'Дашборд начальника производства',branch:'production',report:'LC81_TWI_SHIFT_HEAD'},
+ {key:'production_head',code:'LC81_TWI_PRODUCTION_HEAD',name:'Начальник цеха',title:'Дашборд начальника цеха',aliases:['Начальник производства'],branch:'production',report:'LC81_TWI_SHIFT_HEAD'},
  {key:'production_director',code:'LC81_TWI_PRODUCTION_DIRECTOR',name:'Директор производства',title:'Дашборд директора производства',branch:'production',report:'LC81_TWI_PRODUCTION_HEAD'},
  {key:'commercial_director',code:'LC81_TWI_COMMERCIAL_DIRECTOR',name:'Коммерческий директор',title:'Дашборд коммерческого директора',branch:'commercial',report:'LC81_TWI_SHIFT_HEAD'}
 ].map(Object.freeze));
 export const leadershipSpec=code=>LEADERSHIP_SPECS.find(x=>x.code===code)||null;
+export const COMMERCIAL_AREA_ROLE='LC81_TWI_LINE_MANAGER';
+export const leadershipReportRoles=spec=>spec.key==='commercial_director'?[spec.report,COMMERCIAL_AREA_ROLE]:[spec.report];
 export const leadershipPolicy=p=>Array.isArray(p)&&p.includes(LEADERSHIP_PERMISSION)&&(p.length===1||p.length===2&&p.includes(LEADERSHIP_MANAGE));
 export const leadershipManagePolicy=p=>leadershipPolicy(p)&&p.includes(LEADERSHIP_MANAGE);
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};

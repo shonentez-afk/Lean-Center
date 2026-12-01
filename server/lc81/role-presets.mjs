@@ -35,7 +35,7 @@ export const ROLE_PRESETS=Object.freeze([
  profile('reference_admin','Администратор справочников','unit_tree','Структура, ветки, профессии, должности и смены предприятия; без управления доступом, результатами и подписями.',LC9_REFERENCE_PERMISSIONS),
  profile('access_admin','Администратор доступа и настроек','unit_tree','Отдельная очередь запросов доступа и учётные записи по подтверждённым запросам. Остальные административные функции пока у защищённого администратора.',LC9_ACCESS_PERMISSIONS)
 ]);
-export const LC9_LEADERSHIP_PRESETS=Object.freeze(LEADERSHIP_SPECS.map(x=>profile(x.key,x.name,'unit_tree','Управление подтверждёнными прямыми подчинёнными, планирование замещения и собственные поручения в своей классифицированной ветке. Не выдаёт общих кадровых, подписных или оценочных полномочий.',[LEADERSHIP_PERMISSION,LEADERSHIP_MANAGE])));
+export const LC9_LEADERSHIP_PRESETS=Object.freeze(LEADERSHIP_SPECS.map(x=>profile(x.key,x.name,'unit_tree','Управление подтверждёнными прямыми подчинёнными, планирование замещения и собственные поручения в своей классифицированной ветке. Не выдаёт общих кадровых, подписных или оценочных полномочий.',[LEADERSHIP_PERMISSION,LEADERSHIP_MANAGE],x.aliases||[])));
 export const rolePresetsFor=db=>isCleanLc9(db)?[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS]:ROLE_PRESETS;
 for(const p of [...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS])if(p.permissions.some(x=>!PERMISSIONS.includes(x)))throw Error('Unknown preset permission: '+p.key);
 const normalize=v=>String(v??'').normalize('NFKC').toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim().replaceAll('-','_');

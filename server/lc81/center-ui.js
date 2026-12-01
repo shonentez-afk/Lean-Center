@@ -235,7 +235,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   const candidateLabels=d.candidates.map(x=>({...x,label:x.name+' · '+x.unit+(x.shift?' · '+x.shift:'')}));
   links.append(panel('Закрепить подчинённого',el('p','Выбираются только уже выданные штатные полномочия своей ветки, без чужих или занятых кадровых связей.','muted'),dated(d.subordinate_role,candidateLabels,'candidate',x=>({employment_id:x.employment_id,subject_grant_id:x.grant_id}),'assign_direct','Закрепить подчинённого','Прямая связь зарегистрирована')));
   n.append(links);
-  if(d.subordinate_role==='Начальник смены'){
+  if(d.can_substitute){
    const sub=panel('Временное замещение начальников смен',el('p','План замещения не выдаёт права. Для работы в замещаемой смене требуется отдельный запрос и независимое подтверждение администратора доступа.','muted'));
    sub.append(d.substitutions.current.length?table(['Основной начальник','Замещающий','До','Доступ','Действие'],d.substitutions.current.map(x=>[x.primary,x.replacement,x.valid_to,x.effective?'Подтверждён':'Требуется отдельный доступ',x.can_close?button('Сократить срок',()=>{if(discard())close(x,'close_substitute')}):'—'])):empty('Нет действующих или будущих замещений.'));
    sub.append(dated('Кого кем замещать',d.substitutions.pairs,'replacement',x=>({primary_employment_id:x.primary_employment_id,primary_grant_id:x.primary_grant_id,replacement_employment_id:x.replacement_employment_id,replacement_grant_id:x.replacement_grant_id}),'assign_substitute','Запланировать замещение','Замещение запланировано. Права не выданы'));

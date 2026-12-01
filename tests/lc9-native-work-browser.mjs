@@ -155,7 +155,7 @@ export async function createNativeWorkBrowser(root,getServer){
  }
  async function inspectLeadership(cases){
   for(const [i,x] of cases.entries()){
-   const mobile=i===1,ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+   const mobile=x.mobile??(i===1),ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
    try{
     await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(x.password);
@@ -168,7 +168,7 @@ export async function createNativeWorkBrowser(root,getServer){
     assert.equal(await page.locator('#nav [data-action="lc9.leadership.read"]').count(),1);
     const evidence=wait(page,'center/role-evidence','GET',{section:'managed_shifts',status:'fact'});
     await content.locator('[data-lc9-role-section="managed_shifts"] [data-lc9-role-status="fact"]').click();
-    const e=await checked(await evidence);assert.deepEqual(e.items.map(r=>r.source),[{type:'shift',id:x.bindingId}]);
+    const e=await checked(await evidence);assert.deepEqual(e.items.map(r=>r.source.id).sort(),(x.bindingIds||[x.bindingId]).slice().sort());assert(e.items.every(r=>r.source.type==='shift'));
     const row=content.locator('[data-lc9-role-evidence="managed_shifts"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+x.bindingId+'"]')});
     await row.getByRole('button',{name:'Исходная запись',exact:true}).click();
     await content.getByRole('heading',{name:'Основание показателя',exact:true}).waitFor();
@@ -215,5 +215,25 @@ export async function createNativeWorkBrowser(root,getServer){
    return {packet,result};
   }finally{await ctx.close()}
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,async close(){await browser.close();await close(proxy)}};
+ async function requestArea({login,password,personId,roleId,areaId,validTo,reason}){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
+   const nav=page.locator('#nav [data-action="lc9.access.request"]'),group=nav.locator('xpath=ancestor::details');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   const opened=wait(page,'lc9/access-requests','GET');await nav.click();await checked(await opened);
+   const form=page.locator('#content form').filter({has:page.getByRole('button',{name:'Отправить запрос',exact:true})});
+   await field(form,'person_id').selectOption(personId);await field(form,'role_id').selectOption(roleId);
+   assert.equal(await field(form,'scope').inputValue(),'unit_tree');await field(form,'scope_unit_id').selectOption(areaId);
+   await field(form,'valid_to').fill(validTo);await field(form,'reason').fill(reason);await field(form,'confirmed').check();
+   const posted=wait(page,'lc9/access-request','POST');await form.getByRole('button',{name:'Отправить запрос',exact:true}).click();
+   const res=await posted;assert.deepEqual(res.request().postDataJSON().scope,{kind:'unit_tree',unit_id:areaId});const result=await checked(res);
+   await ready(page);assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   console.log('LC95_CLEAN4C3_NATIVE_BROWSER_ADDITIONAL_AREA_OK',page.viewportSize().width);return result;
+  }finally{await ctx.close()}
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,async close(){await browser.close();await close(proxy)}};
 }
