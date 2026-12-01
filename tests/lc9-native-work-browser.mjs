@@ -134,17 +134,50 @@ export async function createNativeWorkBrowser(root,getServer){
      await content.locator('[data-lc9-role-section="sop"] [data-lc9-role-status="effective"]').click();
      const e=await checked(await w);assert(e.items.some(x=>x.route?.id===revisionId));
      const row=content.locator('[data-lc9-role-evidence="sop"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+revisionId+'"]')});
-     const card=wait(page,'library/card','GET',{id:revisionId});await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+     const checkedScope={grant_id:grantId,section:'sop',status:'effective',person_id:'',offset:'0',unit_id:'',from:day.slice(0,7)+'-01',to:day};
+     const refresh=wait(page,'center/role-evidence','GET',checkedScope),card=wait(page,'library/card','GET',{id:revisionId});
+     await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+     assert((await checked(await refresh)).items.some(x=>x.route?.id===revisionId));
      assert.equal((await checked(await card)).revision.revision_id,revisionId);
-     await content.getByRole('heading',{name:/Карточка СОП ·/}).waitFor();
+     await content.locator('[data-lc9-linked-record]').getByRole('heading',{name:/Карточка СОП ·/}).waitFor();await ready(page);
+     const back=wait(page,'center/role-evidence','GET',checkedScope);
+     await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
+     assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);await row.waitFor();
+     // Controlled stale browser projection: the real HTTP evidence endpoint
+     // is queried, then the selected record is removed from the response.
+     // Its card remains independently readable. The browser must not request it.
+     let cardRequests=0,intercepted=0;
+     const countCard=req=>{if(new URL(req.url()).pathname==='/api/lc81/library/card')cardRequests++};
+     page.on('request',countCard);
+     const pattern='**/api/lc81/center/role-evidence?*';
+     await page.route(pattern,async route=>{
+      const response=await route.fetch(),body=await response.json();
+      assert.equal(response.status(),200);
+      assert(body.items.some(x=>x.route?.id===revisionId));
+      body.items=body.items.filter(x=>x.route?.id!==revisionId);body.total=body.items.length;
+      intercepted++;await route.fulfill({response,json:body});
+     });
+     try{
+      await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+      await content.getByText('Запись или основание изменились. Обновите ролевой дашборд.',{exact:true}).waitFor();await ready(page);
+      assert.equal(intercepted,1);assert.equal(cardRequests,0);assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);
+      assert.equal((await ctx.request.get(origin+'/api/lc81/library/card?id='+revisionId)).status(),200);
+     }finally{await page.unroute(pattern);page.off('request',countCard)}
+     console.log('LC95_CLEAN4D2D1_NATIVE_EXACT_SOURCE_RECHECK_STALE_BROWSER_OK',1440);
     }else{
      const row=content.locator('[data-lc9-role-evidence="instructors"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+instructorId+'"]')});
      await row.waitFor();const evidence=wait(page,'center/role-evidence','GET',{section:'training',person_id:instructorId});
      await row.getByRole('button',{name:'Назначения (1)',exact:true}).click();const e=await checked(await evidence);
      assert.deepEqual(e.items.map(x=>x.route),[{type:'training',id:trainingId}]);
      const tr=content.locator('[data-lc9-role-evidence="training"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+trainingId+'"]')});
-     const detail=wait(page,'training/detail','GET',{id:trainingId});await tr.getByRole('button',{name:'Открыть обучение',exact:true}).click();
-     assert.equal((await checked(await detail)).id,trainingId);
+     const checkedScope={grant_id:grantId,section:'training',status:'',person_id:instructorId,offset:'0',unit_id:'',from:day.slice(0,7)+'-01',to:day};
+     const refresh=wait(page,'center/role-evidence','GET',checkedScope),detail=wait(page,'training/detail','GET',{id:trainingId});
+     await tr.getByRole('button',{name:'Открыть обучение',exact:true}).click();
+     assert((await checked(await refresh)).items.some(x=>x.route?.id===trainingId));assert.equal((await checked(await detail)).id,trainingId);await ready(page);
+     await content.locator('[data-lc9-linked-record]').waitFor();
+     const back=wait(page,'center/role-evidence','GET',checkedScope);await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
+     assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);await tr.waitFor();
+     console.log('LC95_CLEAN4D2D1_NATIVE_EXACT_SOURCE_RETURN_BROWSER_OK',390);
     }
     await ready(page);assert.deepEqual(errors,[]);
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2);

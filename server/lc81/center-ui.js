@@ -1,6 +1,11 @@
 // The protected browser consumes only authorized projections. Shared
 // controls, corporate styles and chart palette; no browser database.
 import {localChart} from '/shared/center-report.js';
+// Compare the entire server-issued destination, including a round, stage,
+// person or period when present. Never substitute a different destination.
+function sameEvidenceRoute(a,b){
+ return !!a&&!!b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&a[k]===b[k]);
+}
 export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
@@ -298,27 +303,57 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    let sourceSerial=0;
    async function show(id,status='',personId='',offset=0){
     if(!discard()||token!==serial)return;
-    const seq=++sourceSerial,v=await api(query('center/role-evidence',{...s,section:id,status,person_id:personId,offset}));
-    if(seq!==sourceSerial||token!==serial)return;
+    const seq=++sourceSerial,request=query('center/role-evidence',{...s,section:id,status,person_id:personId,offset});
+    const sameView=()=>seq===sourceSerial&&token===serial;
+    const invalidate=(message='Запись или основание изменились. Обновите ролевой дашборд.')=>{
+     if(sameView()){source.replaceChildren(empty(message));detail.replaceChildren()}
+    };
+    detail.replaceChildren();source.replaceChildren(empty('Проверка исходных записей…'));
+    let v;
+    try{v=await api(request)}catch(e){invalidate('Область или источники изменились. Обновите ролевой дашборд.');throw e}
+    if(!sameView())return;
     const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',(Object.hasOwn(v,'value')?'Значение: '+fmt(v.value)+' · ':'')+v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
     n.dataset.lc9RoleEvidence=id;
     const showPerson=(target,p,label)=>by.get(target)?.availability==='available'?button(label,()=>show(target,'',p)):null;
+    // Account-wide read permission for the destination is insufficient
+    // to prove membership of a row in this exact role/period/status page.
+    // Re-fetch the same evidence projection before every linked opening.
+    const recheck=async(r,match)=>{
+     if(!sameView()||!source.isConnected)return null;
+     let latest;
+     try{latest=await api(request)}catch(e){invalidate('Область или источники изменились. Обновите ролевой дашборд.');throw e}
+     if(!sameView()||!source.isConnected)return null;
+     const found=latest.items.filter(x=>x.key===r.key&&match(x));
+     if(found.length!==1){invalidate();return null}
+     return found[0];
+    };
+    const exactLink=(r,key,label)=>r[key]?button(label||typeLabels[r[key].type]||'Открыть источник',async()=>{
+     if(!discard()||!sameView()||!source.isConnected)return;
+     detail.replaceChildren(empty('Проверка доступа к источнику…'));
+     const current=await recheck(r,x=>sameEvidenceRoute(x[key],r[key]));
+     if(!current)return;
+     const record=el('div');record.dataset.lc9LinkedRecord='1';
+     const back=button('Вернуться к исходным записям',()=>show(id,status,personId,offset));
+     detail.replaceChildren(back,record);
+     try{
+      const opened=await openLinked(record,current[key]);
+      if(!sameView()||!source.isConnected)return;
+      if(!opened){detail.replaceChildren(empty('Не удалось открыть выбранную запись. Повторите переход из исходного списка.'));return}
+      if(detail.isConnected)detail.scrollIntoView({block:'nearest'});
+     }catch(e){if(sameView())detail.replaceChildren(empty('Источник недоступен. Обновите ролевой дашборд.'));throw e}
+    }):null;
     const records=v.items.map(r=>{
      const action=el('div',undefined,'row');
-     const main=route(detail,r.route);
-     if(main instanceof Node)action.append(main);
+     const main=exactLink(r,'route');
+     if(main)action.append(main);
      if(r.source&&!r.route)action.append(button('Исходная запись',async()=>{
       if(!discard()||token!==serial||seq!==sourceSerial)return;
       detail.replaceChildren(empty('Проверка доступа к источнику…'));
-      let latest;
-      try{latest=await api(query('center/role-evidence',{...s,section:id,status,person_id:personId,offset}))}
-      catch(e){if(token===serial&&seq===sourceSerial){source.replaceChildren(empty('Область или источники изменились. Обновите ролевой дашборд.'));detail.replaceChildren()}throw e}
-      if(token!==serial||seq!==sourceSerial)return;
-      const current=latest.items.find(x=>x.key===r.key&&x.source?.type===r.source.type&&x.source?.id===r.source.id&&!x.route);
-      if(!current){source.replaceChildren(empty('Запись или основание изменились. Обновите ролевой дашборд.'));detail.replaceChildren();return}
+      const current=await recheck(r,x=>x.source?.type===r.source.type&&x.source?.id===r.source.id&&!x.route);
+      if(!current)return;
       hostSet(detail,panel('Основание показателя',el('p',current.label),el('p',current.detail),...(Object.hasOwn(current,'contribution')?[el('p','Вклад в показатель: '+fmt(current.contribution))]:[]),el('p',({reporting:'Связь подчинённости',area_grant:'Отдельное полномочие области',sop:'Действующая редакция СОП',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[current.source.type]||'Запись')+' · '+current.source.id,'muted')));
      }));
-     if(r.plan_route&&r.plan_route.id!==r.route?.id)action.append(route(detail,r.plan_route,'Открыть назначение'));
+     if(r.plan_route&&!sameEvidenceRoute(r.plan_route,r.route))action.append(exactLink(r,'plan_route','Открыть назначение'));
      if(id==='instructors'){
       for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
      }
