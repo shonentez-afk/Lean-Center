@@ -6,6 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import {execFileSync} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {sanitizeRemarkPhoto} from '../server/lc81/remark-photo.mjs';
 import {chromium} from 'playwright';
 import {setupApproval} from './lc83-approval-fixture.mjs';
@@ -128,9 +129,22 @@ test('E4-02/04/05/06/07/08/09/10/11/12: protected browser recovery, mobile layou
     return real(...args);
    };
   });
-  await a.c.locator('input[name=photo_file]').setInputFiles(file(originalPhoto));await a.p.waitForFunction(()=>window.lc840Race.entered);
+  // waitForFunction internally evaluates a string in the page; on some
+  // Chromium runs strict CSP (script-src 'self') rejects that evaluation.
+  // Keep the actual browser and CSP intact: poll the real race flags from
+  // Node using ordinary page.evaluate, with a bounded assertion deadline.
+  const waitRace=async flag=>{
+   const end=Date.now()+15000;
+   while(Date.now()<end){
+    if(await a.p.evaluate(key=>window.lc840Race?.[key]===true,flag))return;
+    await delay(25);
+   }
+   assert.fail('Timed out waiting for photo race flag: '+flag);
+  }
+  await a.c.locator('input[name=photo_file]').setInputFiles(file(originalPhoto));await waitRace('entered');
   await a.c.locator('input[name=photo_file]').setInputFiles(file(replacement));await a.c.getByText('Фото защищённо сохранено',{exact:false}).waitFor();
-  await a.p.evaluate(()=>window.lc840Race.release());await a.p.waitForFunction(()=>window.lc840Race.finished);
+  assert.deepEqual(await pixel(a),[187,34,68,255]);
+  await a.p.evaluate(()=>window.lc840Race.release());await waitRace('finished');
   assert.deepEqual(await pixel(a),[187,34,68,255]);
   // Replace, close/reopen, delete, close/reopen. The older attachment must
   // not reappear and the draft ID must stay fixed.

@@ -170,7 +170,11 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const operation=await store.changeDirectory(manager.id,1,command('operation','create',null,0,{unit_id:x.unitB,code:'LC81-OP',name:'Учебная операция',equipment_id:equipment.id,workplace_id:workplace.id,criticality:'normal'}));
   const mentorAuthorization=await store.changeMentor(manager.id,1,mentorCmd('authorization',{...externalAuthorityFields,operation_id:operation.id}));
   const externalRow=store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id);
-  assert.equal(externalRow.basis_kind,'external');assert.equal(externalRow.credential_id,null);assert.equal(externalRow.appointment_id,null);
+  // mentorView derives external only after validating that both native
+  // document IDs are null and that the create event contains the matching
+  // external basis. The protected projection must not expose document IDs.
+  assert.equal(externalRow.basis_kind,'external');
+  assert(!Object.hasOwn(externalRow,'credential_id'));assert(!Object.hasOwn(externalRow,'appointment_id'));
   assert.equal(store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id).valid_now,true);
   assert(store.personCard(manager.id,1,x.f.mentor).sections.find(s=>s.action==='authorization.read').items.some(r=>r.id===mentorAuthorization.id));
   await store.changeMentor(manager.id,1,mentorCmd('appointment',{reason:'Синтетический отзыв'},registeredOrder.id,registeredOrder.rev));
