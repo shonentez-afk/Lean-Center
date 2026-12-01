@@ -802,8 +802,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   console.log('LC95_CLEAN4C3_QA1_NATIVE_INVALID_SCOPE_FORBIDDEN_AREA_AND_CHANGED_BRANCH_OK');
   // Commercial director -> complex/warehouse manager -> shift head. An
   // independent line-manager grant is required at every intermediate node.
-  const complex=await create(aid.account_id,'org_unit',{code:'C3-COMPLEX',name:'Коммерческий комплекс QA',kind:'Комплекс',parent_id:commercial.id});
-  const warehouse=await create(aid.account_id,'org_unit',{code:'C3-WAREHOUSE',name:'Склад QA',kind:'Склад',parent_id:complex.id});
+  // Keep the commercial names and hierarchy, using the existing controlled
+  // organizational types (Enterprise / Workshop / Section / Service / Group).
+  // Branch classification and reporting, not free-text kinds, confer access.
+  const complex=await create(aid.account_id,'org_unit',{code:'C3-COMPLEX',name:'Коммерческий комплекс QA',kind:'Служба',parent_id:commercial.id});
+  const warehouse=await create(aid.account_id,'org_unit',{code:'C3-WAREHOUSE',name:'Склад QA',kind:'Участок',parent_id:complex.id});
   const warehouseShift=await createShift('C3-W1','Смена склада QA',warehouse.id);
   const complexManager=await leadershipPeople('COMPLEX','Руководитель комплекса QA',complex.id);
   const warehouseManager=await leadershipPeople('WAREHOUSE','Руководитель склада QA',warehouse.id);
