@@ -41,14 +41,13 @@ export function extraReminderTargets(db,clock,horizons){
  if(horizons.audit)for(const r of rows(db,"SELECT * FROM schedule_event WHERE state IN('planned','done') AND due_on<=?",[horizons.audit]))if(usablePlan(db,r))add('schedule_due',r.id,r.owner_id,r.due_on);
  if(horizons.task)for(const r of actionRows(db))if(r.due_on<=horizons.task&&pendingTask(db,r))add('task_due',r.id,r.owner_id,r.due_on);
  if(horizons.credential){
-  for(const r of rows(db,"SELECT * FROM mentor_credential WHERE kind='certificate' AND revoked_at IS NULL AND issued_on<=? AND valid_until IS NOT NULL AND valid_until<=?",[clock.day,horizons.credential]))add('credential_due',r.id,r.person_id,r.valid_until);
-  for(const r of rows(db,"SELECT * FROM mentor_appointment WHERE revoked_at IS NULL AND valid_from<=? AND valid_to IS NOT NULL AND valid_to<=?",[clock.day,horizons.credential]))add('appointment_due',r.id,r.person_id,r.valid_to);
-  for(const r of rows(db,"SELECT * FROM mentor_authorization WHERE revoked_at IS NULL AND valid_from<=? AND valid_to IS NOT NULL AND valid_to<=?",[clock.day,horizons.credential]))add('authorization_due',r.id,r.person_id,r.valid_to);
+  for(const r of rows(db,"SELECT * FROM mentor_authorization WHERE revoked_at IS NULL AND valid_from<=? AND valid_to IS NOT NULL AND valid_to<=?",[clock.day,horizons.credential]))if(externalAuthorizationBasis(db,r)&&externalInstructorEligible(db,r.person_id,clock.day)&&one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[r.operation_id]))add('authorization_due',r.id,r.person_id,r.valid_to);
  }
  if(horizons.admission)for(const r of rows(db,"SELECT * FROM admission_decision WHERE decision='granted' AND revoked_at IS NULL AND decided_on<=? AND valid_until IS NOT NULL AND valid_until<=?",[clock.day,horizons.admission]))if(currentAdmission(db,r,clock.day))add('admission_due',r.id,r.person_id,r.valid_until);
  return out;
 }
 export function extraReminderView(db,a,j){
+ if(['credential_due','appointment_due'].includes(j.kind))return null; // historical evidence only
  if(!a?.personId||j.person_id!==a.personId||j.account_id!==a.accountId||a.employmentFor(a.personId)!==j.stage)return null;
  const kind=j.kind,category=EXTRA_KIND_CATEGORY[kind],overdue=j.basis<a.day;
  if(kind==='matrix_period_due')return matrixReminderView(db,a.impactActor(a.accountId),j);
@@ -74,31 +73,12 @@ export function extraReminderView(db,a,j){
   if(!currentAdmission(db,r,a.day)||!recordAccess(db,t,'training',r.assignment_id))return null;
   return make('срок допуска к работе',t.read('operation.read',r.operation_id)?.data.name??'Допуск к операции','Требуется проверка и отдельное решение о допуске',{type:'training',id:r.assignment_id});
  }
- if(r.revoked_at)return null;
- const target={credential_due:'credential',appointment_due:'appointment',authorization_due:'authorization'}[kind],read=target&&t.read(target+'.read',r.id);
- if(!read)return null;
- if(kind==='credential_due'&&(r.kind!=='certificate'||r.issued_on>a.day))return null;
- if(kind==='appointment_due'||kind==='authorization_due'){
-  if(r.valid_from>a.day)return null;
-  if(kind==='authorization_due'&&r.credential_id===null&&r.appointment_id===null){
-   // The LC9 authority has its own verified create event. Do not require
-   // documents or use authorizationValid(day): an expired authority must
-   // still be visible as overdue, not silently vanish at the deadline.
-   if(!externalAuthorizationBasis(db,r)||!externalInstructorEligible(db,r.person_id,a.day)||
-      !one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[r.operation_id]))return null;
-  }else{
-   // Legacy document-backed reminders remain dependent on their sources
-   // until the obsolete register is removed in a separate clean slice.
-   const cert=find(db,'mentor_credential',r.credential_id);
-   if(!cert||cert.revoked_at||cert.person_id!==r.person_id)return null;
-   if(kind==='authorization_due'){
-    const app=find(db,'mentor_appointment',r.appointment_id);
-    if(!app||app.revoked_at||app.person_id!==r.person_id)return null;
-   }
-  }
- }
- const what={credential_due:'срок сертификата',appointment_due:'срок назначения наставника',authorization_due:'срок полномочий наставника'}[kind];
- return make(what,kind==='authorization_due'?t.read('operation.read',r.operation_id)?.data.name??'Полномочия по операции':kind==='credential_due'?'Документ о подготовке':'Приказ о назначении','Ваша зарегистрированная запись с конечным сроком',{type:target,id:r.id});
+ if(kind!=='authorization_due'||r.revoked_at||r.valid_from>a.day||!t.read('authorization.read',r.id))return null;
+ // Expired external authority is still visible as overdue. Old document
+ // backed authorities are not a live reminder source; retain only evidence.
+ if(!externalAuthorizationBasis(db,r)||!externalInstructorEligible(db,r.person_id,a.day)||
+    !one(db,'SELECT id FROM operation WHERE id=? AND archived=0',[r.operation_id]))return null;
+ return make('срок полномочий инструктора',t.read('operation.read',r.operation_id)?.data.name??'Полномочия по операции','Ваше подтверждённое внешнее полномочие с конечным сроком',{type:'authorization',id:r.id});
 }
 // Historical integrity is deliberately independent of current permission,
 // deadline, replacement or employment status. Old records stay auditable.

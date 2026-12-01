@@ -46,8 +46,6 @@ const rules=Object.freeze({
  task_result:rule('task','task','info','Ознакомьтесь с результатом проверки; если нужна доработка, выполните её.','Открыть мероприятие'),
  task_cancelled:rule('task','task','info','Проверьте отмену мероприятия.','Открыть мероприятие'),
  task_due:rule('task','task','reminder','Проверьте срок и зарегистрируйте результат выполнения.','Открыть мероприятие'),
- credential_due:rule('credential','credential','reminder','Проверьте срок сертификата и согласуйте дальнейшие действия.','Открыть сертификат'),
- appointment_due:rule('credential','appointment','reminder','Проверьте срок назначения наставника.','Открыть приказ'),
  authorization_due:rule('credential','authorization','reminder','Проверьте срок полномочия по операции.','Открыть полномочие'),
  admission_due:rule('admission','training','reminder','Проверьте срок допуска; необходимо отдельное решение уполномоченного лица.','Открыть решение о допуске')
 });

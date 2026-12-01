@@ -19,7 +19,7 @@ export function workspaceActions(db,a,admin=false){
  for(const k of reportActions)if(has(k)){const s=reportScope(db,a,k);if(s.all||s.units.length)available.add(k)}
  if(available.has('training.read'))available.add('instruction.view');
  if(['program.read','training.enrollment.read'].some(k=>available.has(k)))available.add('internship.view');
- if(any(['person.read_basic','person.read_directory'])&&any(['authorization.read','role_assignment.read','credential.read','appointment.read']))available.add('mentoring.view');
+ if(any(['person.read_basic','person.read_directory'])&&any(['authorization.read','role_assignment.read']))available.add('mentoring.view');
  if(importTypes(a).length)available.add('import.view');
  if(every(['training.read','training.detail','sop.read_history','operation.read','org.read']))available.add('journal.view');
  if(canReadRetraining(db,a))available.add('retraining.view');

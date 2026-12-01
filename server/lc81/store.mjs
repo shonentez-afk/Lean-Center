@@ -329,7 +329,7 @@ function projectView(db,a,action,data,d){
  if(['skill.read','requirement.read','coverage.read','assessment.read'].includes(action))return competencyView(db,trainingAccess(db,a,d),action,data);
  if(['development.read','bank.read'].includes(action))return developmentView(db,trainingAccess(db,a,d),action,data);
  if(['audit.read','self.read'].includes(action))return qualityView(db,trainingAccess(db,a,d),action,data);
- if(['credential.read','appointment.read','authorization.read'].includes(action))return mentorView(db,trainingAccess(db,a,d),action.split('.')[0],data);
+ if(action==='authorization.read')return mentorView(db,trainingAccess(db,a,d),action.split('.')[0],data);
  if(action==='matrix.read'){
   const m=one(db,'SELECT * FROM competency_matrix WHERE id=?',[data.id]),r=matrixResource(db,m.unit_id,JSON.parse(m.roster_json),JSON.parse(m.columns_json),d,m.base_on);
   return {...data,can_detail:trainingAccess(db,a,d).allows('matrix.detail',data.id,r)};

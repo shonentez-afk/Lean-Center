@@ -23,8 +23,6 @@ const sections=[
  ['training.enrollment.read','training_enrollment','mentor_id','Наставничество в персональных программах'],
  ['training.enrollment.read','training_enrollment','manager_id','Программы под руководством сотрудника'],
  ['preparation.read','twi_preparation','trainee_id','Комплекты подготовки'],
- ['credential.read','mentor_credential','person_id','Подготовка наставника'],
- ['appointment.read','mentor_appointment','person_id','Приказы'],
  ['authorization.read','mentor_authorization','person_id','Полномочия по операциям'],
  ['development.read','development_plan','person_id','Планы развития'],
  ['assessment.read','assessment_session','person_id','Оценки компетенций и практики'],
@@ -71,7 +69,7 @@ export function personCard(db,a,id,canRead,{libraryRead=(action,id)=>a.read(acti
     if(sop)relatedRevisions.add(sop.revision_id);
     return [{...v.data,assigned_on:row?.assigned_on,operation_name:a.read('operation.read',v.data.operation_id)?.data.name??(can_detail?one(db,'SELECT name FROM operation WHERE id=?',[v.data.operation_id])?.name:null),mentor_name:mentor??(can_detail?one(db,'SELECT display_name FROM person WHERE id=?',[row?.mentor_id])?.display_name:null),sop_label:sop?sop.code+' · '+sop.title+' · v'+sop.version_no:null,can_detail,can_sop:!!sop}];
    }
-   return [['training.enrollment.read','preparation.read'].includes(action)?programView(db,a,action,v.data):['employment.read','role_assignment.read'].includes(action)?personnelView(db,a,action,v.data):action==='calendar.read'?scheduleView(db,a,v.data):action==='roi.read'?roiView(db,a,v.data):action==='assessment.read'?competencyView(db,a,action,v.data):action==='development.read'?developmentView(db,a,action,v.data):['audit.read','self.read','task.read'].includes(action)?qualityView(db,a,action,v.data):['credential.read','appointment.read','authorization.read'].includes(action)?mentorView(db,a,action.split('.')[0],v.data):v.data]});
+   return [['training.enrollment.read','preparation.read'].includes(action)?programView(db,a,action,v.data):['employment.read','role_assignment.read'].includes(action)?personnelView(db,a,action,v.data):action==='calendar.read'?scheduleView(db,a,v.data):action==='roi.read'?roiView(db,a,v.data):action==='assessment.read'?competencyView(db,a,action,v.data):action==='development.read'?developmentView(db,a,action,v.data):['audit.read','self.read','task.read'].includes(action)?qualityView(db,a,action,v.data):action==='authorization.read'?mentorView(db,a,action.split('.')[0],v.data):v.data]});
   result.push({action,title,items});
  }
  if(a.permissions.includes('matrix.read')){

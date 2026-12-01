@@ -408,14 +408,6 @@ function resolve(db,action,id,day){
   const b=one(db,'SELECT id,profession_id,version_no,reviewed_on,rev FROM twi_knowledge_bank WHERE id=?',[id]),r=programResource(db);
   return b&&r?{...r,data:b}:null;
  }
- if(action==='credential.read'||action==='appointment.read'){
-  const sql={
-   'credential.read':'SELECT id,person_id,kind,role,issued_on,valid_until,revoked_at,rev FROM mentor_credential WHERE id=?',
-   'appointment.read':'SELECT id,person_id,role,order_on,valid_from,valid_to,revoked_at,rev FROM mentor_appointment WHERE id=?'
-  }[action];
-  const r=one(db,sql,[id]);if(!r||!activePerson(db,r.person_id))return null;
-  return {data:r,self:r.person_id,units:unitsFor(db,r.person_id,day),assigned:[]};
- }
  if(action==='audit.read'){
   const a=one(db,'SELECT * FROM audit_session WHERE id=?',[id]),r=auditResource(db,a,day);
   if(!a||!activePerson(db,a.mentor_id))return null;
@@ -598,7 +590,7 @@ export function canUseTrainingResource(db,security,accountId,action,id,day,resou
  if(['calendar.read','calendar.detail','calendar.cancel'].includes(action)){
   const plan=selfPlan(db,id);if(plan)return !!(action!=='calendar.cancel'&&selfParticipantDecision(db,security,accountId,action,id,day,plan)||selfCoordDecision(db,security,accountId,action,id,day,plan));
  }
- const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','credential.read','appointment.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
+ const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
  return !!resource&&allowed.includes(action)&&!!decide(db,security,accountId,action,id,day,action,resource);
 }
 export function bootstrapTrainingScope(db,site,resource){

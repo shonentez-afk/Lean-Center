@@ -52,7 +52,7 @@ test('LC829 E1.2 explicit event routing, actual deadline, actionable text and pr
  ['training_assigned','training','training',true],['training_changed','training','training',false],['training_due','training','training',true],['sop_review_due','sop','sop_review',true],
  ['schedule_assigned','schedule','audit',true],['schedule_cancelled','schedule','audit',false],['schedule_due','schedule','audit',true],['audit_result','audit','audit',false],['practical_result','assessment','audit',false],
  ['task_assigned','task','task',true],['task_result','task','task',true],['task_cancelled','task','task',false],['task_due','task','task',true],
- ['credential_due','credential','credential',true],['appointment_due','appointment','credential',true],['authorization_due','authorization','credential',true],['admission_due','training','admission',true],['remark_assigned','remark','remarks',true],['remark_review','remark','remarks',false],['remark_accepted','remark','remarks',false],['remark_rejected','remark','remarks',false],['remark_task','remark','remarks',false]];
+ ['authorization_due','authorization','credential',true],['admission_due','training','admission',true],['remark_assigned','remark','remarks',true],['remark_review','remark','remarks',false],['remark_accepted','remark','remarks',false],['remark_rejected','remark','remarks',false],['remark_task','remark','remarks',false]];
  const notice={kind:'sop_review_due',label:'Приближается срок: актуализация СОП',title:'Учебный СОП <script>alert(1)</script>',reason:'Учебный',due_on:'2026-12-29',state:'Требуется пересмотр',pending:true,route:{type:'sop',id:randomUUID()}};
  for(const [kind,type,category,pending] of cases){
   const n={...notice,kind,pending,route:{type,id:randomUUID()}},r=emailNoticeRule(n);assert.equal(r?.category,category,kind);assert(r.action&&r.cta,kind);
@@ -62,6 +62,7 @@ test('LC829 E1.2 explicit event routing, actual deadline, actionable text and pr
  }
  assert.equal(emailNoticeRule({...notice,pending:false}),null);
  assert.equal(emailNoticeRule({...notice,kind:'unknown_event'}),null);
+ for(const [kind,type] of [['credential_due','credential'],['appointment_due','appointment']])assert.equal(emailNoticeRule({...notice,kind,pending:true,route:{type,id:randomUUID()}}),null,kind);
  const approval={...notice,kind:'action_required',route:{type:'sop_approval',stage:'director'}};
  assert.equal(emailNoticeInfo(approval,'2026-11-29').cta,'Открыть утверждение СОП');
  const base={id:randomUUID(),recipient:'worker@example.invalid',notice_id:randomUUID(),category:'sop_review',origin,created_at:'2026-11-29T10:00:00.000Z'};

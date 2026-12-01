@@ -70,7 +70,7 @@ test('first admin, explicit existing roles, scoped views, blocking and restart',
  assert.equal((await h.request('/api/lc81/session')).status,401);
  const a=await h.login('admin',h.adminPassword),ac=a.cookie;
  const health=await h.request('/healthz');assert.equal(health.status,200);assert.equal(health.data.mode,'LC8.1-QA');assert.match(health.data.sourceCommit,/^[a-f0-9]{40}$/);
- assert(a.user.admin);assert.equal(a.user.person_id,null);assert.equal(a.user.permissions.length,94);
+ assert(a.user.admin);assert.equal(a.user.person_id,null);assert.equal(a.user.permissions.length,92);
  assert.equal((await h.request('/api/lc81/mobile-audit/options',{cookie:ac})).status,404);
  assert.equal((await h.request('/api/lc81/history/preview',{cookie:ac,body:{raw:{schemaVersion:3,audits:[]},offset:0}})).status,403);
  assert.equal((await h.request('/api/lc81/assistant/cloud',{cookie:ac,body:{confirmed:true}})).status,403);
@@ -108,7 +108,7 @@ test('first admin, explicit existing roles, scoped views, blocking and restart',
  const grant=await h.post(ac,'grant',{account_id:worker.id,assignment_id:assignment,scope:{kind:'unit_tree',unit_id:ua},valid_to:null});
  await h.post(ac,'grant',{account_id:manager.id,assignment_id:assignment2,scope:{kind:'unit_tree',unit_id:root},valid_to:null});
  const m=await h.login('manager',pw2);
- for(const permission of ['order.read','order.detail','order.register','supplement.read','supplement.detail','supplement.create','supplement.revise','supplement.decide']){
+ for(const permission of ['order.read','order.detail','order.register','supplement.read','supplement.detail','supplement.create','supplement.revise','supplement.decide','credential.read','credential.register','credential.revoke','appointment.read','appointment.register','appointment.revoke']){
   assert(!m.user.permissions.includes(permission));
   assert.equal((await h.request('/api/lc81/admin/policy',{cookie:ac,body:{role_id:role,revision:1,permissions:[permission]}})).status,422);
  }

@@ -7,7 +7,8 @@ import http from 'node:http';
 import https from 'node:https';
 import {execFileSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {makeSop} from './lc4-fixture.mjs';
+import {makeSop,SQL} from './lc4-fixture.mjs';
+import {openDb,one} from '../src/core/db.js';
 import {openSecureQA,MANAGER_ROLE} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {excelJS} from '../server/lc81/form-commands.mjs';
@@ -103,11 +104,8 @@ try{
  await m.p.getByRole('row').filter({has:m.p.getByRole('cell',{name:'BROWSER-C',exact:true})}).getByRole('button',{name:'Изменить',exact:true}).click();
  await m.p.locator('.lc81-editor input[name=display_name]').fill('Учебный исправленный');
  await button(m.p,'Сохранить').click();await m.p.getByRole('cell',{name:'Учебный исправленный',exact:true}).waitFor();
- // Register and revoke a real document through the protected HTTPS forms.
- const mentorNav=m.p.locator('#nav [data-action="credential.read"]'),mentorGroup=m.p.locator('#nav details').filter({has:m.p.locator('[data-action="credential.read"]')});
- if(!await mentorGroup.evaluate(e=>e.open))await mentorGroup.locator('summary').click();
- await mentorNav.click();
- assert.equal(await button(m.p,'Подготовка к сертификации').count(),0);
+ // The old individual document registers are absent even for a site manager.
+ for(const action of ['credential.read','appointment.read'])assert.equal(await m.p.locator('#nav [data-action="'+action+'"]').count(),0);
  // Test the actual HTTPS dispatcher with a fully authorized manager, not
  // an unauthenticated request or a hidden button. Old endpoints must be gone.
  const removedCandidateRoutes=await m.p.evaluate(async()=>{
@@ -118,21 +116,18 @@ try{
  });
  assert(removedCandidateRoutes.every(r=>r.status===404&&r.body.error==='Маршрут не найден'),JSON.stringify(removedCandidateRoutes));
  console.log('LC95_CLEAN_CANDIDATE_EXAM_ROUTES_ABSENT_MANAGER_OK');
- await button(m.p,'Зарегистрировать документ').click();
- await m.p.locator('#content select[name=person_id]').selectOption(p2);
- await m.p.locator('#content select[name=kind]').selectOption('certificate');
- await m.p.locator('#content select[name=role]').selectOption('instructor');
- await m.p.locator('#content input[name=number]').fill('QA-BROWSER-CERT');
- await m.p.locator('#content input[name=issuer]').fill('Учебный центр');
- await m.p.locator('#content input[name=evidence]').fill('Учебный сертификат');
- await button(m.p,'Сохранить').click();
- await m.p.getByRole('cell',{name:'Зарегистрирован',exact:true}).waitFor();
- assert.equal(store.listResources(manager.id,'credential.read').length,1);
- await button(m.p,'Отозвать').click();
- await m.p.locator('#content input[name=reason]').fill('Учебный отзыв');
- await button(m.p,'Подтвердить отзыв').click();
- await m.p.getByRole('cell',{name:'Отозван',exact:true}).waitFor();
- assert(store.listResources(manager.id,'credential.read')[0].revoked_at);
+ const retiredDocs=await m.p.evaluate(async()=>{
+  const results=[];
+  for(const kind of ['credential','appointment']){
+   for(const [method,path,body] of [['GET','resources?action='+kind+'.read'],['GET','mentor/options?kind='+kind],['POST','mentor/change',{kind,command:'register',id:null,expected_revision:0,fields:{}}],['POST','mentor/change',{kind,command:'revoke',id:'retired',expected_revision:1,fields:{reason:'QA'}}]]){
+    const r=await fetch('/api/lc81/'+path,{method,headers:{'Content-Type':'application/json','X-LC81-Request':'1'},...(body?{body:JSON.stringify(body)}:{})});
+    results.push({path,kind,status:r.status});
+   }
+  }
+  return results;
+ });
+ for(const entry of retiredDocs)assert.equal(entry.status,404,entry.kind+' '+entry.path);
+ console.log('LC95_CLEAN2C_BROWSER_RETIRED_DOCUMENT_ROUTES_OK');
  // Program constructor through the same protected portal.
  const programNav=m.p.locator('#nav [data-action="program.read"]'),programGroup=m.p.locator('#nav details').filter({has:m.p.locator('[data-action="program.read"]')});
  if(!await programGroup.evaluate(e=>e.open))await programGroup.locator('summary').click();
@@ -788,7 +783,11 @@ try{
  assert.deepEqual([annualFact.required,annualFact.actual,annualFact.remaining],[3,0,3]);
  assert.equal(annualFact.confirmations[0].id,annualReceipt.id);
  assert.equal(annualFact.observations.length,0);
- for(const k of ['credential.read','appointment.read','authorization.read'])assert(!store.listResources(manager.id,k).some(q=>q.person_id===annualPerson),k);
+ // The annual status must not silently create a legacy document or an
+ // operation authority. Read the persisted test checkpoint, not a retired API.
+ {const checkpoint=await fs.readFile(path.join(root,'store','secure.lc81')),db=openDb(SQL,new Uint8Array(checkpoint.subarray('LC81QA1\n'.length+65)),{upgrade:false});
+  try{for(const table of ['mentor_credential','mentor_appointment','mentor_authorization'])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE person_id=?',[annualPerson]).n,0,table)}finally{db.close()}
+ }
  await ae.screenshot({path:'artifacts/lc95d-annual-desktop.png',fullPage:true});
  // Open the same source through the operational dashboard.
  await goSection('center.read',ae);
