@@ -249,6 +249,58 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const closedStatus=await ok('quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+saved.unit_id+'&person_id='+instructor.person.id,registrarLogin.cookie);
   assert(closedStatus.items[0].confirmations.some(x=>x.id===status.id&&x.closed_on===saved.day));
   console.log('LC95_CLEAN4A_OWNER_ROLES_AND_NATIVE_EXTERNAL_STATUS_OK');
+  // CLEAN-4B candidate: first SOP on the same real, fresh checkpoint.
+  // Use only the synthetic SOP content builder, not the pilot data or domain
+  // event writer. All business mutations and decisions use authenticated HTTP.
+  const author=instructor.actual,reviewer=trainer.actual;
+  const authorCookie=author.cookie;
+  const nativeCtx={kind:'sop',command:'create',id:null,revision_id:null,operation_id:nativeOperation.id,origin_id:null,origin_revision:null};
+  const nativeSource=await makeSop('Первая инструкция LC9');
+  const initialOpen=await ok('library/open',authorCookie,nativeCtx);
+  assert.equal(initialOpen.expected_revision,0);
+  const nativeDraft=await ok('library/save',authorCookie,{request_id:randomUUID(),context:nativeCtx,expected_revision:initialOpen.expected_revision,title:'Первая инструкция LC9',code:'LC9-NATIVE-PROTECTED-SOP',observed_at:null,text:nativeSource.text});
+  assert.equal(nativeDraft.state,'draft');
+  const nativeRevision=nativeDraft.revision_id;
+  await ok('library/passport',authorCookie,{id:nativeDraft.id,revision_id:nativeRevision,expected_revision:nativeDraft.rev,print_format:'portrait',changed_on:saved.day});
+  const nativeDetail=u=>ok('sop-approval/detail?id='+nativeRevision,u.cookie);
+  const nativeEffective=async u=>(await ok('resources?action=sop.read_effective',u.cookie)).items.some(r=>r.revision_id===nativeRevision||r.id===nativeRevision);
+  const before=await nativeDetail(author);
+  assert(before.can_submit);assert.deepEqual(before.blockers,[]);
+  assert.deepEqual(before.options.director.map(x=>x.account_id),[directorLogin.user.id]);
+  assert.deepEqual(before.options.publish.map(x=>x.account_id),[directorLogin.user.id]);
+  assert(!Object.values(before.options).flat().some(x=>x.account_id===registrarLogin.user.id||x.account_id===author.user.id));
+  assert.equal(await nativeEffective(author),false);
+  const routeActors={safety:safetyLogin,engineering:head,twi:reviewer,director:directorLogin,publish:directorLogin};
+  const nativeRoute={revision_id:nativeRevision,expected_revision:before.document_rev,mode:'sequential',participants:Object.entries(routeActors).map(([stage,u])=>({stage,account_id:u.user.id,due_on:saved.day})),note:'Первичная публикация на новой установке'};
+  const deniedRoute={...nativeRoute,participants:nativeRoute.participants.map(x=>x.stage==='director'?{...x,account_id:registrarLogin.user.id}:x)};
+  assert.equal((await req('sop-approval/submit',authorCookie,deniedRoute)).status,403);
+  await ok('sop-approval/submit',authorCookie,nativeRoute);
+  const decisionFields=async(stage,command='approve')=>{const d=await nativeDetail(author);return {revision_id:nativeRevision,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command,stage,note:'Проверка роли '+stage}};
+  const deniedDecision=await decisionFields('director');
+  assert.equal((await req('sop-approval/change',directorLogin.cookie,deniedDecision)).status,403);
+  for(const u of [author,registrarLogin,admin])assert([403,404].includes((await req('sop-approval/change',u.cookie,deniedDecision)).status));
+  for(const stage of ['safety','engineering','twi','director']){
+   const d=await nativeDetail(routeActors[stage]);assert.deepEqual(d.can_decide,[stage]);
+   await ok('sop-approval/change',routeActors[stage].cookie,await decisionFields(stage));
+   assert.equal(await nativeEffective(author),false);
+  }
+  const approvedNative=await nativeDetail(reviewer);
+  assert.equal(approvedNative.document_state,'approved');
+  assert(approvedNative.impact.can_review,'Scoped trainer must be able to review the first publication of an empty native operation');
+  assert.deepEqual(approvedNative.impact.scope,[]);
+  assert.equal((await req('sop-approval/change',directorLogin.cookie,await decisionFields('publish','publish'))).status,409);
+  const firstImpact={revision_id:nativeRevision,round_id:approvedNative.round.id,expected_revision:approvedNative.document_rev,expected_round_revision:approvedNative.round.rev,expected_impact_revision:0,decision:'initial',reason:'Первая редакция без затронутых записей'};
+  assert([403,404].includes((await req('sop-approval/impact',registrarLogin.cookie,firstImpact)).status));
+  assert.equal((await ok('sop-approval/impact',reviewer.cookie,firstImpact)).affected,0);
+  const publication=await decisionFields('publish','publish');
+  for(const u of [author,reviewer,registrarLogin,head,safetyLogin,admin])assert([403,404].includes((await req('sop-approval/change',u.cookie,publication)).status));
+  await ok('sop-approval/change',directorLogin.cookie,publication);
+  const finalNative=await nativeDetail(author);
+  assert.equal(finalNative.document_state,'effective');assert.equal(finalNative.round.state,'effective');
+  assert.equal(finalNative.round.decisions.filter(x=>x.command==='approve').length,4);
+  assert.equal(finalNative.round.decisions.filter(x=>x.command==='publish').length,1);
+  assert(finalNative.impact.record.activated_at);assert.equal(await nativeEffective(author),true);
+  console.log('LC95_CLEAN4B_NATIVE_HTTP_INSTRUCTOR_SOP_SCOPED_IMPACT_DIRECTOR_PUBLISH_OK');
   await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
   await stop();await boot({ownerMaintenance:true});
   for(const g of protectedGrants)assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');

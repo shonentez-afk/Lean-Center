@@ -54,6 +54,26 @@ try{
  await finish.waitFor();await finish.locator('[name=confirmed]').check();await response('lc9/first-setup/finish',()=>finish.getByRole('button',{name:'Завершить первичную настройку',exact:true}).click());await page.locator('#login-panel').waitFor();
  assert.equal(s.authenticate('setup',password),null);
  await login('first-admin');await page.locator('#nav [data-action="lc9.access.manage"]').waitFor({state:'attached'});assert.equal(await page.locator('#nav [data-action="admin"]').count(),0);
+ // First operational login of the real administrator, after the wizard.
+ const adminNewPassword=randomBytes(24).toString('base64url');
+ const stale=await browser.newContext({ignoreHTTPSErrors:true});
+ try{
+  await stale.addCookies(await ctx.cookies());
+  assert.equal((await stale.request.get(origin+'/api/lc81/session')).status(),200);
+  await page.getByRole('button',{name:'Изменить пароль',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Изменение пароля'});await dialog.waitFor();
+  await dialog.locator('[name=current_password]').fill(password);
+  await dialog.locator('[name=new_password]').fill(adminNewPassword);
+  await dialog.locator('[name=new_password_confirm]').fill(adminNewPassword);
+  await response('password/change',()=>dialog.getByRole('button',{name:'Сменить пароль',exact:true}).click());
+  await page.locator('#login-panel').waitFor();
+  assert.equal(s.authenticate('first-admin',password),null);
+  assert.equal((await stale.request.get(origin+'/api/lc81/session')).status(),401);
+  await login('first-admin',adminNewPassword);
+  await page.locator('#nav [data-action="lc9.access.manage"]').waitFor({state:'attached'});
+  assert.equal(await page.locator('#nav [data-action="admin"]').count(),0);
+ }finally{await stale.close()}
+ console.log('LC95_CLEAN4B_BROWSER_FIRST_ADMIN_OWN_PASSWORD_AND_STALE_SESSION_OK');
  await logout();await page.setViewportSize({width:1440,height:900});await login('first-head',nextPassword);await page.locator('#nav [data-action="person.read_directory"]').waitFor({state:'attached'});assert.equal(await page.locator('#nav [data-action="lc9.access.manage"]').count(),0);
  assert.deepEqual(errors,[]);await ctx.close();
  console.log('LC9_FIRST_SETUP_MOBILE_PREVIEW_PASSWORD_REAL_LOGINS_CLOSE_WORKSPACES_OK');

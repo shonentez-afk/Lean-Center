@@ -83,17 +83,26 @@ export function saveRevisionReview(db,a,f,checked,same,{prepublication=false}={}
 // The prepublication roster is evidence from the existing registers, not
 // a guess about every person who actually performs the operation.
 export function prepublicationContext(db,a,oldId,newId){
- must(canReadRetraining(db,a)&&isId(newId),404,'Для оценки влияния нужны права на исходные регистры предприятия');
+ // Only initial publication in the native LC9 contour may use a local
+ // reviewer, and only when the operation has no affected source facts.
+ // Never infer an empty denominator from the reviewer's filtered reads.
+ const siteRead=canReadRetraining(db,a),scopedInitial=a.lc9===true&&oldId===null;
+ must(isId(newId)&&(siteRead||scopedInitial),404,'Для оценки влияния нужны права на исходные регистры предприятия');
  const next=currentStandard(db,newId),op=next&&one(db,'SELECT unit_id FROM operation WHERE id=? AND archived=0',[next.operation_id]);
  must(next&&op&&!next.archived&&next.state==='approved'&&a.read('sop.read_history',newId),409,'Утверждённая редакция недоступна');
  const resource={data:{},self:null,units:[op.unit_id],assigned:[]};
- const can_review=!!a.personId&&a.scope('training.approve_responsible',next.operation_id,resource)&&site(db,a,'training.approve_responsible');
+ const siteReview=siteRead&&site(db,a,'training.approve_responsible');
+ const localReview=scopedInitial&&RETRAINING_RIGHTS.every(k=>a.scope(k,next.operation_id,resource));
+ const can_review=!!a.personId&&a.scope('training.approve_responsible',next.operation_id,resource)&&(siteReview||localReview);
  must(can_review,403,'Нет полномочий принимать решение по изменению СОП');
  const prior=oldId?revisionReviewContext(db,a,oldId,newId,{prepublication:true}):{old_id:null,new_id:newId,old_source:null,new_source:next.source,can_review,prior:null};
  const facts=rows(db,`SELECT a.trainee_id person_id,a.skill_id,a.id fact_id,'training' kind FROM training_assignment a WHERE a.operation_id=? AND a.state<>'cancelled' AND a.assigned_on<=?
  UNION ALL SELECT s.person_id,i.skill_id,s.id,'assessment' FROM assessment_session s JOIN assessment_item i ON i.session_id=s.id WHERE s.operation_id=? AND s.state='confirmed' AND substr(s.assessed_at,1,10)<=?
  UNION ALL SELECT a.person_id,NULL,a.id,'admission' FROM admission_decision a WHERE a.operation_id=? AND a.decided_on<=?
  UNION ALL SELECT a.person_id,r.skill_id,r.id,'requirement' FROM person_assignment a JOIN role_requirement r ON r.profession_id=a.profession_id JOIN skill s ON s.id=r.skill_id WHERE s.operation_id=? AND s.archived=0 AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?`,[next.operation_id,a.day,next.operation_id,a.day,next.operation_id,a.day,next.operation_id,a.day,a.day,a.day,a.day]);
+ // A local reviewer cannot attest a partial or hidden impact roster. If
+ // any relevant fact exists, retain the enterprise-wide review requirement.
+ must(siteReview||facts.length===0,403,'Для этой оценки нужны права на все исходные регистры предприятия');
  const grouped=new Map();
  for(const x of facts){
   if(!a.read('person.read_basic',x.person_id))continue;
