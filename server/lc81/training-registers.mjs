@@ -93,6 +93,9 @@ export function prepublicationContext(db,a,oldId,newId){
  // deceptively complete roster; keep legacy and site-wide rules intact.
  const siteRead=canReadRetraining(db,a),scopedNative=a.lc9===true;
  must(isId(newId)&&(siteRead||scopedNative),404,'Для оценки влияния нужны права на исходные регистры предприятия');
+ // The new LC9 boundary distinguishes an unreadable source from a stale
+ // authorized revision. Do not disclose state before checking read access.
+ if(scopedNative)must(a.read('sop.read_history',newId),404,'Редакция недоступна');
  const next=currentStandard(db,newId),op=next&&one(db,'SELECT unit_id FROM operation WHERE id=? AND archived=0',[next.operation_id]);
  must(next&&op&&!next.archived&&next.state==='approved'&&a.read('sop.read_history',newId),409,'Утверждённая редакция недоступна');
  const resource={data:{},self:null,units:[op.unit_id],assigned:[]};
