@@ -760,9 +760,6 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    }else if(kind==='appointment'){
     controls=[pick('credential_id','Сертификат',opts(info.credentials,'label')),input('order_number','Номер приказа'),dt('order_on','Дата приказа',info.day),pick('approved_by','Кто подписал бумажный приказ',signers),dt('valid_from','Действует с',info.day),optionalDate('valid_to','Действует до'),dt('acknowledged_on','Дата ознакомления',info.day),input('evidence','Реквизиты подписанного приказа')];
     keys=['credential_id','order_number','order_on','approved_by','valid_from','valid_to','acknowledged_on','evidence'];optionalKeys=['valid_to'];
-   }else{
-    controls=[pick('appointment_id','Действующий приказ',opts(info.appointments,'label')),pick('operation_id','Операция',info.operations.map(r=>[r.id,r.code+' · '+r.name])),dt('valid_from','Действует с',info.day),optionalDate('valid_to','Действует до')];
-    keys=['appointment_id','operation_id','valid_from','valid_to'];optionalKeys=['valid_to'];
    }
    if(kind==='authorization'){
     n.append(button('Подтвердить полномочие инструктора',()=>{
@@ -773,7 +770,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
      })));
     },'primary'));
    }
-   n.append(button(kind==='authorization'?'По ранее зарегистрированным документам':'Зарегистрировать документ',()=>{if(!discard())return;host.replaceChildren(panel(kind==='authorization'?'Право обучать по операции':'Фактический документ (не электронная подпись)',form(controls,'Сохранить',async f=>{const fields=Object.fromEntries(keys.map(k=>[k,optionalKeys.includes(k)?value(f,k)||null:value(f,k)]));await api('mentor/change',{kind,command:'register',id:null,expected_revision:0,fields});note('Запись подтверждена сервером');await render()})))},'primary'));
+   if(kind!=='authorization')n.append(button('Зарегистрировать документ',()=>{if(!discard())return;host.replaceChildren(panel('Фактический документ (не электронная подпись)',form(controls,'Сохранить',async f=>{const fields=Object.fromEntries(keys.map(k=>[k,optionalKeys.includes(k)?value(f,k)||null:value(f,k)]));await api('mentor/change',{kind,command:'register',id:null,expected_revision:0,fields});note('Запись подтверждена сервером');await render()})))},'primary'));
   }
   n.append(host);return n;
  }

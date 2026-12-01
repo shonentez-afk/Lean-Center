@@ -240,6 +240,16 @@ try{
  assert(await m.p.locator('#content select[name=shift_id]').isDisabled());
  await button(m.p,'Оформить новое назначение').click();
  await m.p.getByRole('cell',{name:'Учебная профессия браузера',exact:true}).waitFor();
+ await goSection('authorization.read');
+ await m.p.getByRole('heading',{name:'Полномочия по операциям',exact:true}).waitFor();
+ assert.equal(await button(m.p,'По ранее зарегистрированным документам').count(),0);
+ await button(m.p,'Подтвердить полномочие инструктора').waitFor();
+ const oldAuthorityRoute=await m.p.evaluate(async()=>{
+  const r=await fetch('/api/lc81/mentor/change',{method:'POST',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify({kind:'authorization',command:'register',id:null,expected_revision:0,fields:{appointment_id:'retired-order',operation_id:'operation',valid_from:'2026-01-01',valid_to:null}})});
+  return {status:r.status,...await r.json()};
+ });
+ assert.equal(oldAuthorityRoute.status,400);assert.match(oldAuthorityRoute.error,/регистрация по приказу исключена/);
+ console.log('LC95_CLEAN2A_OLD_AUTHORITY_FORM_AND_COMMAND_REJECTED_OK');
  await goSection('instruction.view');await m.p.getByRole('heading',{name:'Реестр инструктажей TWI',exact:true}).waitFor();
  await goSection('internship.view');await m.p.getByRole('heading',{name:'Шаблоны стажировки',exact:true}).waitFor();
  await goSection('mentoring.view');await m.p.getByRole('heading',{name:'Наставники и внутренние тренеры',exact:true}).waitFor();

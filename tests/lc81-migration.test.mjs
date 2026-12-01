@@ -151,7 +151,10 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await sc('approve',{note:'Факты подтверждены'},revisedSupp.rev);
   assert.equal(store.supplementDetail(manager.id,1,supp.id).state,'approved');
   assert(store.personCard(manager.id,1,x.f.mentor).sections.some(s=>s.action==='supplement.read'&&s.items.some(r=>r.id===supp.id&&r.can_detail)));
-  await assert.rejects(store.changeMentor(manager.id,1,mentorCmd('authorization',{appointment_id:registeredOrder.id,operation_id:x.f.operation,valid_from:mentorDay,valid_to:null})),/пересекающееся/);
+  await assert.rejects(store.changeMentor(manager.id,1,mentorCmd('authorization',{appointment_id:registeredOrder.id,operation_id:x.f.operation,valid_from:mentorDay,valid_to:null})),/регистрация по приказу исключена/);
+  const externalAuthorityFields={person_id:x.f.mentor,operation_id:x.f.operation,valid_from:mentorDay,valid_to:null,external_basis:'QA внешнее подтверждение права обучать'};
+  await assert.rejects(store.changeMentor(manager.id,1,mentorCmd('authorization',externalAuthorityFields)),/пересекающееся/);
+  assert(!Object.hasOwn(store.mentorOptions(manager.id,1,'authorization'),'appointments'));
   await assert.rejects(store.changeMentor(manager.id,1,mentorCmd('credential',{reason:'Исправление'},registered.id,registered.rev+1)),/изменена/);
 
   const command=(type,operation,id,expected_revision,fields)=>({type,operation,id,expected_revision,fields});
@@ -165,13 +168,18 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const equipment=await store.changeDirectory(manager.id,1,command('equipment','create',null,0,{unit_id:x.unitB,code:'LC81-EQ',name:'Учебное оборудование'}));
   const workplace=await store.changeDirectory(manager.id,1,command('workplace','create',null,0,{unit_id:x.unitB,code:'LC81-WP',name:'Учебное рабочее место'}));
   const operation=await store.changeDirectory(manager.id,1,command('operation','create',null,0,{unit_id:x.unitB,code:'LC81-OP',name:'Учебная операция',equipment_id:equipment.id,workplace_id:workplace.id,criticality:'normal'}));
-  const mentorAuthorization=await store.changeMentor(manager.id,1,mentorCmd('authorization',{appointment_id:registeredOrder.id,operation_id:operation.id,valid_from:mentorDay,valid_to:null}));
+  const mentorAuthorization=await store.changeMentor(manager.id,1,mentorCmd('authorization',{...externalAuthorityFields,operation_id:operation.id}));
+  const externalRow=store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id);
+  assert.equal(externalRow.basis_kind,'external');assert.equal(externalRow.credential_id,null);assert.equal(externalRow.appointment_id,null);
   assert.equal(store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id).valid_now,true);
   assert(store.personCard(manager.id,1,x.f.mentor).sections.find(s=>s.action==='authorization.read').items.some(r=>r.id===mentorAuthorization.id));
   await store.changeMentor(manager.id,1,mentorCmd('appointment',{reason:'Синтетический отзыв'},registeredOrder.id,registeredOrder.rev));
-  assert.equal(store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id).valid_now,false);
-  await store.changeMentor(manager.id,1,mentorCmd('authorization',{reason:'Синтетический отзыв'},mentorAuthorization.id,mentorAuthorization.rev));
+  assert.equal(store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id).valid_now,true);
   await store.changeMentor(manager.id,1,mentorCmd('credential',{reason:'Синтетический отзыв'},registered.id,registered.rev));
+  assert.equal(store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id).valid_now,true);
+  await store.changeMentor(manager.id,1,mentorCmd('authorization',{reason:'Синтетический отзыв'},mentorAuthorization.id,mentorAuthorization.rev));
+  assert.equal(store.listResources(manager.id,'authorization.read').find(r=>r.id===mentorAuthorization.id).valid_now,false);
+  console.log('LC95_CLEAN2A_EXTERNAL_AUTHORITY_ONLY_DOCUMENT_REVOCATION_INDEPENDENT_OK');
   assert(store.listResources(manager.id,'credential.read').find(r=>r.id===registered.id).revoked_at);
   assert(store.listResources(manager.id,'authorization.read').find(r=>r.id===x.f.auth).valid_now);
   await assert.rejects(store.changeDirectory(manager.id,1,command('equipment','archive',equipment.id,equipment.rev,null)),/проверку/);
@@ -304,7 +312,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await store.setNotificationPolicy(admin.id,1,{expected_revision:0,approval:null,familiarization:null,training:null,sop_review:null,audit:90,task:null,credential:90,admission:90});
   const expiring=await store.changeMentor(manager.id,1,mentorCmd('credential',{...certificateFields,number:'LC825-EXPIRING',issued_on:today,valid_until:due}));
   const expiringOrder=await store.changeMentor(manager.id,1,mentorCmd('appointment',{credential_id:expiring.id,order_number:'LC825-EXPIRING-ORDER',order_on:today,approved_by:x.f.actor,valid_from:today,valid_to:due,acknowledged_on:today,evidence:'Учебный приказ со сроком'}));
-  const expiringAuth=await store.changeMentor(manager.id,1,mentorCmd('authorization',{appointment_id:expiringOrder.id,operation_id:operation.id,valid_from:today,valid_to:due}));
+  const expiringAuth=await store.changeMentor(manager.id,1,mentorCmd('authorization',{person_id:x.f.mentor,operation_id:operation.id,valid_from:today,valid_to:due,external_basis:'QA внешнее основание срочного полномочия'}));
   await store.runNotificationBackground();
   for(const [kind,id] of [['credential_due',expiring.id],['appointment_due',expiringOrder.id],['authorization_due',expiringAuth.id]]){assert(reminder(instructor,kind,id)?.pending);assert.equal(reminder(worker,kind,id),undefined)}
   await store.changeMentor(manager.id,1,mentorCmd('authorization',{reason:'Учебный отзыв'},expiringAuth.id,expiringAuth.rev));
