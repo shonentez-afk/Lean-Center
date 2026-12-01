@@ -823,7 +823,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function plannedAuditListPanel(host){
   if(!discard())return;
-  const d=await api('quality/planned-audits'),n=panel('Аудит 1-го уровня · Запланировано',el('p','Запланированные наблюдения не являются зарегистрированными аудитами.','muted'));
+  const d=await api('quality/planned-audits'),n=panel((d.lc9?'Аудит первого уровня':'Аудит 1-го уровня')+' · Запланировано',el('p','Запланированные наблюдения не являются зарегистрированными аудитами.','muted'));
   if(!d.items.length)n.append(empty());
   else n.append(table(['Срок','Источник','Ответственный','Действие'],d.items.map(r=>[r.date,r.title,r.owner,r.can_conduct?button('Провести аудит',()=>plannedAuditEditor(host,{schedule_id:r.id,workplace_id:null,back:()=>plannedAuditListPanel(host)}),'primary'):button('Открыть план',()=>openLinked(host,{type:'schedule',id:r.id}))])));
   if(d.more)n.append(el('p','Показаны первые 100 доступных планов; остальные доступны в календаре.','muted'));
@@ -831,7 +831,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function plannedAuditEditor(host,context){
   if(!discard())return;
-  const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel('Аудит 1-го уровня',button('← Назад к плану',context.back),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
+  const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',context.back),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
   if(!d.method||!d.assignment){n.append(el('p','Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа. План остаётся открытым.','lc81-notice'));setContent(host,n);return}
   const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),feedback=fill(input('feedback','Обратная связь по результатам'),prior?.feedback||''),responses=[];
   const names={1:'Да',0:'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[];
@@ -1041,7 +1041,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   setContent(host,n);
  }
  function qualityPanel(page,items,user){
-  const titles={'development.read':'Планы развития','audit.read':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
+  const titles={'development.read':'Планы развития','audit.read':user.lc9?'Аудит первого уровня':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
   const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create','Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
   const [permission,label,fn]=specs[page];if(user.person_id&&user.permissions.includes(permission))n.append(button(label,fn,'primary'));
   if(page==='audit.read'){

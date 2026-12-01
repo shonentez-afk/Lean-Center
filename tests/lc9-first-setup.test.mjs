@@ -20,8 +20,8 @@ const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllCon
 const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 test('LC9 first setup: fresh owner gate, distinct live approval, native first responsibilities, actual HTTP logins, closure, ordinary access and owner recovery',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-first-')),dataDir=path.join(root,'new'),legacy=path.join(root,'legacy'),copy=path.join(root,'copy');
- const password=randomBytes(24).toString('base64url'),origin='https://qa.invalid';
- let s,server,legacyStore,copyStore,base;
+ const password=randomBytes(24).toString('base64url');
+ let s,server,legacyStore,copyStore,base,origin='https://qa.invalid',nativeBrowser=null;
  const boot=async opts=>{
   s=await openSecureQA({dataDir,...opts});server=createSecureQAServer({store:s,origin});await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port+'/api/lc81/';
  };
@@ -35,6 +35,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   {employee_code:'0003',display_name:'Руководитель TWI',login:'first-twi',password,roles:['twi_portal_head']}
  ]};
  try{
+  if(process.env.LC9_NATIVE_BROWSER==='1'){
+   const {createNativeWorkBrowser}=await import('./lc9-native-work-browser.mjs');
+   nativeBrowser=await createNativeWorkBrowser(root,()=>server);origin=nativeBrowser.origin;
+  }
   // Existing even if otherwise blank legacy checkpoint cannot opt into the
   // new wizard; it never receives the new marker or a new bootstrap secret.
   legacyStore=await openSecureQA({dataDir:legacy,initialize:true,login:'legacy',password,siteTimeZone:'UTC'});
@@ -359,10 +363,12 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const u of [reviewer,registrarLogin,learner])assert.equal((await req('quality/planned-practical/submit',u.cookie,practicalPacket)).status,403);
   assert.equal((await req('quality/planned-practical/submit',author.cookie,{...practicalPacket,practical:{...practicalPacket.practical,responses:practicalPacket.practical.responses.slice(1)}})).status,422);
   assert.equal((await planDetail(author)).state,'planned');assert.equal((await liveDetail(author)).rev,priorTraining.rev);
-  const recordedPractical=await ok('quality/planned-practical/submit',author.cookie,practicalPacket);
+  const browserPractice=nativeBrowser?await nativeBrowser.submit({kind:'practical',login:instructor.account.login||'ordinary-twi-0',password:instructor.account.issued_password,id:livePlan.id,day:saved.day,packet:practicalPacket}):null;
+  const acceptedPractice=browserPractice?.packet||practicalPacket;
+  const recordedPractical=browserPractice?.result||await ok('quality/planned-practical/submit',author.cookie,acceptedPractice);
   assert.equal(recordedPractical.state,'done');assert.equal(recordedPractical.id,livePlan.id);
-  const practicalReplay=await ok('quality/planned-practical/submit',author.cookie,practicalPacket);assert(practicalReplay.duplicate);assert.equal(practicalReplay.practical_id,recordedPractical.practical_id);
-  assert.equal((await req('quality/planned-practical/submit',author.cookie,{...practicalPacket,practical:{...practicalPacket.practical,feedback:'Изменённый повтор'}})).status,409);
+  const practicalReplay=await ok('quality/planned-practical/submit',author.cookie,acceptedPractice);assert(practicalReplay.duplicate);assert.equal(practicalReplay.practical_id,recordedPractical.practical_id);
+  assert.equal((await req('quality/planned-practical/submit',author.cookie,{...acceptedPractice,practical:{...acceptedPractice.practical,feedback:'Изменённый повтор'}})).status,409);
   assert.equal((await planDetail(author)).fact.id,recordedPractical.practical_id);
   for(const mode of ['plan','calendar']){const entries=await liveAgenda(mode);assert.equal(entries.length,1,'Completed assessment in '+mode);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
   const afterPractical=await liveDetail(learner);
@@ -379,6 +385,100 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const completedNative=await liveDetail(learner);assert(completedNative.complete);assert.equal(completedNative.state,'completed');assert.equal(completedNative.participation.pending.length,0);
   assert.notEqual(completedNative.admission,priorTraining.admission);
   console.log('LC95_CLEAN4B2_NATIVE_TWI_ASSIGNED_PRACTICAL_ATOMIC_SEPARATE_QUALIFICATION_ADMISSION_OK');
+  // CLEAN-4B3: the SAME fresh checkpoint, working identities and real
+  // instruction facts. All writes below are protected HTTP or actual browser
+  // actions. No import, direct event writer or fabricated annual history.
+  const auditOwner=reviewer;
+  const nativeAuditOptions=await ok('calendar/options?type=audit&source_id='+liveTraining.id,auditOwner.cookie);
+  assert(nativeAuditOptions.owners.some(x=>x.id===trainer.person.id));
+  assert(!nativeAuditOptions.owners.some(x=>x.id===instructor.person.id||x.id===traineePerson.id));
+  const liveAuditPlan=await ok('calendar/create',auditOwner.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(auditOwner)).rev,owner_id:trainer.person.id,due_on:saved.day});
+  const auditPlanDetail=u=>ok('calendar/detail?id='+liveAuditPlan.id,u.cookie);
+  const openAudit=()=>ok('quality/planned-audit?id='+liveAuditPlan.id,auditOwner.cookie);
+  const auditAgenda=async mode=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),auditOwner.cookie)).items.filter(x=>x.key==='schedule:'+liveAuditPlan.id);
+  for(const mode of ['plan','calendar']){
+   const entries=await auditAgenda(mode);assert.equal(entries.length,1,mode+' L1');
+   assert.deepEqual(entries[0].route,{type:'schedule',id:liveAuditPlan.id});assert(entries[0].pending);
+   assert.equal(entries[0].type,'Аудит первого уровня');
+  }
+  for(const u of [author,learner,registrarLogin])assert.equal((await req('quality/planned-audit?id='+liveAuditPlan.id,u.cookie)).status,403);
+  const auditOpen=await openAudit();assert.equal(auditOpen.plan.id,liveAuditPlan.id);assert.equal(auditOpen.assignment.id,liveTraining.id);assert.equal(auditOpen.method.criteria.length,20);
+  assert.equal(auditOpen.assignment.rev,completedNative.rev);
+  const observedSession=auditOpen.assignment.sessions.find(x=>x.stage_code==='try4');assert(observedSession);
+  const auditAnswers=auditOpen.method.criteria.map((q,i)=>({criterion_id:q.id,value:i===0?0:i===1?'not_observed':i===2?'not_applicable':1,note:i===0?'Уточнить ключевой момент':i===1?'Не наблюдался на выбранном этапе':i===2?'Не применим в наблюдаемой операции':''}));
+  const auditDraft={schedule_id:liveAuditPlan.id,expected_revision:auditOpen.plan.rev,workplace_id:null,expected_draft_revision:auditOpen.draft_revision,audit:{assignment_id:liveTraining.id,assignment_rev:auditOpen.assignment.rev,method_id:auditOpen.method.id,session_id:observedSession.id,observed_on:saved.day,responses:auditAnswers.map((x,i)=>i===0?x:{...x,value:null,note:''}),feedback:'Наблюдение по факту TWI'}};
+  const savedAuditDraft=await ok('quality/planned-audit/draft',auditOwner.cookie,auditDraft);
+  assert.equal(savedAuditDraft.state,'draft');
+  const reopenedAudit=await openAudit();assert.deepEqual(reopenedAudit.draft.audit,auditDraft.audit);assert.equal(reopenedAudit.draft_revision,savedAuditDraft.rev);
+  assert.equal((await auditPlanDetail(auditOwner)).state,'planned');
+  const incompleteAudit={...auditDraft,expected_draft_revision:savedAuditDraft.rev,request_id:randomUUID()};
+  assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,incompleteAudit)).status,422);
+  assert.equal((await auditPlanDetail(auditOwner)).state,'planned');
+  const finalAuditPacket={...incompleteAudit,request_id:randomUUID(),audit:{...auditDraft.audit,responses:auditAnswers}};
+  for(const u of [author,registrarLogin,learner])assert.equal((await req('quality/planned-audit/submit',u.cookie,finalAuditPacket)).status,403);
+  const browserAudit=nativeBrowser?await nativeBrowser.submit({kind:'audit',login:trainer.account.login||'ordinary-twi-1',password:trainer.account.issued_password,id:liveAuditPlan.id,day:saved.day,packet:finalAuditPacket}):null;
+  const acceptedAuditPacket=browserAudit?.packet||finalAuditPacket;
+  const recordedAudit=browserAudit?.result||await ok('quality/planned-audit/submit',auditOwner.cookie,acceptedAuditPacket);
+  assert.equal(recordedAudit.state,'done');assert.equal(recordedAudit.id,liveAuditPlan.id);
+  const auditReplay=await ok('quality/planned-audit/submit',auditOwner.cookie,acceptedAuditPacket);
+  assert(auditReplay.duplicate);assert.equal(auditReplay.audit_id,recordedAudit.audit_id);
+  assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,{...acceptedAuditPacket,audit:{...acceptedAuditPacket.audit,feedback:'Подмена принятого результата'}})).status,409);
+  assert.equal((await auditPlanDetail(auditOwner)).fact.id,recordedAudit.audit_id);
+  for(const mode of ['plan','calendar']){const entries=await auditAgenda(mode);assert.equal(entries.length,1);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
+  const audited=await ok('quality/detail?kind=audit&id='+recordedAudit.audit_id,auditOwner.cookie);
+  assert.equal(audited.method_label,'Аудит первого уровня');
+  assert.equal(audited.questions.length,20);assert.equal(audited.stats.expected,20);assert.equal(audited.stats.recorded,20);assert.equal(audited.stats.observed,18);assert.equal(audited.stats.yes,17);assert.equal(audited.stats.no,1);assert.equal(audited.stats.not_observed,1);assert.equal(audited.stats.not_applicable,1);
+  assert(Math.abs(audited.stats.pct-100*17/18)<1e-8);
+  const annualPath='quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+saved.unit_id+'&person_id='+instructor.person.id;
+  // The explicitly closed period includes its last civil day. The fact of
+  // instruction and the observed L1 both belong to that same eligible day.
+  for(const u of [auditOwner,registrarLogin]){
+   const y=(await ok(annualPath,u.cookie)).items[0];assert.equal(y.required,3);assert.equal(y.actual,1);assert.equal(y.remaining,2);assert.equal(y.duplicates,0);
+   assert(y.observations.some(x=>x.id===recordedAudit.audit_id&&x.result==='Зачтён'));
+  }
+  assert.equal((await req(foreignAnnual,registrarLogin.cookie)).status,403);
+  console.log('LC95_CLEAN4B3_NATIVE_PLANNED_L1_20_DRAFT_ATOMIC_ANNUAL_3_1_2_OK');
+  const selfChoices=await ok('quality/self-plan-options',auditOwner.cookie);
+  const selfChoice=selfChoices.choices.find(x=>x.person_id===instructor.person.id&&x.role==='instructor');assert(selfChoice?.reviewers.some(x=>x.id===trainer.person.id));
+  const liveSelfPlan=await ok('quality/self-plan/create',auditOwner.cookie,{person_id:instructor.person.id,role:'instructor',reviewer_id:trainer.person.id,due_on:saved.day});
+  const selfDetail=u=>ok('quality/self-plan?id='+liveSelfPlan.id,u.cookie);
+  const selfAgenda=async mode=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),author.cookie)).items.filter(x=>x.key==='schedule:'+liveSelfPlan.id);
+  for(const mode of ['plan','calendar']){
+   const entries=await selfAgenda(mode);assert.equal(entries.length,1);assert.deepEqual(entries[0].route,{type:'schedule',id:liveSelfPlan.id});assert(entries[0].pending);
+  }
+  for(const u of [learner,registrarLogin])assert.equal((await req('quality/self-plan?id='+liveSelfPlan.id,u.cookie)).status,404);
+  const selfOpen=await selfDetail(author);assert(selfOpen.can_answer);assert.equal(selfOpen.method.criteria.length,16);
+  const selfAnswers=selfOpen.method.criteria.map((q,i)=>({criterion_id:q.id,value:i===0?'unassessed':i===1?1:i===2?2:3,note:i===0?'Нужно дополнительное наблюдение':''}));
+  const selfDraftPacket={id:liveSelfPlan.id,expected_revision:selfOpen.rev,responses:selfAnswers.map((r,i)=>i===0?r:{...r,value:null,note:''})};
+  const selfDraft=await ok('quality/self-plan/draft',author.cookie,selfDraftPacket);assert.equal(selfDraft.state,'draft');
+  const restoredSelf=await selfDetail(author);assert.deepEqual(restoredSelf.draft,selfDraftPacket.responses);
+  assert.equal((await req('quality/self-plan/submit',author.cookie,{...selfDraftPacket,expected_revision:selfDraft.rev,request_id:randomUUID()})).status,422);
+  assert.equal((await selfDetail(author)).state,'draft');
+  const selfPacket={id:liveSelfPlan.id,expected_revision:selfDraft.rev,request_id:randomUUID(),responses:selfAnswers};
+  assert.equal((await req('quality/self-plan/submit',auditOwner.cookie,selfPacket)).status,403);
+  const browserSelf=nativeBrowser?await nativeBrowser.submit({kind:'self',login:instructor.account.login||'ordinary-twi-0',password:instructor.account.issued_password,id:liveSelfPlan.id,day:saved.day,packet:selfPacket}):null;
+  const acceptedSelfPacket=browserSelf?.packet||selfPacket;
+  const recordedSelf=browserSelf?.result||await ok('quality/self-plan/submit',author.cookie,acceptedSelfPacket);
+  assert.equal(recordedSelf.state,'submitted');assert.equal(recordedSelf.id,liveSelfPlan.id);
+  const selfReplay=await ok('quality/self-plan/submit',author.cookie,acceptedSelfPacket);assert(selfReplay.duplicate);assert.equal(selfReplay.fact_id,recordedSelf.fact_id);
+  const submittedSelf=await selfDetail(auditOwner);assert(submittedSelf.can_review);assert.equal(submittedSelf.result.questions.length,16);assert.equal(submittedSelf.result.questions[0].value,'unassessed');
+  const reviewRequest={id:liveSelfPlan.id,expected_revision:submittedSelf.rev,command:'return',feedback:'Уточнить первый критерий'};
+  assert.equal((await req('quality/self-plan/review',author.cookie,reviewRequest)).status,403);
+  assert.equal((await ok('quality/self-plan/review',auditOwner.cookie,reviewRequest)).state,'returned');
+  const returnedSelf=await selfDetail(author);assert(returnedSelf.can_answer);assert.equal(returnedSelf.attempt_no,2);assert(returnedSelf.history.some(x=>x.fact_id===recordedSelf.fact_id&&x.disposition==='returned'));
+  for(const mode of ['plan','calendar']){const entries=await selfAgenda(mode);assert.equal(entries.length,1);assert(entries[0].pending)}
+  const finalSelf=await ok('quality/self-plan/submit',author.cookie,{id:liveSelfPlan.id,expected_revision:returnedSelf.rev,request_id:randomUUID(),responses:selfAnswers.map((x,i)=>i===0?{...x,value:2,note:'Дополнительное наблюдение выполнено'}:x)});
+  assert.notEqual(finalSelf.fact_id,recordedSelf.fact_id);
+  const finalSelfReview=await selfDetail(auditOwner);
+  assert.equal((await ok('quality/self-plan/review',auditOwner.cookie,{id:liveSelfPlan.id,expected_revision:finalSelfReview.rev,command:'review',feedback:'Отдельная независимая обратная связь'})).state,'reviewed');
+  const reviewedSelf=await selfDetail(author);assert.equal(reviewedSelf.state,'reviewed');assert.equal(reviewedSelf.history.length,2);assert.equal(reviewedSelf.result.id,finalSelf.fact_id);assert.equal(reviewedSelf.result.questions[0].value,2);
+  assert.equal((await ok('quality/detail?kind=self&id='+recordedSelf.fact_id,author.cookie)).questions[0].value,'unassessed');
+  for(const mode of ['plan','calendar']){const entries=await selfAgenda(mode);assert.equal(entries.length,1);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
+  const afterQuality=await liveDetail(learner);
+  assert.deepEqual([afterQuality.practical.id,afterQuality.qualification.id,afterQuality.admission],[completedNative.practical.id,completedNative.qualification.id,completedNative.admission]);
+  assert.equal((await ok(annualPath,auditOwner.cookie)).items[0].actual,1,'Self-evaluation is not an L1 audit');
+  console.log('LC95_CLEAN4B3_NATIVE_SELF_16_DRAFT_RETURN_REVIEW_IMMUTABLE_SEPARATE_FROM_ANNUAL_OK');
+
 
   await assert.rejects(async()=>s.lc9OwnerWorkRevoke({grant_id:directorGrant.grant_id,reason:'Не локальная процедура',confirmed:true}),reject(403));
   await stop();await boot({ownerMaintenance:true});
@@ -430,6 +530,12 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(rows(db,"SELECT id FROM assessment_session WHERE assignment_id=? AND assessment_kind='practical' AND state='confirmed'",[liveTraining.id]).length,1);
     assert.equal(rows(db,'SELECT id FROM assessment_item WHERE session_id IN(SELECT id FROM assessment_session WHERE assignment_id=?)',[liveTraining.id]).length,1);
     assert.equal(rows(db,"SELECT id FROM admission_decision WHERE assignment_id=? AND decision='granted'",[liveTraining.id]).length,1);
+    assert.deepEqual(one(db,'SELECT state,completed_audit_id FROM schedule_event WHERE id=?',[liveAuditPlan.id]),{state:'done',completed_audit_id:recordedAudit.audit_id});
+    assert.equal(rows(db,'SELECT id FROM audit_response WHERE audit_id=?',[recordedAudit.audit_id]).length,20);
+    assert.deepEqual(one(db,'SELECT state,completed_self_id FROM schedule_event WHERE id=?',[liveSelfPlan.id]),{state:'done',completed_self_id:finalSelf.fact_id});
+    assert.equal(one(db,'SELECT state FROM lc9_self_plan WHERE schedule_id=?',[liveSelfPlan.id]).state,'reviewed');
+    assert.deepEqual(rows(db,'SELECT fact_id,disposition FROM lc9_self_attempt WHERE schedule_id=? ORDER BY attempt_no',[liveSelfPlan.id]),[{fact_id:recordedSelf.fact_id,disposition:'returned'},{fact_id:finalSelf.fact_id,disposition:'reviewed'}]);
+    assert.equal(rows(db,'SELECT id FROM mentor_self_evaluation WHERE person_id=?',[instructor.person.id]).length,2);
     const auth=rows(db,'SELECT id,person_id,operation_id FROM mentor_authorization');
     assert.deepEqual(auth,[{id:nativeAuthority.id,person_id:instructor.person.id,operation_id:nativeOperation.id}]);
     assert(isCleanLc9(db));checkCleanLc9Schema(db);
@@ -535,5 +641,5 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('lc9/first-setup',restored.cookie)).status,403);
   assert.equal((await req('login',null,{login:'setup',password})).status,401);
   console.log('LC9_FIRST_SETUP_EMPTY_HTTP_INDEPENDENT_CLOSE_ORDINARY_ACCESS_OWNER_REPLACEMENT_RECOVERY_OK');
- }finally{await stop();await legacyStore?.close();await copyStore?.close();await fs.rm(root,{recursive:true,force:true})}
+ }finally{await nativeBrowser?.close();await stop();await legacyStore?.close();await copyStore?.close();await fs.rm(root,{recursive:true,force:true})}
 });

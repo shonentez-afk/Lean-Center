@@ -1,0 +1,107 @@
+// Desktop read + mobile submit on the SAME genuinely new protected DB.
+// Real TLS origin and UI logins; no injected sessions or database writes.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import http from 'node:http';
+import https from 'node:https';
+import {execFileSync} from 'node:child_process';
+import {chromium} from 'playwright';
+const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
+const specs={
+ practical:{label:'Практическая оценка',heading:'Назначенная практическая оценка',trigger:'Провести назначенную практическую оценку',options:'quality/planned-practical',submit:'quality/planned-practical/submit'},
+ audit:{label:'Аудит первого уровня',heading:'Аудит первого уровня',trigger:'Провести аудит первого уровня',options:'quality/planned-audit',submit:'quality/planned-audit/submit'},
+ self:{label:'Самооценка TWI',heading:'Самооценка TWI',trigger:null,options:'quality/self-plan',submit:'quality/self-plan/submit'}
+};
+export async function createNativeWorkBrowser(root,getServer){
+ const key=path.join(root,'native-work-key.pem'),cert=path.join(root,'native-work-cert.pem');
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-days','1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
+ const proxy=https.createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},(req,res)=>{
+  const port=getServer()?.address()?.port;
+  if(!port){res.writeHead(503);res.end();return}
+  const up=http.request({hostname:'127.0.0.1',port,path:req.url,method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res)});
+  up.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()});req.pipe(up);
+ });
+ await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+ let browser;
+ try{browser=await chromium.launch({headless:true})}catch(e){await close(proxy);throw e}
+ const origin='https://127.0.0.1:'+proxy.address().port;
+ const wait=(page,endpoint,method='GET',query={})=>page.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()===method&&u.pathname==='/api/lc81/'+endpoint&&Object.entries(query).every(([k,v])=>u.searchParams.get(k)===v)});
+ const checked=async res=>{assert.equal(res.status(),200,await res.text());return res.json()};
+ const ready=async page=>{await page.locator('html:not(.lc81-access-check)').waitFor();await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'})};
+ const field=(root,name)=>root.locator('[name="'+name+'"]');
+ const openSection=async block=>{
+  const section=block.locator('xpath=ancestor::details[1]');
+  if(await section.count()&&!await section.evaluate(e=>e.open))await section.locator('summary').click();
+ };
+ async function run({kind,login,password,id,day,packet},mode,mobile){
+  const spec=specs[kind],ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);
+   await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
+   await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
+   const action=mode==='plan'?'plan.read':'calendar.read',nav=page.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   const v=wait(page,'calendar/view','GET',{mode});await nav.click();const view=await checked(await v);
+   const item=view.items.filter(x=>x.key==='schedule:'+id);
+   assert.equal(item.length,1,kind+' '+mode);assert.deepEqual(item[0].route,{type:'schedule',id});assert(item[0].pending);assert.equal(item[0].type,spec.label);
+   const content=page.locator('#content');
+   await content.getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();await ready(page);
+   const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Вид"] > span').filter({hasText:new RegExp('^'+spec.label+'$')})});
+   await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1,kind+' rendered row in '+mode);
+   const detail=wait(page,'calendar/detail','GET',{id}),options=kind==='self'?wait(page,spec.options,'GET',{id}):null;
+   await row.getByRole('button',{name:'Открыть событие',exact:true}).click();
+   const d=await checked(await detail);assert.equal(d.id,id);
+   let opened;
+   if(kind==='self')opened=await checked(await options);
+   else{
+    const w=wait(page,spec.options,'GET',{id});await content.getByRole('button',{name:spec.trigger,exact:true}).click();opened=await checked(await w);
+   }
+   assert.equal(kind==='self'?opened.id:opened.plan.id,id);
+   await content.getByRole('heading',{name:spec.heading,exact:true}).waitFor();
+   const count=kind==='practical'?11:kind==='audit'?20:16;
+   const selector=kind==='practical'?'select[name^="answer_"]':kind==='audit'?'fieldset[data-lc95-audit-question]':'fieldset[data-lc95-self-question]';
+   assert.equal(await content.locator(selector).count(),count);
+   if(kind==='practical')assert.equal(await content.locator('[name="level"],[name="decision"],[name="valid_until"]').count(),0);
+   if(kind==='audit')assert.equal(opened.draft_revision,packet.expected_draft_revision);
+   if(kind==='self')assert.equal(opened.rev,packet.expected_revision);
+   console.log('LC95_NATIVE_BROWSER_FORM_OK',kind,mode,page.viewportSize().width,id);
+   if(!mobile){assert.deepEqual(errors,[]);return null}
+   const primary=kind==='practical'?'Записать оценку и завершить назначение':kind==='audit'?'Проверить и завершить':'Проверить и отправить';
+   const form=content.locator('form').filter({has:page.getByRole('button',{name:primary,exact:true})});
+   if(kind==='practical'){
+    await field(form,'assessed_on').fill(packet.practical.assessed_on);
+    for(const [i,x] of packet.practical.responses.entries())await field(form,'answer_'+i).selectOption(String(x.value));
+    await field(form,'conclusion').selectOption(packet.practical.conclusion);await field(form,'feedback').fill(packet.practical.feedback);
+   }else if(kind==='audit'){
+    await field(form,'session_id').selectOption(packet.audit.session_id);await field(form,'observed_on').fill(packet.audit.observed_on);
+    for(const [i,x] of packet.audit.responses.entries()){
+     const block=content.locator(selector).nth(i);await openSection(block);
+     if(typeof x.value==='string'){const toggle=block.getByRole('button',{name:'Исключение',exact:true});if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click()}
+     await block.locator('input[type="radio"][name="answer_'+i+'"][value="'+x.value+'"]').check();
+     if(x.note)await field(block,'note_'+i).fill(x.note);
+    }
+    await field(form,'feedback').fill(packet.audit.feedback);
+   }else{
+    for(const [i,x] of packet.responses.entries()){
+     const block=content.locator(selector).nth(i);await openSection(block);
+     await block.locator('input[type="radio"][name="self_answer_'+i+'"][value="'+x.value+'"]').check();
+     if(x.note)await field(block,'self_note_'+i).fill(x.note);
+    }
+   }
+   const accepted=wait(page,spec.submit,'POST');
+   await form.getByRole('button',{name:primary,exact:true}).click();
+   if(kind!=='practical')await content.getByRole('button',{name:kind==='audit'?'Подтвердить регистрацию':'Подтвердить отправку',exact:true}).click();
+   const response=await accepted,result=await checked(response),submitted=response.request().postDataJSON();
+   assert.equal(result.id,id);assert.equal(result.state,kind==='self'?'submitted':'done');
+   assert.deepEqual(kind==='audit'?submitted.audit:kind==='self'?submitted.responses:submitted.practical,kind==='audit'?packet.audit:kind==='self'?packet.responses:packet.practical);
+   assert.deepEqual(errors,[]);
+   console.log('LC95_NATIVE_BROWSER_MOBILE_SUBMIT_OK',kind,id);
+   return {packet:submitted,result};
+  }finally{await ctx.close()}
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},async close(){await browser.close();await close(proxy)}};
+}

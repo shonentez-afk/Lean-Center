@@ -79,6 +79,8 @@ jobs:
           node tests/lc9-access-browser.mjs
           node tests/lc9-templates-browser.mjs
           node tests/lc9-first-setup-browser.mjs
+          node --check tests/lc9-native-work-browser.mjs
+          LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
           node tests/lc9-shift-access-browser.mjs
 
       - name: E3 remarks, exact source revision, photo validation and corrective task

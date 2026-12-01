@@ -29,7 +29,7 @@ export function plannedAuditList(db,a){
   catch(e){if(!(e instanceof PilotError)||e.status!==404)throw e}
   if(items.length>100)break;
  }
- return {items:items.slice(0,100),more:items.length>100};
+ return {items:items.slice(0,100),more:items.length>100,lc9:!!a.lc9};
 }
 export function plannedAuditOptions(db,a,id){
  const {s,d}=schedule(db,a,id);
@@ -37,7 +37,7 @@ export function plannedAuditOptions(db,a,id){
  const o=qualityOptions(db,a,'audit',{assignmentId:s.source_id}),assignment=o.assignments.find(t=>t.id===s.source_id)??null,m=o.methods.length===1?o.methods[0]:null;
  const method=m?{...m,criteria:m.criteria.map((q,i)=>({...q,recommendation:RC1_CRITERIA[i]?.recommendation??''}))}:null;
  const old=lookup(db,id),draft=old&&old.person_id===a.personId&&old.schedule_rev===s.rev&&old.assignment_rev===assignment?.rev&&old.method_id===method?.id?{rev:old.rev,audit:JSON.parse(old.payload_json),updated_at:old.updated_at}:null;
- return {day:a.day,plan:{id:s.id,rev:s.rev,date:s.due_on,title:d.title,owner:d.owner},method,assignment,draft,draft_revision:old?.rev??0,stale_draft:!!old&&!draft};
+ return {day:a.day,lc9:!!a.lc9,plan:{id:s.id,rev:s.rev,date:s.due_on,title:d.title,owner:d.owner},method,assignment,draft,draft_revision:old?.rev??0,stale_draft:!!old&&!draft};
 }
 function fields(f,submit){
  must(exact(f,submit?[...formKeys,'request_id']:formKeys)&&isId(f.schedule_id)&&(f.workplace_id===null||isId(f.workplace_id))&&Number.isSafeInteger(f.expected_revision)&&Number.isSafeInteger(f.expected_draft_revision)&&f.expected_draft_revision>=0&&(!submit||isId(f.request_id)),400,'Неверный запрос назначенного аудита');

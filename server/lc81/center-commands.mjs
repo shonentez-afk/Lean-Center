@@ -90,20 +90,21 @@ function scheduleCandidates(db,a,s){
   const link=recordAccess(db,a,type==='audit'?'audit':type==='practical'?'assessment':'self',f.id);
   if(!link)return [];
   const r=scheduleResource(db,s,a.day),joined={...r,units:[...new Set([...r.units,...link.resource.units])]};
-  return allowed(a,'calendar.complete',s.id,joined)?[{id:f.id,label:(f.observed_at||f.date||'').slice(0,10)+' · '+scheduleLabels[type]}]:[];
+  return allowed(a,'calendar.complete',s.id,joined)?[{id:f.id,label:(f.observed_at||f.date||'').slice(0,10)+' · '+scheduleLabel(db,s)}]:[];
  });
 }
+const scheduleLabel=(db,s)=>isCleanLc9(db)&&scheduleKind(s)==='audit'?'Аудит первого уровня':scheduleLabels[scheduleKind(s)];
 function scheduleTitle(db,a,s,source){
- if(!source)return scheduleLabels[scheduleKind(s)];
- if(source.type==='person')return name(a,s.source_id)||scheduleLabels[scheduleKind(s)];
+ if(!source)return scheduleLabel(db,s);
+ if(source.type==='person')return name(a,s.source_id)||scheduleLabel(db,s);
  const t=find(db,'training_assignment',s.source_id),op=t&&a.read('operation.read',t.operation_id);
  // The protected source card already exposes these two labels to its
  // assigned instructor. Reuse that exact record's projection, not a
  // broader directory grant, when rendering the native assessment.
  if(t&&isCleanLc9(db)&&scheduleKind(s)==='practical'&&s.owner_id===a.personId&&t.mentor_id===a.personId){
-  const v=activityLabels(db,t,null);return [v.operation,v.person].filter(Boolean).join(' · ')||scheduleLabels[scheduleKind(s)];
+  const v=activityLabels(db,t,null);return [v.operation,v.person].filter(Boolean).join(' · ')||scheduleLabel(db,s);
  }
- return [op?.data.name,name(a,t?.trainee_id)].filter(Boolean).join(' · ')||scheduleLabels[scheduleKind(s)];
+ return [op?.data.name,name(a,t?.trainee_id)].filter(Boolean).join(' · ')||scheduleLabel(db,s);
 }
 export function scheduleView(db,a,data){
  const s=find(db,'schedule_event',data.id),r=scheduleResource(db,s,a.day);
@@ -118,7 +119,7 @@ export function calendarDetail(db,a,id){
  const nativePractical=scheduleKind(s)==='practical'&&isCleanLc9(db);
  const conductPractical=nativePractical&&state==='planned'&&a.personId===s.owner_id&&!!source&&!!a.assignedPractical?.(s.source_id);
  const complete=state==='planned'&&!nativePractical&&scheduleKind(s)!=='self_eval'&&cap('calendar.complete')&&a.personId===s.owner_id&&!!source;
- return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabels[scheduleKind(s)],owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),candidates:complete?scheduleCandidates(db,a,s):[],cap:{complete,conduct_practical:conductPractical,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
+ return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabel(db,s),owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),candidates:complete?scheduleCandidates(db,a,s):[],cap:{complete,conduct_practical:conductPractical,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
 }
 const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':'practical_assignment',source_id:source,owner_id:owner,due_on:due,state:'planned'});
 function planResource(db,a,type,source,owner,due){return scheduleResource(db,makePlan(type,source,owner,due),a.day)}
@@ -195,7 +196,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
    continue;
   }
   const view=scheduleView(db,a,v.data);
-  add({anchor:s.id,key:'schedule:'+s.id,date:s.due_on,type:scheduleLabels[scheduleKind(s)],title:view.title,owner:view.owner??null,state:view.state,pending:schedulePending(db,s),route:view.can_detail?{type:'schedule',id:s.id}:null},r,[s.owner_id]);
+  add({anchor:s.id,key:'schedule:'+s.id,date:s.due_on,type:scheduleLabel(db,s),title:view.title,owner:view.owner??null,state:view.state,pending:schedulePending(db,s),route:view.can_detail?{type:'schedule',id:s.id}:null},r,[s.owner_id]);
  }
  // Independent review is an exact assigned obligation, not a second plan.
  for(const p of selfPlans(db).filter(p=>p.reviewer_id===a.personId&&p.state==='submitted'&&(!wanted||wanted===a.personId))){
