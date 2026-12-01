@@ -102,30 +102,50 @@ export const LC9_NATIVE_MENUS=Object.freeze(Object.fromEntries(Object.entries({
  COMMERCIAL_DIRECTOR:leadershipRoutes,
  TWI_EFFECT_PLANNER:['roi.read']
 }).map(([code,items])=>['LC81_TWI_'+code,Object.freeze([...items])])));
+// Native menu publication changes presentation only. The catalog is deliberately
+// restricted to existing primary routes; independent workspace_actions are
+// still the authorization ceiling for every rendered item.
+export const LC9_NATIVE_MENU_GROUPS=Object.freeze(['Рабочие разделы','Ежедневная работа','Люди и компетенции','СОП и улучшения','Управление центром','Справочники','Дополнительные инструменты','Администрирование']);
+export function nativeMenuDefinition(code){
+ if(!Object.hasOwn(LC9_NATIVE_MENUS,code))return [];
+ const group=code==='LC81_TWI_TRAINEE'?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы';
+ return LC9_NATIVE_MENUS[code].map(action=>({action,group,place:'main'}));
+}
+export function validNativeMenu(code,items){
+ if(!Object.hasOwn(LC9_NATIVE_MENUS,code)||!Array.isArray(items))return false;
+ const allowed=LC9_NATIVE_MENUS[code];
+ return items.length===allowed.length&&new Set(items.map(x=>x?.action)).size===allowed.length&&items.every(x=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===3&&['action','group','place'].every(k=>Object.hasOwn(x,k))&&allowed.includes(x.action)&&LC9_NATIVE_MENU_GROUPS.includes(x.group)&&['main','more','hidden'].includes(x.place))&&items.some(x=>x.place==='main')&&(code!=='LC81_TWI_ACCESS_ADMIN'||items.some(x=>x.action==='lc9.access.manage'&&x.place==='main'));
+}
 // Only use the native compact layout when all live grants are known. A
 // configured copy or unknown role retains the previous layout and may
 // still override presentation via its separately published menu.
-function nativeDefaultMenu(known,grants,available,admin,learnerOnly){
+function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus){
  if(admin||!known.length||known.length!==grants.length)return [];
  const codes=new Set(known.map(g=>g.code)),ordered=[...codes].sort((a,b)=>LC9_NATIVE_PROFILES[a].priority-LC9_NATIVE_PROFILES[b].priority||a.localeCompare(b));
- const primary=learnerOnly?LC9_NATIVE_MENUS.LC81_TWI_TRAINEE:[...new Set(ordered.flatMap(code=>LC9_NATIVE_MENUS[code].filter(action=>action!=='roi.read'||codes.has('LC81_TWI_TWI_EFFECT_PLANNER'))))];
+ const effectiveCodes=learnerOnly?['LC81_TWI_TRAINEE']:ordered,allowed=new Set(available),primary=new Map(),rank={hidden:0,more:1,main:2};
+ for(const code of effectiveCodes){
+  const customized=Object.hasOwn(roleMenus,code)&&validNativeMenu(code,roleMenus[code]);
+  const entries=customized?roleMenus[code]:nativeMenuDefinition(code).map(x=>({...x,group:learnerOnly?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы'}));
+  for(const entry of entries){
+   if(!allowed.has(entry.action)||entry.action==='roi.read'&&!codes.has('LC81_TWI_TWI_EFFECT_PLANNER'))continue;
+   const old=primary.get(entry.action);
+   if(!old||rank[entry.place]>rank[old.place])primary.set(entry.action,entry);
+  }
+ }
  const strict=learnerOnly||ordered.every(code=>['LC81_TWI_REFERENCE_ADMIN','LC81_TWI_ACCESS_ADMIN'].includes(code));
- const allowed=new Set(available),main=primary.filter(action=>allowed.has(action)),seen=new Set(main);
- // All remaining authorized tools are still reachable in "More" pending
- // exact in-card transitions. Personal and purely administrative profiles
- // have deliberately compact navigation; no endpoint is changed here.
- return [...main.map(action=>({action,group:learnerOnly?'Ежедневная работа':'Рабочие разделы',place:'main'})),
- ...available.filter(action=>!seen.has(action)).map(action=>({action,group:'Дополнительные инструменты',place:strict?'hidden':'more'}))];
+ // Non-primary authorized tools remain reachable in "More" except for the
+ // deliberately compact personal/administrative modes.
+ return [...primary.values(),...available.filter(action=>!primary.has(action)).map(action=>({action,group:'Дополнительные инструменты',place:strict?'hidden':'more'}))];
 }
 // Inputs are produced by sessionView from live grants and the actual
 // server-computed workspace list. Never use profile aliases or HR positions.
 // No per-grant action/scope union is constructed here. The exact dashboard
 // choice must exist for that grant before it becomes a proposed landing.
-export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],shiftChoices=[],admin=false,menu=[]}={}){
+export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],shiftChoices=[],admin=false,menu=[],roleMenus={}}={}){
  const actions=new Set(available),custom=new Map((menu||[]).map(x=>[x.action,x]));
  const known=grants.filter(g=>Object.hasOwn(LC9_NATIVE_PROFILES,g.code));
  const learnerOnly=!admin&&grants.length>0&&grants.some(g=>g.code==='LC81_TWI_TRAINEE')&&grants.every(g=>g.scope==='self'&&['LC81_TWI_TRAINEE','LC81_TWI_EMPLOYEE'].includes(g.code));
- const defaults=nativeDefaultMenu(known,grants,available,admin,learnerOnly);
+ const defaults=nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus);
  const hidden=new Set([...defaults,...(menu||[])].filter(x=>x.place==='hidden'&&(custom.get(x.action)?.place??x.place)==='hidden').map(x=>x.action));
  const visible=a=>actions.has(a)&&!hidden.has(a);
  const choices=[...known].sort((a,b)=>LC9_NATIVE_PROFILES[a.code].priority-LC9_NATIVE_PROFILES[b.code].priority||a.code.localeCompare(b.code)||a.id.localeCompare(b.id));

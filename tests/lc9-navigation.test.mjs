@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeNavigationPlan} from '../server/lc81/lc9-navigation.mjs';
+import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan} from '../server/lc81/lc9-navigation.mjs';
 test('LC9 target profiles have distinct starts, no duplicated sections and no legacy workflow',()=>{
  assert.equal(Object.keys(LC9_PROFILES).length,14);
  for(const p of Object.values(LC9_PROFILES)){
@@ -111,4 +111,16 @@ test('CLEAN-4D2C1 all native menus have unique known destinations and use only a
  assert(!main(v(['INSTRUCTOR'])).includes('center.read'));
  assert.deepEqual(nativeNavigationPlan({grants:[grant('TRAINEE'),{id:'copy',code:'CUSTOM',scope:'self'}],available}).menu,[]);
  assert.equal(nativeNavigationPlan({grants:[grant('TRAINEE')],available,menu:[{action:'plan.read',place:'hidden'}]}).start,'calendar.read');
+});
+
+test('native published layouts are a presentation ceiling and merge without duplicate routes',()=>{
+ const code='LC81_TWI_TRAINEE',items=nativeMenuDefinition(code);
+ assert(validNativeMenu(code,items));assert(!validNativeMenu(code,[...items,{action:'sop.constructor',group:'Рабочие разделы',place:'main'}]));
+ const admin=nativeMenuDefinition('LC81_TWI_ACCESS_ADMIN');
+ assert(!validNativeMenu('LC81_TWI_ACCESS_ADMIN',admin.map(x=>x.action==='lc9.access.manage'?{...x,place:'hidden'}:x)));
+ const edited=[items[1],{...items[0],place:'hidden'},items[2]],available=['plan.read','calendar.read','sop.read_effective','person.read_basic'];
+ const v=nativeNavigationPlan({grants:[grant('TRAINEE')],available,roleMenus:{[code]:edited}});
+ assert.equal(v.start,'calendar.read');assert.deepEqual(v.menu.filter(x=>x.place==='main').map(x=>x.action),['calendar.read','sop.read_effective']);
+ const combined=nativeNavigationPlan({grants:[grant('TRAINEE'),grant('INSTRUCTOR','assigned')],available,roleMenus:{[code]:edited}});
+ assert.equal(combined.menu.find(x=>x.action==='plan.read').place,'main');assert.equal(new Set(combined.menu.map(x=>x.action)).size,combined.menu.length);
 });

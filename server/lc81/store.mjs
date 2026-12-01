@@ -25,6 +25,7 @@ import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/cor
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
 import {nativeNavigationPlan} from './lc9-navigation.mjs';
+import {nativeMenusFor,nativeMenuCatalog,publishNativeMenu} from './lc9-native-menu-store.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
 import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity} from './lc9-leadership-management.mjs';
@@ -167,7 +168,10 @@ function sessionView(db,a,withWorkspace=true){
  const effectiveIds=new Set(effective.map(g=>g[0]));
  const liveGrants=sec.grants.filter(g=>effectiveIds.has(g.id));
  const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
- if(isCleanLc9(db))view.lc9_navigation=nativeNavigationPlan({grants:liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind})),available:workspace_actions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu});
+ if(isCleanLc9(db)){
+  const grants=liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind}));
+  view.lc9_navigation=nativeNavigationPlan({grants,available:workspace_actions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus:nativeMenusFor(db,grants.map(g=>g.code))});
+ }
  const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,...(view.lc9_navigation?[view.lc9_navigation]:[]),view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
  return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
 }
@@ -844,7 +848,17 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const c=lc9AdminContext(db,checkedAccount(db,actor,revision)),view=consoleView(db,c);
    const copies=templateCatalog(db,c).templates.map(t=>({id:t.role_id,name:t.role.name,kind:'copy',rights:t.rights?.version??null,menu:t.menu?.version??null,scopes:t.rights?.data.scopes??[],permissions:t.rights?.data.permissions??[]}));
    const presets=rolePresetStatus(db,c.protectedRoles).map(p=>({id:p.role_id,name:p.name,kind:'preset',status:p.status,scopes:[p.scope],permissions:p.permissions}));
-   return {...view,clock:siteClock(db),can_edit_templates:c.bootstrap,templates:[...presets,...copies]};
+   return {...view,clock:siteClock(db),can_edit_templates:c.bootstrap,can_edit_native_menus:isCleanLc9(db),templates:[...presets,...copies]};
+  })},
+  lc9NativeMenus(actor,revision){return read(db=>{
+   const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));
+   must(isCleanLc9(db),404,'Редактор штатных меню доступен в чистой LC9');
+   return nativeMenuCatalog(db,rolePresetStatus(db,c.protectedRoles));
+  })},
+  lc9PublishNativeMenu(actor,revision,f){return mutate(db=>{
+   const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));
+   must(isCleanLc9(db),404,'Редактор штатных меню доступен в чистой LC9');
+   return publishNativeMenu(db,c,rolePresetStatus(db,c.protectedRoles),f,(before,after,note)=>recordIntegrationChange(db,c,'menu.publish',before,after,note));
   })},
   lc9ConsoleAccount(actor,revision,f){return mutate(db=>changeConsoleAccount(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f,input=>createAccountRecord(db,actor,input,revision,true)))},
   lc9ConsoleRevoke(actor,revision,f){return mutate(db=>revokeConsoleGrant(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},
@@ -884,14 +898,18 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   lc9PublishTemplate(actor,revision,f){return mutate(db=>publishTemplate(db,lc9AdminContext(db,requireAdmin(db,actor,revision)),f))},
   lc9EffectiveAccess(actor,revision,person){
    return read(db=>{
-    requireAdmin(db,actor,revision);must(isId(person)&&one(db,'SELECT id FROM person WHERE id=? AND archived=0',[person]),404,'Сотрудник недоступен');
+    if(isCleanLc9(db)){
+     const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));
+     must(isId(person)&&consoleView(db,c).accounts.some(x=>x.person_id===person),404,'Сотрудник недоступен');
+    }else requireAdmin(db,actor,revision);
+    must(isId(person)&&one(db,'SELECT id FROM person WHERE id=? AND archived=0',[person]),404,'Сотрудник недоступен');
     const raw=one(db,'SELECT id,login,state,person_id FROM lc81_account WHERE person_id=? AND bootstrap=0',[person]),a=raw&&account(db,raw.id),d=day(db),cfg=config(db);
     const v=a?sessionView(db,a,true):null;
     const grants=raw?rows(db,'SELECT * FROM lc81_grant WHERE account_id=? ORDER BY issued_at,id',[raw.id]).map(g=>{
      const x={...g,scope:JSON.parse(g.scope_json)},status=grantStatus(db,x,d,cfg.site),p=one(db,'SELECT revision,permissions_json FROM lc81_policy WHERE role_id=?',[g.role_id]);
      return {id:g.id,role_id:g.role_id,role:one(db,'SELECT name FROM business_role WHERE id=?',[g.role_id])?.name??'Архивная роль',scope:x.scope,unit:x.scope.unit_id?one(db,'SELECT name FROM org_unit WHERE id=?',[x.scope.unit_id])?.name??null:null,valid_from:g.valid_from,valid_to:g.valid_to,policy_revision:g.policy_revision,status,permissions:a&&status==='effective'&&p?.revision===g.policy_revision?JSON.parse(p.permissions_json):[]};
     }):[];
-    return {day:d,account:raw??null,permissions:v?.permissions??[],workspace_actions:v?.workspace_actions??[],menu:v?.lc9_menu??null,grants};
+    return {day:d,account:raw??null,permissions:v?.permissions??[],workspace_actions:v?.workspace_actions??[],menu:v?.lc9_menu??null,...(isCleanLc9(db)?{navigation:v?.lc9_navigation??null}:{}),grants};
    });
   },
   lc9AccessRequests(actor,revision,manage=false){return read(db=>accessRequests(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),manage))},

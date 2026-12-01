@@ -52,9 +52,17 @@ export async function createNativeWorkBrowser(root,getServer){
    await content.getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();await ready(page);
    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Вид"] > span').filter({hasText:new RegExp('^'+spec.label+'$')})});
    await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1,kind+' rendered row in '+mode);
-   const detail=wait(page,'calendar/detail','GET',{id}),options=kind==='self'?wait(page,spec.options,'GET',{id}):null;
+   const refresh=wait(page,'calendar/view','GET',{mode}),detail=wait(page,'calendar/detail','GET',{id}),options=kind==='self'?wait(page,spec.options,'GET',{id}):null;
    await row.getByRole('button',{name:'Открыть событие',exact:true}).click();
+   const fresh=await checked(await refresh);assert(fresh.items.some(x=>x.key==='schedule:'+id&&x.route?.id===id));
    const d=await checked(await detail);assert.equal(d.id,id);
+   await content.locator('[data-lc9-linked-record]').waitFor();
+   if(kind==='practical'&&!mobile){
+    await ready(page);const back=wait(page,'calendar/view','GET',{mode});
+    await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
+    const again=wait(page,'calendar/detail','GET',{id});await row.getByRole('button',{name:'Открыть событие',exact:true}).click();assert.equal((await checked(await again)).id,id);
+   }
+   console.log('LC95_CLEAN4D2D2_NATIVE_CALENDAR_SOURCE_RECHECK_OK',kind,mode,page.viewportSize().width);
    let opened;
    if(kind==='self')opened=await checked(await options);
    else{
@@ -341,8 +349,15 @@ export async function createNativeWorkBrowser(root,getServer){
      const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();assert.equal(await row.count(),1);
     }
     const notified=wait(page,'notifications','GET',{limit:'30'});
-    await page.locator('#lc82-bell').click();const notices=await checked(await notified);assert.equal(notices.items.filter(n=>n.route?.id===id).length,1);
-    await ready(page);assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    await page.locator('#lc82-bell').click();const notices=await checked(await notified);const matching=notices.items.filter(n=>n.route?.id===id);assert.equal(matching.length,1);
+    await ready(page);
+    const read=wait(page,'notifications/read','POST');
+    await page.locator('[data-notice-id="'+matching[0].id+'"]').getByRole('button',{name:'Открыть мероприятие',exact:true}).click();await checked(await read);await ready(page);
+    await page.locator('#page-heading').getByRole('heading',{name:'Уведомление · связанная запись',exact:true}).waitFor();
+    const back=wait(page,'calendar/view','GET',{mode:'calendar'});await content.getByRole('button',{name:'Вернуться к рабочему разделу',exact:true}).click();await checked(await back);await ready(page);
+    await content.getByRole('heading',{name:'Календарь · '+day.slice(0,7),exact:true}).waitFor();
+    console.log('LC95_CLEAN4D2D2_NATIVE_NOTICE_EXACT_RETURN_BROWSER_OK',page.viewportSize().width);
+    assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
     console.log('LC95_CLEAN4C3P_NATIVE_OWN_PLAN_CALENDAR_NOTICE_BROWSER_OK',page.viewportSize().width);
    }finally{await ctx.close()}
   }
@@ -432,5 +447,64 @@ export async function createNativeWorkBrowser(root,getServer){
    }finally{await ctx.close()}
   }
  }
- return {origin,inspectNavigation,inspectContextSwitch,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ async function inspectNativeMenu({adminLogin,adminPassword,learnerLogin,learnerPassword,personId,code}){
+  for(const width of [1440,390]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(adminLogin);await page.locator('#login [name=password]').fill(adminPassword);
+    const w=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await page.locator('#workspace').waitFor();await ready(page);
+    const nav=page.locator('#nav'),content=page.locator('#content'),link=nav.locator('[data-action="lc9.access.manage"]');
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    await openSection(link);await link.click();
+    await content.getByRole('button',{name:'Настройка штатных меню',exact:true}).click();await ready(page);
+    await content.locator('[name="native_menu_code"]').selectOption(code);await content.getByRole('button',{name:'Открыть меню',exact:true}).click();
+    const rows=content.locator('.lc81-menu-editor-row');await rows.first().waitFor();
+    assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
+    await rows.nth(1).getByRole('button',{name:'Выше',exact:true}).click();
+    assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['plan.read','calendar.read','sop.read_effective']);
+    if(width===1440)await rows.first().locator('[draggable=true]').dragTo(rows.nth(1));else await rows.first().getByRole('button',{name:'Ниже',exact:true}).click();
+    assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
+    await content.getByRole('button',{name:'Телефон',exact:true}).click();await content.locator('[data-preview=mobile]').waitFor();
+    await content.locator('[name="person_id"]').selectOption(personId);
+    const inspected=wait(page,'admin/lc9-effective-access','GET',{person_id:personId});await content.getByRole('button',{name:'Проверить фактическое меню',exact:true}).click();await checked(await inspected);
+    const actual=content.getByRole('heading',{name:'Фактическое меню сотрудника',exact:true}).locator('xpath=..');await actual.waitFor();
+    assert.deepEqual(await actual.locator('[data-preview=desktop] [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
+    assert.deepEqual(errors,[]);
+   }finally{await ctx.close()}
+   const other=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),p=await other.newPage();
+   try{
+    await p.goto(origin);await p.locator('#login [name=login]').fill(learnerLogin);await p.locator('#login [name=password]').fill(learnerPassword);
+    const w=wait(p,'login','POST');await p.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await ready(p);
+    assert.deepEqual(await p.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
+    assert.equal(await p.locator('#nav details[data-group="Ещё"] [data-action="sop.read_effective"]').count(),1);
+    console.log('LC95_CLEAN4D2E_NATIVE_MENU_EDITOR_EFFECTIVE_PREVIEW_BROWSER_OK',width);
+   }finally{await other.close()}
+  }
+ }
+ async function inspectReportLink({login,password,id,unitId,day}){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+   const w=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await page.locator('#workspace').waitFor();await ready(page);
+   const link=page.locator('#nav [data-action="analytics.read"]'),content=page.locator('#content');
+   await openSection(link);const loaded=wait(page,'center/view','GET',{kind:'analytics.read'});await link.click();await checked(await loaded);await ready(page);
+   const controls=content.getByRole('heading',{name:'Область и период',exact:true}).locator('xpath=..');await controls.waitFor();
+   await field(controls,'unit_id').selectOption(unitId);await field(controls,'from').fill(day.slice(0,7)+'-01');await field(controls,'to').fill(day);
+   const scope={kind:'analytics.read',unit_id:unitId,from:day.slice(0,7)+'-01',to:day},view=wait(page,'center/view','GET',scope);
+   await controls.getByRole('button',{name:'Обновить',exact:true}).click();const report=await checked(await view);await ready(page);
+   const metric=report.metrics.find(m=>m.id==='effect_pending');assert.equal(metric.value,1);
+   const metricRow=content.locator('tbody tr').filter({has:content.getByText(metric.label,{exact:true})});
+   const query={...scope,id:'effect_pending',offset:'0'},e=wait(page,'center/evidence','GET',query);
+   await metricRow.getByRole('button',{name:'Раскрыть расчёт',exact:true}).click();assert((await checked(await e)).items.some(x=>x.route?.id===id));await ready(page);
+   const evidence=content.getByRole('heading',{name:metric.label,exact:true}).locator('xpath=..');
+   const check=wait(page,'center/evidence','GET',query),card=wait(page,'roi/detail','GET',{id});
+   await evidence.getByRole('button',{name:'Открыть эффект',exact:true}).click();await checked(await check);assert.equal((await checked(await card)).id,id);await ready(page);
+   const back=wait(page,'center/evidence','GET',query);await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
+   assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);assert.deepEqual(errors,[]);
+   console.log('LC95_CLEAN4D2D2_NATIVE_ANALYTICS_EXACT_SOURCE_RETURN_BROWSER_OK');
+  }finally{await ctx.close()}
+ }
+ return {origin,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

@@ -450,6 +450,30 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   console.log('LC95_CLEAN4D2C1_NATIVE_ROLE_MAIN_MENU_ORDER_OK');
   if(nativeBrowser)await nativeBrowser.inspectNavigation([{login:'native-learner',password:learnerAccount.issued_password,learner:true},{login:'ordinary-twi-0',password:instructor.account.issued_password,learner:false}]);
   console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_START_EXACT_ROLE_CROSSWALK_OK');
+  {
+   const menuCatalog=await ok('lc9/native-menu',admin.cookie);assert.equal(menuCatalog.roles.length,22);
+   for(const u of [head,learner,reviewer])assert.equal((await req('lc9/native-menu',u.cookie)).status,403);
+   const learnerCode='LC81_TWI_TRAINEE',learnerMenu=menuCatalog.roles.find(x=>x.code===learnerCode),adminMenu=menuCatalog.roles.find(x=>x.code==='LC81_TWI_ACCESS_ADMIN');
+   assert.equal(learnerMenu.version,0);assert.deepEqual(learnerMenu.items.map(x=>x.action),['plan.read','calendar.read','sop.read_effective']);
+   const menuPacket=(code,expected_version,items,restore_version=null)=>({code,expected_version,items,restore_version,note:'Проверка публикации штатного меню',confirmed:true});
+   assert.equal((await req('lc9/native-menu',learner.cookie,menuPacket(learnerCode,0,learnerMenu.items))).status,403);
+   assert.equal((await req('lc9/native-menu',admin.cookie,menuPacket(learnerCode,0,[...learnerMenu.items,{action:'sop.constructor',group:'Рабочие разделы',place:'main'}]))).status,422);
+   assert.equal((await req('lc9/native-menu',admin.cookie,menuPacket(adminMenu.code,0,adminMenu.items.map(x=>x.action==='lc9.access.manage'?{...x,place:'hidden'}:x)))).status,422);
+   const menuBefore=(await ok('session',learner.cookie)).user;
+   const changedMenu=[learnerMenu.items[1],learnerMenu.items[0],{...learnerMenu.items[2],place:'more'}];
+   const published=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,0,changedMenu));assert.equal(published.version,1);
+   assert.equal((await req('lc9/native-menu',admin.cookie,menuPacket(learnerCode,0,learnerMenu.items))).status,409);
+   const menuAfter=(await ok('session',learner.cookie)).user;
+   assert.deepEqual(menuAfter.permissions,menuBefore.permissions);assert.deepEqual(menuAfter.workspace_actions,menuBefore.workspace_actions);assert.notEqual(menuAfter.access_stamp,menuBefore.access_stamp);
+   assert.deepEqual(mainActions(menuAfter),['calendar.read','plan.read']);assert.equal(menuAfter.lc9_navigation.menu.find(x=>x.action==='sop.read_effective').place,'more');
+   const inspected=await ok('admin/lc9-effective-access?person_id='+traineePerson.id,admin.cookie);assert.deepEqual(inspected.navigation,menuAfter.lc9_navigation);
+   assert.equal((await req('admin/lc9-effective-access?person_id='+traineePerson.id,learner.cookie)).status,403);
+   if(nativeBrowser)await nativeBrowser.inspectNativeMenu({adminLogin:'first-admin',adminPassword:password,learnerLogin:'native-learner',learnerPassword:learnerAccount.issued_password,personId:traineePerson.id,code:learnerCode});
+   const restoredMenu=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,1,null,0));assert.equal(restoredMenu.version,2);assert.equal(restoredMenu.restored_from,0);assert.deepEqual(restoredMenu.items,learnerMenu.items);
+   assert.deepEqual((await ok('session',learner.cookie)).user.lc9_navigation.menu,menuBefore.lc9_navigation.menu);
+   assert((await ok('lc9/admin-journal',admin.cookie)).some(x=>x.action==='menu.publish'&&x.after?.version===2));
+   console.log('LC95_CLEAN4D2E_NATIVE_VERSIONED_MENU_PUBLISH_RESTORE_NO_GRANT_CHANGE_OK');
+  }
   assert(instructorSession.workspace_actions.includes('plan.read'),'Native assigned instructor must have a personal plan workspace');
   assert(instructorSession.workspace_actions.includes('calendar.read'),'Native assigned instructor must have a calendar workspace');
   const liveAgenda=async(mode,u=author)=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),u.cookie)).items.filter(x=>x.route?.type==='schedule'&&x.route.id===livePlan.id);
@@ -1113,6 +1137,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const initialReport=await ok(reportUrl,roiUser.cookie);assert.equal(initialReport.metrics.find(m=>m.id==='effect_pending').value,1);assert.deepEqual(initialReport.currencies,[]);
   const reportEvidence=await ok('center/evidence?kind=analytics.read&unit_id='+saved.unit_id+'&'+period+'&id=effect_pending&offset=0',roiUser.cookie);
   assert.deepEqual(reportEvidence.items.map(x=>x.route),[{type:'roi',id:effect.id}]);
+  if(nativeBrowser)await nativeBrowser.inspectReportLink({login:'first-twi',password:newer,id:effect.id,unitId:saved.unit_id,day:saved.day});
   const changedEffect=await ok('roi/change',roiUser.cookie,{id:effect.id,expected_revision:effect.rev,command:'plan',fields:{plan:{...planEffect,annualGross:1200},plan_basis:'Уточнённый расчёт'}});
   const measured=await ok('roi/measure',roiUser.cookie,{id:effect.id,expected_revision:changedEffect.rev,inputs:{...planEffect,annualGross:1200},evidence:'Проверенное самостоятельное мероприятие',action_ids:[leadTask.id]});
   assert.equal((await req('roi/change',roiUser.cookie,{id:effect.id,expected_revision:measured.rev,command:'fact.create',fields:{period_from:saved.day,period_to:saved.day,gross_minor:120000,recurring_minor:10000,investment_minor:20000,evidence:'Запрещённая регистрация'}})).status,403);

@@ -1,5 +1,5 @@
 // LC9 administrative console. Existing protected API remains the authority.
-export function createAdminConsoleUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh,render,displayIssued,canIssueSecret,accessRequestUI,openPage,grantLabels}){
+export function createAdminConsoleUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh,render,displayIssued,canIssueSecret,accessRequestUI,openPage,grantLabels,actionTitle=k=>k}){
  const scopeText=g=>g.scope.kind==='shift'?'Смена · '+(g.unit||'—')+' · '+(g.shift||'—')+(g.shift_basis==='substitute'?' · замещение':''):g.scope.kind==='unit_tree'?'Подразделение · '+(g.unit||'—'):g.scope.kind==='self'?'Собственные записи':'Назначенные записи';
  const accountState=r=>!r.account?'Нет учётной записи':r.account.state==='active'?'Активна':'Заблокирована';
  const reason=()=>{const f=input('note','Основание');f.querySelector('input').maxLength=500;return f};
@@ -50,11 +50,76 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   }
   query.querySelector('input').addEventListener('input',draw);state.querySelector('select').addEventListener('change',draw);draw();root.append(query,state,editor,out);return root;
  }
+ // Native editor: publish only menu metadata of existing canonical roles.
+ async function nativeMenus(d){
+  let catalog=await api('lc9/native-menu'),mobile=false,drag=null;
+  const root=el('div'),out=el('div'),actual=el('div');
+  const picker=select('native_menu_code','Штатная роль',catalog.roles.map(r=>[r.code,r.title]));
+  const label=k=>actionTitle(k)||k,placeNames={main:'В левом меню',more:'В «Ещё»',hidden:'Не показывать'};
+  const preview=(items,phone)=>{
+   const n=el('div',undefined,'lc81-template-preview');n.dataset.preview=phone?'mobile':'desktop';n.style.maxWidth=phone?'320px':'100%';
+   n.append(el('strong',phone?'Меню телефона':'Lean Center · ПК'));
+   for(const g of new Set(items.filter(x=>x.place==='main').map(x=>x.group))){
+    n.append(el('h3',g));
+    for(const x of items.filter(x=>x.group===g&&x.place==='main')){const p=el('p',label(x.action),'muted');p.dataset.action=x.action;n.append(p)}
+   }
+   const more=items.filter(x=>x.place==='more');if(more.length){n.append(el('h3','Ещё'));for(const x of more){const p=el('p',label(x.action),'muted');p.dataset.action=x.action;n.append(p)}}
+   return n;
+  };
+  function edit(code){
+   const role=catalog.roles.find(x=>x.code===code);if(!role){out.replaceChildren();return}
+   const menu=role.items.map(x=>({...x})),rows=el('div'),visual=el('div'),marker=input('native_menu_order','Порядок','hidden',false),field=marker.querySelector('input');
+   field.value=JSON.stringify(menu);
+   const sync=()=>{field.value=JSON.stringify(menu);field.dispatchEvent(new Event('input',{bubbles:true}));refresh()};
+   const move=(a,b)=>{if(a===null||a===b||b<0||b>=menu.length)return;menu.splice(b,0,menu.splice(a,1)[0]);draw();sync()};
+   const draw=()=>{
+    rows.replaceChildren();
+    for(const [i,x] of menu.entries()){
+     const row=el('div',undefined,'lc81-menu-editor-row'),handle=el('span','⠿');row.dataset.action=x.action;handle.draggable=true;handle.setAttribute('aria-label','Перетащить '+label(x.action));
+     handle.addEventListener('dragstart',e=>{drag=i;e.dataTransfer.setData('text/plain',String(i));e.dataTransfer.effectAllowed='move'});
+     row.addEventListener('dragover',e=>{if(drag!==null)e.preventDefault()});row.addEventListener('drop',e=>{e.preventDefault();move(drag,i);drag=null});handle.addEventListener('dragend',()=>{drag=null});
+     const group=select('group_'+i,'Группа',catalog.groups.map(k=>[k,k])),place=select('place_'+i,'Видимость',Object.entries(placeNames)),g=group.querySelector('select'),p=place.querySelector('select');
+     g.value=x.group;p.value=x.place;if(x.action==='lc9.access.manage')p.disabled=true;
+     g.addEventListener('change',()=>{x.group=g.value;draw();sync()});p.addEventListener('change',()=>{x.place=p.value;draw();sync()});
+     const up=button('Выше',()=>move(i,i-1)),down=button('Ниже',()=>move(i,i+1));up.disabled=i===0;down.disabled=i===menu.length-1;
+     row.append(handle,el('strong',label(x.action)),group,place,up,down);rows.append(row);
+    }
+    visual.replaceChildren(preview(menu,mobile));
+   };
+   const update=async packet=>{
+    const v=await api('lc9/native-menu',packet);
+    catalog.roles=catalog.roles.map(r=>r.code===code?{...r,...v}:r);note('Версия меню опубликована; права не изменены');edit(code);
+   };
+   const base=()=>({code,expected_version:role.version});
+   const f=form([marker,rows,reason(),confirmField()],'Опубликовать меню',async f=>{
+    verified(f);await update({...base(),items:menu,restore_version:null,note:value(f,'note'),confirmed:true});f.lcResetForm?.();
+   });
+   const restore=el('div');
+   const history=panel('История меню',table(['Версия','Дата','Основание','Действие'],[{version:0,note:'Штатная раскладка',changed_at:null},...role.history].map(v=>[v.version,v.changed_at||'—',v.note,v.version===role.version?'Действует':button('Вернуть версию '+v.version,()=>{
+    if(!discard())return;
+    dialog(restore,'Восстановление версии '+v.version,role.title,[],'Опубликовать восстановление',async rf=>{verified(rf);await update({...base(),items:null,restore_version:v.version,note:value(rf,'note'),confirmed:true});rf.lcResetForm?.()});
+   })])),restore);
+   const modes=el('div',undefined,'row');modes.append(button('ПК',()=>{mobile=false;visual.replaceChildren(preview(menu,mobile))}),button('Телефон',()=>{mobile=true;visual.replaceChildren(preview(menu,mobile))}));
+   const split=el('div',undefined,'lc81-template-layout');split.append(f,panel('Предпросмотр штатной раскладки',modes,visual,el('p','Это настройки профиля. Фактические пункты зависят от действующих полномочий сотрудника.','muted')));
+   out.replaceChildren(panel(role.title+' · версия '+role.version,split,history));draw();f.lcResetForm?.();refresh();
+  }
+  const who=select('person_id','Сотрудник',[['','— Выберите —'],...d.accounts.filter(x=>x.account?.state==='active').map(x=>[x.person_id,x.display_name+' · '+x.employee_code])]);
+  const inspect=form([who],'Проверить фактическое меню',async f=>{
+   const r=await api('admin/lc9-effective-access?person_id='+encodeURIComponent(value(f,'person_id')));
+   const available=new Set(r.workspace_actions),layout=new Map([...(r.navigation?.menu||[]),...(r.menu||[])].filter(x=>available.has(x.action)).map(x=>[x.action,x]));
+   const complete=r.navigation?.menu?.length>0;
+   const entries=[...layout.values(),...r.workspace_actions.filter(a=>!layout.has(a)).map(action=>({action,group:'Прочие разрешённые разделы',place:'main'}))];
+   actual.replaceChildren(panel('Фактическое меню сотрудника',el('p',r.account?.login||'Нет действующего входа'),el('p',r.navigation?.start?'Старт: '+label(r.navigation.start):'Нет стартового раздела'),...(complete?[]:[el('p','Для нештатных сочетаний показан список доступных маршрутов, а не точная группировка.','muted')]),preview(entries,false),preview(entries,true),el('p','Скрытие пункта не отзывает серверный доступ.','muted'),table(['Роль','Область','Состояние'],r.grants.map(g=>[g.role,scopeText(g),grantLabels[g.status]||g.status]))));f.lcResetForm?.();refresh();
+  });
+  root.append(panel('Настройка штатных меню',el('p','Порядок, группы и видимость существующих основных разделов. Публикация не изменяет политики, выдачу доступа и области. Раздел «Доступ» администратора нельзя скрыть.','muted'),picker,button('Открыть меню',()=>{if(discard())edit(picker.querySelector('select').value)}),out),panel('Проверка фактического меню',inspect,actual));
+  return root;
+ }
  async function access(){
   const d=await api('lc9/admin-console'),root=el('div'),nav=el('div',undefined,'row'),body=el('div'),editor=el('div');
   async function show(tab){
    if(!discard())return;
    if(tab==='requests'){body.replaceChildren(await accessRequestUI.screen(true));return}
+   if(tab==='native-menu'){body.replaceChildren(await nativeMenus(d));return}
    if(tab==='templates'){body.replaceChildren(panel('Шаблоны ролей',el('p','Действующие версии и рекомендуемые области. Публикация шаблонов и привилегированных политик пока выполняется защищённым системным администратором.','muted'),table(['Название','Вид','Права','Меню','Области','Разрешения'],d.templates.map(t=>[t.name,t.kind==='preset'?'Штатный':'Копия',t.kind==='preset'?t.status:t.rights?'v'+t.rights:'Черновик',t.menu?'v'+t.menu:'По умолчанию',t.scopes.join(', '),(t.permissions||[]).join('; ')])),...(d.can_edit_templates?[button('Конструктор шаблонов',openPage('admin.roles'))]:[])));return}
    const query=search('grant_search','Сотрудник, роль, область'),state=select('grant_state','Состояние',[['effective','Действующие'],['all','Все'],...Object.entries(grantLabels).filter(([k])=>k!=='effective')]),out=el('div');
    function draw(){
@@ -64,7 +129,7 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
    }
    query.querySelector('input').addEventListener('input',draw);state.querySelector('select').addEventListener('change',draw);draw();body.replaceChildren(panel('Активный доступ и история',query,state,editor,out));
   }
-  nav.append(button('Запросы',()=>show('requests')),button('Активный доступ',()=>show('grants')),button('Шаблоны ролей',()=>show('templates')));
+  nav.append(button('Запросы',()=>show('requests')),button('Активный доступ',()=>show('grants')),button('Шаблоны ролей',()=>show('templates')),...(d.can_edit_native_menus?[button('Настройка штатных меню',()=>show('native-menu'))]:[]));
   root.append(nav,body);await show('requests');return root;
  }
  async function integrations(){

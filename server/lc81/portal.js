@@ -222,7 +222,7 @@ async function openNotifications(){
     row.append(button(({sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',training:'Открыть обучение',sop:'Открыть СОП',authorization:'Открыть полномочия',schedule:'Открыть плановое событие',audit:'Открыть аудит',assessment:'Открыть оценку',task:'Открыть мероприятие',remark:'Открыть замечание',matrix_period:'Открыть месячную матрицу'})[n.route.type]||'Открыть поручение',async()=>{
      try{
       const r=await api('notifications/resolve?id='+encodeURIComponent(n.id));
-      if(!await openLinked($('content'),r.route))return;
+      if(!await openNoticeRoute(r.route))return;
       d.close();
       await api('notifications/read',{id:n.id});void refreshNoticeCounter(true);
      }catch(e){if(d.isConnected){c.querySelector('.lc81-notice-open-error')?.remove();const error=el('p','Не удалось открыть карточку. Уведомление остаётся непрочитанным. '+e.message,'status error lc81-notice-open-error');c.append(error);error.tabIndex=-1;error.focus()}throw e}
@@ -540,7 +540,7 @@ function adminPanel(d){
 const organisationUI=createOrganisationUI({api,button,panel,table,el,input,select,form,value,note,discard,refresh:refreshIndicator});
 const accessRequestUI=createAccessRequestUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh:refreshIndicator,render,displayIssued,canIssueSecret:()=>$('issued').hidden,actionLabels});
 const templateUI=createTemplateUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh:refreshIndicator,render,actionLabels,labels:actions});
-const consoleUI=createAdminConsoleUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh:refreshIndicator,render,displayIssued,canIssueSecret:()=>$('issued').hidden,accessRequestUI,openPage:act=>async()=>{if(discard()){page=act;await render()}},grantLabels});
+const consoleUI=createAdminConsoleUI({api,button,panel,table,el,input,select,form,value,note,discard,check,refresh:refreshIndicator,render,displayIssued,canIssueSecret:()=>$('issued').hidden,accessRequestUI,actionTitle:titleFor,openPage:act=>async()=>{if(discard()){page=act;await render()}},grantLabels});
 function directoryPanel(info,items,pagination=null){
  const type=info.type,d=info.definition,section=panel(actions[page]),editor=el('div',undefined,'lc81-editor'),wrap=el('div'),search=el('input');
  search.type='search';search.placeholder='Поиск по справочнику';search.maxLength=120;search.setAttribute('aria-label','Поиск по справочнику');const row=el('div',undefined,'row');row.append(search);
@@ -800,7 +800,7 @@ async function importPanel(){
 assistantUI=createAssistantUI({api,button,panel,table,el,input,select,note,openLinked,permitted:()=>!!user?.permissions.includes('assistant.read')});
 finalUI=createFinalUI({api,button,panel,table,el,input,select,note,discard,openLinked});
 trainingUI=createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),personCalendar:(mode,id)=>centerUI.calendar(mode,id),twiReport:context=>finalUI.twiReport(context),openFamiliarization,recovery});
-centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),selfPlanEditor:(host,id,back)=>trainingUI.selfPlanEditor(host,id,back),selfAssign:(host,person)=>trainingUI.selfAssign(host,person),selfPlansPanel:(host,person)=>trainingUI.selfPlansPanel(host,person),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
+centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),selfPlanEditor:(host,id,back)=>trainingUI.selfPlanEditor(host,id,back),selfAssign:(host,person)=>trainingUI.selfAssign(host,person),selfPlansPanel:(host,person)=>trainingUI.selfPlansPanel(host,person),nativeLinks:()=>!!user?.lc9_navigation,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
  if(!user?.workspace_actions.includes('metrics.read'))return fallback();
  if(!discard())return;centerUI.focusMetric(id,scope);page='metrics.read';await render();
 }});
@@ -808,6 +808,19 @@ async function openLinked(host,r){
  if(!discard())return false;
  const before=[...host.childNodes],generation=authGeneration;
  leaveApproved++;try{await openLinkedRecord(host,r);const live=host.querySelector('[data-lc833-state]');return generation===authGeneration&&host.isConnected&&(!live||live.dataset.lc833State==='current')&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
+}
+// A personal notice is not a row of the previously selected role dashboard.
+ // Keep its account-wide origin explicit; return through a fresh session read.
+async function openNoticeRoute(r){
+ if(!user?.lc9_navigation)return openLinked($('content'),r);
+ const originPage=page,originWorkspace=activeWorkspace,generation=authGeneration;
+ if(!await openLinked($('content'),r)||generation!==authGeneration)return false;
+ activeWorkspace='';buildNav();
+ $('page-heading').replaceChildren(el('div',undefined,'eyebrow'),el('h1','Уведомление · связанная запись'));
+ $('content').prepend(panel('Личное уведомление',el('p','Запись открыта по действующим правам аккаунта, не по фильтру выбранного ранее дашборда.','muted'),button('Вернуться к рабочему разделу',async()=>{
+  if(!discard()||generation!==authGeneration)return;page=originPage;activeWorkspace=originWorkspace;await render();
+ })));
+ return true;
 }
 async function openLinkedRecord(host,r){
  if(r.type==='annual_l1')return trainingUI.annualPanel(host,{year:r.year||'',person_id:r.id,unit_id:r.unit_id||''});
@@ -874,7 +887,7 @@ function buildNav(){
   const group=el('details',undefined,'nav-section');group.dataset.group='Администрирование';group.open=navOpen.get(group.dataset.group)??true;group.append(el('summary','Администрирование','navgroup'));
   for(const act of Object.keys(adminPages)){available.add(act);selected.push(act);group.append(navButton(act,available))}nav.append(group);
  }
- if(!activeWorkspace&&user.lc9_admin?.access){
+ if(!activeWorkspace&&user.lc9_admin?.access&&!user.lc9_navigation){
   const name=user.admin?'Администрирование LC9':'Администрирование',group=el('details',undefined,'nav-section');group.dataset.group=name;group.open=navOpen.get(name)??true;group.append(el('summary',name,'navgroup'));
   for(const act of Object.keys(lc9AdminPages))if(available.has(act)){selected.push(act);group.append(navButton(act,available))}nav.append(group);
  }
@@ -1257,7 +1270,7 @@ async function openClickedNotice(){
  // Do not discard an active editor or unsaved form on same-tab links.
  if(dirty()){note('Ссылка сохранена в адресной строке. Сохраните изменения и откройте ссылку повторно.',true);return}
  const id=clickedNotice;
- try{const r=await api('notifications/resolve?id='+encodeURIComponent(id));if(!await openLinked($('content'),r.route))return;await api('notifications/read',{id});clearClickedNotice(id);void refreshNoticeCounter(true)}
+ try{const r=await api('notifications/resolve?id='+encodeURIComponent(id));if(!await openNoticeRoute(r.route))return;await api('notifications/read',{id});clearClickedNotice(id);void refreshNoticeCounter(true)}
  catch(e){
   if(e.status===401)throw e;
   if(e.name==='AbortError')return;

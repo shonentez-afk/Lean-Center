@@ -6,7 +6,7 @@ import {localChart} from '/shared/center-report.js';
 function sameEvidenceRoute(a,b){
  return !!a&&!!b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&a[k]===b[k]);
 }
-export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel}){
+export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel,nativeLinks=()=>false}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
@@ -20,6 +20,26 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const section=(title,fields,submit,fn)=>{const n=el('details');n.append(el('summary',title),form(fields,submit,fn));return n};
  const hostSet=(host,n)=>{host.replaceChildren(n);if(host.isConnected)host.scrollIntoView({block:'nearest'})};
  const route=(host,r,label)=>r?button(label||typeLabels[r.type]||'Открыть источник',()=>openLinked(host,r)):'—';
+ // Read the same server projection before following a cached list row.
+ // The destination still goes through its own protected endpoint.
+ function checkedSource(host,row,{read,current,match,back,stale,label}){
+  if(!row.route)return '—';
+  return button(label||typeLabels[row.route.type]||'Открыть источник',async()=>{
+   if(!discard()||!current())return;
+   host.replaceChildren(empty('Проверка доступа к источнику…'));
+   try{
+    const rows=await read();if(!current())return;
+    const matches=rows.filter(x=>x.key===row.key&&sameEvidenceRoute(x.route,row.route)&&(!match||match(x,row)));
+    if(matches.length!==1){stale();return}
+    const record=el('div');record.dataset.lc9LinkedRecord='1';
+    host.replaceChildren(button('Вернуться к исходным записям',async()=>{if(discard()&&current())await back()}),record);
+    const opened=await openLinked(record,matches[0].route);
+    if(!current())return;
+    if(!opened){host.replaceChildren(empty('Не удалось открыть выбранную запись. Повторите переход из исходного списка.'));return}
+    if(host.isConnected)host.scrollIntoView({block:'nearest'});
+   }catch(e){if(current())stale();throw e}
+  });
+ }
  const fmt=n=>n===null||n===undefined?'—':Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
  const money=(minor,c)=>minor===null||minor===undefined?'—':fmt(minor/100)+' '+c;
  const major=(n,c)=>n===null||n===undefined?'—':fmt(n)+' '+c;
@@ -99,8 +119,8 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   if(d.cap.cancel)n.append(button('Отменить план',async()=>{if(confirm('Отменить этот план? Фактическая история останется.'))await cmd('cancel',{})}));
   n.append(sub);hostSet(host,n);
  }
- function agenda(items,sub){
-  return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:'')+(x.no_deadline?' · дата факта, без срока':''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(x.state==='awaiting_participation'?'Ожидает личного подтверждения':state[x.state]||x.state),route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
+ function agenda(items,sub,openRow=null){
+  return items.length?table(['Дата','Вид','Содержание','Ответственный','Состояние','Источник'],items.map(x=>[(x.date??'Срок не назначен')+(x.time?' · '+x.time:'')+(x.no_deadline?' · дата факта, без срока':''),x.type,x.title+(x.type==='Срок обучения TWI'&&x.state==='planned'&&!x.lesson_date?' · дата занятия не назначена':''),x.owner,(x.overdue?'Просрочено · ':'')+(x.state==='awaiting_participation'?'Ожидает личного подтверждения':state[x.state]||x.state),openRow?openRow(x):route(sub,x.route)])):empty('В выбранном периоде нет доступных событий');
  }
  // A shared read-only drilldown: each visible number and filtered list
  // is derived from the same authorized contribution rows, not a second API.
@@ -152,10 +172,27 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  }
  async function calendar(mode,personId=null){
   const month=fill(input('month','Месяц','month'),today().slice(0,7)),from=date('from','С даты',today()),to=date('to','По дату',plus(today(),30)),out=el('div'),root=el('div'),personal=mode==='plan';
-  let centerDay=today();
-  async function draw(){
-   const period=personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:bounds(month.querySelector('input').value);
-   const d=await api(query('calendar/view',{mode,...period,...(personId?{person_id:personId}:{})})),sub=el('div'),list=el('div');
+  let centerDay=today(),drawToken=0,planFilter='open',selectedDay='';
+  async function draw(priorPeriod=null){
+   const native=nativeLinks(),token=++drawToken;
+   const period=priorPeriod||(personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:bounds(month.querySelector('input').value));
+   if(priorPeriod){if(personal){from.querySelector('input').value=period.from;to.querySelector('input').value=period.to}else month.querySelector('input').value=period.from.slice(0,7)}
+   if(selectedDay&&(selectedDay<period.from||selectedDay>period.to))selectedDay='';
+   const endpoint=query('calendar/view',{mode,...period,...(personId?{person_id:personId}:{})});
+   if(native)out.replaceChildren(empty('Проверка событий выбранного периода…'));
+   const d=await api(endpoint),sub=el('div'),list=el('div');
+   if(token!==drawToken)return;
+   let selectionToken=0;
+   const renderAgenda=(items,predicate)=>{
+    const selection=selectionToken;
+    const current=()=>token===drawToken&&selection===selectionToken&&list.isConnected;
+    const openRow=native?row=>checkedSource(sub,row,{
+     read:async()=>(await api(endpoint)).items.filter(predicate),current,
+     match:(a,b)=>a.state===b.state&&a.date===b.date&&a.time===b.time,
+     back:()=>draw(period),stale:()=>{if(current()){list.replaceChildren(empty('Событие или основание изменилось. Обновите выбранный период.'));sub.replaceChildren()}}
+    }):null;
+    return agenda(items,sub,openRow);
+   };
    centerDay=d.day;
    const open=d.items.filter(x=>x.pending),late=d.items.filter(x=>x.overdue),n=panel(personal?(personId?'План работы сотрудника':'Мой план работы'):(personId?'Календарь сотрудника · ':'Календарь · ')+period.from.slice(0,7),el('p','Дата центра '+d.day+' · '+d.items.length+' событий · открыто '+open.length+' · просрочено '+late.length));
    if(d.can_plan){const commands=el('div',undefined,'row');commands.append(button('Запланировать аудит',()=>scheduleEditor(sub,'audit'),'primary'),button('Запланировать оценку',()=>scheduleEditor(sub,'practical')));if(d.can_self_assign)commands.append(button('Запланировать самооценку',()=>selfAssign(sub,personId)));n.append(commands)}
@@ -164,15 +201,17 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(d.training_roles?.learning)n.append(trainingActivityPanel(d.training_roles.learning,'Я обучаюсь',sub));
     if(d.training_roles?.teaching)n.append(trainingActivityPanel(d.training_roles.teaching,'Я обучаю · инструктажи',sub));
     n.append(el('p','Открытые просроченные события до начала периода включаются в план. Календарь сохраняет выбранные границы.','muted'));
-    const filter=pick('filter','Показать',[['open','Открытые и просроченные'],['all','Все события'],['late','Только просроченные']],'open');
+    const filter=pick('filter','Показать',[['open','Открытые и просроченные'],['all','Все события'],['late','Только просроченные']],native?planFilter:'open');
     const show=()=>{
-     const f=filter.querySelector('select').value,items=f==='open'?open:f==='late'?late:d.items;
+     selectionToken++;if(native)sub.replaceChildren();
+     const f=filter.querySelector('select').value;planFilter=f;
+     const predicate=x=>f==='open'?x.pending:f==='late'?x.overdue:true,items=d.items.filter(predicate);
      if(d.training_roles?.teaching){
       const tasks=items.filter(x=>x.route?.type==='task');
-      list.replaceChildren(panel('Задачи и поручения',agenda(tasks,sub)),panel('Остальные события плана',agenda(items.filter(x=>x.route?.type!=='task'),sub)));
-     }else list.replaceChildren(agenda(items,sub));
+      list.replaceChildren(panel('Задачи и поручения',renderAgenda(tasks,x=>predicate(x)&&x.route?.type==='task')),panel('Остальные события плана',renderAgenda(items.filter(x=>x.route?.type!=='task'),x=>predicate(x)&&x.route?.type!=='task')));
+     }else list.replaceChildren(renderAgenda(items,predicate));
     };
-    filter.querySelector('select').addEventListener('change',()=>{if(discard())show()});n.append(filter);show();
+    filter.querySelector('select').addEventListener('change',()=>{if(discard())show();else if(native)filter.querySelector('select').value=planFilter});n.append(filter);show();
    }else{
     const grid=el('div',undefined,'lc81-calendar');
     for(const name of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span',name,'lc81-cal-weekday'));
@@ -181,10 +220,12 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     const by=new Map();for(const item of d.items){if(!by.has(item.date))by.set(item.date,[]);by.get(item.date).push(item)}
     const count=Number(period.to.slice(-2));
     for(let i=1;i<=count;i++){
-     const day=period.from.slice(0,8)+String(i).padStart(2,'0'),items=by.get(day)||[],cell=button('',()=>{if(!discard())return;list.replaceChildren(el('h3',day),agenda(items,sub));sub.replaceChildren()},'lc81-cal-day');
+     const day=period.from.slice(0,8)+String(i).padStart(2,'0'),items=by.get(day)||[],cell=button('',()=>{if(!discard())return;selectionToken++;selectedDay=day;sub.replaceChildren();list.replaceChildren(el('h3',day),renderAgenda(items,x=>x.date===day))},'lc81-cal-day');
      cell.append(el('strong',i),el('small',items.length?items.length+' событий':'—'));if(day===d.day)cell.dataset.today='1';if(items.some(x=>x.overdue))cell.dataset.late='1';grid.append(cell);
     }
-    n.append(grid,button('Все события месяца',()=>{if(!discard())return;list.replaceChildren(agenda(d.items,sub));sub.replaceChildren()}));list.replaceChildren(agenda(d.items,sub));
+    const showAll=()=>{selectionToken++;selectedDay='';sub.replaceChildren();list.replaceChildren(renderAgenda(d.items,()=>true))};
+    n.append(grid,button('Все события месяца',()=>{if(discard())showAll()}));
+    if(native&&selectedDay)list.replaceChildren(el('h3',selectedDay),renderAgenda(by.get(selectedDay)||[],x=>x.date===selectedDay));else showAll();
    }
    n.append(list,sub);out.replaceChildren(n);
   }
@@ -434,9 +475,14 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    let evidenceSerial=0;
    const show=async(id,offset=0,selected=s)=>{
     if(!discard()||serial!==drawSerial)return;
-    const request=++evidenceSerial,r=await api(query('center/evidence',{kind,...selected,id,offset}));
+    const request=++evidenceSerial,endpoint=query('center/evidence',{kind,...selected,id,offset});
+    const native=nativeLinks(),current=()=>request===evidenceSerial&&serial===drawSerial&&evidence.isConnected;
+    const stale=()=>{if(current()){evidence.replaceChildren(empty('Запись или основание изменились. Обновите показатель.'));sub.replaceChildren()}};
+    if(native){evidence.replaceChildren(empty('Проверка исходных записей…'));sub.replaceChildren()}
+    let r;try{r=await api(endpoint)}catch(e){if(native)stale();throw e}
     if(request!==evidenceSerial||serial!==drawSerial)return;
-    const n=panel(r.label,el('p','Период основания: '+selected.from+' — '+selected.to+' · '+(d.units.find(u=>u.id===selected.unit_id)?.name||'Всё предприятие'),'muted'),el('p',metricText({...r,availability:'available'})+' · '+r.source),el('p',r.definition),el('p',r.rules,'muted'),table(['Дата','Запись','Сотрудник','Состояние','В расчёте','Основание','Источник'],r.items.map(x=>[x.date,x.label,x.person,x.state,x.included?'Числитель / факт':'Только знаменатель',x.reason,route(sub,x.route)])));
+    const openRow=x=>native?checkedSource(sub,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.state===b.state&&a.included===b.included,back:()=>show(id,offset,selected),stale}):route(sub,x.route);
+    const n=panel(r.label,el('p','Период основания: '+selected.from+' — '+selected.to+' · '+(d.units.find(u=>u.id===selected.unit_id)?.name||'Всё предприятие'),'muted'),el('p',metricText({...r,availability:'available'})+' · '+r.source),el('p',r.definition),el('p',r.rules,'muted'),table(['Дата','Запись','Сотрудник','Состояние','В расчёте','Основание','Источник'],r.items.map(x=>[x.date,x.label,x.person,x.state,x.included?'Числитель / факт':'Только знаменатель',x.reason,openRow(x)])));
     if(r.total>50)n.append(button('Предыдущая страница',()=>show(id,Math.max(0,offset-50),selected)),el('p',(offset+1)+'–'+Math.min(offset+50,r.total)+' из '+r.total),button('Следующая страница',()=>show(id,Math.min(Math.max(0,r.total-1),offset+50),selected)));
     evidence.replaceChildren(n);sub.replaceChildren();if(evidence.isConnected)evidence.scrollIntoView({block:'nearest'});
    };

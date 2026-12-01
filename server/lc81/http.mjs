@@ -170,6 +170,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/lc9/personnel-links'){reply(res,200,await store.lc9ChangePersonnelLinks(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,store.lc9OrgLinks(a.id,a.credential_revision));return}
    if(req.method==='POST'&&p==='/api/lc81/admin/lc9-organisation'){reply(res,200,await store.lc9ChangeOrgLinks(a.id,a.credential_revision,await body(req)));return}
+   if(req.method==='GET'&&p==='/api/lc81/lc9/native-menu'){reply(res,200,store.lc9NativeMenus(a.id,a.credential_revision));return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/native-menu'){reply(res,200,await store.lc9PublishNativeMenu(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/admin-console'){reply(res,200,store.lc9Console(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/admin-journal'){reply(res,200,store.lc9ConsoleJournal(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/admin-integrations'){const v=store.lc9IntegrationStatus(a.id,a.credential_revision);reply(res,200,{...v,ai:aiView()});return}
