@@ -510,9 +510,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    const inspected=await ok('admin/lc9-effective-access?person_id='+traineePerson.id,admin.cookie);assert.deepEqual(inspected.navigation,menuAfter.lc9_navigation);
    assert.equal((await req('admin/lc9-effective-access?person_id='+traineePerson.id,learner.cookie)).status,403);
    if(nativeBrowser)await nativeBrowser.inspectNativeMenu({adminLogin:'first-admin',adminPassword:password,learnerLogin:'native-learner',learnerPassword:learnerAccount.issued_password,personId:traineePerson.id,code:learnerCode});
-   const restoredMenu=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,1,null,0));assert.equal(restoredMenu.version,2);assert.equal(restoredMenu.restored_from,0);assert.deepEqual(restoredMenu.items,learnerMenu.items);
+   const afterBrowserMenu=(await ok('lc9/native-menu',admin.cookie)).roles.find(x=>x.code===learnerCode);
+   assert.equal(afterBrowserMenu.version,nativeBrowser?5:1);assert.deepEqual(afterBrowserMenu.items,changedMenu);
+   const restoredMenu=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,afterBrowserMenu.version,null,0));assert.equal(restoredMenu.version,afterBrowserMenu.version+1);assert.equal(restoredMenu.restored_from,0);assert.deepEqual(restoredMenu.items,learnerMenu.items);
    assert.deepEqual((await ok('session',learner.cookie)).user.lc9_navigation.menu,menuBefore.lc9_navigation.menu);
-   assert((await ok('lc9/admin-journal',admin.cookie)).some(x=>x.action==='menu.publish'&&x.after?.version===2));
+   assert((await ok('lc9/admin-journal',admin.cookie)).some(x=>x.action==='menu.publish'&&x.after?.version===restoredMenu.version));
    // Two actual HTTP writers race the SAME menu version. Both changes
    // are valid; precisely one wins, the other must receive CAS 409.
    const alternatives=[changedMenu,[...learnerMenu.items].reverse()];

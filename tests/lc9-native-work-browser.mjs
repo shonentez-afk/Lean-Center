@@ -469,6 +469,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  async function inspectNativeMenu({adminLogin,adminPassword,learnerLogin,learnerPassword,personId,code}){
   for(const width of [1440,390]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
+   const verifyLearnerMenu=async expected=>{
+   const other=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),p=await other.newPage();
+   try{
+    await p.goto(origin);await p.locator('#login [name=login]').fill(learnerLogin);await p.locator('#login [name=password]').fill(fixtureSecret(learnerPassword));
+    const w=wait(p,'login','POST');await p.getByRole('button',{name:'Войти',exact:true}).click();const session=(await checked(await w)).user;await ready(p);
+    assert.deepEqual(await p.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),expected.map(x=>x.action));
+    assert.equal(await p.locator('#nav details[data-group="Ещё"] [data-action="sop.read_effective"]').count(),1);
+    assert.deepEqual(session.lc9_navigation.menu.filter(x=>x.place!=='hidden'),expected);
+    return session;
+   }finally{await other.close()}
+   };
    page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
    try{
     await page.goto(origin);await page.locator('#login [name=login]').fill(adminLogin);await page.locator('#login [name=password]').fill(fixtureSecret(adminPassword));
@@ -484,6 +495,28 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['plan.read','calendar.read','sop.read_effective']);
     if(width===1440)await rows.first().locator('[draggable=true]').dragTo(rows.nth(1));else await rows.first().getByRole('button',{name:'Ниже',exact:true}).click();
     assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
+    const readCatalog=async()=>checked(await ctx.request.get(origin+'/api/lc81/lc9/native-menu'));
+    const originalMenu=(await readCatalog()).roles.find(r=>r.code===code);assert(originalMenu);
+    const changed=[originalMenu.items[1],originalMenu.items[0],originalMenu.items[2]];
+    await rows.nth(1).getByRole('button',{name:'Выше',exact:true}).click();
+    const publish=content.locator('form').filter({has:page.getByRole('button',{name:'Опубликовать меню',exact:true})});
+    await publish.locator('[name=note]').fill('Публикация через UI QA '+width);
+    await publish.locator('[name=confirmed]').check();
+    const [publishedResponse]=await Promise.all([wait(page,'lc9/native-menu','POST'),publish.getByRole('button',{name:'Опубликовать меню',exact:true}).click()]);
+    const published=await checked(publishedResponse);
+    assert.equal(published.version,originalMenu.version+1);assert.deepEqual(published.items,changed);
+    await content.getByRole('heading',{name:originalMenu.title+' · версия '+published.version,exact:true}).waitFor();await ready(page);
+    const afterPublish=await verifyLearnerMenu(changed);
+    await content.getByRole('button',{name:'Вернуть версию '+originalMenu.version,exact:true}).click();
+    const restore=content.locator('form').filter({has:page.getByRole('button',{name:'Опубликовать восстановление',exact:true})});
+    await restore.locator('[name=note]').fill('Восстановление через UI QA '+width);
+    await restore.locator('[name=confirmed]').check();
+    const [restoredResponse]=await Promise.all([wait(page,'lc9/native-menu','POST'),restore.getByRole('button',{name:'Опубликовать восстановление',exact:true}).click()]);
+    const restored=await checked(restoredResponse);assert.equal(restored.version,published.version+1);assert.equal(restored.restored_from,originalMenu.version);assert.deepEqual(restored.items,originalMenu.items);
+    await content.getByRole('heading',{name:originalMenu.title+' · версия '+restored.version,exact:true}).waitFor();await ready(page);
+    const afterRestore=await verifyLearnerMenu(originalMenu.items);
+    assert.deepEqual(afterRestore.permissions,afterPublish.permissions);assert.deepEqual(afterRestore.workspace_actions,afterPublish.workspace_actions);assert.notEqual(afterRestore.access_stamp,afterPublish.access_stamp);
+    console.log('LC95_CLEAN6E_NATIVE_MENU_BROWSER_PUBLISH_FRESH_LOGIN_RESTORE_OK',width);
     await content.getByRole('button',{name:'Телефон',exact:true}).click();await content.locator('[data-preview=mobile]').waitFor();
     await content.locator('[name="person_id"]').selectOption(personId);
     const inspected=wait(page,'admin/lc9-effective-access','GET',{person_id:personId});await content.getByRole('button',{name:'Проверить фактическое меню',exact:true}).click();await checked(await inspected);
@@ -491,14 +524,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.deepEqual(await actual.locator('[data-preview=desktop] [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
     assert.deepEqual(errors,[]);
    }finally{await ctx.close()}
-   const other=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),p=await other.newPage();
-   try{
-    await p.goto(origin);await p.locator('#login [name=login]').fill(learnerLogin);await p.locator('#login [name=password]').fill(fixtureSecret(learnerPassword));
-    const w=wait(p,'login','POST');await p.getByRole('button',{name:'Войти',exact:true}).click();await checked(await w);await ready(p);
-    assert.deepEqual(await p.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
-    assert.equal(await p.locator('#nav details[data-group="Ещё"] [data-action="sop.read_effective"]').count(),1);
-    console.log('LC95_CLEAN4D2E_NATIVE_MENU_EDITOR_EFFECTIVE_PREVIEW_BROWSER_OK',width);
-   }finally{await other.close()}
+
   }
  }
  async function inspectReportLink({login,password,id,unitId,day}){
