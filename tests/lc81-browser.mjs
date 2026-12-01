@@ -256,7 +256,7 @@ try{
  assert.equal(retired.formsStatus,200);
  for(const entry of retired.results)assert.equal(entry.status,entry.path==='forms/export'?400:404,entry.path);
  assert(!retired.forms.forms.some(f=>[1,2,3,4,12,13,15,16,17].includes(f.id)));
- assert(!retired.forms.batch_types.some(f=>['order','supplement'].includes(f.kind)));
+ assert(!retired.forms.batch_types.some(f=>['order','supplement','entry','adaptation','safety_program','internship_program','preparation_pack','preparation'].includes(f.kind)));
  console.log('LC95_CLEAN2B_BROWSER_RETIRED_HTTP_AND_FORMS_OK');
  await goSection('instruction.view');await m.p.getByRole('heading',{name:'Реестр инструктажей TWI',exact:true}).waitFor();
  // CLEAN-2D removed internship navigation and its preparation endpoints.
@@ -296,7 +296,11 @@ try{
  const document=await downloaded;assert.equal(document.suggestedFilename(),'TWI-03-14.xlsx');
  assert.equal((await fs.readFile(await document.path())).subarray(0,4).toString('hex'),'504b0304');
  await m.p.getByRole('heading',{name:'Пакетная выгрузка ZIP',exact:true}).waitFor();
- await m.p.locator('#content select[name=kind]').selectOption('entry');
+ const batchKinds=m.p.locator('#content select[name=kind]');
+ const availableBatchKinds=await batchKinds.locator('option').evaluateAll(options=>options.map(option=>option.value));
+ assert(availableBatchKinds.includes('training_plan'),'working training plan export must remain selectable');
+ assert(!availableBatchKinds.some(kind=>['entry','adaptation','safety_program','internship_program','preparation_pack','preparation','order','supplement'].includes(kind)),'retired batch form is selectable');
+ await batchKinds.selectOption('training_plan');
  await button(m.p,'Показать записи').click();await m.p.locator('#content input[name=batch_filter]').waitFor();
  await m.p.getByText('Выбрано 0 / 20',{exact:true}).waitFor();
  // The old generic calendar self-evaluation route must not be used.
