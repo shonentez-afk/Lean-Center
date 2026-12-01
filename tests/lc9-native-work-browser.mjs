@@ -124,6 +124,7 @@ export async function createNativeWorkBrowser(root,getServer){
     await content.getByRole('heading',{name:mobile?'Мои инструкторы':'Дашборд внутреннего тренера',exact:true}).waitFor();
     await ready(page);
     const instructorSection=content.locator('[data-lc9-role-section="instructors"]');
+    if(mobile){assert.equal(await content.getByRole('heading',{name:'Мои инструкторы',exact:true}).count(),1);await instructorSection.getByRole('heading',{name:'Состояние работы инструкторов',exact:true}).waitFor();}
     assert.equal(await instructorSection.locator('[data-lc9-role-status="no_assignment"]').textContent(),'Нет назначения · 0');
     assert.equal(await instructorSection.locator('[data-lc9-role-status="no_fact"]').textContent(),'Нет факта · 0');
     assert.equal(await instructorSection.locator('[data-lc9-role-status="overdue"]').textContent(),'Просрочено · 0');

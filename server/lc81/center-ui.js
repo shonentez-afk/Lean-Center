@@ -251,7 +251,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     n.append(paging);source.replaceChildren(n);detail.replaceChildren();if(source.isConnected)source.scrollIntoView({block:'nearest'});
    }
    for(const section of sections){
-    const n=panel(section.title,el('p',section.basis,'muted'));n.dataset.lc9RoleSection=section.id;
+    const n=panel(mode==='instructors'&&section.id==='instructors'?'Состояние работы инструкторов':section.title,el('p',section.basis,'muted'));n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted'){n.append(empty('Нет полной области чтения источников. Показатель недоступен.'));}
     else{
      const controls=el('div',undefined,'row');
