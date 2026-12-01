@@ -62,13 +62,80 @@ jobs:
           node --check tests/lc9-organisation-browser.mjs
           node --check tests/lc9-first-setup-browser.mjs
           node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-org-links.test.mjs tests/lc9-transfer.test.mjs tests/lc9-access-requests.test.mjs tests/lc9-templates.test.mjs tests/lc9-admin-console.test.mjs tests/lc9-workbook-import.test.mjs tests/lc9-initial-person.test.mjs tests/lc9-transfer-requests.test.mjs tests/lc9-task-handoff.test.mjs tests/lc9-first-setup.test.mjs tests/lc9-shift-access.test.mjs tests/lc9-shift-workspace.test.mjs
+      - name: E2 provision independent QR decoder from signed Ubuntu mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+          # QA-only dependency. The runner's Ubuntu sources and application
+          # package are untouched; use separate indexes and archive caches.
+          # The default runner mirror returned HTTP 503 twice (46672335834).
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_CODENAME" = noble
+          test "$(dpkg --print-architecture)" = amd64
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$keyring"
+          work=$(mktemp -d /tmp/lc9-qr-apt.XXXXXXXX)
+          chmod 755 "$work"
+          trap 'sudo rm -rf -- "$work"' EXIT
+          mirrors=(
+            https://mirror.math.princeton.edu/pub/ubuntu
+            https://mirrors.edge.kernel.org/ubuntu
+            https://archive.ubuntu.com/ubuntu
+          )
+          downloaded=0
+          for i in "${!mirrors[@]}"; do
+            mirror="${mirrors[$i]}"
+            dir="$work/$i"
+            mkdir -p "$dir/lists" "$dir/archives"
+            chmod 755 "$dir" "$dir/lists" "$dir/archives"
+            for suite in noble noble-updates noble-security; do
+              printf 'deb [arch=amd64 signed-by=%s] %s %s main universe\n' "$keyring" "$mirror" "$suite"
+            done > "$dir/ubuntu.list"
+            chmod 644 "$dir/ubuntu.list"
+            opts=(
+              -o "Dir::Etc::sourcelist=$dir/ubuntu.list"
+              -o "Dir::Etc::sourceparts=-"
+              -o "Dir::State::lists=$dir/lists"
+              -o "Dir::Cache::archives=$dir/archives"
+              -o Acquire::Languages=none
+              -o Acquire::Retries=2
+              -o Acquire::https::Timeout=15
+              -o Acquire::http::Timeout=15
+              -o Acquire::https::Verify-Peer=true
+              -o Acquire::https::Verify-Host=true
+              -o Acquire::AllowInsecureRepositories=false
+              -o Acquire::AllowDowngradeToInsecureRepositories=false
+              -o APT::Get::AllowUnauthenticated=false
+              -o APT::Update::Error-Mode=any
+            )
+            echo "LC9_QR_APT_MIRROR_ATTEMPT=$mirror"
+            # Only downloads may be timed out/retried. Never interrupt dpkg
+            # installation or hide a real installation/configuration error.
+            if sudo timeout --kill-after=10s 150s apt-get "${opts[@]}" update &&
+               sudo timeout --kill-after=10s 120s apt-get "${opts[@]}" -y --download-only --no-install-recommends install zbar-tools; then
+              downloaded=1
+              break
+            fi
+            echo "::warning::QR decoder fetch failed at $mirror; trying next signed Ubuntu mirror"
+          done
+          if [ "$downloaded" != 1 ]; then
+            echo "::error::Unable to obtain authenticated zbar-tools from any configured Ubuntu mirror"
+            exit 100
+          fi
+          sudo apt-get "${opts[@]}" -y --no-download --no-install-recommends install zbar-tools
+          command -v zbarimg
+          zbarimg --version
+          dpkg-query -W zbar-tools
+          echo "LC9_QR_APT_MIRROR_OK=$mirror"
+
       - name: E2 stable SOP QR, independent decode and protected mobile browser
         shell: bash
         run: |
           set -euo pipefail
-          # Independent barcode decoder is a QA-only dependency, not in the VPS package.
+          # Both tests must still execute the actual independent decoder.
           npx playwright install --with-deps chromium
-          sudo apt-get install -y --no-install-recommends zbar-tools
+          command -v zbarimg
           node --test tests/lc831-sop-qr.test.mjs tests/lc832-workplace-qr.test.mjs
 
       - name: LC9.1C organisation directory desktop and personal card mobile
