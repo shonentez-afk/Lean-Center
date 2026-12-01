@@ -1335,7 +1335,15 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     const impactPacket={revision_id:v.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,expected_impact_revision:0,decision:'editorial',reason:'Тот же проверенный исходник без изменения рабочих полей'};
     assert(!(await approvals(u,v.revision_id)).impact.can_review,'Author without the responsible scope must not evaluate impact');
     await libraryDenied(u,'sop-approval/impact',impactPacket);
-    await ok('sop-approval/impact',signerLogins.twi.cookie,impactPacket);
+    // The instructor's revision editor receives a protected projection,
+    // not necessarily the complete original. A repeated title or identical
+    // displayed steps do not prove complete work-content equivalence.
+    const rejected=await req('sop-approval/impact',signerLogins.twi.cookie,impactPacket);
+    assert.equal(rejected.status,422,await rejected.clone().text());
+    assert.match((await rejected.json()).error,/редакционная эквивалентность недопустима/);
+    const unchanged=await approvals(signerLogins.twi,v.revision_id);
+    assert.equal(unchanged.impact.record,null);assert.equal(unchanged.round.state,'approved');assert.equal(unchanged.round.rev,d.round.rev);
+    await ok('sop-approval/impact',signerLogins.twi.cookie,{...impactPacket,decision:'retrain',reason:'Полное совпадение исходников не подтверждено; требуется переобучение'});
     const approved=await approvals(signerLogins.director,v.revision_id);
     const plan=await ok('sop-approval/schedule',signerLogins.director.cookie,{revision_id:v.revision_id,round_id:approved.round.id,expected_revision:approved.document_rev,expected_round_revision:approved.round.rev,due_on:plus(saved.day,1),note:'Учебный будущий ввод'});
     assert.equal(plan.state,'pending');
@@ -1419,6 +1427,17 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // Do not publish a second version here: later regression scenarios
   // are intentionally attached to the original effective SOP.
   await ok('sop-approval/change',currentAuthor.cookie,signerPacket(newlyApproved,null,'cancel'));
+  // Also explicitly restart the parallel route that had a blocked planned
+  // publication. Never inherit its old approval or schedule.
+  const parallelSigning=await resubmit(plannedCase,currentLocalAuthor);
+  assert.equal(parallelSigning.round.mode,'parallel');
+  await ok('sop-approval/change',newDirector.cookie,signerPacket(parallelSigning,'director'));
+  const parallelApproved=await approvals(currentLocalAuthor,plannedCase.id);
+  assert.equal(parallelApproved.round.state,'approved');
+  assert.equal(parallelApproved.impact.record,null);
+  assert.equal(parallelApproved.publication.record,null);
+  assert.equal((await ok('library/current-card?document_id='+plannedCase.document,currentLocalAuthor.cookie)).revision.revision_id,plannedCase.previous);
+  await ok('sop-approval/change',currentLocalAuthor.cookie,signerPacket(parallelApproved,null,'cancel'));
   console.log('LC95_CLEAN6J_NATIVE_OPEN_AND_APPROVED_ROUNDS_SIGNER_REPLACEMENT_BLOCK_RETURN_RESTART_OK');
   for(const g of [...protectedGrants.filter(g=>g.grant_id!==directorGrant.grant_id),replacedDirector])assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');
   await stop();await boot({});
