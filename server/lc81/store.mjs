@@ -77,6 +77,7 @@ import {personnelView,employmentDetail,transferEmployment} from './personnel-com
 import {taskOwnershipIntegrity} from '../../src/modules/training/task-ownership.js';
 import {firstSetupState,firstSetupPending,initializeFirstSetup,setupActor,setupSession,viewFirstSetup,previewFirstSetup,configureFirstSetup,finishFirstSetup,resetFirstSetupLogin,needsSetupLoginReceipt,confirmSetupLogin,protectLastAccessAdmin,ownerAccessAppointment,ownerAccessRevoke,checkFirstSetupIntegrity} from './lc9-first-setup.mjs';
 import {ownerWorkAppointment,ownerWorkRevoke,checkOwnerWorkRoleIntegrity} from './lc9-owner-work-roles.mjs';
+import {PORTAL_EFFECT_CODE} from './lc9-portal-effect-boundary.mjs';
 import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
 import {journalWorkspace,retrainingWorkspace,revisionReviewContext,inspectRevisionChange,publicRevisionReview,saveRevisionReview} from './training-registers.mjs';
 import {canReadRollout,rolloutDetail,prepareRollout,inspectRolloutSources,saveRollout,prepareRolloutAcceptance,acceptRollout} from './operation-rollout.mjs';
@@ -196,7 +197,7 @@ function loadSecurity(db,accountId){
   const g={...raw,scope:JSON.parse(raw.scope_json)},s=g.scope;
   if(!roleRow(db,g.role_id))return [];
   if(s.kind==='unit_tree'&&rootUnit(db,s.unit_id)!==rootUnit(db,emp.unit_id))return [];
-  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
+  if(s.kind==='shift'||shiftRoleCode(db,g.role_id)||leadershipSpec(roleRow(db,g.role_id).code)||roleRow(db,g.role_id).code===PORTAL_EFFECT_CODE)return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   if(bindingRecord(db,g.id))return grantStatus(db,g,day(db),config(db).site)==='effective'?[g]:[];
   return g.employment_id===emp.id?[g]:[];
  });
@@ -484,7 +485,7 @@ function checkPrivate(db){
  checkTransferRequestsIntegrity(db);
  checkTemplateIntegrity(db);
  checkConsoleIntegrity(db);
- if(isCleanLc9(db))checkOwnerWorkRoleIntegrity(db,cfg.site,day(db),firstSetupState(db).actor);
+ if(isCleanLc9(db))checkOwnerWorkRoleIntegrity(db,cfg.site,day(db),firstSetupState(db),cfg.manager);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
@@ -736,7 +737,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   await checkContent(ref,await readFile(ref));
  }
  function checkedAccount(db,actor,revision){const a=account(db,actor);must(a&&a.credential_revision===revision,401,'Сеанс завершён');return a}
- function setupContext(db,actor){const cfg=config(db),clock=siteClock(db);return {site:cfg.site,protectedRoles:[cfg.admin,cfg.manager],day:clock.day,at:clock.at,contextFor:id=>{const a=account(db,id);return a?lc9AdminContext(db,a):null},create:(type,payload)=>{const id=domainCreate(db,type,payload);audit(db,actor,'directory.create.'+type,id);return id},createAccount:input=>createAccountRecord(db,actor,input,undefined,true),assignAccess:input=>assignAccessRecord(db,actor,input,undefined,true),audit:(action,target)=>audit(db,actor,action,target)}}
+ function setupContext(db,actor){const cfg=config(db),clock=siteClock(db);return {setup:firstSetupState(db),site:cfg.site,protectedRoles:[cfg.admin,cfg.manager],day:clock.day,at:clock.at,contextFor:id=>{const a=account(db,id);return a?lc9AdminContext(db,a):null},create:(type,payload)=>{const id=domainCreate(db,type,payload);audit(db,actor,'directory.create.'+type,id);return id},createAccount:input=>createAccountRecord(db,actor,input,undefined,true),assignAccess:input=>assignAccessRecord(db,actor,input,undefined,true),audit:(action,target)=>audit(db,actor,action,target)}}
  const resolveCtx=(db,actor,revision,input)=>resolveLibraryContext(db,input,libraryAccess(db,checkedAccount(db,actor,revision),day(db)));
  // Volatile process heartbeat: no write just to prove that an empty scan ran.
  let notificationScan=null,pushRunning=false,emailRunning=false;

@@ -356,7 +356,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   }
   await draw();return root;
  }
- async function report(kind){
+ async function report(kind,focus=null){
   const d=await api(query('center/options',{kind})),unit=select('unit_id','Подразделение (точное)',[...(d.all?[['','Всё предприятие']]:[]),...opts(d.units)]),from=date('from','С даты',d.day.slice(0,7)+'-01'),to=date('to','По дату',d.day),out=el('div'),root=el('div');
   let preset=reportSelection?.preset||'month';
   const unitId=reportSelection?.unit_id;
@@ -370,7 +370,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   async function draw(){
    const serial=++drawSerial,s=scope();saveSelection();
    const data=await api(query('center/view',{kind,...s}));if(serial!==drawSerial)return;
-   const sub=el('div'),evidence=el('div'),metrics=data.metrics;
+   const sub=el('div'),evidence=el('div'),metrics=focus==='roi'?data.metrics.filter(m=>m.id.startsWith('effect_')):data.metrics;
    let evidenceSerial=0;
    const show=async(id,offset=0,selected=s)=>{
     if(!discard()||serial!==drawSerial)return;
@@ -380,7 +380,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(r.total>50)n.append(button('Предыдущая страница',()=>show(id,Math.max(0,offset-50),selected)),el('p',(offset+1)+'–'+Math.min(offset+50,r.total)+' из '+r.total),button('Следующая страница',()=>show(id,Math.min(Math.max(0,r.total-1),offset+50),selected)));
     evidence.replaceChildren(n);sub.replaceChildren();if(evidence.isConnected)evidence.scrollIntoView({block:'nearest'});
    };
-   const header=panel(kind==='center.read'?'Оперативный обзор':kind==='analytics.read'?'Аналитика за период':'Дерево показателей',el('p','Дата среза: '+data.day+' · '+s.from+' — '+s.to+' · '+(d.units.find(u=>u.id===s.unit_id)?.name||'Всё предприятие')),el('p','Отдельные показатели используют исходные определения LC7. Недоступные источники не заменяются нулями.','muted'));
+   const header=panel(focus==='roi'?'Отчёт по экономическому эффекту':kind==='center.read'?'Оперативный обзор':kind==='analytics.read'?'Аналитика за период':'Дерево показателей',el('p','Дата среза: '+data.day+' · '+s.from+' — '+s.to+' · '+(d.units.find(u=>u.id===s.unit_id)?.name||'Всё предприятие')),el('p','Отдельные показатели используют исходные определения LC7. Недоступные источники не заменяются нулями.','muted'));
    const cards=el('div',undefined,'lc81-grid');
    const groups=new Map();for(const m of metrics){if(!groups.has(m.group))groups.set(m.group,[]);groups.get(m.group).push(m)}
    const addMonthlyCharts=()=>{
@@ -416,19 +416,22 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     header.append(attention);addMonthlyCharts();
    }else{
     if(kind==='analytics.read'){
-     addMonthlyCharts();
-     if(data.auditGroups?.length)header.append(panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—']))));
+     if(focus!=='roi')addMonthlyCharts();
+     if(focus!=='roi'&&data.auditGroups?.length)header.append(panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—']))));
      if(data.currencies!==null)header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
     }
+    if(focus==='roi'&&data.currencies===null)header.append(panel('Подтверждённые денежные факты',empty('Итоги недоступны: нет полного подтверждённого доступа к источникам. Не заменяются нулём.')));
+    if(focus==='roi')header.append(el('p','Годовой сценарий и техническая проверка не являются денежным фактом. Итоги включают только действующие независимо подтверждённые факты за закрытые периоды.','muted'));
     for(const [name,items] of groups)header.append(panel(name,metricTable(items,show)));
     if(kind==='metrics.read'){
      const by=new Map(metrics.map(m=>[m.id,m]));
      header.append(panel('Связи показателей · не единый рейтинг',table(['От','К','Тип связи'],data.relations.map(r=>{const a=by.get(r.from),b=by.get(r.to);return [a.availability==='restricted'?a.label:button(a.label,()=>show(a.id)),b.availability==='restricted'?b.label:button(b.label,()=>show(b.id)),r.label]}))));
     }
    }
-   if(kind!=='metrics.read'&&data.annual!==null)header.append(panel('Годовой контроль L1 · '+data.day.slice(0,4),el('p','Только подтверждённый вне портала статус. Календарный год, не выбранный месячный период.','muted'),data.annual.length?table(['Инструктор','Норма','Зачтено','Осталось','Состояние'],data.annual.map(x=>[route(sub,{type:'annual_l1',id:x.person_id,year:x.year,unit_id:s.unit_id},x.person),x.required??'—',x.actual??'—',x.remaining??'—',x.status])):empty('Нет инструкторов в выбранной области.')));
-   if(Object.hasOwn(data,'training_activity'))header.append(trainingActivityPanel(data.training_activity,'Обучение по СОП',sub));
-   header.append(assistant({type:'report',kind,scope:s,group:'all'},'ИИ-помощник отчёта'),evidence,sub);out.replaceChildren(header);
+   if(focus!=='roi'&&kind!=='metrics.read'&&data.annual!==null)header.append(panel('Годовой контроль L1 · '+data.day.slice(0,4),el('p','Только подтверждённый вне портала статус. Календарный год, не выбранный месячный период.','muted'),data.annual.length?table(['Инструктор','Норма','Зачтено','Осталось','Состояние'],data.annual.map(x=>[route(sub,{type:'annual_l1',id:x.person_id,year:x.year,unit_id:s.unit_id},x.person),x.required??'—',x.actual??'—',x.remaining??'—',x.status])):empty('Нет инструкторов в выбранной области.')));
+   if(focus!=='roi'&&Object.hasOwn(data,'training_activity'))header.append(trainingActivityPanel(data.training_activity,'Обучение по СОП',sub));
+   if(focus!=='roi')header.append(assistant({type:'report',kind,scope:s,group:'all'},'ИИ-помощник отчёта'));
+   header.append(evidence,sub);out.replaceChildren(header);
    if(kind==='metrics.read'&&pendingMetric){
     const focus=pendingMetric;pendingMetric=null;
     if(metrics.some(m=>m.id===focus.id&&m.availability!=='restricted'))await show(focus.id);
@@ -524,6 +527,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  function roiPanel(items,user){
   const host=el('div'),n=panel('Экономический эффект',el('p','Годовые сценарии, факты за закрытые периоды и денежные цели — разные сущности. Финансовые детали требуют отдельных полномочий уровня предприятия.'));
   if(user.person_id&&user.permissions.includes('roi.create'))n.append(button('Создать карточку эффекта',()=>roiEditor(host),'primary'));
+  if(user.permissions.includes('roi.detail')&&user.permissions.includes('analytics.read'))n.append(button('Отчёт по экономическому эффекту',async()=>{if(discard())hostSet(host,await report('analytics.read','roi'))}));
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }

@@ -7,6 +7,7 @@ import {isIndependent,bindingRecord} from './lc9-grant-binding.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {shiftRoleCode,safeShiftPolicy,shiftGrantEffective} from './lc9-shift-grants.mjs';
 import {leadershipSpec,leadershipGrantEffective} from './lc9-leadership-boundary.mjs';
+import {PORTAL_EFFECT_CODE,portalEffectBasis} from './lc9-portal-effect-boundary.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
@@ -68,6 +69,10 @@ export function grantStatus(db,g,day,site){
  if(leadershipSpec(role.code)){
   const full=one(db,'SELECT permissions_json FROM lc81_policy WHERE role_id=?',[g.role_id]);
   if(!full||!leadershipGrantEffective(db,g,active[0],day,role.code,JSON.parse(full.permissions_json)))return 'scope_changed';
+ }
+ if(role.code===PORTAL_EFFECT_CODE){
+  const basis=portalEffectBasis(db,g,site);
+  if(!basis||grantStatus(db,basis,day,site)!=='effective')return 'scope_changed';
  }
  return 'effective';
 }

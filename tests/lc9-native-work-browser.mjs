@@ -235,5 +235,27 @@ export async function createNativeWorkBrowser(root,getServer){
    console.log('LC95_CLEAN4C3_NATIVE_BROWSER_ADDITIONAL_AREA_OK',page.viewportSize().width);return result;
   }finally{await ctx.close()}
  }
- return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,async close(){await browser.close();await close(proxy)}};
+ async function inspectEffect({login,password,id,title}){
+  for(const mobile of [false,true]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(password);
+    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
+    const nav=page.locator('#nav [data-action="roi.read"]'),group=nav.locator('xpath=ancestor::details');
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+    await nav.click();const content=page.locator('#content');await content.getByRole('heading',{name:'Экономический эффект',exact:true}).waitFor();
+    const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();
+    const opened=wait(page,'roi/detail','GET',{id});await row.getByRole('button',{name:'Открыть эффект',exact:true}).click();const detail=await checked(await opened);assert.equal(detail.id,id);assert(!detail.cap.fact);
+    await content.getByRole('heading',{name:title,exact:true}).waitFor();
+    assert.equal(await content.getByRole('button',{name:'Зарегистрировать денежный факт',exact:true}).count(),0);
+    const reported=wait(page,'center/view','GET',{kind:'analytics.read'});await content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).click();const report=await checked(await reported);assert.deepEqual(report.currencies,[]);
+    await content.getByRole('heading',{name:'Отчёт по экономическому эффекту',exact:true}).waitFor();await ready(page);
+    assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    console.log('LC95_CLEAN4C4_NATIVE_EFFECT_REPORT_BROWSER_OK',page.viewportSize().width);
+   }finally{await ctx.close()}
+  }
+ }
+ return {origin,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,async close(){await browser.close();await close(proxy)}};
 }

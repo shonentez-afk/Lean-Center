@@ -813,6 +813,72 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.notEqual((await ok('session',lc.actual.cookie)).user.access_stamp,commercialStamp);
   assert.equal((await leadEvidence(lc,'leadership_tasks','open')).items[0].source.id,commercialTask.id);
   console.log('LC95_CLEAN4C3_NATIVE_TWO_AREAS_INDEPENDENT_REVOKE_AND_COMMERCIAL_CHAIN_OK');
+  // CLEAN-4C4: the existing portal role does not acquire ROI automatically.
+  // Local owner appoints a distinct protected, finite capability to the
+  // same person. All economic writes below use real authenticated HTTP.
+  const roiRequest=ownerRequest('twi_effect_planner',tid.person_id,saved.site);
+  const initialPortalGrant=tid.grants.find(g=>g.key==='twi_portal_head').grant_id;
+  assert.equal((await req('roi/options',combinedRegistrar.cookie)).status,403);
+  assert.equal((await req('lc9/owner-work-appointment',admin.cookie,roiRequest)).status,404);
+  assert(!(await ok('lc9/access-requests?mode=mine',head.cookie)).roles.some(r=>r.code==='LC81_TWI_TWI_EFFECT_PLANNER'));
+  await assert.rejects(async()=>s.lc9OwnerWorkAppointment(roiRequest),reject(403));
+  await stop();await boot({ownerMaintenance:true});
+  await assert.rejects(s.lc9OwnerWorkAppointment({...roiRequest,scope_unit_id:saved.unit_id}),reject(422));
+  await assert.rejects(s.lc9OwnerWorkAppointment({...roiRequest,valid_to:null}),reject(422));
+  await assert.rejects(s.lc9OwnerWorkAppointment({...roiRequest,person_id:registrarPerson.id}),reject(403));
+  await assert.rejects(s.lc9OwnerWorkAppointment({...roiRequest,person_id:aid.person_id}),reject(403));
+  await assert.rejects(s.lc9OwnerWorkAppointment(ownerRequest('twi_portal_head',emp.id,saved.site)),reject(409));
+  const effectGrant=await s.lc9OwnerWorkAppointment(roiRequest);
+  assert.equal(effectGrant.account_id,tid.account_id);
+  await assert.rejects(s.lc9OwnerWorkAppointment(roiRequest),reject(409));
+  await stop();await boot({});
+  admin=await login('first-admin');head=await login('first-head');
+  let roiUser=await login('first-twi',newer);
+  assert(roiUser.user.permissions.includes('roi.create')&&roiUser.user.workspace_actions.includes('roi.read'));
+  assert(!roiUser.user.permissions.some(k=>k.startsWith('roi.fact.')||k.startsWith('sop.approval.')||k==='lc9.access.admin'));
+  assert.equal((await req('roi/options',admin.cookie)).status,403);
+  assert.equal((await req('roi/options',head.cookie)).status,403);
+  assert.equal((await req('lc9/admin-revoke',admin.cookie,{grant_id:effectGrant.grant_id,expected_policy_revision:effectGrant.policy_revision,note:'Обход защищённой выдачи',confirmed:true})).status,403);
+  const roiOptions=await ok('roi/options',roiUser.cookie);
+  assert(roiOptions.actions.some(x=>x.id===leadTask.id&&x.unit_id===saved.unit_id));
+  const planEffect={annualGross:1000,investment:200,annualCost:100};
+  const roiPacket={study_id:null,action_id:leadTask.id,owner_id:other.id,unit_id:saved.unit_id,currency:'RUB',method:'direct',title:'Учебный эффект TWI',plan:planEffect,plan_basis:'Обезличенный расчёт по мероприятию',review_due:plus(saved.day,30)};
+  const effect=await ok('roi/create',roiUser.cookie,roiPacket);
+  assert.equal((await req('roi/create',roiUser.cookie,roiPacket)).status,422);
+  const effectDetail=()=>ok('roi/detail?id='+effect.id,roiUser.cookie);
+  const reportUrl='center/view?kind=analytics.read&unit_id='+saved.unit_id+'&'+period;
+  const firstEffect=await effectDetail();assert.equal(firstEffect.plan.result.roi,350);assert(!firstEffect.actual);assert(firstEffect.cap.plan&&firstEffect.cap.measure&&!firstEffect.cap.fact);
+  const initialReport=await ok(reportUrl,roiUser.cookie);assert.equal(initialReport.metrics.find(m=>m.id==='effect_pending').value,1);assert.deepEqual(initialReport.currencies,[]);
+  const reportEvidence=await ok('center/evidence?kind=analytics.read&unit_id='+saved.unit_id+'&'+period+'&id=effect_pending&offset=0',roiUser.cookie);
+  assert.deepEqual(reportEvidence.items.map(x=>x.route),[{type:'roi',id:effect.id}]);
+  const changedEffect=await ok('roi/change',roiUser.cookie,{id:effect.id,expected_revision:effect.rev,command:'plan',fields:{plan:{...planEffect,annualGross:1200},plan_basis:'Уточнённый расчёт'}});
+  const measured=await ok('roi/measure',roiUser.cookie,{id:effect.id,expected_revision:changedEffect.rev,inputs:{...planEffect,annualGross:1200},evidence:'Проверенное самостоятельное мероприятие',action_ids:[leadTask.id]});
+  assert.equal((await req('roi/change',roiUser.cookie,{id:effect.id,expected_revision:measured.rev,command:'fact.create',fields:{period_from:saved.day,period_to:saved.day,gross_minor:120000,recurring_minor:10000,investment_minor:20000,evidence:'Запрещённая регистрация'}})).status,403);
+  const target=await ok('roi/change',roiUser.cookie,{id:effect.id,expected_revision:measured.rev,command:'target',fields:{from:saved.day,to:plus(saved.day,30),target_minor:50000,basis:'Плановая цель, не денежный факт'}});
+  const finalEffect=await effectDetail();assert.equal(finalEffect.rev,target.rev);assert(finalEffect.actual.current);assert.equal(finalEffect.actual.result.roi,450);assert.equal(finalEffect.targets.length,1);assert.equal(finalEffect.targets[0].actual_minor,null);assert.deepEqual(finalEffect.facts,[]);assert(!finalEffect.cap.fact);
+  const finalReport=await ok(reportUrl,roiUser.cookie);assert.equal(finalReport.metrics.find(m=>m.id==='effect_pending').value,0);assert.equal(finalReport.metrics.find(m=>m.id==='effect_facts').value,0);assert.deepEqual(finalReport.currencies,[]);
+  if(nativeBrowser)await nativeBrowser.inspectEffect({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title});
+  const stampWithRoi=(await ok('session',roiUser.cookie)).user.access_stamp;
+  await stop();await boot({ownerMaintenance:true});
+  await s.lc9OwnerWorkRevoke({grant_id:effectGrant.grant_id,reason:'Снять только экономическое полномочие',confirmed:true});
+  await stop();await boot({});
+  roiUser=await login('first-twi',newer);
+  assert(roiUser.user.permissions.includes('center.read'));assert(!roiUser.user.permissions.some(k=>k.startsWith('roi.')));assert.notEqual(roiUser.user.access_stamp,stampWithRoi);
+  assert.equal((await req('roi/detail?id='+effect.id,roiUser.cookie)).status,404);
+  const noRoiReport=await ok(reportUrl,roiUser.cookie);assert.equal(noRoiReport.metrics.find(m=>m.id==='effect_pending').availability,'restricted');assert.equal(noRoiReport.currencies,null);
+  await stop();await boot({ownerMaintenance:true});
+  const effectGrant2=await s.lc9OwnerWorkAppointment(roiRequest);
+  await s.lc9OwnerWorkRevoke({grant_id:initialPortalGrant,reason:'Завершение назначения руководителя портала',confirmed:true});
+  const portalGrant2=await s.lc9OwnerWorkAppointment(ownerRequest('twi_portal_head',tid.person_id,saved.site));
+  // A replacement portal grant, even to the same person, is not the basis
+  // of an already issued economic capability. The exact grant is required.
+  await stop();await boot({});
+  roiUser=await login('first-twi',newer);
+  assert(roiUser.user.permissions.includes('center.read'));assert(!roiUser.user.permissions.includes('roi.read'));assert.equal((await req('roi/detail?id='+effect.id,roiUser.cookie)).status,404);
+  await stop();await boot({ownerMaintenance:true});
+  await s.lc9OwnerWorkRevoke({grant_id:effectGrant2.grant_id,reason:'Закрыть прежнее экономическое основание',confirmed:true});
+  await stop();await boot({});
+  console.log('LC95_CLEAN4C4_NATIVE_PORTAL_EFFECT_EXACT_GRANT_PLAN_TECHNICAL_REVIEW_REPORT_REVOKE_OK');
 
 
 
@@ -866,8 +932,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[scales[0].id]).map(r=>[r.value,r.label]),CORPORATE_SCALE_LEVELS);
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
     assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'}].sort((a,b)=>a.id.localeCompare(b.id)));
-    assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].map(k=>'LC81_TWI_'+k).sort());
-    console.log('LC95_CLEAN4C2A_NATIVE_PRESET_CATALOGUE_21_OK');
+    assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_EFFECT_PLANNER'].map(k=>'LC81_TWI_'+k).sort());
+    console.log('LC95_CLEAN4C4_NATIVE_PRESET_CATALOGUE_22_OK');
+    assert.equal(one(db,'SELECT count(*) n FROM economic_effect WHERE id=? AND action_id=?',[effect.id,leadTask.id]).n,1);
+    assert.equal(one(db,'SELECT count(*) n FROM economic_fact').n,0);
+    assert.equal(one(db,'SELECT value FROM lc81_meta WHERE key=?',['lc9.portal_effect.basis:'+effectGrant2.grant_id]).value,initialPortalGrant);
+    assert.notEqual(portalGrant2.grant_id,initialPortalGrant);assert.equal(one(db,'SELECT state FROM lc81_grant WHERE id=?',[initialPortalGrant]).state,'revoked');
+    console.log('LC95_CLEAN4C4_NATIVE_EFFECT_CHECKPOINT_NO_MONEY_FACT_OK');
     assert.equal(one(db,'SELECT count(*) n FROM action_item WHERE id IN (?,?)',[directorTask.id,leadTask.id]).n,2);
     assert.deepEqual(one(db,'SELECT owner_id,state,rev FROM action_item WHERE id=?',[leadTask.id]),{owner_id:other.id,state:'verified',rev:verified.rev});
     assert.equal(one(db,'SELECT count(*) n FROM change_event WHERE entity_type=? AND entity_id=? AND operation=?',['action_item',leadTask.id,'create']).n,1);
