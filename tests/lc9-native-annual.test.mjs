@@ -15,6 +15,7 @@ import {one,rows} from '../src/core/db.js';
 import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {makeSop} from './lc4-fixture.mjs';
+import {sopTwiSignature} from '../src/modules/library/linked-materials.js';
 
 const year=2025,from=year+'-01-01',to=year+'-12-31',endGrant='2026-01-05';
 const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
@@ -133,7 +134,10 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const authority=await ok('mentor/change',trainer,{kind:'authorization',command:'register',id:null,expected_revision:0,fields:{person_id:instructor.person.id,operation_id:op.id,valid_from:on,valid_to:endGrant,external_basis:'Учебное внешнее подтверждение по конкретной операции'}});
    // Measured FRV is saved and finalized through the real library; the SOP
    // is then explicitly linked to its exact source revision.
-   const frvText=JSON.stringify({schemaVersion:'FRV-1.3',study:{studyId:'YEAR-'+suffix,operationId:'YEAR-OP-'+suffix},comparisonApproved:true,cycles:[{phase:'baseline',observations:[{id:'o1',actionRaw:title,valueType:'VA',durationSec:120}]},{phase:'improved',observations:[{id:'o2',actionRaw:title,valueType:'VA',durationSec:60}]}]});
+   const frvText=JSON.stringify({schemaVersion:'FRV-1.3',study:{studyId:'YEAR-'+suffix,operationId:'YEAR-OP-'+suffix,workplace:'Учебный стенд'},comparisonApproved:true,cycles:[
+    {phase:'baseline',cycleNo:1,observations:[{id:'o1',actionRaw:title,valueType:'VA',durationSec:120}]},
+    {phase:'improved',cycleNo:2,observations:[{id:'o2',actionRaw:title,valueType:'VA',durationSec:60,standardCandidate:true}]}
+   ],standard:{outdated:false,steps:[{action:title,plannedTimeSec:60,sourceObservationIds:['o2'],keyMoment:'Контролировать учебный параметр',reason:'Обеспечение качества',safety:'Соблюдать инструкцию',valueType:'VA'}]}});
    const context=(kind,origin_id=null,origin_revision=null)=>({kind,command:'create',id:null,revision_id:null,operation_id:op.id,origin_id,origin_revision});
    async function saveLibrary(ctx,text,title,code,observed_at){
     const open=await ok('library/open',instructor,ctx);
@@ -141,7 +145,20 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    }
    const frv=await saveLibrary(context('frv'),frvText,'ФРВ '+title,null,on);
    const finalFrv=await ok('library/finalize',instructor,{id:frv.id,expected_revision:frv.rev,note:'Учебные замеры до и после'});assert.equal(finalFrv.state,'final');
-   const sop=await makeSop(title),draft=await saveLibrary(context('sop',frv.id,finalFrv.rev),sop.text,'СОП '+title,'YEAR-SOP-'+suffix,null);
+   // Start with the actual server-generated draft and preserve its measured
+   // provenance. Complete the photo, tools and TWI plan, then re-sign.
+   const sopContext=context('sop',frv.id,finalFrv.rev);
+   const fromFrv=await ok('library/open',instructor,sopContext);assert.equal(fromFrv.expected_revision,0);
+   const generated=JSON.parse(fromFrv.text),supplement=JSON.parse((await makeSop(title)).text);
+   const sourceStep=generated.constructor.steps[0];assert.equal(generated.constructor.steps.length,1);
+   assert.deepEqual(sourceStep.frvSource.observationIds,['o2']);assert.equal(sourceStep.frvSource.observedTimeSec,60);assert.equal(sourceStep.durationSeconds,60);
+   generated.constructor.meta={...generated.constructor.meta,safety:supplement.constructor.meta.safety,tools:supplement.constructor.meta.tools};
+   sourceStep.hasPhoto=true;generated.photoAssets=supplement.photoAssets;
+   generated.constructor.twi=supplement.constructor.twi;generated.constructor.twi.sourceSignature=sopTwiSignature(generated.constructor);
+   const payload={schemaVersion:generated.schemaVersion,document:generated.document,constructor:generated.constructor,photoAssets:generated.photoAssets};
+   const text=JSON.stringify({...payload,integrity:{algorithm:'SHA-256',sha256:digest(Buffer.from(JSON.stringify(payload)))}});
+   const draft=await ok('library/save',instructor,{request_id:randomUUID(),context:sopContext,expected_revision:fromFrv.expected_revision,title:'СОП '+title,code:'YEAR-SOP-'+suffix,text,observed_at:null});
+   console.log('LC95_CLEAN6D_FRV_REAL_EDITOR_DRAFT_OK',month);
    const revision=draft.revision_id;
    await ok('library/passport',instructor,{id:draft.id,revision_id:revision,expected_revision:draft.rev,print_format:'portrait',changed_on:on});
    const detail=u=>ok('sop-approval/detail?id='+revision,u);
