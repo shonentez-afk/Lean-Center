@@ -399,10 +399,23 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const keys=await nav.locator('[data-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.action));
     assert.equal(keys.length,new Set(keys).size);assert(keys.every(a=>session.workspace_actions.includes(a)));
     assert(!((await nav.textContent()).includes('Наставники и ВТ')));
+    const content=page.locator('#content');
+    const period=key=>{
+     const d=new Date(person.day+'T00:00:00Z'),y=d.getUTCFullYear(),m=d.getUTCMonth();
+     const start=key==='year'?0:key==='quarter'?Math.floor(m/3)*3:m,span=key==='year'?12:key==='quarter'?3:1;
+     return {from:new Date(Date.UTC(y,start,1)).toISOString().slice(0,10),to:new Date(Date.UTC(y,start+span,0)).toISOString().slice(0,10)};
+    };
+    const assertPeriod=key=>{const p=period(key);return Promise.all([field(content,'from').evaluate(e=>e.value).then(v=>assert.equal(v,p.from)),field(content,'to').evaluate(e=>e.value).then(v=>assert.equal(v,p.to))])};
+    await assertPeriod('month');
+    for(const [key,label] of [['quarter','Квартал'],['year','Год'],['month','Месяц']]){
+     const [response]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',...period(key)}),content.getByRole('button',{name:label,exact:true}).click()]);
+     await checked(response);await assertPeriod(key);
+    }
+    await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();
+    console.log('LC95_CLEAN6F_NATIVE_PERSONAL_FULL_PERIODS_OK',width,person.learner?'learner':'instructor');
     if(person.learner){
      for(const a of ['sop.constructor','sop.read_history','frv.read','instruction.view'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),0,a);
      assert.deepEqual(keys,['plan.read','calendar.read','sop.read_effective']);
-     const content=page.locator('#content');
      const ownCard=async(label,heading)=>{
       const response=wait(page,'person/card','GET',{id:session.person_id});
       await content.getByRole('button',{name:label,exact:true}).click();
@@ -410,6 +423,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       await content.getByRole('heading',{name:heading,exact:true}).waitFor();await ready(page);
      };
      await ownCard('Мои компетенции','Мои компетенции');
+     const own=content.getByRole('heading',{name:'Мои компетенции',exact:true}).locator('xpath=..');
+     for(const label of ['Факт','Цель','Источник цели','Допуск','Следующий шаг'])assert.equal(await own.locator('thead th').filter({hasText:new RegExp('^'+label+'$')}).count(),1);
      await ownCard('Мои рабочие места','Рабочие назначения');
      const catalog=nav.locator('[data-action="sop.read_effective"]'),group=catalog.locator('xpath=ancestor::details');
      if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();

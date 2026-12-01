@@ -727,7 +727,14 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    body.replaceChildren(...(ss.length?ss.map(s=>records(s,query)):[empty()]));
    if(active==='matrix'&&Array.isArray(d.own_competences)){
     const nested=el('div'),items=d.own_competences.filter(x=>!query||x.skill.toLocaleLowerCase('ru-RU').includes(query));
-    body.prepend(panel('Мои компетенции',el('p','Только личные уровни и действующие требования моей профессии.','muted'),items.length?table(['Навык / СОП','Факт','Цель','Состояние','Дата','Основание'],items.map(x=>[x.skill,x.actual,x.target,x.state,x.assessed_on,x.assessment_id?button('Открыть оценку',()=>assessmentCard(nested,x.assessment_id)):'—'])):empty(),nested));
+    const native=items.some(x=>Object.hasOwn(x,'next_step'));
+    const fact=x=>[x.skill,x.actual??'—',x.target??'—',x.state,x.assessed_on,x.assessment_id?button('Открыть оценку',()=>assessmentCard(nested,x.assessment_id)):'—'];
+    const next=x=>{
+     const cell=el('div');cell.append(el('p',x.next_step||'—'));
+     for(const t of x.training||[])cell.append(el('p',(t.approved?'Назначено':'Ожидает согласования')+' · срок '+t.due_on+' · цель '+t.target),button('Открыть обучение',()=>assignment(nested,t.id)));
+     return cell;
+    };
+    body.prepend(panel('Мои компетенции',el('p',native?'Факт и цель показаны отдельно. Развитие не изменяет зарегистрированный допуск.':'Только личные уровни и действующие требования моей профессии.','muted'),items.length?table(['Навык / СОП','Факт','Цель','Состояние','Дата','Основание',...(native?['Источник цели','Допуск','Следующий шаг']:[])],items.map(x=>[...fact(x),...(native?[x.target_source??'—',x.admission??'—',next(x)]:[])])):empty(),nested));
    }
   }
   function choose(key){

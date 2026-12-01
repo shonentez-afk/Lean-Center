@@ -2,7 +2,8 @@
 import {rows,one,isId} from '../../src/core/db.js';
 import {trainingAssignmentResource,matrixResource,assessmentResource} from './read-policy.mjs';
 import {competenceRevisionCurrent} from '../../src/modules/training/revision-impact.js';
-import {latestQualification,isCurrentStandard} from '../../src/modules/training/domain.js';
+import {latestQualification,isCurrentStandard,admissionStatus} from '../../src/modules/training/domain.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {personnelView} from './personnel-commands.mjs';
 import {scheduleView} from './center-commands.mjs';
 import {roiView} from './roi-commands.mjs';
@@ -37,15 +38,44 @@ function ownCompetences(db,a,id){
  if(!employment)return [];
  const goals=rows(db,"SELECT r.* FROM role_requirement r JOIN skill s ON s.id=r.skill_id WHERE r.profession_id=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=? AND s.archived=0",[employment.profession_id,a.day,a.day]);
  const known=rows(db,"SELECT DISTINCT i.skill_id FROM assessment_item i JOIN assessment_session s ON s.id=i.session_id WHERE s.person_id=? AND s.state='confirmed' AND substr(s.assessed_at,1,10)<=?",[id,a.day]);
- const targets=new Map(goals.map(g=>[g.skill_id,g]));
+ const targets=new Map(goals.map(g=>[g.skill_id,g])),native=isCleanLc9(db);
+ // Exact own training links, checked independently of assessment access.
+ const visibleTraining=t=>{
+  const r=trainingAssignmentResource(db,t.id,a.day);
+  return !!r&&!!a.read('training.read',t.id)&&a.allows('training.detail',t.id,r);
+ };
+ const planned=native?rows(db,"SELECT id,skill_id,state,target_level,scale_id,due_on,approval_json FROM training_assignment WHERE trainee_id=? AND source_sha256 IS NOT NULL AND state IN('planned','in_progress') AND assigned_on<=? ORDER BY due_on,id",[id,a.day]).filter(visibleTraining):[];
  const result=[];
- for(const skillId of new Set([...targets.keys(),...known.map(x=>x.skill_id)])){
+ for(const skillId of new Set([...targets.keys(),...known.map(x=>x.skill_id),...planned.map(x=>x.skill_id)])){
   const s=one(db,'SELECT name,operation_id FROM skill WHERE id=? AND archived=0',[skillId]);if(!s)continue;
   const goal=targets.get(skillId),fact=latestQualification(db,id,skillId,a.day),session=fact&&one(db,'SELECT * FROM assessment_session WHERE id=?',[fact.session_id]),resource=session&&assessmentResource(db,session,a.day);
   const visible=fact&&resource&&a.read('assessment.read',fact.session_id)&&a.allows('assessment.detail',fact.session_id,resource);
-  if(!goal&&!visible)continue;
+  const active=planned.filter(x=>x.skill_id===skillId);
+  if(!goal&&!visible&&!active.length)continue;
   const state=!fact?'Нет оценки':!visible?'Оценка недоступна':fact.observation_state==='not_observed'?'Не наблюдалось':fact.observation_state==='not_applicable'?'Неприменимо':fact.valid_until&&fact.valid_until<a.day?'Срок оценки истёк':goal&&goal.scale_id!==fact.scale_id?'Другая шкала':s.operation_id&&!competenceRevisionCurrent(db,fact.standard_revision_id,a.day)?'Прежняя редакция СОП':s.operation_id&&!isCurrentStandard(db,fact.standard_revision_id)?'Подтверждён · эквивалентная редакция':'Подтверждён';
-  result.push({skill:s.name,target:goal?.required_level??null,actual:visible&&fact.observation_state==='rated'?fact.level:null,state,assessed_on:visible?fact.assessed_at.slice(0,10):null,assessment_id:visible?fact.session_id:null});
+  const row={skill:s.name,target:goal?.required_level??null,actual:visible&&fact.observation_state==='rated'?fact.level:null,state,assessed_on:visible?fact.assessed_at.slice(0,10):null,assessment_id:visible?fact.session_id:null};
+  if(native){
+   // A professional requirement takes precedence. Do not select one
+   // of several conflicting training goals as though it were authoritative.
+   const approved=active.filter(t=>t.approval_json),plans=approved.length?approved:active;
+   const uniqueTargets=new Set(plans.map(t=>t.scale_id+':'+t.target_level));
+   const previous=!active.length&&visible&&fact.assignment_id?one(db,"SELECT id,target_level,scale_id FROM training_assignment WHERE id=? AND trainee_id=? AND skill_id=?",[fact.assignment_id,id,skillId]):null;
+   const planTarget=goal?null:uniqueTargets.size===1?plans[0]:previous&&visibleTraining(previous)?previous:null;
+   row.target=goal?.required_level??planTarget?.target_level??null;
+   row.target_source=goal?'Требование профессии':planTarget?'Цель назначения обучения':null;
+   const scale=goal?.scale_id??planTarget?.scale_id??null;
+   const applicable=visible&&fact.observation_state==='not_applicable';
+   const current=visible&&fact.observation_state==='rated'&&(!fact.valid_until||fact.valid_until>=a.day)&&(!s.operation_id||competenceRevisionCurrent(db,fact.standard_revision_id,a.day))&&(!scale||fact.scale_id===scale);
+   row.training=active.map(t=>({id:t.id,due_on:t.due_on,target:t.target_level,approved:!!t.approval_json}));
+   row.next_step=active.length?'Открыть назначенное обучение':applicable?'Не применяется':row.target===null?'Цель не установлена':!current||row.actual<row.target?'Требуется развитие · в доступных записях обучение не назначено':goal?'Требование выполнено':'Цель достигнута';
+   // An independent admission decision is never recalculated from a target gap.
+   row.admission=null;
+   if(s.operation_id&&a.permissions.includes('training.detail')){
+    const ad=admissionStatus(db,id,s.operation_id,a.day);
+    row.admission=ad.record?(visibleTraining({id:ad.record.assignment_id})?ad.status:null):ad.status;
+   }
+  }
+  result.push(row);
  }
  return result.sort((x,y)=>x.skill.localeCompare(y.skill,'ru'));
 }

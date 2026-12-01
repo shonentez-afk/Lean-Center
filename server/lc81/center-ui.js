@@ -45,6 +45,13 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
  const major=(n,c)=>n===null||n===undefined?'—':fmt(n)+' '+c;
  const iso=d=>d.toISOString().slice(0,10),today=()=>iso(new Date()),plus=(d,n)=>iso(new Date(Date.parse(d+'T00:00:00Z')+n*86400000));
  const bounds=m=>({from:m+'-01',to:iso(new Date(Date.UTC(Number(m.slice(0,4)),Number(m.slice(5,7)),0)))});
+ // Personal planning includes future deadlines; the analytics presets
+ // continue to end on the current enterprise day.
+ const planBounds=(day,preset)=>{
+  const y=Number(day.slice(0,4)),m=Number(day.slice(5,7)),start=preset==='year'?1:preset==='quarter'?Math.floor((m-1)/3)*3+1:m;
+  const span=preset==='year'?12:preset==='quarter'?3:1;
+  return {from:y+'-'+String(start).padStart(2,'0')+'-01',to:iso(new Date(Date.UTC(y,start-1+span,0)))};
+ };
  const weekBounds=day=>{
   const d=new Date(day+'T00:00:00Z'),start=plus(day,-((d.getUTCDay()+6)%7));
   return {from:start,to:plus(start,6)};
@@ -179,7 +186,9 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   // A single authorized calendar projection drives all three LC9 views.
   // View and selection are UI state, not permission or scheduling changes.
   const nativeCalendar=!personal&&nativeLinks(),weekDate=date('week_date','Дата недели',today()),periodControls=el('div',undefined,'row'),modeControls=el('div',undefined,'row');
-  let centerDay=today(),drawToken=0,planFilter='open',selectedDay='',calendarView='month';
+  const nativePlan=personal&&nativeLinks();
+  let centerDay=today(),drawToken=0,planFilter='open',selectedDay='',calendarView='month',initialNativePlan=nativePlan;
+  if(nativePlan){const b=planBounds(centerDay,'month');from.querySelector('input').value=b.from;to.querySelector('input').value=b.to}
   async function draw(priorPeriod=null){
    const native=nativeLinks(),token=++drawToken;
    const period=priorPeriod||(personal?{from:from.querySelector('input').value,to:to.querySelector('input').value}:calendarView==='week'?weekBounds(weekDate.querySelector('input').value):bounds(month.querySelector('input').value));
@@ -189,6 +198,11 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    if(native)out.replaceChildren(empty('Проверка событий выбранного периода…'));
    const d=await api(endpoint),sub=el('div'),list=el('div');
    if(token!==drawToken)return;
+   // Correct the default range against the enterprise timezone once.
+   if(initialNativePlan){
+    initialNativePlan=false;const b=planBounds(d.day,'month');
+    if(period.from!==b.from||period.to!==b.to){centerDay=d.day;return draw(b)}
+   }
    let selectionToken=0;
    const renderAgenda=(items,predicate)=>{
     const selection=selectionToken;
@@ -246,7 +260,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
    n.append(list,sub);out.replaceChildren(n);
   }
   const move=n=>async()=>{if(!discard())return;const field=month.querySelector('input'),m=field.value,d=new Date(Date.UTC(Number(m.slice(0,4)),Number(m.slice(5,7))-1+n,1));field.value=iso(d).slice(0,7);await draw()};
-  const setPeriod=key=>async()=>{if(!discard())return;const b=presetBounds(centerDay,key);from.querySelector('input').value=b.from;to.querySelector('input').value=b.to;await draw()};
+  const setPeriod=key=>async()=>{if(!discard())return;const b=nativePlan?planBounds(centerDay,key):presetBounds(centerDay,key);from.querySelector('input').value=b.from;to.querySelector('input').value=b.to;await draw()};
   const monthControls=[button('Предыдущий месяц',move(-1)),month,button('Следующий месяц',move(1))];
   const moveWeek=n=>async()=>{if(!discard())return;const f=weekDate.querySelector('input');f.value=plus(f.value,n*7);selectedDay='';await draw()};
   const weekControls=[button('Предыдущая неделя',moveWeek(-1)),weekDate,button('Следующая неделя',moveWeek(1))];
