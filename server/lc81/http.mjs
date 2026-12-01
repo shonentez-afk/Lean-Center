@@ -234,13 +234,6 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/preparation/fact'){reply(res,200,await store.recordPreparationFact(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/preparation/detail'){reply(res,200,store.preparationDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/preparation/create'){reply(res,200,await store.createPreparation(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='GET'&&p==='/api/lc81/order/options'){reply(res,200,store.orderOptions(a.id,a.credential_revision));return}
-   if(req.method==='GET'&&p==='/api/lc81/order/detail'){reply(res,200,store.orderDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
-   if(req.method==='POST'&&p==='/api/lc81/order/register'){reply(res,200,await store.registerOrder(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='GET'&&p==='/api/lc81/supplement/options'){reply(res,200,store.supplementOptions(a.id,a.credential_revision));return}
-   if(req.method==='GET'&&p==='/api/lc81/supplement/detail'){reply(res,200,store.supplementDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
-   if(req.method==='POST'&&p==='/api/lc81/supplement/create'){reply(res,200,await store.createSupplement(a.id,a.credential_revision,await body(req)));return}
-   if(req.method==='POST'&&p==='/api/lc81/supplement/change'){reply(res,200,await store.changeSupplement(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/development/options'){reply(res,200,store.developmentOptions(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/development/detail'){reply(res,200,store.developmentDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
    if(req.method==='POST'&&p==='/api/lc81/development/create'){reply(res,200,await store.createDevelopment(a.id,a.credential_revision,await body(req)));return}

@@ -250,6 +250,25 @@ try{
  });
  assert.equal(oldAuthorityRoute.status,400);assert.match(oldAuthorityRoute.error,/регистрация по приказу исключена/);
  console.log('LC95_CLEAN2A_OLD_AUTHORITY_FORM_AND_COMMAND_REJECTED_OK');
+ const retired=await m.p.evaluate(async()=>{
+  const results=[];
+  for(const [method,path,body] of [
+   ['GET','order/options'],['GET','order/detail?id=retired'],['POST','order/register',{}],
+   ['GET','supplement/options'],['GET','supplement/detail?id=retired'],['POST','supplement/create',{}],['POST','supplement/change',{}],
+   ['GET','resources?action=order.read'],['GET','resources?action=supplement.read'],
+   ['POST','forms/export',{kind:'blank',id:null,appendix:15}],['POST','forms/export',{kind:'blank',id:null,appendix:16}]
+  ]){
+   const response=await fetch('/api/lc81/'+path,{method,headers:{'Content-Type':'application/json','X-LC81-Request':'1'},...(body?{body:JSON.stringify(body)}:{})});
+   results.push({path,status:response.status});
+  }
+  const forms=await fetch('/api/lc81/forms',{headers:{'X-LC81-Request':'1'}});
+  return {results,formsStatus:forms.status,forms:await forms.json()};
+ });
+ assert.equal(retired.formsStatus,200);
+ for(const entry of retired.results)assert.equal(entry.status,entry.path==='forms/export'?400:404,entry.path);
+ assert(!retired.forms.forms.some(f=>[13,15,16].includes(f.id)));
+ assert(!retired.forms.batch_types.some(f=>['order','supplement'].includes(f.kind)));
+ console.log('LC95_CLEAN2B_BROWSER_RETIRED_HTTP_AND_FORMS_OK');
  await goSection('instruction.view');await m.p.getByRole('heading',{name:'Реестр инструктажей TWI',exact:true}).waitFor();
  await goSection('internship.view');await m.p.getByRole('heading',{name:'Шаблоны стажировки',exact:true}).waitFor();
  await goSection('mentoring.view');await m.p.getByRole('heading',{name:'Наставники и внутренние тренеры',exact:true}).waitFor();

@@ -19,7 +19,7 @@ const schema=[
  "CREATE TABLE IF NOT EXISTS lc9_template_rights(role_id TEXT NOT NULL REFERENCES lc9_role_template(role_id),version INTEGER NOT NULL CHECK(version>0),policy_revision INTEGER NOT NULL CHECK(policy_revision>0),data_json TEXT NOT NULL CHECK(json_valid(data_json)),actor_account_id TEXT NOT NULL REFERENCES lc81_account(id),changed_at TEXT NOT NULL,note TEXT NOT NULL,PRIMARY KEY(role_id,version))",
  "CREATE TABLE IF NOT EXISTS lc9_template_menu(role_id TEXT NOT NULL REFERENCES lc9_role_template(role_id),version INTEGER NOT NULL CHECK(version>0),data_json TEXT NOT NULL CHECK(json_valid(data_json)),restored_from INTEGER,actor_account_id TEXT NOT NULL REFERENCES lc81_account(id),changed_at TEXT NOT NULL,note TEXT NOT NULL,PRIMARY KEY(role_id,version))"
 ].join(';\n');
-export const COPY_PERMISSIONS=Object.freeze(PERMISSIONS.filter(k=>!SOP_APPROVAL_COMMANDS.includes(k)&&! /^(lc9\.|roi\.|supplement\.|audit\.history\.|assistant\.cloud$|mentor\.method\.install$|sop\.method\.install$)/.test(k)));
+export const COPY_PERMISSIONS=Object.freeze(PERMISSIONS.filter(k=>!SOP_APPROVAL_COMMANDS.includes(k)&&! /^(lc9\.|roi\.|audit\.history\.|assistant\.cloud$|mentor\.method\.install$|sop\.method\.install$)/.test(k)));
 const scopeKinds=['self','assigned','unit_tree'];
 export const MENU_GROUPS=Object.freeze(['Ежедневная работа','Люди и компетенции','СОП и улучшения','Управление центром','Справочники','Дополнительные инструменты']);
 const extra={

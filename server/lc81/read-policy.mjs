@@ -75,14 +75,6 @@ export function preparationResource(db,b,day){
  if(!manager||rr.some(r=>!r))return null;
  return {data:{},self:b.trainee_id,units:[...new Set([...manager.units,...rr.flatMap(r=>r.units)])],assigned:records.some(n=>n.state==='active')?[b.manager_id,records[2].mentor_id,records[2].manager_id]:[]};
 }
-export function orderResource(db,o,day){
- const members=rows(db,'SELECT person_id,acknowledged_on FROM mentor_appointment WHERE order_id=?',[o.id]);
- return members.length?personWorkResource(db,[o.approved_by,...members.map(m=>m.person_id)],day,[o.order_on,o.valid_from,...members.map(m=>m.acknowledged_on)]):null;
-}
-export function supplementResource(db,n,day,tasks=[]){
- const r=personWorkResource(db,[n.person_id,n.manager_id],day,tasks.map(t=>t.done_on));
- return r?{...r,self:n.person_id,assigned:n.state==='draft'?[n.manager_id]:[]}:null;
-}
 // The calendar never accepts an arbitrary source table. Resolve the
 // three LC5 planning types, including linked fact participants.
 export function scheduleResource(db,s,day){
@@ -404,14 +396,6 @@ function resolve(db,action,id,day){
   const resource=personWorkResource(db,[r.person_id],day,[r.valid_from],[r.operation_id]);
   return resource?{...resource,data:r,self:r.person_id}:null;
  }
- if(action==='order.read'){
-  const o=one(db,'SELECT * FROM mentor_order WHERE id=?',[id]),r=o&&orderResource(db,o,day);
-  return r?{...r,data:{id:o.id,order_number:o.order_number,order_on:o.order_on,organization:o.organization,valid_from:o.valid_from,valid_to:o.valid_to,members:one(db,'SELECT count(*) n FROM mentor_appointment WHERE order_id=?',[id]).n}}:null;
- }
- if(action==='supplement.read'){
-  const n=one(db,'SELECT * FROM twi_supplement WHERE id=?',[id]),r=n&&supplementResource(db,n,day,JSON.parse(n.tasks_json));
-  return r?{...r,data:{id:n.id,person_id:n.person_id,role:n.role,month:n.month,state:n.state,rev:n.rev}}:null;
- }
  if(action==='development.read'){
   const p=one(db,'SELECT * FROM development_plan WHERE id=?',[id]),r=developmentResource(db,p,day);
   return r?{...r,data:{id:p.id,person_id:p.person_id,title:p.title,start_on:p.start_on,due_on:p.due_on,state:p.state,rev:p.rev}}:null;
@@ -499,7 +483,7 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
    if(allowed&&(!trustedResource||detail)&&(action==='shift.read'&&!trustedResource||resource.units.length>0&&resource.units.every(u=>u===grant.scope.unit_id)))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
    continue;
   }
-  if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.confirm_participation','training.enrollment.result','preparation.shift','supplement.create','supplement.revise','supplement.decide','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
+  if((![...DIRECTORY_COMMANDS,...LIBRARY_COMMANDS,...SOP_APPROVAL_COMMANDS,...TRAINING_COMMANDS.filter(x=>!['training.stage','training.confirm_participation','training.enrollment.result','preparation.shift','self.create','task.start','calendar.complete'].includes(x)),'matrix.detail','center.read','analytics.read','metrics.read','roi.detail'].includes(action)||grant.scope.kind==='unit_tree')&&scopeAllows(db,grant.scope,account.person_id,resource))return {data:resource.data,decision:{grantId:grant.id,roleId:role.id,policyRevision:policy.revision}};
  }
  return null;
 }
@@ -614,7 +598,7 @@ export function canUseTrainingResource(db,security,accountId,action,id,day,resou
  if(['calendar.read','calendar.detail','calendar.cancel'].includes(action)){
   const plan=selfPlan(db,id);if(plan)return !!(action!=='calendar.cancel'&&selfParticipantDecision(db,security,accountId,action,id,day,plan)||selfCoordDecision(db,security,accountId,action,id,day,plan));
  }
- const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','credential.read','appointment.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','order.read','order.detail','supplement.read','supplement.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
+ const allowed=[...READ_ACTIONS,...TRAINING_COMMANDS,'calendar.detail','plan.read','center.read','analytics.read','metrics.read','roi.detail','frv.read_summary','training.detail','training.read_sop','matrix.detail','training.read','matrix.read','credential.read','appointment.read','authorization.read','program.read','program.detail','training.enrollment.read','training.enrollment.detail','preparation.read','preparation.detail','development.read','development.detail','audit.read','audit.detail','self.read','self.detail','task.read','task.detail','task.implement_own','bank.read','bank.detail','skill.read','requirement.read','coverage.read','assessment.read','assessment.detail','employment.detail','forms.read','forms.export','sop.evaluation.read','assistant.read','assistant.cloud','audit.history.read'];
  return !!resource&&allowed.includes(action)&&!!decide(db,security,accountId,action,id,day,action,resource);
 }
 export function bootstrapTrainingScope(db,site,resource){

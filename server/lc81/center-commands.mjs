@@ -59,7 +59,6 @@ export function recordAccess(db,a,type,id){
  case 'sop':return a.read('sop.read_history',id)?{type,id,resource:null}:null;
  case 'sop_evaluation':case 'weighted_sop':r=evaluationAccess(db,a,type,id);return r?{type,id,resource:r}:null;
  case 'frv':return a.read('frv.read',id)?{type,id,resource:null}:null;
- case 'supplement':return a.read('supplement.read',id)&&site(db,a,'supplement.detail')?{type,id,resource:null}:null;
  case 'roi':return financialRecordAllowed(db,a,id)?{type,id,resource:null}:null;
  default:return null;
  }
@@ -306,7 +305,7 @@ function evidenceLink(db,a,e){
  const o=e.options||{};
  if(e.page==='sop_review')return recordAccess(db,a,o.kind,o.id);
  if(e.page==='audit'&&o.mode==='annual')return recordAccess(db,a,'person',o.personId);
- const pair=({preparation:['preparation',o.id],twi:['training',o.id],audit:['audit',o.auditId],practical:['assessment',o.assessmentId],self_eval:['self',o.id],calendar:['schedule',o.id],person:['person',o.personId],sop:['sop',o.revisionId],frv:['frv',o.studyId],actions:['task',o.id],roi:['roi',o.id],knowledge_bank:['bank',o.id],supplements:['supplement',o.id]})[e.page];
+ const pair=({preparation:['preparation',o.id],twi:['training',o.id],audit:['audit',o.auditId],practical:['assessment',o.assessmentId],self_eval:['self',o.id],calendar:['schedule',o.id],person:['person',o.personId],sop:['sop',o.revisionId],frv:['frv',o.studyId],actions:['task',o.id],roi:['roi',o.id],knowledge_bank:['bank',o.id]})[e.page];
  return pair&&pair[1]?recordAccess(db,a,...pair):null;
 }
 function evidenceOK(db,a,e){
@@ -374,7 +373,7 @@ export function centerWorkspace(db,a,k,scope){
  if(k==='center.read'){
   const attention=scopedAttention(db,a.day,scope.unit_id,centerAttention(db,a.day),null);
   const ids={sop_overdue:'sop_review',training_overdue:'training_overdue',action_overdue:'actions_overdue',action_verify:'actions_open',audit_planned:'assessment_planned',practical_planned:'assessment_planned',self_planned:'assessment_planned',roi_pending:'effect_pending',roi_overdue:'effect_overdue',roi_drafts:'effect_drafts',roi_targets:'effect_targets',roi_deviations:'effect_deviations',prep_overdue:'prep_overdue',prep_review:'prep_review'};
-  const extra={sop_passport:PER_SOURCE.sop,training_revision:PER_SOURCE.training,prep_finish:PER_SOURCE.preparation,supplements_draft:['supplement.read','supplement.detail'],bank_stale:['bank.read','bank.detail'],bank_unregistered:['bank.read','bank.detail']};
+  const extra={sop_passport:PER_SOURCE.sop,training_revision:PER_SOURCE.training,prep_finish:PER_SOURCE.preparation,bank_stale:['bank.read','bank.detail'],bank_unregistered:['bank.read','bank.detail']};
   for(const x of attention.items){
    let ok=ids[x.id]?available(ids[x.id]):extra[x.id]?can(extra[x.id]):false;
    if(x.id==='annual_l1'){

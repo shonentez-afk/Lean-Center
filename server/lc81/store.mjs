@@ -52,7 +52,6 @@ import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment
 import {installMentorMethod,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
 import {plannedAuditList,plannedAuditOptions,savePlannedAuditDraft,submitPlannedAudit} from './lc9-audit-workflow.mjs';
 import {selfPlanOptions,createSelfPlan,listSelfPlans,selfPlanDetail,saveSelfDraft,submitSelfPlan,reviewSelf,setSelfReviewer,selfPlanVisibility} from './lc9-self-workflow.mjs';
-import {workflowView,orderOptions,registerOrder,orderDetail,supplementOptions,createSupplement,supplementDetail,changeSupplement} from './mentor-workflows.mjs';
 import {programView,programOptions,saveProgram,retireProgram,programDetail,enrollmentOptions,createEnrollment,changeEnrollment,enrollmentDetail,preparationOptions,createPreparation,preparationDetail,preparationFactOptions,recordPreparationFact} from './program-commands.mjs';
 import {requestDigest,getReceipt,addReceipt} from './library-receipts.mjs';
 import {resolveLibraryContext,contextStamp,checkedLibrarySource,sourceForEditor,inspectLibraryText,saveLibrary,passportLibrary,finalizeLibrary,detailDescriptor,projectLibraryDetail,libraryReadAction,unboundLibraryContext} from './library-commands.mjs';
@@ -330,7 +329,6 @@ function projectView(db,a,action,data,d){
  if(['skill.read','requirement.read','coverage.read','assessment.read'].includes(action))return competencyView(db,trainingAccess(db,a,d),action,data);
  if(['development.read','bank.read'].includes(action))return developmentView(db,trainingAccess(db,a,d),action,data);
  if(['audit.read','self.read'].includes(action))return qualityView(db,trainingAccess(db,a,d),action,data);
- if(['order.read','supplement.read'].includes(action))return workflowView(db,trainingAccess(db,a,d),action,data);
  if(['credential.read','appointment.read','authorization.read'].includes(action))return mentorView(db,trainingAccess(db,a,d),action.split('.')[0],data);
  if(action==='matrix.read'){
   const m=one(db,'SELECT * FROM competency_matrix WHERE id=?',[data.id]),r=matrixResource(db,m.unit_id,JSON.parse(m.roster_json),JSON.parse(m.columns_json),d,m.base_on);
@@ -1033,13 +1031,6 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   preparationFactOptions(actor,revision,id,on){return read(db=>preparationFactOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id,on))},
   recordPreparationFact(actor,revision,input){return mutate(db=>recordPreparationFact(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   preparationDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...preparationDetail(db,a,id),forms:documentLinks(db,a,id,["adaptation","safety_program","internship_program","preparation","preparation_pack"])}})},
-  orderOptions(actor,revision){return read(db=>orderOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  registerOrder(actor,revision,input){return mutate(db=>registerOrder(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  orderDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...orderDetail(db,a,id),forms:documentLinks(db,a,id,["order"])}})},
-  supplementOptions(actor,revision){return read(db=>supplementOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  createSupplement(actor,revision,input){return mutate(db=>createSupplement(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
-  supplementDetail(actor,revision,id){return read(db=>{const a=trainingAccess(db,checkedAccount(db,actor,revision),day(db));return {...supplementDetail(db,a,id),forms:documentLinks(db,a,id,["supplement"])}})},
-  changeSupplement(actor,revision,input){return mutate(db=>changeSupplement(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   developmentOptions(actor,revision){return read(db=>developmentOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   createDevelopment(actor,revision,input){return mutate(db=>createDevelopment(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   developmentDetail(actor,revision,id){return read(db=>developmentDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},

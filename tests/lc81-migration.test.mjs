@@ -134,23 +134,24 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   const registered=await store.changeMentor(manager.id,1,mentorCmd('credential',certificateFields));
   const registeredOrder=await store.changeMentor(manager.id,1,mentorCmd('appointment',{credential_id:registered.id,order_number:'LC81-REGISTERED-ORDER',order_on:mentorDay,approved_by:x.f.actor,valid_from:mentorDay,valid_to:null,acknowledged_on:mentorDay,evidence:'Синтетический приказ'}));
   assert(store.listResources(manager.id,'appointment.read').some(r=>r.id===registeredOrder.id&&r.can_revoke));
-  const groupInput={order_number:'LC81-GROUP',order_on:mentorDay,organization:'Учебное предприятие',city:'Учебный город',approved_by:x.f.actor,valid_from:mentorDay,valid_to:null,supplement_from:mentorDay,instructor_amount:5000,trainer_amount:7000,evidence:'Синтетический подписанный приказ',members:[{credential_id:x.f.certificate,acknowledged_on:mentorDay}]};
-  assert(store.orderOptions(manager.id,1).certs.some(c=>c.id===x.f.certificate));
-  const groupOrder=await store.registerOrder(manager.id,1,groupInput);
-  assert.equal(store.orderDetail(manager.id,1,groupOrder.id).members.length,1);
-  assert.equal(store.orderDetail(manager.id,1,groupOrder.id).members[0].position_name,'Учебная должность инструктора');
-  await assert.rejects(store.registerOrder(manager.id,1,groupInput),/уже зарегистрирован/);
-  const suppFields={person_id:x.f.mentor,manager_id:x.f.actor,role:'instructor',month:mentorDay.slice(0,7),tasks:[{code:'sop',done_on:mentorDay,evidence:'Синтетический факт СОП'}]};
-  const supp=await store.createSupplement(manager.id,1,suppFields);
-  assert.equal(store.supplementDetail(manager.id,1,supp.id).status.eligible,false);
-  const sc=(command,fields,rev=supp.rev)=>store.changeSupplement(manager.id,1,{id:supp.id,expected_revision:rev,command,fields});
-  await assert.rejects(sc('approve',{note:'Недостаточно задач'}),/минимальный/);
-  const revisedSupp=await sc('revise',{tasks:[...suppFields.tasks,{code:'instruction',done_on:mentorDay,evidence:'Синтетический факт обучения'}]});
-  assert.equal(store.supplementDetail(manager.id,1,supp.id).status.amount,5000);
-  await assert.rejects(sc('approve',{note:'Устаревшая версия'}),/изменено/);
-  await sc('approve',{note:'Факты подтверждены'},revisedSupp.rev);
-  assert.equal(store.supplementDetail(manager.id,1,supp.id).state,'approved');
-  assert(store.personCard(manager.id,1,x.f.mentor).sections.some(s=>s.action==='supplement.read'&&s.items.some(r=>r.id===supp.id&&r.can_detail)));
+  // CLEAN-2B: removed protected grouped orders and supplements, not hidden menus.
+  const retiredRights=['order.read','order.detail','order.register','supplement.read','supplement.detail','supplement.create','supplement.revise','supplement.decide'];
+  for(const name of ['orderOptions','registerOrder','orderDetail','supplementOptions','createSupplement','supplementDetail','changeSupplement'])assert.equal(typeof store[name],'undefined',name);
+  for(const right of retiredRights){assert(!PERMISSIONS.includes(right),right);assert(!ms.permissions.includes(right),right);}
+  for(const action of ['order.read','supplement.read']){
+   assert.throws(()=>store.listResources(manager.id,action),/Раздел недоступен/);
+   assert.equal(store.readResource(manager.id,action,x.f.mentor),null);
+  }
+  assert(!store.personCard(manager.id,1,x.f.mentor).sections.some(s=>retiredRights.includes(s.action)));
+  const cleanForms=store.formsCatalog(manager.id,1);
+  assert(!cleanForms.forms.some(f=>[13,15,16].includes(f.id)));
+  assert(!cleanForms.batch_types.some(f=>['order','supplement'].includes(f.kind)));
+  for(const appendix of [15,16])await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix}),/доступный бланк/);
+  for(const kind of ['order','supplement']){
+   await assert.rejects(store.exportForm(manager.id,1,{kind,appendix:null,id:x.f.mentor}),/Выберите запись/);
+   await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[{kind,id:x.f.mentor}]}),/Выберите от 1 до 20 документов/);
+  }
+  console.log('LC95_CLEAN2B_NO_ORDER_SUPPLEMENT_COMMANDS_RIGHTS_FORMS_OK');
   await assert.rejects(store.changeMentor(manager.id,1,mentorCmd('authorization',{appointment_id:registeredOrder.id,operation_id:x.f.operation,valid_from:mentorDay,valid_to:null})),/регистрация по приказу исключена/);
   const externalAuthorityFields={person_id:x.f.mentor,operation_id:x.f.operation,valid_from:mentorDay,valid_to:null,external_basis:'QA внешнее подтверждение права обучать'};
   await assert.rejects(store.changeMentor(manager.id,1,mentorCmd('authorization',externalAuthorityFields)),/пересекающееся/);
@@ -829,7 +830,7 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   await assert.rejects(store.transferEmployment(manager.id,1,move),/недоступно/);
   // Download real original workbook layouts and check the actual Office ZIP
   // parts, rather than asserting just a filename or a successful response.
-  const exports=[['order',groupOrder.id,'15','word/document.xml'],['audit',recordedAudit.id,'L1','xl/workbook.xml'],['self',selfResult.id,'14','xl/workbook.xml'],['practical',practical.id,'practice','xl/workbook.xml'],['bank',newBank.id,'10','xl/workbook.xml'],['matrix',finalMatrix.id,'7','xl/workbook.xml'],['training_plan',newTraining.id,'6','xl/workbook.xml'],['journal',newTraining.id,'8','xl/workbook.xml'],['supplement',supp.id,'16','xl/workbook.xml'],['preparation',bundle.id,'17','xl/workbook.xml'],['entry',ad.id,'1','xl/workbook.xml'],['adaptation',bundle.id,'2','xl/workbook.xml'],['safety_program',bundle.id,'3','xl/workbook.xml'],['internship_program',bundle.id,'4','xl/workbook.xml']];
+  const exports=[['audit',recordedAudit.id,'L1','xl/workbook.xml'],['self',selfResult.id,'14','xl/workbook.xml'],['practical',practical.id,'practice','xl/workbook.xml'],['bank',newBank.id,'10','xl/workbook.xml'],['matrix',finalMatrix.id,'7','xl/workbook.xml'],['training_plan',newTraining.id,'6','xl/workbook.xml'],['journal',newTraining.id,'8','xl/workbook.xml'],['preparation',bundle.id,'17','xl/workbook.xml'],['entry',ad.id,'1','xl/workbook.xml'],['adaptation',bundle.id,'2','xl/workbook.xml'],['safety_program',bundle.id,'3','xl/workbook.xml'],['internship_program',bundle.id,'4','xl/workbook.xml']];
   for(const [kind,id,tag,part] of exports){
    const file=await store.exportForm(manager.id,1,{kind,appendix:null,id});
    assert(file.filename.startsWith('TWI-03-'+tag+'-'),kind);
@@ -879,20 +880,20 @@ test('migration keeps all existing v17 records and referenced sources, reuses ro
   for(const file of packParts)assert((await readZip(file.bytes)).some(x=>x.name==='xl/workbook.xml'));
   assert(store.enrollmentDetail(manager.id,1,ad.id).forms.includes('entry'));
   assert(store.preparationDetail(manager.id,1,bundle.id).forms.includes('preparation_pack'));
-  const batchItems=[{kind:'entry',id:ad.id},{kind:'order',id:groupOrder.id},{kind:'matrix',id:finalMatrix.id}];
+  const batchItems=[{kind:'entry',id:ad.id},{kind:'audit',id:recordedAudit.id},{kind:'matrix',id:finalMatrix.id}];
   const batch=await store.exportForm(manager.id,1,{kind:'batch',items:batchItems});
   assert.equal(batch.filename,'TWI-03-BATCH.zip');assert.equal(batch.mime,'application/zip');
   const batchParts=await readZip(batch.bytes);assert.equal(batchParts.length,3);
-  assert(batchParts[0].name.endsWith('.xlsx')&&batchParts[1].name.endsWith('.docx')&&batchParts[2].name.endsWith('.xlsx'));
-  assert((await readZip(batchParts[1].bytes)).some(x=>x.name==='word/document.xml'));
+  assert(batchParts[0].name.endsWith('.xlsx')&&batchParts[1].name.endsWith('.xlsx')&&batchParts[2].name.endsWith('.xlsx'));
+  assert((await readZip(batchParts[1].bytes)).some(x=>x.name==='xl/workbook.xml'));
   await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[batchItems[0],batchItems[0]]}),/Повторяющиеся/);
-  await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[batchItems[0],{kind:'order',id:x.personB}]}),/недоступна/);
+  await assert.rejects(store.exportForm(manager.id,1,{kind:'batch',items:[batchItems[0],{kind:'matrix',id:x.personB}]}),/недоступна/);
   await assert.rejects(store.exportForm(worker.id,1,{kind:'batch',items:batchItems}),/недоступна/);
   await assert.rejects(store.exportForm(worker.id,1,{kind:'preparation_pack',appendix:null,id:bundle.id}),/недоступна/);
   await assert.rejects(store.exportForm(otherEditor.id,1,{kind:'entry',appendix:null,id:ad.id}),/недоступна/);
   await assert.rejects(store.exportForm(worker.id,1,{kind:'matrix',appendix:null,id:finalMatrix.id}),/недоступна/);
   await assert.rejects(store.exportForm(otherEditor.id,1,{kind:'journal',appendix:null,id:newTraining.id}),/недоступна/);
-  await assert.rejects(store.exportForm(admin.id,1,{kind:'order',appendix:null,id:groupOrder.id}),/недоступна/);
+  await assert.rejects(store.exportForm(admin.id,1,{kind:'matrix',appendix:null,id:finalMatrix.id}),/недоступна/);
 
   // Import previews are side-effect free and commit requires an unchanged,
   // signed, account-bound preview of the same file and mapping.
@@ -1243,12 +1244,11 @@ test('TWI03 R1–R6: shared plan, atomic JI, competence, rapid control, candidat
   await assert.rejects(store.exportForm(worker.id,1,{kind:'rollout_report',id:rolloutRev,version:1}),/недоступен|недоступны/);
   await assert.rejects(store.exportForm(manager.id,1,{kind:'rollout_report',id:rolloutRev,version:999}),/недоступна/);
   const allForms=store.formsCatalog(manager.id,1).forms;
-  assert.deepEqual(allForms.map(x=>x.id),Array.from({length:17},(_,i)=>i+1).filter(id=>id!==13));
-  await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix:13}),/доступный бланк/);
+  assert.deepEqual(allForms.map(x=>x.id),Array.from({length:17},(_,i)=>i+1).filter(id=>![13,15,16].includes(id)));
+  for(const appendix of [13,15,16])await assert.rejects(store.exportForm(manager.id,1,{kind:'blank',id:null,appendix}),/доступный бланк/);
   for(const form of allForms){
    const file=await store.exportForm(manager.id,1,{kind:'blank',id:null,appendix:form.id});assert(file.bytes.length>100,'Appendix '+form.id);
-   if(form.id===15){assert.match(file.filename,/\.docx$/);assert.equal(file.bytes.subarray(0,2).toString(),'PK')}
-   else{const book=new (excelJS().Workbook)();await book.xlsx.load(file.bytes);assert(book.worksheets.length,'Appendix '+form.id);if(form.id===6){assert(book.getWorksheet('План обучения'));assert(book.getWorksheet('План и реализация'));assert(!book.getWorksheet('План и реализация').getCell('F7').value);}}
+   {const book=new (excelJS().Workbook)();await book.xlsx.load(file.bytes);assert(book.worksheets.length,'Appendix '+form.id);if(form.id===6){assert(book.getWorksheet('План обучения'));assert(book.getWorksheet('План и реализация'));assert(!book.getWorksheet('План и реализация').getCell('F7').value);}}
   }
   const pendingRollout=store.rolloutDetail(manager.id,1,rolloutRev).report;
   assert.equal(pendingRollout.baseline.mean_seconds,20);assert(!pendingRollout.ready);
