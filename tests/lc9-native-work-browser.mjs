@@ -124,7 +124,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const selector=kind==='practical'?'select[name^="answer_"]':kind==='audit'?'fieldset[data-lc95-audit-question]':'fieldset[data-lc95-self-question]';
    assert.equal(await content.locator(selector).count(),count);
    if(kind==='practical')assert.equal(await content.locator('[name="level"],[name="decision"],[name="valid_until"]').count(),0);
-   if(kind==='audit')assert.equal(opened.draft_revision,packet.expected_draft_revision);
+   if(kind==='audit'){
+    assert.equal(opened.draft_revision,packet.expected_draft_revision);
+    assert(opened.assignment.sessions.every(s=>typeof s.stage_label==='string'&&s.stage_label.length>0&&s.stage_label!==s.stage_code));
+    const option=content.locator('select[name=session_id] option').filter({hasText:/\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}/});
+    assert.equal(await option.count(),opened.assignment.sessions.length);
+    assert(!['sticky','fixed'].includes(await content.locator('[data-lc9-audit-actions]').evaluate(x=>getComputedStyle(x).position)));
+    console.log('LC95_RELEASE5A_R3_AUDIT_STAGE_LABELS_AND_INLINE_ACTIONS_OK',page.viewportSize().width);
+   }
    if(kind==='self')assert.equal(opened.rev,packet.expected_revision);
    console.log('LC95_NATIVE_BROWSER_FORM_OK',kind,mode,page.viewportSize().width,id);
    // Save the actual authorized form BEFORE entering responses. The
@@ -159,10 +166,33 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      if(x.note)await field(block,'self_note_'+i).fill(x.note);
     }
    }
-   const accepted=wait(page,spec.submit,'POST');
+   let accepted=kind==='practical'?wait(page,spec.submit,'POST'):null;
    await form.getByRole('button',{name:primary,exact:true}).click();
-   if(kind!=='practical')await content.getByRole('button',{name:kind==='audit'?'Подтвердить регистрацию':'Подтвердить отправку',exact:true}).click();
+   let firstPacket=null,committed=null,attempts=0;
+   if(kind==='audit'){
+    const pattern='**/api/lc81/quality/planned-audit/submit';
+    await page.route(pattern,async route=>{
+     attempts++;const body=route.request().postDataJSON();
+     if(!firstPacket)firstPacket=body;else assert.deepEqual(body,firstPacket);
+     if(attempts===1){await route.abort('failed');return}
+     if(attempts===2){const r=await route.fetch({timeout:60000});assert.equal(r.status(),200);committed=await r.json();await route.abort('failed');return}
+     await route.continue();
+    });
+    await content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).click();
+    await content.locator('[data-lc9-audit-uncertain="1"]').waitFor();await ready(page);
+    const readback=async()=>checked(await page.request.get(origin+'/api/lc81/calendar/detail?id='+encodeURIComponent(id)));
+    assert.equal((await readback()).state,'planned');assert.equal(await field(form,'feedback').inputValue(),packet.audit.feedback);
+    assert(await field(form,'feedback').isDisabled());
+    await content.getByRole('button',{name:'Повторить отправку',exact:true}).click();
+    await content.locator('[data-lc9-audit-uncertain="2"]').waitFor();await ready(page);
+    const stored=await readback();assert.equal(stored.state,'done');assert.equal(stored.fact.id,committed.audit_id);
+    assert.equal(await field(form,'feedback').inputValue(),packet.audit.feedback);
+    accepted=wait(page,spec.submit,'POST');await content.getByRole('button',{name:'Повторить отправку',exact:true}).click();
+   }else if(kind==='self'){
+    accepted=wait(page,spec.submit,'POST');await content.getByRole('button',{name:'Подтвердить отправку',exact:true}).click();
+   }
    const response=await accepted,result=await checked(response),submitted=response.request().postDataJSON();
+   if(kind==='audit'){assert.equal(attempts,3);assert.deepEqual(submitted,firstPacket);assert.equal(result.audit_id,committed.audit_id);assert.equal(result.duplicate,true);console.log('LC95_RELEASE5A_R2_AUDIT_LOST_REQUEST_AND_RESPONSE_RETRY_OK')}
    assert.equal(result.id,id);assert.equal(result.state,kind==='self'?'submitted':'done');
    assert.deepEqual(kind==='audit'?submitted.audit:kind==='self'?submitted.responses:submitted.practical,kind==='audit'?packet.audit:kind==='self'?packet.responses:packet.practical);
    assert.deepEqual(errors,[]);

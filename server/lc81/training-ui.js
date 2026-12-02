@@ -904,7 +904,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',context.back),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
   if(!d.method||!d.assignment){n.append(el('p','Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа. План остаётся открытым.','lc81-notice'));setContent(host,n);return}
-  const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),feedback=fill(input('feedback','Обратная связь по результатам'),prior?.feedback||''),responses=[];
+  const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,d.lc9?(s.stage_label||'Фактический этап инструктажа')+' · '+s.held_at.replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})$/,'$3.$2.$1, $4'):s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),feedback=fill(input('feedback','Обратная связь по результатам'),prior?.feedback||''),responses=[];
   const names={1:'Да',0:'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[];
   for(const [i,q] of m.criteria.entries()){
    if(!groups.has(q.section)){const det=el('details');det.open=groups.size===0;det.append(el('summary',q.section));groups.set(q.section,det);sections.push(det)}
@@ -938,10 +938,37 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    block.append(options,exceptions,comment,recommend);groups.get(q.section).append(block);responses.push({block,sync});
   }
   for(const det of sections)det.addEventListener('toggle',()=>{if(det.open&&window.matchMedia('(max-width: 700px)').matches)for(const other of sections)if(other!==det)other.open=false});
-  let rev=d.draft_revision,requestId=crypto.randomUUID(),lastReview=null;
+  let rev=d.draft_revision,requestId=crypto.randomUUID(),lastReview=null,pending=null,uncertainAttempts=0,locked=[];
   const audit=f=>({assignment_id:a.id,assignment_rev:a.rev,method_id:m.id,session_id:value(f,'session_id')||null,observed_on:value(f,'observed_on')||null,responses:m.criteria.map((q,i)=>{const x=f.elements.namedItem('answer_'+i).value;return {criterion_id:q.id,value:x===''?null:x==='0'||x==='1'?Number(x):x,note:value(f,'note_'+i)}}),feedback:value(f,'feedback')});
   const envelope=(f,b)=>({schedule_id:d.plan.id,expected_revision:d.plan.rev,workplace_id:context.workplace_id??null,expected_draft_revision:rev,audit:audit(f),...b});
+  // R5A-02: freeze the exact reviewed submission (including both revisions
+  // and receipt key) before sending. No automatic retry or second result.
+  const unlock=()=>{for(const [control,disabled] of locked)control.disabled=disabled;locked=[];pending=null;uncertainAttempts=0};
+  const submitAudit=async packet=>{
+   if(!d.lc9){await api('quality/planned-audit/submit',packet);f.lcResetForm?.();note('Аудит принят сервером, план завершён');await context.back();return}
+   const retry=!!pending;
+   if(!retry){
+    pending=structuredClone(packet);
+    locked=[...f.querySelectorAll('input,select,textarea,button')].map(control=>[control,control.disabled]);
+    for(const [control] of locked)control.disabled=true;
+   }
+   let result;
+   try{
+    result=await api('quality/planned-audit/submit',pending);
+    if(result?.id!==pending.schedule_id||result.state!=='done'||!result.audit_id)throw Error('Сервер не подтвердил регистрацию аудита');
+   }catch(e){
+    if(e.name==='AbortError'||e.status===401||(!retry&&e.status&&e.status<500)){unlock();throw e}
+    uncertainAttempts++;
+    const message='Не удалось подтвердить результат отправки. Возможно, аудит уже сохранён на сервере. Ответы сохранены в открытой форме; повтор отправит тот же запрос без создания второго аудита.';
+    const status=el('div',undefined,'lc81-notice');status.dataset.lc9AuditUncertain=String(uncertainAttempts);status.setAttribute('role','status');status.append(el('p',message));
+    if(e.status&&e.status<500)status.append(el('p','Сервер отклонил повтор: '+e.message+'. Не создавайте новую запись, пока не проверите исходный план.'));
+    status.append(button('Повторить отправку',()=>submitAudit(pending),'primary'));review.replaceChildren(status);
+    note('Результат регистрации аудита не подтверждён. Повторите отправку в этой форме.',true);status.scrollIntoView({block:'nearest'});return;
+   }
+   unlock();f.lcResetForm?.();note(result.duplicate?'Аудит уже сохранён, повторная запись не создана':'Аудит принят сервером, план завершён');await context.back();
+  };
   const f=form([el('p',a.label),session,observed,progress,...sections,feedback,review],'Проверить и завершить',async f=>{
+   if(pending)return;
    const x=audit(f),missing=x.responses.flatMap((r,i)=>r.value===null||r.value!==1&&!r.note.trim()?[i]:[]);
    review.replaceChildren();
    if(!x.session_id||!x.observed_on||!x.feedback.trim()||missing.length){
@@ -952,14 +979,14 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    lastReview=JSON.stringify(x);
    review.append(panel('Проверка перед регистрацией',el('p','Да: '+x.responses.filter(r=>r.value===1).length+' · Нет: '+x.responses.filter(r=>r.value===0).length+' · Не наблюдалось: '+x.responses.filter(r=>r.value==='not_observed').length+' · Не применимо: '+x.responses.filter(r=>r.value==='not_applicable').length),table(['№','Ответ','Замечание / основание'],x.responses.map((r,i)=>[i+1,names[r.value],r.note])),el('p','После подтверждения сервер сохранит аудит и завершит именно этот план. Факт компетенции и допуск не изменятся.'),button('Подтвердить регистрацию',async()=>{
     if(lastReview!==JSON.stringify(audit(f)))throw Error('Ответы изменились. Повторите проверку.');
-    await api('quality/planned-audit/submit',envelope(f,{request_id:requestId}));f.lcResetForm?.();note('Аудит принят сервером, план завершён');await context.back();
+    await submitAudit(envelope(f,{request_id:requestId}));
    },'primary')));review.scrollIntoView({block:'nearest'});
   });
   f.noValidate=true;
   const update=()=>{const x=audit(f),answered=x.responses.filter(r=>r.value!==null).length,observed=x.responses.filter(r=>r.value===1||r.value===0),yes=observed.filter(r=>r.value===1).length;progress.textContent='Заполнено '+answered+' из '+m.criteria.length+' · Наблюдалось '+observed.length+' · Балл '+(observed.length?(100*yes/observed.length).toFixed(1)+'%':'не определён');x.responses.forEach((r,i)=>responses[i].sync(r))};
-  f.addEventListener('input',()=>{lastReview=null;requestId=crypto.randomUUID();review.replaceChildren();update()});
-  const save=button('Сохранить черновик',async()=>{const r=await api('quality/planned-audit/draft',envelope(f,{}));rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
-  const bar=el('div',undefined,'row');bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2';bar.append(save,f.lastElementChild);f.append(bar);
+  f.addEventListener('input',()=>{if(pending)return;lastReview=null;requestId=crypto.randomUUID();review.replaceChildren();update()});
+  const save=button('Сохранить черновик',async()=>{if(pending)return;const r=await api('quality/planned-audit/draft',envelope(f,{}));rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
+  const bar=el('div',undefined,'row');bar.dataset.lc9AuditActions='1';if(!d.lc9){bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2'}bar.append(save,f.lastElementChild);f.append(bar);
   if(d.stale_draft)n.append(el('p','Сохранённый черновик относится к изменённому источнику. Начните повторную проверку; прежние ответы не подставлены автоматически.','lc81-notice'));
   n.append(f);update();setContent(host,n);
  }

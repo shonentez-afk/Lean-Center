@@ -6,6 +6,7 @@ import {qualityOptions,createAudit} from './quality-commands.mjs';
 import {calendarDetail,changeSchedule} from './center-commands.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
 import {RC1_CRITERIA} from '../../src/modules/training/builtin-forms.js';
+import {progressFor} from '../../src/modules/training/training-facts.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const table='lc9_planned_audit_draft';
@@ -34,7 +35,9 @@ export function plannedAuditList(db,a){
 export function plannedAuditOptions(db,a,id){
  const {s,d}=schedule(db,a,id);
  must(d.cap.conduct_audit&&d.state==='planned',403,'План не открыт для проведения аудита');
- const o=qualityOptions(db,a,'audit',{assignmentId:s.source_id}),assignment=o.assignments.find(t=>t.id===s.source_id)??null,m=o.methods.length===1?o.methods[0]:null;
+ const o=qualityOptions(db,a,'audit',{assignmentId:s.source_id}),base=o.assignments.find(t=>t.id===s.source_id)??null,m=o.methods.length===1?o.methods[0]:null;
+ let assignment=base;
+ if(a.lc9&&base){const t=one(db,'SELECT * FROM training_assignment WHERE id=?',[base.id]),labels=new Map(progressFor(db,t).stages.map(v=>[v.code,v.label]));assignment={...base,sessions:base.sessions.map(v=>({...v,stage_label:labels.get(v.stage_code)??'Фактический этап инструктажа'}))}}
  const method=m?{...m,criteria:m.criteria.map((q,i)=>({...q,recommendation:RC1_CRITERIA[i]?.recommendation??''}))}:null;
  const old=lookup(db,id),draft=old&&old.person_id===a.personId&&old.schedule_rev===s.rev&&old.assignment_rev===assignment?.rev&&old.method_id===method?.id?{rev:old.rev,audit:JSON.parse(old.payload_json),updated_at:old.updated_at}:null;
  return {day:a.day,lc9:!!a.lc9,plan:{id:s.id,rev:s.rev,date:s.due_on,title:d.title,owner:d.owner},method,assignment,draft,draft_revision:old?.rev??0,stale_draft:!!old&&!draft};
