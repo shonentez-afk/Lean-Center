@@ -78,6 +78,10 @@ jobs:
         run: |
           set -euo pipefail
           node --test tests/lc9-demo-plan.test.mjs
+      - name: RELEASE-5B exact master reporting and guarded replay path
+        run: |
+          set -euo pipefail
+          node --test tests/lc9-master-area-reporting.test.mjs tests/lc9-demo-replay.test.mjs
       - name: E2 provision independent QR decoder from signed Ubuntu mirrors
         shell: bash
         run: |

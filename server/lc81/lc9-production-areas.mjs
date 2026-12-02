@@ -35,11 +35,32 @@ function productionBranch(db,site,id,day){
  }
  return false;
 }
+// A shared organisational wrapper above a continuous production tree is
+// not itself a production area. Never traverse it to join another tree.
+function productionRoot(db,site,id,day){
+ let root=null,wrapper=false;const seen=new Set();
+ while(isId(id)&&id!==site&&!seen.has(id)){
+  seen.add(id);
+  const u=one(db,'SELECT parent_id FROM org_unit WHERE id=? AND archived=0',[id]),kind=branchAt(db,id,day)?.kind;
+  if(!u)return null;
+  if(!wrapper&&kind==='production')root=id;
+  else if(root&&kind==='shared')wrapper=true;
+  else return null;
+  id=u.parent_id;
+ }
+ return id===site?root:null;
+}
+function sameProductionRoot(db,site,a,b,day){
+ const root=productionRoot(db,site,a,day);return !!root&&root===productionRoot(db,site,b,day);
+}
+function productionAreaPair(db,c,a,b,day=c.day){
+ return productionBranch(db,c.site,a,day)&&productionBranch(db,c.site,b,day)||within(db,a,b)&&sameProductionRoot(db,c.site,a,b,day);
+}
 function areaAllowed(db,c,shop,id,day=c.day){
  const u=one(db,'SELECT kind FROM org_unit WHERE id=? AND archived=0',[id]);
  // No other workshop or common ancestor may become a subordinate area.
  // Use the exact area roots, never their implicit descendants.
- return !!u&&['Участок','Служба','Группа'].includes(u.kind)&&!within(db,id,shop)&&productionBranch(db,c.site,id,day);
+ return !!u&&['Участок','Служба','Группа'].includes(u.kind)&&!within(db,id,shop)&&productionAreaPair(db,c,shop,id,day);
 }
 function employment(db,personId,day){
  const e=rows(db,"SELECT e.*,p.display_name FROM person_assignment e JOIN person p ON p.id=e.person_id WHERE p.archived=0 AND p.id=? AND e.valid_from<=? AND coalesce(e.valid_to,'9999-12-31')>=?",[personId,day,day]);
@@ -54,7 +75,7 @@ function exactGrants(db,c,e,code){
   grantStatus(db,g,c.day,c.site)==='effective'&&isRequestedWorkingGrant(db,g,e.person_id));
 }
 export function productionMasterAreas(db,c,subject,shop){
- if(!isCleanLc9(db)||!productionBranch(db,c.site,subject.unit_id,c.day))return [];
+ if(!isCleanLc9(db)||!productionAreaPair(db,c,shop,subject.unit_id))return [];
  const groups=new Map();
  for(const g of exactGrants(db,c,subject,MASTER)){
   if(!areaAllowed(db,c,shop,g.scope.unit_id))continue;
@@ -67,9 +88,29 @@ function basis(db,id){
  const r=one(db,'SELECT value FROM lc81_meta WHERE key=?',[prefix+id]);
  return r?JSON.parse(r.value):null;
 }
+// Employee -> master in a sibling production area of the same workshop.
+// A title or a single area grant never supplies this link's authority.
+function siblingParent(db,subject,manager,history=false){
+ if(subject.unit_id===manager.unit_id)return null;
+ const a=one(db,'SELECT kind,parent_id FROM org_unit WHERE id=?'+(history?'':' AND archived=0'),[subject.unit_id]);
+ const b=one(db,'SELECT kind,parent_id FROM org_unit WHERE id=?'+(history?'':' AND archived=0'),[manager.unit_id]);
+ const kinds=['Участок','Служба','Группа'];
+ return a&&b&&kinds.includes(a.kind)&&kinds.includes(b.kind)&&isId(a.parent_id)&&a.parent_id===b.parent_id?a.parent_id:null;
+}
+function siblingProduction(db,c,subject,manager){
+ const parent=siblingParent(db,subject,manager);
+ return !!parent&&parent!==c.site&&branchAt(db,parent,c.day)?.kind==='production'&&sameProductionRoot(db,c.site,subject.unit_id,manager.unit_id,c.day);
+}
+function additionalMasterProof(db,c,subject,manager,authority){
+ if(!siblingProduction(db,c,subject,manager))return null;
+ const grants=exactGrants(db,c,manager,MASTER),primary=grants.filter(g=>g.scope.unit_id===manager.unit_id),additional=grants.filter(g=>g.scope.unit_id===subject.unit_id);
+ return primary.length===1&&additional.length===1?{kind:'additional_master_area',primary_grant_id:primary[0].id,area_grant_id:additional[0].id,authority_grant_id:authority.id,subject_employment_id:subject.id,manager_employment_id:manager.id}:null;
+}
 export function productionReportProof(db,c,subject,manager,authority){
  if(!isCleanLc9(db)||!subject||!manager||!authority||[subject.person_id,manager.person_id].includes(c.personId)||authority.account_id!==c.accountId||authority.scope?.kind!=='unit_tree'||!within(db,authority.scope.unit_id,subject.unit_id)||!within(db,authority.scope.unit_id,manager.unit_id))return null;
- if(within(db,manager.unit_id,subject.unit_id)||!productionBranch(db,c.site,manager.unit_id,c.day)||!areaAllowed(db,c,manager.unit_id,subject.unit_id))return null;
+ if(within(db,manager.unit_id,subject.unit_id))return null;
+ const additional=additionalMasterProof(db,c,subject,manager,authority);if(additional)return additional;
+ if(!areaAllowed(db,c,manager.unit_id,subject.unit_id))return null;
  const heads=exactGrants(db,c,manager,HEAD).filter(g=>g.scope.unit_id===manager.unit_id);
  const primary=productionMasterAreas(db,c,subject,manager.unit_id).filter(g=>g.scope.unit_id===subject.unit_id);
  return heads.length===1&&primary.length===1?{head_grant_id:heads[0].id,master_grant_id:primary[0].id,authority_grant_id:authority.id,subject_employment_id:subject.id,manager_employment_id:manager.id}:null;
@@ -88,6 +129,20 @@ export function productionReportPairs(db,c,employmentRows,authorities,allows){
   const s=candidates.get(a.employment_id),m=candidates.get(b.employment_id),authority=authorities.find(x=>allows(x,s,m));
   if(authority&&productionReportProof(db,c,s,m,authority.g))pairs.push({subject_employment_id:s.id,manager_employment_id:m.id});
  }
+ // The same server predicate supplies the UI's permitted pairs. Group by
+ // employment and de-duplicate the possible head/master path.
+ const seen=new Set(pairs.map(p=>p.subject_employment_id+':'+p.manager_employment_id)),byUnit=new Map();
+ for(const e of candidates.values()){const a=byUnit.get(e.unit_id)||[];a.push(e);byUnit.set(e.unit_id,a);}
+ for(const a of masters){
+  const m=candidates.get(a.employment_id),gs=exactGrants(db,c,m,MASTER);
+  if(gs.filter(g=>g.scope.unit_id===m.unit_id).length!==1)continue;
+  const extra=new Set(gs.map(g=>g.scope.unit_id).filter(id=>id!==m.unit_id));
+  for(const id of extra)for(const s of byUnit.get(id)||[]){
+   const key=s.id+':'+m.id;if(seen.has(key))continue;
+   const authority=authorities.find(x=>allows(x,s,m));
+   if(authority&&productionReportProof(db,c,s,m,authority.g)){pairs.push({subject_employment_id:s.id,manager_employment_id:m.id});seen.add(key);}
+  }
+ }
  return pairs;
 }
 export function productionMasterLinks(db,c,head,shop){
@@ -97,7 +152,7 @@ export function productionMasterLinks(db,c,head,shop){
   const subject=employment(db,link.person_id,c.day);
   if(!subject||subject.id!==link.subject_employment_id)continue;
   const proof=basis(db,link.id);
-  if(!leadershipUnitAllowed(db,shop,subject.unit_id,'production',c.day)&&!(proof&&proof.subject_employment_id===subject.id&&proof.manager_employment_id===head.id))continue;
+  if(!leadershipUnitAllowed(db,shop,subject.unit_id,'production',c.day)&&!(proof&&!Object.hasOwn(proof,'kind')&&proof.subject_employment_id===subject.id&&proof.manager_employment_id===head.id))continue;
   const areas=productionMasterAreas(db,c,subject,shop);
   if(areas.length)out.push({link,subject,areas});
  }
@@ -109,6 +164,15 @@ export function checkProductionReportingIntegrity(db){
  const scope=g=>g&&JSON.parse(g.scope_json);
  for(const r of rows(db,"SELECT key,value FROM lc81_meta WHERE key LIKE '"+prefix+"%'")){
   const id=r.key.slice(prefix.length),p=JSON.parse(r.value),link=isId(id)&&exists(db,'lc9_reporting_line')&&one(db,'SELECT * FROM lc9_reporting_line WHERE id=?',[id]);
+  if(p?.kind==='additional_master_area'){
+   const keys=['primary_grant_id','area_grant_id','authority_grant_id','subject_employment_id','manager_employment_id'];
+   must(Object.keys(p).length===keys.length+1&&keys.every(k=>isId(p[k]))&&link?.kind==='direct'&&link.subject_employment_id===p.subject_employment_id&&link.manager_employment_id===p.manager_employment_id,503,'Повреждена запись подчинённости мастеру двух участков');
+   const primary=historical(p.primary_grant_id),area=historical(p.area_grant_id),a=historical(p.authority_grant_id);
+   const me=one(db,'SELECT * FROM person_assignment WHERE id=?',[p.manager_employment_id]),se=one(db,'SELECT * FROM person_assignment WHERE id=?',[p.subject_employment_id]);
+   const validGrant=(g,unit)=>g?.code===MASTER&&me&&g.employment_id===me.id&&g.person_id===me.person_id&&scope(g)?.kind==='unit_tree'&&Object.keys(scope(g)).length===2&&scope(g).unit_id===unit&&active(g,link.valid_from)&&isRequestedWorkingGrant(db,g,me.person_id);
+   must(me&&se&&me.person_id!==se.person_id&&me.unit_id!==se.unit_id&&!!siblingParent(db,se,me,true)&&primary?.id!==area?.id&&validGrant(primary,me.unit_id)&&validGrant(area,se.unit_id)&&scope(a)?.kind==='unit_tree'&&a.account_id===link.actor_account_id&&a.person_id!==me.person_id&&a.person_id!==se.person_id&&within(db,scope(a).unit_id,me.unit_id,true)&&within(db,scope(a).unit_id,se.unit_id,true)&&active(a,link.valid_from)&&!!one(db,"SELECT id FROM lc81_audit WHERE action='lc9.production_reporting.confirm' AND actor_account_id=? AND target_id=?",[link.actor_account_id,id]),503,'Нет точного основания подчинённости мастеру');
+   continue;
+  }
   const keys=['head_grant_id','master_grant_id','authority_grant_id','subject_employment_id','manager_employment_id'];
   must(p&&Object.keys(p).length===keys.length&&keys.every(k=>isId(p[k]))&&link?.kind==='direct'&&link.subject_employment_id===p.subject_employment_id&&link.manager_employment_id===p.manager_employment_id,503,'Повреждена подтверждённая межподразделенческая связь');
   const h=historical(p.head_grant_id),m=historical(p.master_grant_id),a=historical(p.authority_grant_id);
