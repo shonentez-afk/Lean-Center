@@ -57,7 +57,8 @@ try{
   const stale=await browser.newContext({ignoreHTTPSErrors:true});
   try{
    await stale.addCookies(await ctx.cookies());
-   const f=content.locator('form').filter({has:content.getByRole('button',{name:'Сменить временный пароль',exact:true})});
+   const f=content.locator('form').filter({has:page.getByRole('button',{name:'Сменить временный пароль',exact:true})});
+   assert.equal(await f.count(),1,'One mandatory password form');
    await f.locator('[name=current_password]').fill(issued);await f.locator('[name=new_password]').fill(personal);await f.locator('[name=new_password_confirm]').fill(personal);
    await response('password/change',()=>f.getByRole('button',{name:'Сменить временный пароль',exact:true}).click());
    await page.locator('#login-panel').waitFor();
