@@ -22,6 +22,9 @@ import {sopTwiSignature} from '../src/modules/library/linked-materials.js';
 
 const year=2025,from=year+'-01-01',to=year+'-12-31',endGrant='2026-01-05';
 const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
+// Default is the previously accepted exact fixture. Expanded run is isolated
+// in a parallel CI job, with only native HTTP writes and a forward test clock.
+const largeYear=process.env.LC9_YEAR_SCALE==='1';
 const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 const monthEnd=m=>{const d=new Date(m+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+1,0);return d.toISOString().slice(0,10)};
 const secret=()=>randomBytes(24).toString('base64url');
@@ -31,7 +34,7 @@ const close=async server=>{if(server?.listening)await new Promise(r=>{server.clo
 
 test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and clean checkpoint reopen',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-year-')),dataDir=path.join(root,'clean'),copy=path.join(root,'recovered');
- const origin='https://qa.invalid',password=secret(),items=[],people=[];
+ const origin='https://qa.invalid',password=secret(),items=[],people=[],scaleRows=[],scalePeople=[];
  let store,server,base;
  t.mock.timers.enable({apis:['Date'],now:Date.parse(from+'T10:00:00Z')});
  const day=()=>new Date().toISOString().slice(0,10);
@@ -215,6 +218,66 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const implemented=await ok('tasks/implement',learner,{id:standalone.id,expected_revision:standalone.rev,result:'Учебный комплект проверен'});
    await ok('tasks/change',trainer,{id:standalone.id,expected_revision:implemented.rev,command:'verify',fields:{outcome:'effective',evidence:'Независимая проверка комплекта рабочего места',audit_id:null,assessment_id:null}});
    assert.equal((await ok('tasks/detail?id='+standalone.id,trainer)).state,'verified');
+   if(largeYear){
+    // Fifteen additional employees per month: three with individual
+    // trainee grants and twelve real directory/workplace memberships.
+    // These are not synthetic journal rows or invented credentials.
+    for(let n=0;n<12;n++){
+     const x=await person('scale-'+suffix+'-p'+String(n+1).padStart(2,'0'),unit,shifts[n%2]);
+     scalePeople.push(x.id);
+    }
+    for(let n=0;n<3;n++){
+     const extra=await issue('scale-'+suffix+'-l'+(n+1),'TRAINEE',{kind:'self'},unit,shifts[(i+n)%2]);
+     const ep=extra.person;scalePeople.push(ep.id);
+     await ok('lc9/personnel-links',head,{command:'assign_reporting',subject_employment_id:ep.employment_id,manager_employment_id:manager.person.employment_id,kind:'direct',valid_from:on,valid_to:null,note:'Учебное непосредственное руководство'});
+     const et=await ok('training/create',trainer,{operation_id:op.id,trainee_id:ep.id,authorization_id:authority.id,revision_id:revision,skill_id:skill.id,scale_id:scale,target_level:2,assigned_on:on,due_on:plus(on,10),reason:'Масштабный годовой контур',variant:'classic',method_config:config,plan_reviewed:true,scenario:'development'});
+     const etr=u=>ok('training/detail?id='+et.id,u);
+     const ecmd=async(u,cmd,fields)=>ok('training/change',u,{id:et.id,expected_revision:(await etr(u)).rev,command:cmd,fields});
+     await ecmd(manager,'approve_responsible',{note:'Независимое согласование'});
+     await ecmd(head,'approve_head',{note:'Согласование руководителя'});
+     const recordStage=x=>ecmd(instructor,'stage',{stage_code:x.code,held_at:on+'T08:00',duration_minutes:10,result:'completed',notes:'Учебное наблюдение '+x.label,witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:x.phase==='practice'?'independent':x.phase==='support'?'assigned':x.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
+     let practical_id=null,audit_id=null;
+     if(n===0){
+      const plan=await ok('calendar/create',trainer,{type:'practical',source_id:et.id,source_rev:(await etr(trainer)).rev,owner_id:instructor.person.id,due_on:on});
+      for(const x of stages.filter(x=>x.phase!=='followup'))await recordStage(x);
+      const q=await ok('quality/planned-practical?id='+plan.id,instructor);assert(q.ready);
+      const pr=await ok('quality/planned-practical/submit',instructor,{request_id:randomUUID(),schedule_id:plan.id,expected_revision:q.plan.rev,assignment_rev:q.assignment.rev,practical:{assessed_on:on,method_id:q.method.id,responses:q.method.criteria.map(c=>({criterion_id:c.id,value:1,note:''})),conclusion:'basic',feedback:'Учебное подтверждение навыка'}});
+      practical_id=pr.practical_id;
+      await ecmd(trainer,'qualify',{assessed_on:on,practical_id,observation_state:'rated',level:2,valid_until:null,evidence:'Учебное самостоятельное выполнение',feedback:'Уровень подтверждён отдельно'});
+      for(const kind of ['safety','theory'])await ecmd(manager,'verify',{kind,evaluated_on:on,result:'pass',evidence:'Учебная проверка '+kind,feedback:'Проверено'});
+      await ecmd(manager,'admit',{decided_on:on,valid_until:null,decision:'granted',evidence:'Отдельное решение руководителя',feedback:'Допуск подтверждён'});
+      for(const x of stages.filter(x=>x.phase==='followup'))await recordStage(x);
+      const pending=(await etr(extra)).participation.pending;assert.equal(pending.length,stages.length);
+      await ecmd(extra,'confirm_participation',{fact_ids:pending,note:'Подтверждаю собственное участие'});
+      const done=await etr(extra);assert.equal(done.state,'completed');assert.equal(done.qualification.level,2);assert.equal(done.practical.id,practical_id);
+      const ap=await ok('calendar/create',trainer,{type:'audit',source_id:et.id,source_rev:(await etr(trainer)).rev,owner_id:trainer.person.id,due_on:on});
+      const ao=await ok('quality/planned-audit?id='+ap.id,trainer),observed=ao.assignment.sessions.find(x=>x.stage_code==='try4');
+      assert(observed);assert.equal(ao.method.criteria.length,20);
+      const packet={schedule_id:ap.id,expected_revision:ao.plan.rev,workplace_id:null,expected_draft_revision:ao.draft_revision,audit:{assignment_id:et.id,assignment_rev:ao.assignment.rev,method_id:ao.method.id,session_id:observed.id,observed_on:on,responses:ao.method.criteria.map(c=>({criterion_id:c.id,value:1,note:''})),feedback:'Дополнительное учебное наблюдение '+month}};
+      const ad=await ok('quality/planned-audit/draft',trainer,packet);
+      audit_id=(await ok('quality/planned-audit/submit',trainer,{...packet,expected_draft_revision:ad.rev,request_id:randomUUID()})).audit_id;
+      assert.equal((await ok('quality/detail?kind=audit&id='+audit_id,trainer)).stats.yes,20);
+     }else{
+      // Open training must have actual stages but no invented completion,
+      // qualification, assessment or admission.
+      await recordStage(stages[0]);
+      const open=await etr(extra);assert.equal(open.state,'in_progress');assert(!open.practical);assert(!open.qualification);
+     }
+     const tasks=[];
+     for(let k=0;k<5;k++){
+      const task=await ok('tasks/create',head,{request_id:randomUUID(),source:null,title:'Учебное мероприятие '+suffix+'-'+(n+1)+'-'+(k+1),owner_id:ep.id,due_on:plus(on,7),kind:'corrective',priority:'normal'});
+      if(k===0){
+       const implemented=await ok('tasks/implement',extra,{id:task.id,expected_revision:task.rev,result:'Выполнена отдельная проверка комплекта'});
+       await ok('tasks/change',trainer,{id:task.id,expected_revision:implemented.rev,command:'verify',fields:{outcome:'effective',evidence:'Независимая учебная проверка',audit_id:null,assessment_id:null}});
+      }
+      const state=k===0?'verified':'open';
+      const detail=await ok('tasks/detail?id='+task.id,extra);assert.equal(detail.state,state);
+      tasks.push({id:task.id,rev:detail.rev,state});
+     }
+     scaleRows.push({month,learner:extra,training:et.id,practical:practical_id,audit:audit_id,tasks});
+    }
+    console.log('LC95_CLEAN7_MONTH_SCALE_COMMITTED',month,JSON.stringify({extra_people:scalePeople.length,extra_accounts:scaleRows.length,extra_training:scaleRows.length,extra_tasks:scaleRows.length*5}));
+   }
    const selfPlan=await ok('quality/self-plan/create',trainer,{person_id:instructor.person.id,role:'instructor',reviewer_id:trainer.person.id,due_on:on});
    const selfOpen=await ok('quality/self-plan?id='+selfPlan.id,instructor);assert(selfOpen.can_answer);assert.equal(selfOpen.method.criteria.length,16);
    const self=await ok('quality/self-plan/submit',instructor,{id:selfPlan.id,expected_revision:selfOpen.rev,request_id:randomUUID(),responses:selfOpen.method.criteria.map(q=>({criterion_id:q.id,value:2,note:''}))});
@@ -239,6 +302,12 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const confirmed=await ok('matrix/period/confirm',trainer,{unit_id:unit,month,expected_revision:selected.rev,token:matrixDraft.draft.token});
    const matrixUrl='matrix/detail?id='+confirmed.matrix_id,matrix=await ok(matrixUrl,trainer);
    assert.equal(matrix.columns.length,i+1);assert.equal(matrix.shift_id,null);
+   if(largeYear){
+    const members=new Map(matrix.roster.map((p,j)=>[p.person_id,j]));
+    assert(scalePeople.every(id=>members.has(id)),'All active scale employees must be in the confirmed unit roster');
+    const columnIndex=matrix.columns.findIndex(x=>x.skill_id===skill.id);
+    for(const x of scaleRows.filter(x=>x.month===month&&x.practical))assert.equal(matrix.cells[members.get(x.learner.person.id)][columnIndex].actual,2);
+   }
    const row=matrix.roster.findIndex(x=>x.person_id===p.id),col=matrix.columns.findIndex(x=>x.skill_id===skill.id);assert(row>=0&&col>=0);assert.equal(matrix.cells[row][col].actual,2);
    const shift=await ok(matrixUrl+'&shift_id='+shifts[i%2].id,trainer);assert(shift.roster.some(x=>x.person_id===p.id));
    await deny(matrixUrl,learner,404);await deny('training/detail?id='+training.id,observer,404);
@@ -401,26 +470,69 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    console.log('LC95_CLEAN6K2_NATIVE_YEAR_MONEY_GOALS_DEVIATION_EXPORT_OK');
    return {currencies:overview.currencies,tables:d.tables};
   }
+  // Re-login each expanded identity after the protected financial role
+  // appointments and server restart. Concurrent writes are real protected
+  // commands on the expanded, year-end checkpoint, not SQL updates.
+  const scaleRace=[];
+  if(largeYear){
+   assert.equal(people.length+3,200);assert.equal(scalePeople.length,180);assert.equal(new Set(scalePeople).size,180);assert.equal(scaleRows.length,36);
+   for(const x of scaleRows)await login(x.learner);
+   const startedRace=performance.now();
+   for(let i=0;i<12;i+=4){
+    const batch=scaleRows.slice(i,i+4);
+    const races=await Promise.all(batch.flatMap(x=>{
+     const start=t=>req('tasks/change',x.learner,{id:t.id,expected_revision:t.rev,command:'start',fields:{}},{tick:false});
+     return [Promise.all([start(x.tasks[1]),start(x.tasks[1])]),start(x.tasks[2]),req('tasks/detail?id='+x.tasks[0].id,x.learner,undefined,{tick:false}),req('training/detail?id='+x.training,x.learner,undefined,{tick:false})];
+    }));
+    for(let j=0;j<batch.length;j++){
+     const x=batch[j],pair=races[j*4],single=races[j*4+1],read1=races[j*4+2],read2=races[j*4+3];
+     assert.deepEqual(pair.map(r=>r.status).sort(),[200,409],'Exactly one same-revision write must commit');
+     assert.equal(single.status,200,await single.clone().text());
+     assert.equal(read1.status,200);assert.equal(read2.status,200);
+     await Promise.all([...pair,single,read1,read2].map(r=>r.json()));
+     for(const task of [x.tasks[1],x.tasks[2]]){
+      const live=await ok('tasks/detail?id='+task.id,x.learner);assert.equal(live.state,'in_progress');assert.equal(live.rev,task.rev+1);task.rev=live.rev;task.state=live.state;
+     }
+     scaleRace.push({id:x.tasks[1].id,expected_conflict:1});
+    }
+   }
+   // Cross-employee reads and writes remain forbidden with live sessions.
+   for(let i=0;i<scaleRows.length;i++){
+    const x=scaleRows[i],other=scaleRows[(i+1)%scaleRows.length];
+    await deny('tasks/detail?id='+other.tasks[3].id,x.learner,404);
+    await deny('training/detail?id='+other.training,x.learner,404);
+    await deny('tasks/change',x.learner,403,{id:other.tasks[3].id,expected_revision:other.tasks[3].rev,command:'start',fields:{}});
+   }
+   console.log('LC95_CLEAN7_CONCURRENT_WRITE_CAS_SCOPE_OK',JSON.stringify({concurrent:20,races:scaleRace.length,committed:24,conflicts:12,parallel_reads:24,elapsed_ms:Math.round(performance.now()-startedRace)}));
+  }
   const beforeMoney=await verifyMoneyYear();
   const periodQuery='matrix/periods?'+qs({unit_id:unit,month:months.at(-1)});
   const stats=p=>p.metrics.map(m=>[m.id,m.value,m.denominator,m.availability]);
   async function verifyYear(){
    const report=await ok(reportQuery,trainer);
    assert(!report.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
-   for(const [id,count] of [['training_assigned',14],['training_completed',12],['audit_count',14],['practice_count',12],['self_count',12],['frv_final',12]]){
+   const extraDone=scaleRows.filter(x=>x.practical).length;
+   for(const [id,count] of [['training_assigned',14+scaleRows.length],['training_completed',12+extraDone],['audit_count',14+extraDone],['practice_count',12+extraDone],['self_count',12],['frv_final',12]]){
     const m=report.metrics.find(q=>q.id===id);assert(m,id);assert.notEqual(m.availability,'restricted',id);assert.equal(m.value,count,id);
-    const e=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id,offset:0}),trainer);assert.equal(e.value,count,id);assert.equal(e.items.filter(q=>q.included).length,count,id);assert(e.items.every(q=>q.route),id);
+    const readEvidence=offset=>ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id,offset}),trainer);
+    const e=await readEvidence(0),all=[...e.items];assert.equal(e.value,count,id);
+    for(let offset=50;offset<e.total;offset+=50){const more=await readEvidence(offset);assert.equal(more.value,e.value);assert.equal(more.total,e.total);all.push(...more.items)}
+    assert.equal(all.length,e.total,id);assert.equal(all.filter(q=>q.included).length,count,id);assert(all.every(q=>q.route),id);
    }
-   const actionMetric=report.metrics.find(q=>q.id==='actions_verified');assert.equal(actionMetric.value,14);assert.equal(actionMetric.denominator,20);
-   const actionEvidence=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id:'actions_verified',offset:0}),trainer);
+   const actionMetric=report.metrics.find(q=>q.id==='actions_verified');assert.equal(actionMetric.value,14+scaleRows.length);assert.equal(actionMetric.denominator,20+scaleRows.length);
+   const readActionEvidence=offset=>ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id:'actions_verified',offset}),trainer);
+   const actionEvidence=await readActionEvidence(0);
+   for(let offset=50;offset<actionEvidence.total;offset+=50){const page=await readActionEvidence(offset);assert.equal(page.total,actionEvidence.total);actionEvidence.items.push(...page.items)}
+   assert.equal(actionEvidence.items.length,actionEvidence.total);
+   assert.equal(actionEvidence.items.filter(q=>q.included).length,14+scaleRows.length);
    for(const x of items.filter(x=>x.auditRepeat)){
     const row=actionEvidence.items.find(q=>q.route?.type==='task'&&q.route.id===x.task);assert(row);assert.equal(row.included,x.auditTaskState==='verified');
    }
    const sopMetric=report.metrics.find(q=>q.id==='sop_evaluations');assert.equal(sopMetric.value,13);
    const evalEvidence=await ok('center/evidence?'+qs({kind:'analytics.read',unit_id:unit,from,to,id:'sop_evaluations',offset:0}),trainer);
    assert.equal(evalEvidence.value,13);assert.equal(evalEvidence.items.filter(q=>q.included).length,13);
-   assert.deepEqual(report.cohortMonths.map(m=>[m.id,m.assignments,m.completed]),items.map(x=>[x.month,x.auditRepeat?2:1,1]));
-   assert.deepEqual(report.auditMonths.map(m=>[m.id,m.count]),items.map(x=>[x.month,x.auditRepeat?2:1]));
+   assert.deepEqual(report.cohortMonths.map(m=>[m.id,m.assignments,m.completed]),items.map(x=>[x.month,(x.auditRepeat?2:1)+scaleRows.filter(q=>q.month===x.month).length,1+scaleRows.filter(q=>q.month===x.month&&q.practical).length]));
+   assert.deepEqual(report.auditMonths.map(m=>[m.id,m.count]),items.map(x=>[x.month,(x.auditRepeat?2:1)+scaleRows.filter(q=>q.month===x.month&&q.audit).length]));
    const periods=await ok(periodQuery,trainer);assert.equal(periods.history.filter(q=>q.state==='closed').length,12);
    for(const [i,x] of items.entries()){
     const doc=await ok('library/current-card?document_id='+x.document,trainer);assert.equal(doc.revision.revision_id,x.revision);
@@ -451,6 +563,14 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     await deny('training/detail?id='+x.training,observer,404);await deny('matrix/detail?id='+x.matrix,observer,404);
     await deny('tasks/detail?id='+x.task,x.learner,404);
    }
+   for(const x of scaleRows){
+    const training=await ok('training/detail?id='+x.training,x.learner);
+    assert.equal(training.state,x.practical?'completed':'in_progress');
+    if(x.practical){assert.equal(training.practical.id,x.practical);assert.equal(training.qualification.level,2);assert.equal((await ok('quality/detail?kind=audit&id='+x.audit,trainer)).stats.yes,20)}
+    else{assert(!training.practical);assert(!training.qualification)}
+    for(const q of x.tasks){const t=await ok('tasks/detail?id='+q.id,x.learner);assert.equal(t.state,q.state);assert.equal(t.rev,q.rev)}
+    await deny('training/detail?id='+x.training,observer,404);
+   }
    await deny(reportQuery,observer,403);
    return stats(report);
   }
@@ -462,17 +582,24 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   for(const x of items){
    routes.push([trainer,reportQuery,200],[trainer,'matrix/detail?id='+x.matrix,200],[trainer,'quality/detail?kind=audit&id='+x.audit,200],[x.learner,'training/detail?id='+x.training,200],[instructor,'tasks/detail?id='+x.task,200],[portal,'roi/detail?id='+x.roi,200],[x.learner,'calendar/view?'+qs({mode:'plan',from,to}),200],[x.learner,'notifications?limit=50',200],[observer,'training/detail?id='+x.training,404],[observer,reportQuery,403]);
   }
+  for(const x of scaleRows){
+   const other=scaleRows[(scaleRows.indexOf(x)+1)%scaleRows.length];
+   routes.push([x.learner,'training/detail?id='+x.training,200],[x.learner,'tasks/detail?id='+x.tasks[0].id,200],[x.learner,'calendar/view?'+qs({mode:'plan',from,to}),200],[x.learner,'notifications?limit=50',200],[other.learner,'training/detail?id='+x.training,404]);
+  }
   const results=[];
   for(const concurrent of [1,5,12,20]){
-   const samples=[],statuses={},time=performance.now();
+   const samples=[],personal=[],aggregate=[],statuses={},time=performance.now();
    for(let offset=0;offset<routes.length;offset+=concurrent){
     await Promise.all(routes.slice(offset,offset+concurrent).map(async([u,route,expected])=>{
      const start=performance.now(),res=await req(route,u,undefined,{tick:false});const body=await res.json();
-     assert.equal(res.status,expected,u.name+' '+route+' '+JSON.stringify(body).slice(0,300));samples.push(performance.now()-start);statuses[res.status]=(statuses[res.status]||0)+1;
+     assert.equal(res.status,expected,u.name+' '+route+' '+JSON.stringify(body).slice(0,300));const ms=performance.now()-start;samples.push(ms);if(expected===200)(route.startsWith('center/view')||route.startsWith('matrix/detail')?aggregate:personal).push(ms);statuses[res.status]=(statuses[res.status]||0)+1;
     }));
    }
    samples.sort((a,b)=>a-b);const percentile=p=>Math.round(samples[Math.ceil(samples.length*p)-1]);
-   results.push({concurrent,requests:samples.length,statuses,p50_ms:percentile(.5),p95_ms:percentile(.95),p99_ms:percentile(.99),max_ms:percentile(1),elapsed_ms:Math.round(performance.now()-time)});
+   const p95=xs=>xs.length?Math.round(xs.sort((a,b)=>a-b)[Math.ceil(xs.length*.95)-1]):null;
+   const result={concurrent,requests:samples.length,statuses,p50_ms:percentile(.5),p95_ms:percentile(.95),p99_ms:percentile(.99),max_ms:percentile(1),elapsed_ms:Math.round(performance.now()-time)};
+   if(largeYear){result.personal_p95_ms=p95(personal);result.aggregate_p95_ms=p95(aggregate);result.performance_review=result.personal_p95_ms>5000||result.aggregate_p95_ms>15000?'needs_review':'within_provisional_lab_target'}
+   results.push(result);
   }
   console.log('LC95_CLEAN6D_NATIVE_YEAR_HTTP_LOAD',JSON.stringify(results));
   // Stop the HTTP endpoint, copy the exact checkpoint with all source files,
@@ -489,23 +616,38 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   try{
    assert(isCleanLc9(db));checkCleanLc9Schema(db);
    assert.equal(one(db,"SELECT value FROM lc81_meta WHERE key='migrated_snapshot_sha256'"),null);
-   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12],['training_assignment',"state='in_progress'",2],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12],['audit_session',"state='final'",14],['audit_response','1=1',280],['mentor_self_evaluation','1=1',12],['action_item','1=1',26],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',4],['economic_fact',"state='confirmed'",3],['economic_fact',"state='void'",1]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
+   for(const [table,where,n] of [['document',"kind='sop'",12],['document_revision',"state='effective'",12],['frv_study',"state='final'",12],['training_assignment',"state='completed'",12+scaleRows.filter(x=>x.practical).length],['training_assignment',"state='in_progress'",2+scaleRows.filter(x=>!x.practical).length],['assessment_session',"assessment_kind='practical' AND state='confirmed'",12+scaleRows.filter(x=>x.practical).length],['audit_session',"state='final'",14+scaleRows.filter(x=>x.audit).length],['audit_response','1=1',280+20*scaleRows.filter(x=>x.audit).length],['mentor_self_evaluation','1=1',12],['action_item','1=1',26+5*scaleRows.length],['sop_evaluation','1=1',13],['sop_evaluation_response','1=1',260],['competency_matrix',"state='retired'",12],['lc9_matrix_period','1=1',12],['economic_effect','1=1',12],['economic_fact','1=1',4],['economic_fact',"state='confirmed'",3],['economic_fact',"state='void'",1]])assert.equal(one(db,'SELECT count(*) n FROM '+table+' WHERE '+where).n,n,table);
    for(const [type,count] of [['training_assignment',1],['audit_session',1],['assessment_session',2],['action_item',2],['sop_evaluation',1],['competency_matrix',1],['frv_study',1],['document',1],['mentor_self_evaluation',1],['economic_effect',1]]){
     const dated=rows(db,"SELECT substr(occurred_at,1,7) month,count(*) n FROM change_event WHERE entity_type=? AND operation='create' GROUP BY month ORDER BY month",[type]);
-    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every((x,i)=>x.n===count+(i===0?(type==='action_item'?2:type==='sop_evaluation'?1:0):0)+((i===0||i===2)&&['training_assignment','audit_session'].includes(type)?1:0)),type+': '+JSON.stringify(dated));
+    assert.deepEqual(dated.map(x=>x.month),months,type);assert(dated.every((x,i)=>x.n===count+(i===0?(type==='action_item'?2:type==='sop_evaluation'?1:0):0)+((i===0||i===2)&&['training_assignment','audit_session'].includes(type)?1:0)+(largeYear?({training_assignment:3,audit_session:1,assessment_session:2,action_item:15}[type]||0):0)),type+': '+JSON.stringify(dated));
    }
    for(const x of items.filter(x=>x.auditRepeat)){
     const v=one(db,'SELECT audit_id,outcome,verifier_id FROM action_verification WHERE action_id=?',[x.task]);
     assert.deepEqual(v,{audit_id:x.auditRepeat,outcome:x.auditTaskState==='verified'?'effective':'ineffective',verifier_id:trainer.person.id});
     assert.equal(one(db,'SELECT f.state FROM finding f JOIN action_item a ON a.finding_id=f.id WHERE a.id=?',[x.task]).state,x.auditTaskState==='verified'?'resolved':'open');
    }
+   if(largeYear){
+    assert.equal(one(db,'SELECT count(*) n FROM person').n,200);
+    for(const x of scaleRows){
+     const t=one(db,'SELECT state FROM training_assignment WHERE id=?',[x.training]);assert.equal(t.state,x.practical?'completed':'in_progress');
+     for(const task of x.tasks)assert.deepEqual(one(db,'SELECT state,rev FROM action_item WHERE id=?',[task.id]),{state:task.state,rev:task.rev});
+    }
+   }
    assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
+   assert.equal(rows(db,'PRAGMA integrity_check')[0].integrity_check,'ok');
   }finally{db.close()}
   store=await openSecureQA({dataDir:copy});await openServer();await refresh();
   for(const x of items)await login(x.learner);
+  for(const x of scaleRows)await login(x.learner);
   assert.deepEqual(await verifyYear(),before);assert.deepEqual(await verifyMoneyYear(),beforeMoney);
   await deny('login',null,401,{login:owner.name,password});
-  console.log('LC95_CLEAN6D_NATIVE_YEAR_CHECKPOINT_REOPEN_OK',JSON.stringify({months:months.length,employees:people.length+3,shifts:shifts.length,bytes:bytes.length,sha256:backup.sha256,copy_reopen_verify_ms:Math.round(performance.now()-backupStarted)}));
+  const restored={months:months.length,employees:people.length+3,shifts:shifts.length,bytes:bytes.length,sha256:backup.sha256,copy_reopen_verify_ms:Math.round(performance.now()-backupStarted)};
+  console.log('LC95_CLEAN6D_NATIVE_YEAR_CHECKPOINT_REOPEN_OK',JSON.stringify(restored));
+  if(largeYear){
+   const summary={...restored,working_accounts:staff.length+items.length+scaleRows.length,training:14+scaleRows.length,completed_training:12+scaleRows.filter(x=>x.practical).length,l1_audits:14+scaleRows.filter(x=>x.audit).length,tasks:26+scaleRows.length*5,monthly_matrices:items.length,read_requests:results.reduce((n,r)=>n+r.requests,0),same_revision_conflicts:scaleRace.length,results};
+   console.log('LC95_CLEAN7_SCALE_CHECKPOINT_AND_LOAD_OK',JSON.stringify(summary));
+   if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## CLEAN-7 — native scale year\n\n```json\n'+JSON.stringify(summary,null,2)+'\n```\n');
+  }
  }finally{
   await stop();t.mock.timers.reset();await fs.rm(root,{recursive:true,force:true});
  }

@@ -217,3 +217,26 @@ jobs:
           set -euo pipefail
           node --check tests/lc9-native-annual.test.mjs
           node --test tests/lc9-native-annual.test.mjs
+
+  scale-year:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc9-twi-role-redesign'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: CLEAN-7 native year with 200 employees, live sessions, CAS and recovery
+        shell: bash
+        env:
+          LC9_YEAR_SCALE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --check tests/lc9-native-annual.test.mjs
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc9-native-annual.test.mjs
+          git diff --exit-code -- package-lock.json
