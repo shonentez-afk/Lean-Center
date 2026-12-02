@@ -10,7 +10,7 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
-import {pilotSql} from '../server/lc74-store.mjs';
+import {pilotSql,atomicReplace} from '../server/lc74-store.mjs';
 import {one,rows} from '../src/core/db.js';
 import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
@@ -1057,6 +1057,68 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    assert.equal((await queue(targetHR)).items.find(v=>v.id===pendingMove.id).state,'approved');
    assert.equal((await queue(targetHR)).items.find(v=>v.id===stale.id).state,'cancelled');
    console.log('LC95_RELEASE3B2_NATIVE_BUSINESS_FACTS_AND_FUTURE_RECOVERY_OK',JSON.stringify({tables:Object.keys(finalBusiness.data).length,events:finalBusiness.events.count,sha256:finalBackup.sha256}));
+   // RELEASE-4B1: the reader now verifies each newly opened checkpoint
+   // once, against the required schema (not the version claimed by it).
+   // Tamper with detached synthetic copies only. Recompute the checksum
+   // so these cases prove the deeper checks, not just the envelope check.
+   const detached=async(name)=>{
+    const dir=path.join(root,'r4b-'+name);
+    await fs.cp(finalCopy,dir,{recursive:true,filter:src=>path.basename(src)!=='writer.lock'});
+    assert((await fs.readFile(path.join(dir,'secure.lc81'))).equals(finalBytes));
+    return dir;
+   };
+   const corruptCases=[
+    {name:'version',message:'Версия базы не поддерживается',edit:db=>{db.run("UPDATE meta SET value='16' WHERE key='schema_version'");db.run('PRAGMA user_version=16')}},
+    {name:'identity',message:'Некорректный ID базы',edit:db=>db.run("UPDATE meta SET value='not-a-uuid' WHERE key='database_id'")},
+    {name:'foreign-key',message:'Нарушены связи базы',edit:db=>{
+     db.run('PRAGMA foreign_keys=OFF');
+     db.run('CREATE TABLE qa_corrupt_reference(person_id TEXT NOT NULL REFERENCES person(id))');
+     db.run('INSERT INTO qa_corrupt_reference VALUES(?)',[randomUUID()]);
+     assert(rows(db,'PRAGMA foreign_key_check').length>0);
+    }},
+    {name:'private-schema',message:'Неизвестная схема авторизации',edit:db=>db.run("UPDATE lc81_meta SET value='0' WHERE key='service_schema'")},
+    {name:'native-schema',message:'Несовместимая схема: требуется новая база LC9',edit:db=>db.run("DELETE FROM meta WHERE key='lc9.clean_schema'")}
+   ];
+   for(const c of corruptCases){
+    const dir=await detached(c.name),file=path.join(dir,'secure.lc81');
+    const damaged=new SQL.Database(new Uint8Array(finalBytes.subarray(magic.length+65)));
+    let packed;
+    try{
+     c.edit(damaged);
+     // These are valid SQLite files but invalid protected checkpoints.
+     assert.equal(one(damaged,'PRAGMA integrity_check').integrity_check,'ok',c.name);
+     const body=Buffer.from(damaged.export());
+     packed=Buffer.concat([magic,Buffer.from(digest(body)+'\n'),body]);
+     assert(!packed.equals(finalBytes),c.name);
+    }finally{damaged.close()}
+    await atomicReplace(file,packed);
+    await assert.rejects(async()=>{const unexpected=await openYear({dataDir:dir,nativeOnly:true});await unexpected.close()},e=>e?.lc81StorageStep==='CHECKPOINT'&&e.message===c.message,c.name);
+    await assert.rejects(fs.access(path.join(dir,'writer.lock')),e=>e?.code==='ENOENT',c.name);
+    assert((await fs.readFile(file)).equals(packed),'Rejected checkpoint must not be rewritten');
+   }
+   const mismatchDir=await detached('valid-but-stale-write'),mismatchFile=path.join(mismatchDir,'secure.lc81');
+   let writes=0,stalePersisted=false,faultStore;
+   try{
+    faultStore=await openYear({dataDir:mismatchDir,nativeOnly:true,write:async(file,packed)=>{
+     assert.equal(file,mismatchFile);assert(!packed.equals(finalBytes));
+     writes++;await atomicReplace(file,finalBytes);stalePersisted=true;
+    }});
+    assert(faultStore.healthy);
+    await assert.rejects(faultStore.changeDirectory(admin.user.id,admin.user.credential_revision,{type:'work_shift',operation:'create',id:null,expected_revision:0,fields:{code:'YEAR-R4B-FAULT',name:'Запись, которую нельзя подтвердить'}}),e=>e?.status===503&&e.message==='Запись не подтверждена; требуется проверка хранилища');
+    assert.equal(writes,1);assert(stalePersisted);assert.equal(faultStore.healthy,false);
+    assert((await fs.readFile(mismatchFile)).equals(finalBytes));
+   }finally{await faultStore?.close()}
+   // The previous, valid checkpoint survives the failed commit. The real
+   // copy also remains unchanged and readable via the authenticated API.
+   faultStore=await openYear({dataDir:mismatchDir,nativeOnly:true});
+   try{
+    assert(faultStore.healthy);
+    assert(!faultStore.listResources(admin.user.id,'shift.read').some(x=>x.code==='YEAR-R4B-FAULT'));
+   }finally{await faultStore.close()}
+   assert.deepEqual(await verifyFuture(),futureState);
+   assert((await fs.readFile(path.join(finalCopy,'secure.lc81'))).equals(finalBytes));
+   console.log('LC95_RELEASE4B1_STRICT_CHECKPOINT_AND_STALE_WRITE_FAIL_CLOSED_OK',JSON.stringify({rehashed_rejects:corruptCases.length,valid_stale_write_rejected:true}));
+
 
   }
   if(largeYear){

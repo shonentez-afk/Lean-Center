@@ -21,7 +21,7 @@ import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
 import {pilotSql,atomicReplace,PilotError,PILOT_DOCUMENT_LIMIT} from '../lc74-store.mjs';
-import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,readSnapshot} from '../../src/core/db.js';
+import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,readSnapshot,MAX_DB} from '../../src/core/db.js';
 import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
@@ -544,8 +544,15 @@ function unpackBytes(SQL,b){
  must(b.length<=MAX+MAGIC.length+65&&b.length>MAGIC.length+165,503,'Размер QA-хранилища');
  const off=MAGIC.length+65,body=b.subarray(off);
  must(b.subarray(0,MAGIC.length).equals(MAGIC)&&b.subarray(MAGIC.length,off).toString()===digest(body)+'\n',503,'Повреждён контрольный снимок');
- const db=openDb(SQL,new Uint8Array(body),{upgrade:false});
- try{checkPrivate(db);return db}catch(e){db.close();throw e}
+ // RELEASE-4B1: openDb(upgrade:false) verified the same immutable bytes
+ // once against their own schema version, and checkPrivate immediately
+ // repeated verifyDb against the required SCHEMA_VERSION. Open without
+ // migration here and run the complete STRICT checkPrivate exactly once.
+ // This is private to the protected checkpoint reader, not a bypass option
+ // in openDb. Bounds, FK enforcement and every distinct check remain.
+ must(body.length>100&&body.length<=MAX_DB,503,'Недопустимый размер базы');
+ const db=new SQL.Database(new Uint8Array(body));
+ try{db.run('PRAGMA foreign_keys=ON');checkPrivate(db);return db}catch(e){db.close();throw e}
 }
 async function checkSources(db,dir){
  let total=0;
