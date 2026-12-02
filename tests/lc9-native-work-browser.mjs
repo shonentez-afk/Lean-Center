@@ -323,6 +323,106 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return {packet:sent,result};
   }finally{await ctx.close()}
  }
+
+ // RELEASE-1B: independent real sessions for the executor and the reviewer.
+ // Reuse the same registered L1 correction, not another fixture or a mock.
+ async function withAuditTaskCard({login,password,id,title,width},fn){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await field(page.locator('#login'),'login').fill(login);await field(page.locator('#login'),'password').fill(fixtureSecret(password));
+   const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+   await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   const content=page.locator('#content'),nav=page.locator('#nav [data-action="task.read"]');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+   await openSection(nav);
+   const [listed]=await Promise.all([wait(page,'resources','GET',{action:'task.read'}),nav.click()]);
+   const registry=await checked(listed);
+   const checkRegistry=(d,state)=>{
+    const found=d.items.filter(x=>x.id===id);
+    assert.equal(found.length,1);assert.equal(found[0].title,title);assert(found[0].can_detail);
+    if(state)assert.equal(found[0].state,state);
+   };
+   checkRegistry(registry);await ready(page);
+   const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Мероприятие"]').filter({has:page.getByText(title,{exact:true})})});
+   const card=content.getByRole('heading',{name:title,exact:true}).locator('xpath=..');
+   const open=async()=>{
+    await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1);
+    const [opened]=await Promise.all([wait(page,'tasks/detail','GET',{id}),row.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
+    const d=await checked(opened);assert.equal(d.id,id);assert.equal(d.title,title);
+    await card.waitFor();await ready(page);
+    const shown=await card.innerText();assert(shown.includes(d.state_label));assert(shown.includes(d.due_on));
+    if(d.result)assert(shown.includes('Результат: '+d.result));
+    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+    return d;
+   };
+   const before=await open();
+   const result=await fn({page,card,before,open,checkRegistry});
+   assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   return result;
+  }finally{await ctx.close()}
+ }
+ async function changeOwnAuditTask({login,password,id,title,expectedRevision,command,result}){
+  assert(['start','implement'].includes(command));
+  const width=command==='start'?1440:390;
+  return withAuditTaskCard({login,password,id,title,width},async({page,card,before,open,checkRegistry})=>{
+   assert.equal(before.rev,expectedRevision);assert.equal(before.state,command==='start'?'open':'in_progress');
+   assert.equal(before.source_link,null,'Assigned correction cannot disclose the original audit');
+   assert(!before.cap.verify&&!before.cap.handoff);assert(before.cap.implement);
+   assert.equal(await card.getByRole('button',{name:'Открыть исходный аудит',exact:true}).count(),0);
+   assert.equal(await card.getByRole('button',{name:'Зарегистрировать проверку',exact:true}).count(),0);
+   const endpoint=command==='start'?'tasks/change':'tasks/implement';
+   const expected=command==='start'?{id,expected_revision:before.rev,command:'start',fields:{}}:{id,expected_revision:before.rev,result};
+   let submit;
+   if(command==='start'){
+    assert(before.cap.start);submit=card.getByRole('button',{name:'Взять в работу',exact:true});
+   }else{
+    assert(!before.cap.start);assert.equal(await card.getByRole('button',{name:'Взять в работу',exact:true}).count(),0);
+    const section=card.locator(':scope > details').filter({has:page.locator('summary').filter({hasText:/^Выполнить своё мероприятие$/})});
+    assert.equal(await section.count(),1);await section.locator('summary').click();
+    await field(section,'result').fill(result);submit=section.getByRole('button',{name:'Подтвердить выполнение',exact:true});
+   }
+   await captureReleaseCard(page,card,evidenceDir,'audit-task-'+command+'-before-'+width);
+   const [response,listed]=await Promise.all([wait(page,endpoint,'POST'),wait(page,'resources','GET',{action:'task.read'}),submit.click()]);
+   assert.deepEqual(response.request().postDataJSON(),expected);
+   const saved=await checked(response);assert.equal(saved.id,id);assert.equal(saved.rev,before.rev+1);
+   const state=command==='start'?'in_progress':'implemented';
+   checkRegistry(await checked(listed),state);
+   await card.waitFor({state:'detached'});await ready(page);
+   const after=await open();assert.equal(after.rev,saved.rev);assert.equal(after.state,state);
+   for(const k of ['id','title','owner','subject','kind','priority','due_on','source','source_link'])assert.deepEqual(after[k],before[k],k+' unexpectedly changed');
+   assert.equal(after.cap.start,false);assert.equal(after.cap.implement,command==='start');assert.equal(after.cap.verify,false);
+   assert.equal(after.result,command==='start'?before.result:result);assert.deepEqual(after.verification,before.verification);
+   await captureReleaseCard(page,card,evidenceDir,'audit-task-'+command+'-persisted-'+width);
+   console.log('LC95_RELEASE1B_AUDIT_TASK_OWNER_BROWSER_CHANGE_REOPEN_OK',width,command);
+   return saved;
+  });
+ }
+ async function inspectAuditTaskVerification({login,password,id,title,expectedRevision,auditId,result}){
+  for(const width of [1440,390])await withAuditTaskCard({login,password,id,title,width},async({page,card,before})=>{
+   assert.equal(before.rev,expectedRevision);assert.equal(before.state,'implemented');assert.equal(before.result,result);
+   assert(before.cap.verify);assert(!before.cap.implement&&!before.cap.start);
+   assert.equal(await card.getByRole('button',{name:'Взять в работу',exact:true}).count(),0);
+   assert.equal(await card.getByRole('button',{name:'Подтвердить выполнение',exact:true}).count(),0);
+   assert.deepEqual(before.source_link,{type:'audit',id:auditId});
+   assert(!before.evidence.audits.some(x=>x.id===auditId),'Original audit must not be its own follow-up');
+   const verify=card.locator(':scope > details').filter({has:page.locator('summary').filter({hasText:/^Независимая проверка эффекта$/})});
+   assert.equal(await verify.count(),1);await verify.locator('summary').click();
+   const values=await field(verify,'audit_id').locator('option').evaluateAll(ns=>ns.map(n=>n.value).filter(Boolean));
+   assert.deepEqual(values,before.evidence.audits.map(x=>x.id));assert(!values.includes(auditId));
+   await verify.getByRole('button',{name:'Зарегистрировать проверку',exact:true}).waitFor();
+   await captureReleaseCard(page,card,evidenceDir,'audit-task-independent-verification-'+width);
+   const [linked]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:auditId}),card.getByRole('button',{name:'Открыть исходный аудит',exact:true}).click()]);
+   const audit=await checked(linked);assert.equal(audit.id,auditId);
+   assert.equal(audit.related_tasks.filter(x=>x.id===id&&x.relation==='source'&&x.state==='implemented').length,1);
+   const relation=card.getByRole('heading',{name:'Связанные мероприятия',exact:true}).locator('xpath=..');
+   await relation.waitFor();assert.equal(await relation.getByText(title,{exact:true}).count(),1);
+   const after=await checked(await page.request.get(origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(id)));
+   assert.deepEqual(after,before,'Opening the verification form must not close the correction');
+   console.log('LC95_RELEASE1B_AUDIT_TASK_INDEPENDENT_VERIFICATION_FORM_OK',width);
+  });
+ }
  async function inspectStaffCard(page,personId){
   const content=page.locator('#content'),nav=page.locator('#nav [data-action="person.read_directory"]');
   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
@@ -1204,5 +1304,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

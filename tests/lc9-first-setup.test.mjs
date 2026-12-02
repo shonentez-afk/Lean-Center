@@ -1767,13 +1767,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const mode of ['plan','calendar']){assert.equal((await taskAgenda(instructorAgain,mode,auditTask.id)).length,1);assert.equal((await taskAgenda(learnerForTask,mode,auditTask.id)).length,0);}
   const ownNotice=await ok('notifications?limit=50',instructorAgain.cookie);
   assert.equal(ownNotice.items.filter(x=>x.route?.type==='task'&&x.route.id===auditTask.id).length,1);
-  const startedAuditTask=await ok('tasks/change',instructorAgain.cookie,{id:auditTask.id,expected_revision:auditTask.rev,command:'start',fields:{}});
+  const ownCorrection={login:'ordinary-twi-0',password:instructor.account.issued_password,id:auditTask.id,title:auditTaskPacket.title};
+  const startedAuditTask=nativeBrowser?await nativeBrowser.changeOwnAuditTask({...ownCorrection,expectedRevision:auditTask.rev,command:'start'}):await ok('tasks/change',instructorAgain.cookie,{id:auditTask.id,expected_revision:auditTask.rev,command:'start',fields:{}});
   assert.equal((await req('tasks/implement',reviewerAgain.cookie,{id:auditTask.id,expected_revision:startedAuditTask.rev,result:'Попытка чужого исполнения'})).status,403);
-  const implementedAuditTask=await ok('tasks/implement',instructorAgain.cookie,{id:auditTask.id,expected_revision:startedAuditTask.rev,result:'Отклонение разобрано, требуется повторное наблюдение'});
+  const correctionResult='Отклонение разобрано, требуется повторное наблюдение';
+  const implementedAuditTask=nativeBrowser?await nativeBrowser.changeOwnAuditTask({...ownCorrection,expectedRevision:startedAuditTask.rev,command:'implement',result:correctionResult}):await ok('tasks/implement',instructorAgain.cookie,{id:auditTask.id,expected_revision:startedAuditTask.rev,result:correctionResult});
   assert.equal(implementedAuditTask.state,'implemented');
   const pendingVerification=await ok('tasks/detail?id='+auditTask.id,reviewerAgain.cookie);
   assert(pendingVerification.cap.verify);assert.equal(pendingVerification.state,'implemented');assert(!pendingVerification.evidence.audits.some(x=>x.id===recordedAudit.audit_id));
   assert.deepEqual(pendingVerification.source_link,{type:'audit',id:recordedAudit.audit_id});
+  if(nativeBrowser)await nativeBrowser.inspectAuditTaskVerification({login:'ordinary-twi-1',password:trainer.account.issued_password,id:auditTask.id,title:auditTaskPacket.title,expectedRevision:implementedAuditTask.rev,auditId:recordedAudit.audit_id,result:correctionResult});
   assert((await ok('quality/detail?kind=audit&id='+recordedAudit.audit_id,reviewerAgain.cookie)).related_tasks.some(x=>x.id===auditTask.id&&x.relation==='source'&&x.state==='implemented'));
   assert.equal((await req('tasks/change',reviewerAgain.cookie,{id:auditTask.id,expected_revision:implementedAuditTask.rev,command:'verify',fields:{outcome:'effective',evidence:'Исходный аудит не является повторной проверкой',audit_id:recordedAudit.audit_id,assessment_id:null}})).status,403);
   const transferable=await ok('tasks/create',head.cookie,{request_id:randomUUID(),source:null,title:'Проверить рабочую инструкцию после передачи',owner_id:traineePerson.id,due_on:saved.day,kind:'corrective',priority:'normal'});
