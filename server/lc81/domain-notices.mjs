@@ -22,10 +22,10 @@ const schema=[
 
 export function domainEventWatermark(db){return one(db,'SELECT coalesce(max(rowid),0) n FROM change_event').n}
 export function domainNoticeWatermark(db){return exists(db)?one(db,'SELECT coalesce(max(rowid),0) n FROM lc824_domain_notice').n:0}
-const evidence=(db,e,recipient=null)=>{
+const evidence=(db,e,recipient=null,lookup=find)=>{
  const p=JSON.parse(e.payload_json),t=e.entity_type,create=e.operation==='create',update=e.operation==='update';
  if(t==='training_assignment'){
-  const r=find(db,t,e.entity_id);if(!r?.source_sha256)return null;
+  const r=lookup(db,t,e.entity_id);if(!r?.source_sha256)return null;
   if(update&&p.command==='approve')return {kind:'training_assigned',family:'training',target:r,person:r.trainee_id};
   if(update&&p.command==='confirm_participation')return {kind:'training_confirmed',family:'training',target:r,person:r.mentor_id};
   if(update&&['schedule_observation','add_observation'].includes(p.command))return {kind:'training_observation',family:'training',target:r,person:recipient===r.mentor_id?r.mentor_id:r.trainee_id,extra_person:r.mentor_id};
@@ -39,24 +39,24 @@ const evidence=(db,e,recipient=null)=>{
   return null;
  }
  if(t==='training_session'&&create&&p.trainee_ack===false){
-  const fact=find(db,t,e.entity_id),r=fact&&find(db,'training_assignment',fact.assignment_id);
+  const fact=lookup(db,t,e.entity_id),r=fact&&lookup(db,'training_assignment',fact.assignment_id);
   return r?.source_sha256?{kind:'training_participation',family:'training',target:r,person:r.trainee_id}:null;
  }
  if(t==='schedule_event'){
-  const r=find(db,t,update&&p.command==='replan'?e.id:e.entity_id);
+  const r=lookup(db,t,update&&p.command==='replan'?e.id:e.entity_id);
   if(!r||!['audit','practical','self_eval'].includes(scheduleKind(r)))return null;
   if(create||update&&['replan','reschedule','return_self','review_self'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:r.owner_id};
   if(update&&scheduleKind(r)==='self_eval'&&isId(p.reviewer_id)&&['complete_assessment','assign_self_reviewer'].includes(p.command))return {kind:'schedule_assigned',family:'schedule',target:r,person:p.reviewer_id};
   if(update&&p.command==='cancel')return {kind:'schedule_cancelled',family:'schedule',target:r,person:r.owner_id};
  }
  if(t==='audit_session'&&create){
-  const r=find(db,t,e.entity_id);if(r?.assignment_id&&r.training_session_id)return {kind:'audit_result',family:'audit',target:r,person:r.mentor_id};
+  const r=lookup(db,t,e.entity_id);if(r?.assignment_id&&r.training_session_id)return {kind:'audit_result',family:'audit',target:r,person:r.mentor_id};
  }
  if(t==='assessment_session'&&create&&p.command==='practical'){
-  const r=find(db,t,e.entity_id);if(r?.assessment_kind==='practical')return {kind:'practical_result',family:'assessment',target:r,person:r.person_id};
+  const r=lookup(db,t,e.entity_id);if(r?.assessment_kind==='practical')return {kind:'practical_result',family:'assessment',target:r,person:r.person_id};
  }
  if(t==='action_item'){
-  const r=find(db,t,e.entity_id);if(!r)return null;
+  const r=lookup(db,t,e.entity_id);if(!r)return null;
   const owner=taskOwnerAtEvent(db,r,e,p);
   if(create||update&&p.command==='handoff')return {kind:'task_assigned',family:'task',target:r,person:owner};
   if(update&&p.command==='verify')return {kind:'task_result',family:'task',target:r,person:owner};
@@ -161,8 +161,32 @@ export function domainNoticeView(db,a,n){
 }
 export function checkDomainNoticeIntegrity(db){
  if(!exists(db))return;
- for(const n of rows(db,'SELECT * FROM lc824_domain_notice')){
-  const e=find(db,'change_event',n.event_id),v=e&&evidence(db,e,n.person_id),owner=n.initial_account_id&&find(db,'lc81_account',n.initial_account_id),reader=n.read_account_id&&find(db,'lc81_account',n.read_account_id),employment=find(db,'person_assignment',n.employment_id);
-  if(!isId(n.id)||!v||v.person!==n.person_id||v.kind!==n.kind||v.family!==n.family||v.target.id!==n.target_id||employment?.person_id!==n.person_id||n.initial_account_id&&owner?.person_id!==n.person_id||n.read_account_id&&reader?.person_id!==n.person_id||!Number.isFinite(Date.parse(n.occurred_at))||n.read_at&&(!Number.isFinite(Date.parse(n.read_at))||n.read_at<n.occurred_at))throw new PilotError(503,'Нарушена целостность адресного события');
- }
+ // RELEASE-4B2B: only this synchronous read-only integrity pass may reuse
+ // prepared lookups. No snapshot, recipient authorization or outcome is
+ // cached across calls, candidates, committed databases or HTTP requests.
+ const statements=new Map(),identityCache=new Map(),maxIdentities=4096;
+ const lookup=(_db,t,id)=>{
+  let st=statements.get(t);
+  if(!st){st=db.prepare('SELECT * FROM '+t+' WHERE id=?');statements.set(t,st)}
+  try{
+   st.bind([id]);let result=null;
+   while(st.step()){const row=st.getAsObject();if(result===null)result=row}
+   return result;
+  }finally{st.reset()}
+ };
+ const personFor=(t,id)=>{
+  const key=JSON.stringify([t,id]);
+  if(identityCache.has(key))return identityCache.get(key);
+  // Cache only the scalar used by the original check (including a missing
+  // row). Do not retain account rows, credential hashes or event payloads.
+  const value=lookup(db,t,id)?.person_id;
+  if(identityCache.size<maxIdentities)identityCache.set(key,value);
+  return value;
+ };
+ try{
+  for(const n of rows(db,'SELECT * FROM lc824_domain_notice')){
+   const e=lookup(db,'change_event',n.event_id),v=e&&evidence(db,e,n.person_id,lookup),owner=n.initial_account_id&&personFor('lc81_account',n.initial_account_id),reader=n.read_account_id&&personFor('lc81_account',n.read_account_id),employment=personFor('person_assignment',n.employment_id);
+   if(!isId(n.id)||!v||v.person!==n.person_id||v.kind!==n.kind||v.family!==n.family||v.target.id!==n.target_id||employment!==n.person_id||n.initial_account_id&&owner!==n.person_id||n.read_account_id&&reader!==n.person_id||!Number.isFinite(Date.parse(n.occurred_at))||n.read_at&&(!Number.isFinite(Date.parse(n.read_at))||n.read_at<n.occurred_at))throw new PilotError(503,'Нарушена целостность адресного события');
+  }
+ }finally{for(const st of statements.values())st.free()}
 }

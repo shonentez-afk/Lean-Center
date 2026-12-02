@@ -10,6 +10,7 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {checkDomainNoticeIntegrity} from '../server/lc81/domain-notices.mjs';
 import {pilotSql,atomicReplace} from '../server/lc74-store.mjs';
 import {one,rows} from '../src/core/db.js';
 import {checkCleanLc9Schema,isCleanLc9} from '../src/core/lc9-clean-schema.js';
@@ -1151,6 +1152,86 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    assert.deepEqual(await verifyFuture(),futureState);
    assert((await fs.readFile(path.join(finalCopy,'secure.lc81'))).equals(finalBytes));
    console.log('LC95_RELEASE4B1_STRICT_CHECKPOINT_AND_STALE_WRITE_FAIL_CLOSED_OK',JSON.stringify({rehashed_rejects:corruptCases.length,valid_stale_write_rejected:true}));
+   // RELEASE-4B2B: validate the optimized checker on the already recovered
+   // native yearly snapshot, without changing its business history.
+   const noticeDb=new SQL.Database(new Uint8Array(finalBytes.subarray(magic.length+65)));
+   const errorMessage='Нарушена целостность адресного события';
+   const rejectedNotice=e=>e?.status===503&&e.message===errorMessage;
+   let noticeCount=0,prepareStats=null,noticeRejects=0,checkpointRejects=0;
+   try{
+    noticeDb.run('PRAGMA foreign_keys=ON');
+    noticeCount=one(noticeDb,'SELECT count(*) n FROM lc824_domain_notice').n;
+    assert(noticeCount>20);
+    const n=one(noticeDb,"SELECT * FROM lc824_domain_notice WHERE kind='training_assigned' AND initial_account_id IS NOT NULL ORDER BY rowid LIMIT 1");
+    assert(n&&n.family==='training');
+    const otherEmployment=one(noticeDb,'SELECT id,person_id FROM person_assignment WHERE person_id<>? ORDER BY id LIMIT 1',[n.person_id]);
+    const otherAccount=one(noticeDb,'SELECT id,person_id FROM lc81_account WHERE person_id IS NOT NULL AND person_id<>? ORDER BY id LIMIT 1',[n.person_id]);
+    const otherEvent=one(noticeDb,"SELECT id FROM change_event WHERE entity_type NOT IN('training_assignment','training_session','schedule_event','audit_session','assessment_session','action_item') ORDER BY rowid LIMIT 1");
+    assert(otherEmployment&&otherAccount&&otherEvent);
+    const counts=new Map();
+    const counted={prepare(sql){
+     let info=counts.get(sql);if(!info){info={prepared:0,freed:0,binds:0};counts.set(sql,info)}
+     const st=noticeDb.prepare(sql);info.prepared++;
+     return {bind(...args){info.binds++;return st.bind(...args)},step(){return st.step()},getAsObject(){return st.getAsObject()},reset(){return st.reset()},free(){info.freed++;return st.free()}};
+    }};
+    const balanced=()=>{for(const c of counts.values())assert.equal(c.freed,c.prepared,'Every statement must be freed')};
+    checkDomainNoticeIntegrity(counted);balanced();
+    const lookups=[...counts].filter(([sql])=>/^SELECT \* FROM [a-z0-9_]+ WHERE id=\?$/.test(sql));
+    assert(lookups.length>=5);
+    for(const [sql,c] of lookups)assert.equal(c.prepared,1,'One prepared lookup per table: '+sql);
+    for(const table of ['person_assignment','lc81_account']){
+     const c=counts.get('SELECT * FROM '+table+' WHERE id=?');
+     assert(c&&c.binds<noticeCount,'Repeated identity lookups must be reused: '+table);
+    }
+    prepareStats={lookup_tables:lookups.length,lookup_prepares:lookups.reduce((a,[,c])=>a+c.prepared,0),lookup_binds:lookups.reduce((a,[,c])=>a+c.binds,0),employment_binds:counts.get('SELECT * FROM person_assignment WHERE id=?').binds,account_binds:counts.get('SELECT * FROM lc81_account WHERE id=?').binds};
+    const cases=[
+     ['target',"UPDATE lc824_domain_notice SET target_id=? WHERE id=?",[randomUUID(),n.id]],
+     ['kind',"UPDATE lc824_domain_notice SET kind='training_changed' WHERE id=?",[n.id]],
+     ['family',"UPDATE lc824_domain_notice SET family='task' WHERE id=?",[n.id]],
+     ['recipient',"UPDATE lc824_domain_notice SET person_id=?,employment_id=?,initial_account_id=NULL,read_at=NULL,read_account_id=NULL WHERE id=?",[otherEmployment.person_id,otherEmployment.id,n.id]],
+     ['employment',"UPDATE lc824_domain_notice SET employment_id=? WHERE id=?",[otherEmployment.id,n.id]],
+     ['initial-account',"UPDATE lc824_domain_notice SET initial_account_id=? WHERE id=?",[otherAccount.id,n.id]],
+     ['reader',"UPDATE lc824_domain_notice SET read_at=occurred_at,read_account_id=? WHERE id=?",[otherAccount.id,n.id]],
+     ['occurred-at',"UPDATE lc824_domain_notice SET occurred_at='invalid-date',read_at=NULL,read_account_id=NULL WHERE id=?",[n.id]],
+     ['read-at',"UPDATE lc824_domain_notice SET read_at='1900-01-01T00:00:00Z',read_account_id=initial_account_id WHERE id=?",[n.id]],
+     ['event',"UPDATE lc824_domain_notice SET event_id=? WHERE id=?",[otherEvent.id,n.id]]
+    ];
+    // Each mutation is a well-formed SQLite row with valid foreign keys.
+    // Reuse the SAME db object across calls, so a stale cache would be
+    // caught. Check statement cleanup on both rejection and recovery.
+    for(const [name,sql,args] of cases){
+     noticeDb.run('BEGIN');
+     try{
+      noticeDb.run(sql,args);
+      assert.deepEqual(rows(noticeDb,'PRAGMA foreign_key_check'),[],name);
+      counts.clear();assert.throws(()=>checkDomainNoticeIntegrity(counted),rejectedNotice,name);balanced();noticeRejects++;
+     }finally{noticeDb.run('ROLLBACK')}
+     counts.clear();checkDomainNoticeIntegrity(counted);balanced();
+    }
+    // Full checkpoint rejection, not just an isolated predicate, using
+    // detached copies with correct SHA and otherwise valid SQLite.
+    for(const name of ['target','employment','initial-account']){
+     const [,sql,args]=cases.find(c=>c[0]===name);
+     const dir=await detached('notice-'+name),file=path.join(dir,'secure.lc81');
+     const badDb=new SQL.Database(new Uint8Array(finalBytes.subarray(magic.length+65)));
+     let packed;
+     try{
+      badDb.run('PRAGMA foreign_keys=ON');badDb.run(sql,args);
+      assert.deepEqual(rows(badDb,'PRAGMA foreign_key_check'),[],name);
+      assert.equal(one(badDb,'PRAGMA integrity_check').integrity_check,'ok',name);
+      const body=Buffer.from(badDb.export());packed=Buffer.concat([magic,Buffer.from(digest(body)+'\n'),body]);
+     }finally{badDb.close()}
+     await atomicReplace(file,packed);
+     await assert.rejects(async()=>{const unexpected=await openYear({dataDir:dir,nativeOnly:true});await unexpected.close()},e=>e?.lc81StorageStep==='CHECKPOINT'&&rejectedNotice(e),name);
+     await assert.rejects(fs.access(path.join(dir,'writer.lock')),e=>e?.code==='ENOENT',name);
+     assert((await fs.readFile(file)).equals(packed),'Rejected checkpoint must not be rewritten');checkpointRejects++;
+    }
+   }finally{noticeDb.close()}
+   assert.equal(noticeRejects,10);assert.equal(checkpointRejects,3);
+   assert.deepEqual(await verifyFuture(),futureState);
+   assert((await fs.readFile(path.join(finalCopy,'secure.lc81'))).equals(finalBytes));
+   console.log('LC95_RELEASE4B2B_DOMAIN_NOTICE_LOOKUPS_AND_REJECTION_OK',JSON.stringify({notices:noticeCount,...prepareStats,notice_rejects:noticeRejects,rehashed_checkpoint_rejects:checkpointRejects}));
+
 
 
   }
