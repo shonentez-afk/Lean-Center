@@ -1058,6 +1058,153 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(covered.size,22);console.log('LC95_CLEAN6_NATIVE_ROLE_MATRIX_22_BROWSER_OK',width,covered.size,cases.length);
   }
  }
+
+ // RELEASE-1B: matrix writes use normal navigation and a new authorized
+ // browser session for each persisted step. Never manufacture a draft/token.
+ async function withMatrixMonth({login,password,width,unitId,month},fn){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await field(page.locator('#login'),'login').fill(login);await field(page.locator('#login'),'password').fill(fixtureSecret(password));
+   const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+   await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   const content=page.locator('#content'),nav=page.locator('#nav [data-action="matrix.read"]');
+   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+   await openSection(nav);await nav.click();
+   const [listed]=await Promise.all([wait(page,'matrix/periods','GET'),content.getByRole('button',{name:'Месячные периоды матриц',exact:true}).click()]);
+   const index=await checked(listed);assert([index.current_month,index.next_month].includes(month));
+   const unit=index.units.find(x=>x.id===unitId);assert(unit?.can_prepare);
+   const prior=month===index.current_month?unit.current:unit.next;
+   assert(!prior||prior.state==='draft','Expected the unconfirmed month');
+   const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Подразделение"]').filter({has:page.getByText(unit.name,{exact:true})})});
+   await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1);
+   const scope={unit_id:unitId,month},label=prior?'Черновик':'Не подготовлен';
+   const [opened]=await Promise.all([wait(page,'matrix/periods','GET',scope),row.locator('td[data-label="'+month+'"]').getByRole('button',{name:label,exact:true}).click()]);
+   const d=await checked(opened);assert.equal(d.unit_id,unitId);assert.equal(d.month,month);
+   assert.deepEqual(d.period,prior);
+   const root=content.getByRole('heading',{name:'Месячная матрица · '+unit.name+' · '+month,exact:true}).locator('xpath=..');
+   await root.waitFor();await ready(page);
+   const result=await fn({page,content,root,d,scope});
+   assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),month+' document overflow');
+   return result;
+  }finally{await ctx.close()}
+ }
+ async function prepareMatrixDraft({login,password,width,unitId,month,scaleId,previousMatrixId=null}){
+  return withMatrixMonth({login,password,width,unitId,month},async({page,root,d,scope})=>{
+   assert.equal(d.period,null);assert(d.can_prepare);
+   const scale=field(root,'period_scale');await scale.waitFor();
+   if(previousMatrixId){assert.equal(d.prior_scale,scaleId);assert(await scale.isDisabled());assert.equal(await scale.inputValue(),scaleId)}
+   else{assert.equal(d.prior_scale,null);assert(!await scale.isDisabled());await scale.selectOption(scaleId)}
+   const [prepared,reloaded]=await Promise.all([wait(page,'matrix/period/prepare','POST'),wait(page,'matrix/periods','GET',scope),root.getByRole('button',{name:'Подготовить черновик',exact:true}).click()]);
+   assert.deepEqual(prepared.request().postDataJSON(),{...scope,scale_id:scaleId});
+   const saved=await checked(prepared),fresh=await checked(reloaded);
+   assert.equal(saved.state,'draft');assert.equal(saved.matrix_id,null);assert.equal(fresh.period.id,saved.id);assert.equal(fresh.period.rev,saved.rev);
+   assert.equal(fresh.draft.scale_id,scaleId);
+   if(previousMatrixId){assert.equal(fresh.draft.previous.matrix_id,previousMatrixId);assert(!fresh.draft.can_confirm)}
+   await root.getByRole('button',{name:'Обновить предпросмотр',exact:true}).waitFor();await ready(page);
+   await captureReleaseCard(page,root,evidenceDir,'matrix-prepare-'+(previousMatrixId?'next':'current')+'-'+width);
+   console.log('LC95_RELEASE1B_MATRIX_PREPARE_BROWSER_OK',width,previousMatrixId?'next':'current');
+   return saved;
+  });
+ }
+ async function matrixSelectionControls(page,root){
+  const section=root.locator(':scope > details').filter({has:page.locator('summary').filter({hasText:/^Настроить перечень$/})});
+  assert.equal(await section.count(),1);await section.locator('summary').click();
+  const picker=section.locator('fieldset');await picker.waitFor();
+  const selected=()=>picker.locator('[data-key]').evaluateAll(ns=>ns.filter(n=>n.querySelector('input[type="checkbox"]').checked).map(n=>n.dataset.key));
+  return {section,picker,selected};
+ }
+ async function selectMatrixDraft({login,password,unitId,month,periodId,expectedRevision,keys,reason}){
+  return withMatrixMonth({login,password,width:390,unitId,month},async({page,root,d,scope})=>{
+   assert.equal(d.period.id,periodId);assert.equal(d.period.rev,expectedRevision);assert(d.draft);
+   const {section,picker,selected}=await matrixSelectionControls(page,root);
+   await picker.getByRole('button',{name:'Снять все',exact:true}).click();assert.deepEqual(await selected(),[]);
+   for(const key of keys)await field(picker,'period_'+key).check();
+   assert.deepEqual(await selected(),keys);
+   await field(section,'reason').fill(reason);
+   await captureReleaseCard(page,section,evidenceDir,'matrix-selection-filled-390');
+   const [edited,reloaded]=await Promise.all([wait(page,'matrix/period/selection','POST'),wait(page,'matrix/periods','GET',scope),section.getByRole('button',{name:'Сохранить перечень',exact:true}).click()]);
+   assert.deepEqual(edited.request().postDataJSON(),{...scope,expected_revision:expectedRevision,keys,reason});
+   const saved=await checked(edited),fresh=await checked(reloaded);
+   assert.equal(saved.id,periodId);assert(saved.manual);assert.equal(fresh.period.rev,saved.rev);
+   assert.deepEqual(fresh.draft.selected,keys);assert(fresh.draft.can_confirm);
+   await page.waitForFunction(()=>![...document.querySelectorAll('#content details[open] > summary')].some(s=>s.textContent==='Настроить перечень'));
+   await root.getByRole('button',{name:'Подтвердить месяц и открыть лист',exact:true}).waitFor();await ready(page);
+   console.log('LC95_RELEASE1B_MATRIX_SELECTION_BROWSER_OK',390);
+   return saved;
+  });
+ }
+ async function confirmMatrixDraft({login,password,unitId,month,periodId,expectedRevision,keys,token}){
+  return withMatrixMonth({login,password,width:1440,unitId,month},async({page,content,root,d,scope})=>{
+   assert.equal(d.period.id,periodId);assert.equal(d.period.rev,expectedRevision);assert.deepEqual(d.draft.selected,keys);assert(d.draft.can_confirm);assert.equal(d.draft.token,token);
+   const [confirmed,detail]=await Promise.all([wait(page,'matrix/period/confirm','POST'),wait(page,'matrix/detail','GET'),root.getByRole('button',{name:'Подтвердить месяц и открыть лист',exact:true}).click()]);
+   assert.deepEqual(confirmed.request().postDataJSON(),{...scope,expected_revision:expectedRevision,token});
+   const saved=await checked(confirmed),sheet=await checked(detail);
+   assert.equal(saved.id,periodId);assert.equal(saved.state,'active');assert(saved.matrix_id);
+   assert.equal(sheet.id,saved.matrix_id);assert.equal(sheet.monthly,month);
+   assert.deepEqual(sheet.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})),d.draft.columns.map(c=>({skill_id:c.skill_id,document_id:c.document_id})));
+   assert.deepEqual(sheet.roster.map(x=>x.person_id),d.draft.roster.map(x=>x.person_id));
+   const table=content.locator('[data-matrix-sheet=full]');await table.waitFor();await ready(page);
+   assert.equal(await table.locator('tbody tr').count(),sheet.roster.length+4);
+   await captureReleaseCard(page,table,evidenceDir,'matrix-confirmed-1440');
+   console.log('LC95_RELEASE1B_MATRIX_CONFIRM_BROWSER_OK',1440);
+   return saved;
+  });
+ }
+ async function matrixLayoutControls(page,root,scope,revision){
+  const tools=root.locator(':scope > details').filter({has:page.locator('summary').filter({hasText:/^Подбор компетенций и шаблоны$/})});
+  assert.equal(await tools.count(),1);await tools.locator('summary').click();
+  const [response]=await Promise.all([wait(page,'matrix/period/layout','GET',scope),tools.getByRole('button',{name:'Открыть инструменты конструктора',exact:true}).click()]);
+  const d=await checked(response);assert.equal(d.period_revision,revision);
+  await tools.getByRole('heading',{name:'Подбор перечня',exact:true}).waitFor();
+  return {tools,d};
+ }
+ async function saveMatrixTemplate({login,password,unitId,month,expectedRevision,keys,name,reason}){
+  return withMatrixMonth({login,password,width:1440,unitId,month},async({page,root,d,scope})=>{
+   assert.equal(d.period.rev,expectedRevision);assert.deepEqual(d.draft.selected,keys);assert(!d.draft.can_confirm);
+   const {tools}=await matrixLayoutControls(page,root,scope,expectedRevision);
+   const section=tools.locator('details').filter({has:page.locator('summary').filter({hasText:/^Сохранить текущий перечень как новый шаблон$/})});
+   assert.equal(await section.count(),1);await section.locator('summary').click();await field(section,'name').fill(name);await field(section,'reason').fill(reason);
+   const [saved,reloaded]=await Promise.all([wait(page,'matrix/layout/save','POST'),wait(page,'matrix/period/layout','GET',scope),section.getByRole('button',{name:'Создать шаблон',exact:true}).click()]);
+   assert.deepEqual(saved.request().postDataJSON(),{...scope,id:null,expected_revision:0,name,keys,reason});
+   const result=await checked(saved),fresh=await checked(reloaded);
+   assert.equal(fresh.period_revision,expectedRevision,'Saving a template must not modify the period');
+   assert(result.usable);assert.deepEqual(result.keys,keys);assert(fresh.templates.some(t=>t.id===result.id&&t.rev===result.rev&&t.name===name));
+   const source=field(tools,'layout_source');await source.waitFor();
+   // An older select may still exist while the layout options refresh.
+   await source.locator('option[value="template:'+result.id+'"]').waitFor({state:'attached'});
+   assert((await source.locator('option').evaluateAll(ns=>ns.map(n=>n.value))).includes('template:'+result.id));
+   await captureReleaseCard(page,tools,evidenceDir,'matrix-template-saved-1440');
+   console.log('LC95_RELEASE1B_MATRIX_TEMPLATE_SAVE_BROWSER_OK',1440);
+   return result;
+  });
+ }
+ async function applyMatrixTemplate({login,password,unitId,month,periodId,expectedRevision,template,keys,reason}){
+  return withMatrixMonth({login,password,width:390,unitId,month},async({page,root,d,scope})=>{
+   assert.equal(d.period.id,periodId);assert.equal(d.period.rev,expectedRevision);assert(!d.draft.can_confirm);
+   const {tools,d:options}=await matrixLayoutControls(page,root,scope,expectedRevision);
+   assert(options.templates.some(t=>t.id===template.id&&t.rev===template.rev&&t.usable));
+   const {section,selected}=await matrixSelectionControls(page,root);
+   await field(tools,'layout_source').selectOption('template:'+template.id);
+   await tools.getByRole('button',{name:'Загрузить перечень',exact:true}).click();
+   assert.deepEqual(await selected(),keys);
+   await field(section,'reason').fill(reason);
+   await captureReleaseCard(page,section,evidenceDir,'matrix-template-apply-filled-390');
+   const [applied,reloaded]=await Promise.all([wait(page,'matrix/layout/apply','POST'),wait(page,'matrix/periods','GET',scope),section.getByRole('button',{name:'Сохранить перечень',exact:true}).click()]);
+   assert.deepEqual(applied.request().postDataJSON(),{...scope,expected_revision:expectedRevision,source:'template',source_id:template.id,source_revision:template.rev,reason});
+   const saved=await checked(applied),fresh=await checked(reloaded);
+   assert.equal(saved.id,periodId);assert(saved.manual);assert.equal(fresh.period.rev,saved.rev);
+   assert.deepEqual(fresh.draft.selected,keys);assert(!fresh.draft.can_confirm);
+   assert.equal(fresh.draft.previous.matrix_id,d.draft.previous.matrix_id);
+   assert.deepEqual(fresh.draft.training,d.draft.training);
+   await page.waitForFunction(()=>![...document.querySelectorAll('#content details[open] > summary')].some(s=>s.textContent==='Настроить перечень'));
+   assert.equal(await root.getByRole('button',{name:'Подтвердить месяц и открыть лист',exact:true}).count(),0);
+   await captureReleaseCard(page,root,evidenceDir,'matrix-template-applied-390');
+   console.log('LC95_RELEASE1B_MATRIX_TEMPLATE_APPLY_BROWSER_OK',390);
+   return saved;
+  });
+ }
  async function inspectMonthlyMatrix({login,password,unitId,month,view,personId,shiftId}){
   for(const width of [1440,390]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
@@ -1133,9 +1280,27 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await download('Матрица XLSX',view);
     const i=view.roster.findIndex(r=>r.person_id===personId);assert(i>=0);
     const x=view.cells[i][0];assert(x.fact);
-    await sheet.locator('tbody tr').nth(i).locator('td').nth(3).locator('button').click();
-    await content.getByRole('heading',{name:view.roster[i].name+' · '+view.columns[0].title,exact:true}).waitFor();
-    await content.getByRole('button',{name:'Закрыть ячейку',exact:true}).click();
+    const cell=sheet.locator('tbody tr').nth(i).locator('td').nth(3).locator('button');
+    const heading=content.getByRole('heading',{name:view.roster[i].name+' · '+view.columns[0].title,exact:true});
+    const openCell=async()=>{await cell.click();await heading.waitFor();await ready(page)};
+    await openCell();const cellCard=heading.locator('xpath=..');
+    const cellText=await cellCard.innerText();assert(cellText.includes('Факт: '+x.actual));assert(cellText.includes('Целевой уровень: '+(x.target_level??'—')));
+    assert(cellText.includes('Допуск: '+(x.admission||'Нет доступного решения')));
+    await captureReleaseCard(page,cellCard,evidenceDir,'matrix-cell-source-'+width);
+    const [fact]=await Promise.all([wait(page,'assessment/detail','GET',{id:x.fact.id}),cellCard.getByRole('button',{name:'Открыть оценку',exact:true}).click()]);
+    const qualification=await checked(fact);assert.equal(qualification.id,x.fact.id);assert.equal(qualification.kind,'qualification');assert(qualification.items.some(q=>q.skill_id===view.columns[0].skill_id&&q.level===x.actual));
+    const assessment=content.getByRole('heading',{name:'Квалификация по СОП · '+(qualification.person||''),exact:true}).locator('xpath=..');
+    await assessment.waitFor();await captureReleaseCard(page,assessment,evidenceDir,'matrix-cell-qualification-'+width);
+    await openCell();assert(x.fact.revision_id,'Fixture qualification must identify its recorded SOP');
+    const [standard]=await Promise.all([wait(page,'library/card','GET',{id:x.fact.revision_id}),cellCard.getByRole('button',{name:'СОП оценки',exact:true}).click()]);
+    const sop=await checked(standard);assert.equal(sop.revision.revision_id,x.fact.revision_id);
+    const sopCard=content.getByRole('heading',{name:'Карточка СОП · '+sop.revision.code+' · v'+sop.revision.version_no,exact:true}).locator('xpath=..');
+    await sopCard.waitFor();await captureReleaseCard(page,sopCard,evidenceDir,'matrix-cell-sop-'+width);
+    await openCell();await cellCard.getByRole('button',{name:'Закрыть ячейку',exact:true}).click();
+    await heading.waitFor({state:'detached'});
+    const same=await checked(await page.request.get(origin+'/api/lc81/matrix/detail?id='+encodeURIComponent(view.id)));
+    assert.equal(same.id,view.id);assert.equal(same.rev,view.rev);assert.deepEqual(same.cells,view.cells);assert.deepEqual(same.totals,view.totals);
+    await compare(same);console.log('LC95_RELEASE1B_MATRIX_CELL_QUALIFICATION_SOP_RETURN_OK',width);
     const filter=async(name,value,query)=>{
      await field(content,name).selectOption(value);
      const [response]=await Promise.all([wait(page,'matrix/detail','GET',{id:view.id,...query}),content.getByRole('button',{name:'Показать выбранный разрез',exact:true}).click()]);
@@ -1304,5 +1469,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
