@@ -1566,7 +1566,111 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(parallelApproved.impact.record,null);
   assert.equal(parallelApproved.publication.record,null);
   assert.equal((await ok('library/current-card?document_id='+plannedCase.document,currentLocalAuthor.cookie)).revision.revision_id,plannedCase.previous);
-  await ok('sop-approval/change',currentLocalAuthor.cookie,signerPacket(parallelApproved,null,'cancel'));
+  // CLEAN-8A: finish actual publication on an independent checkpoint of
+  // this very synthetic succession scenario. Do NOT change the accepted
+  // original v1-dependent evaluation, training and matrix regressions below.
+  const publicationCopy=path.join(root,'clean8-signer-publication');
+  const historic=await approvals(currentLocalAuthor,plannedCase.id,plannedCase.round);
+  assert.equal(historic.round.state,'returned');assert.equal(historic.publication.record.state,'blocked');
+  assert.equal(historic.impact.record.activated_at,null);
+  const oldHistory={decisions:historic.round.decisions,binding:historic.round.binding_sha256,impact:historic.impact.record,publication:historic.publication.record};
+  const freshRound=parallelApproved.round.id;
+  assert.notEqual(freshRound,plannedCase.round);
+  await close(server);server=null;
+  const publicationSnapshot=await s.copyCheckpoint(publicationCopy);
+  const originalCheckpoint=path.join(dataDir,'secure.lc81');
+  const originalDigest=()=>fs.readFile(originalCheckpoint).then(bytes=>createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(await originalDigest(),publicationSnapshot.sha256);
+  await stop();await boot({dataDir:publicationCopy});
+  const forkAuthor=await login(localTeacher.name,localTeacher.account.issued_password);
+  const forkTrainer=await login('ordinary-twi-1',trainer.account.issued_password);
+  const forkDirector=await login('status-only',registrarAccount.issued_password);
+  const forkOldDirector=await login('ordinary',employee.issued_password);
+  const forkHead=await login('first-head');
+  const forkLearner=await login(localLearner.name,localLearner.account.issued_password);
+  assert(forkDirector.user.permissions.includes('sop.approval.publish'));
+  assert(!forkOldDirector.user.permissions.includes('sop.approval.publish'));
+  const checkPublicRevision=async(u,expected,excluded)=>{
+   const card=await ok('library/current-card?document_id='+plannedCase.document,u.cookie);
+   assert.equal(card.revision.revision_id,expected);
+   const catalog=await ok('resources?action=sop.read_effective',u.cookie);
+   const has=id=>catalog.items.some(row=>row.revision_id===id||row.id===id);
+   assert(has(expected),'Effective revision must appear in catalog');
+   assert(!has(excluded),'Non-effective revision must not appear in active catalog');
+  };
+  const beforePublish=await approvals(forkDirector,plannedCase.id);
+  assert.equal(beforePublish.round.id,freshRound);assert.equal(beforePublish.round.state,'approved');
+  assert.equal(beforePublish.impact.record,null);assert.equal(beforePublish.publication.record,null);
+  assert.equal(beforePublish.actual_effective_at,null);
+  await checkPublicRevision(forkLearner,plannedCase.previous,plannedCase.id);
+  const missingImpact=await req('sop-approval/change',forkDirector.cookie,signerPacket(beforePublish,'publish','publish'));
+  assert.equal(missingImpact.status,409,await missingImpact.clone().text());
+  const newImpactDetail=await approvals(forkTrainer,plannedCase.id);
+  assert(newImpactDetail.impact.can_review);
+  assert(newImpactDetail.impact.scope.some(x=>x.person_id===bWorker.id&&x.skill_id===localSkill.id&&x.basis.some(y=>y.kind==='training'&&y.id===localTraining.id)));
+  const newImpactPacket={revision_id:plannedCase.id,round_id:freshRound,expected_revision:newImpactDetail.document_rev,expected_round_revision:newImpactDetail.round.rev,expected_impact_revision:0,decision:'retrain',reason:'Новая независимая оценка после возврата и смены подписанта'};
+  await libraryDenied(forkAuthor,'sop-approval/impact',newImpactPacket);
+  const newImpact=await ok('sop-approval/impact',forkTrainer.cookie,newImpactPacket);
+  assert(newImpact.affected>0);assert.equal(newImpact.rev,1);
+  const readyPublish=await approvals(forkDirector,plannedCase.id);
+  assert.equal(readyPublish.round.id,freshRound);assert.deepEqual(readyPublish.can_decide,['publish']);
+  assert.equal(readyPublish.impact.record.activated_at,null);
+  assert.equal(readyPublish.impact.record.reason,newImpactPacket.reason);
+  assert.equal(readyPublish.publication.record,null);
+  await checkPublicRevision(forkLearner,plannedCase.previous,plannedCase.id);
+  const finalPublication=signerPacket(readyPublish,'publish','publish');
+  for(const u of [forkOldDirector,forkTrainer,forkHead,forkAuthor])await libraryDenied(u,'sop-approval/change',finalPublication);
+  // Only the newly appointed director can perform the actual effect
+  // transition. The real browser variant uses the same protected route.
+  if(nativeBrowser)await nativeBrowser.publishSigner({login:'status-only',password:registrarAccount.issued_password,id:plannedCase.id,roundId:freshRound});
+  else await ok('sop-approval/change',forkDirector.cookie,finalPublication);
+  async function checkPublished(author,learner){
+   await checkPublicRevision(learner,plannedCase.id,plannedCase.previous);
+   const current=await approvals(author,plannedCase.id);
+   assert.equal(current.document_state,'effective');assert.equal(current.round.state,'effective');
+   assert.equal(current.round.id,freshRound);assert.equal(current.previous_version,1);
+   assert(current.actual_effective_at);assert.equal(current.impact.record.activated_at,current.actual_effective_at);
+   assert.equal(current.round.decisions.filter(z=>z.command==='approve').length,4);
+   assert.equal(current.round.decisions.filter(z=>z.command==='publish').length,1);
+   assert.equal(current.round.decisions.find(z=>z.command==='publish').actor,current.round.participants.find(z=>z.stage==='director').name);
+   assert.equal((await approvals(author,plannedCase.previous)).document_state,'superseded');
+   const old=await approvals(author,plannedCase.id,plannedCase.round);
+   assert.equal(old.round.state,'returned');
+   assert.deepEqual({decisions:old.round.decisions,binding:old.round.binding_sha256,impact:old.impact.record,publication:old.publication.record},oldHistory);
+   return current.actual_effective_at;
+  }
+  const publishedAt=await checkPublished(forkAuthor,forkLearner);
+  const replayPublish=await req('sop-approval/change',forkDirector.cookie,finalPublication);
+  assert.equal(replayPublish.status,409,await replayPublish.clone().text());
+  await stop();await boot({dataDir:publicationCopy});
+  const reopenedAuthor=await login(localTeacher.name,localTeacher.account.issued_password);
+  const reopenedLearner=await login(localLearner.name,localLearner.account.issued_password);
+  assert.equal(await checkPublished(reopenedAuthor,reopenedLearner),publishedAt);
+  await stop();
+  // Read only the stopped synthetic checkpoint. Check exact actor IDs,
+  // both retained rounds, old blocked plan and one effective revision.
+  {
+   const bytes=await fs.readFile(path.join(publicationCopy,'secure.lc81')),magic=Buffer.from('LC81QA1\n'),{SQL}=await pilotSql(),db=new SQL.Database(new Uint8Array(bytes.subarray(magic.length+65)));
+   try{
+    assert.deepEqual(rows(db,'SELECT id,state FROM document_revision WHERE document_id=? ORDER BY version_no',[plannedCase.document]),[{id:plannedCase.previous,state:'superseded'},{id:plannedCase.id,state:'effective'}]);
+    assert.deepEqual(rows(db,"SELECT stage,command,actor_account_id FROM lc83_sop_decision WHERE round_id=? AND stage IN ('director','publish') ORDER BY stage",[freshRound]),[{stage:'director',command:'approve',actor_account_id:registrarAccount.id},{stage:'publish',command:'publish',actor_account_id:registrarAccount.id}]);
+    assert.deepEqual(rows(db,"SELECT stage,command,actor_account_id FROM lc83_sop_decision WHERE round_id=? AND stage IN ('director','publish') ORDER BY stage",[plannedCase.round]),[{stage:'director',command:'approve',actor_account_id:employee.id}]);
+    assert.equal(one(db,'SELECT state FROM lc83_sop_round WHERE id=?',[plannedCase.round]).state,'returned');
+    assert.equal(one(db,'SELECT state FROM lc83_sop_round WHERE id=?',[freshRound]).state,'effective');
+    assert.deepEqual(one(db,'SELECT state,outcome FROM lc83_sop_publication WHERE round_id=?',[plannedCase.round]),{state:'blocked',outcome:'authorization_or_conditions'});
+    assert.equal(one(db,'SELECT activated_at FROM lc83_sop_impact_plan WHERE round_id=?',[plannedCase.round]).activated_at,null);
+    assert.deepEqual(one(db,'SELECT decision,activated_at FROM lc83_sop_impact_plan WHERE round_id=?',[freshRound]),{decision:'retrain',activated_at:publishedAt});
+    assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);assert.equal(rows(db,'PRAGMA integrity_check')[0].integrity_check,'ok');
+   }finally{db.close()}
+  }
+  assert.equal(await originalDigest(),publicationSnapshot.sha256,'Independent acceptance must not modify the original regression fixture');
+  await boot({ownerMaintenance:true});
+  const originalAuthor=await login(localTeacher.name,localTeacher.account.issued_password);
+  const originalApproved=await approvals(originalAuthor,plannedCase.id);
+  assert.equal(originalApproved.round.id,freshRound);assert.equal(originalApproved.round.state,'approved');assert.equal(originalApproved.impact.record,null);
+  await checkPublicRevision(originalAuthor,plannedCase.previous,plannedCase.id);
+  await ok('sop-approval/change',originalAuthor.cookie,signerPacket(originalApproved,null,'cancel'));
+  console.log('LC95_CLEAN8A_NATIVE_SIGNER_SUCCESSION_ACTUAL_PUBLICATION_REOPEN_HISTORY_OK');
   console.log('LC95_CLEAN6J_NATIVE_OPEN_AND_APPROVED_ROUNDS_SIGNER_REPLACEMENT_BLOCK_RETURN_RESTART_OK');
   for(const g of [...protectedGrants.filter(g=>g.grant_id!==directorGrant.grant_id),replacedDirector])assert.equal((await s.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение проверки точного рабочего доступа',confirmed:true})).state,'revoked');
   await stop();await boot({});

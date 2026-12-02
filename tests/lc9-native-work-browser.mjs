@@ -33,6 +33,19 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  const checked=async res=>{assert.equal(res.status(),200,await res.text());return res.json()};
  const ready=async page=>{await page.locator('html:not(.lc81-access-check)').waitFor();await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'})};
  const field=(root,name)=>root.locator('[name="'+name+'"]');
+ // Save only explicit synthetic browser evidence, never cookies, tokens,
+ // private reference documents, the checkpoint or debug/session storage.
+ const evidenceDir=process.env.LC9_QA_EVIDENCE_DIR;
+ async function evidenceScreenshot(page,name){
+  if(!evidenceDir)return;
+  await fs.mkdir(evidenceDir,{recursive:true});
+  await page.screenshot({path:path.join(evidenceDir,name+'.png'),fullPage:true,animations:'disabled'});
+ }
+ async function evidenceWorkbook(download,name){
+  if(!evidenceDir)return;
+  await fs.mkdir(evidenceDir,{recursive:true});
+  await download.saveAs(path.join(evidenceDir,name+'.xlsx'));
+ }
  const openSection=async block=>{
   const section=block.locator('xpath=ancestor::details[1]');
   if(await section.count()&&!await section.evaluate(e=>e.open))await section.locator('summary').click();
@@ -729,8 +742,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const download=async(label,d)=>{
      const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:label,exact:true}).click()]);
      assert.equal(response.status(),200);assert(download.suggestedFilename().endsWith('.xlsx'));await assertNativeMatrixWorkbook(await download.path(),d);
+     await evidenceWorkbook(download,'matrix-'+(d.view?.person_id?'person':d.view?.shift_id?'shift':'full')+'-'+width);
     };
     await compare(view);
+    await evidenceScreenshot(page,'matrix-full-'+width);
+    if(width===390&&evidenceDir){
+     await sheet.evaluate(e=>{e.scrollLeft=e.scrollWidth});
+     await evidenceScreenshot(page,'matrix-full-right-'+width);
+     await sheet.evaluate(e=>{e.scrollLeft=0});
+    }
     await download('Матрица XLSX',view);
     const i=view.roster.findIndex(r=>r.person_id===personId);assert(i>=0);
     const x=view.cells[i][0];assert(x.fact);
@@ -762,8 +782,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await fn(page,content,view);assert.deepEqual(errors,[]);
   }finally{await ctx.close()}
  }
- async function openSignerPlan(page,content,view,id,roundId){
-  const items=view.items.filter(x=>x.route?.id===id&&x.route?.round_id===roundId&&x.route?.stage==='rework'&&x.pending);
+ async function openSignerPlan(page,content,view,id,roundId,stage='rework'){
+  const items=view.items.filter(x=>x.route?.id===id&&x.route?.round_id===roundId&&x.route?.stage===stage&&x.pending);
   assert.equal(items.length,1);
   const row=content.locator('tbody tr').filter({has:page.getByText(items[0].title,{exact:true})});
   await row.waitFor();assert.equal(await row.count(),1);
@@ -804,6 +824,28 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6J_NATIVE_EXPLICIT_RESTART_BROWSER_OK');
   });
  }
+ async function publishSigner({login,password,id,roundId}){
+  for(const width of [1440,390])await signerBrowser(login,password,width,async(page,content,view)=>{
+   const d=await openSignerPlan(page,content,view,id,roundId,'publish');
+   assert.equal(d.document_state,'approved');assert.equal(d.previous_version,1);
+   assert.deepEqual(d.can_decide,['publish']);assert.equal(d.impact.record.decision,'retrain');
+   assert.equal(d.impact.record.activated_at,null);assert.equal(d.publication.record,null);
+   await content.getByText('После ввода предыдущая действующая редакция будет заменена. Оценка влияет на существующий реестр переобучения.',{exact:true}).waitFor();
+   const button=content.getByRole('button',{name:'Ввести в действие',exact:true});
+   await button.waitFor();await evidenceScreenshot(page,'signer-ready-'+width);
+   if(width===390){
+    const form=content.locator('form').filter({has:button});
+    await field(form,'note').fill('Фактический ввод новым директором QA');
+    const [response,refreshed]=await Promise.all([wait(page,'sop-approval/change','POST'),wait(page,'sop-approval/detail','GET',{id}),button.click()]);
+    assert.equal((await checked(response)).state,'effective');
+    const effective=await checked(refreshed);assert.equal(effective.round.id,roundId);assert.equal(effective.document_state,'effective');
+    await content.locator('.lc83-state').filter({hasText:'Введён в действие'}).waitFor();
+    assert.equal(await content.getByRole('button',{name:'Ввести в действие',exact:true}).count(),0);
+    await evidenceScreenshot(page,'signer-published-'+width);
+   }
+   console.log('LC95_CLEAN8A_NATIVE_SIGNER_PUBLISH_BROWSER_OK',width);
+  });
+ }
  async function sopBrowser(login,password,width,fn){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -834,10 +876,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('button',{name:'Применить фильтр',exact:true}).click();
    const [read]=await Promise.all([wait(page,'sop-evaluation/detail','GET',{kind:'sop_evaluation',id:detail.id}),content.locator('[data-evaluation-id="'+detail.id+'"]').click()]);
    const d=await checked(read);assert.deepEqual(d.questions,detail.questions);assert.equal(d.score,detail.score);
+   await content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).waitFor();
+   await evidenceScreenshot(page,'sop-evaluation-'+width);
    const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).click()]);
    assert.equal(response.status(),200);await assertNativeSopEvaluationWorkbook(await download.path(),d);
+   await evidenceWorkbook(download,'sop-evaluation-'+width);
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,submitMoneyFact,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

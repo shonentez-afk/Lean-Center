@@ -140,6 +140,8 @@ jobs:
 
       - name: LC9.1C organisation directory desktop and personal card mobile
         shell: bash
+        env:
+          LC9_QA_EVIDENCE_DIR: '${{ runner.temp }}/lc9-visual-evidence'
         run: |
           set -euo pipefail
           node tests/lc9-organisation-browser.mjs
@@ -149,6 +151,16 @@ jobs:
           node --check tests/lc9-native-work-browser.mjs
           LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
           node tests/lc9-shift-access-browser.mjs
+
+      - name: CLEAN-8 synthetic browser and form evidence (no private originals)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lc9-clean8-visual-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/lc9-visual-evidence/*.png
+            ${{ runner.temp }}/lc9-visual-evidence/*.xlsx
+          if-no-files-found: error
+          retention-days: 7
 
       - name: E3 remarks, exact source revision, photo validation and corrective task
         shell: bash
