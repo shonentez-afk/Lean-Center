@@ -477,17 +477,26 @@ function assignAccessRecord(db,actor,input,revision,delegated=false){
  const result=grantRecord(db,actor,{account_id:a.id,assignment_id:id,scope:input.scope,valid_to:input.valid_to},revision,delegated);
  return {...result,assignment_id:id};
 }
-function checkPrivate(db){
+function checkPrivate(db,timings=null){
+ // RELEASE-4B2: per-call numeric observations of the existing checks.
+ // No memoization, no skipped checks, no dependency on the observer.
+ let checkpointTime=timings?performance.now():0;
+ const lap=name=>{const now=performance.now();timings[name]=now-checkpointTime;checkpointTime=now};
  verifyDb(db);
+ if(timings)lap('sqlite');
  // New installations must retain the clean schema generation on every
  // checkpoint write, reopen, backup and restore. No legacy conversion.
  if(firstSetupState(db)||isCleanLc9(db)){
   must(!!firstSetupState(db)&&isCleanLc9(db),409,'Несовместимая схема: требуется новая база LC9');
   checkCleanLc9Schema(db);
  }
+ if(timings)lap('clean_schema');
  checkFirstSetupIntegrity(db);
+ if(timings)lap('first_setup');
  checkTemporaryPasswordIntegrity(db);
+ if(timings)lap('temporary_password');
  checkShiftGrantIntegrity(db);
+ if(timings)lap('shift_grants');
  must(one(db,"SELECT value FROM lc81_meta WHERE key='service_schema'")?.value==='1',503,'Неизвестная схема авторизации');
  const tz=one(db,'SELECT value FROM lc81_meta WHERE key=?',[SITE_ZONE_KEY])?.value;
  must(tz===undefined||normalizeZone(tz)!==null,503,'Некорректный часовой пояс хранилища');
@@ -503,44 +512,73 @@ function checkPrivate(db){
   if(native)must(ps.every(x=>LC9_PERMISSIONS.includes(x)),503,'Исключённое архивное право в чистой базе LC9');
  }
  must(!!one(db,'SELECT role_id FROM lc81_policy WHERE role_id=?',[cfg.manager]),503,'Нет политики управляющего');
+ if(timings)lap('account_policy_config');
  checkApprovalIntegrity(db);
+ if(timings)lap('sop_approval');
  checkFamiliarizationIntegrity(db);
+ if(timings)lap('familiarization');
  checkNotificationIntegrity(db);
+ if(timings)lap('notifications');
  checkBackgroundIntegrity(db);
+ if(timings)lap('background');
  checkPushIntegrity(db);
+ if(timings)lap('push');
  checkEmailIntegrity(db);
+ if(timings)lap('email');
  must(taskOwnershipIntegrity(db),503,'Нарушена история передачи мероприятий');
+ if(timings)lap('task_ownership');
  checkDomainNoticeIntegrity(db);
+ if(timings)lap('domain_notices');
  checkSopReviewOwnerIntegrity(db);
+ if(timings)lap('sop_review_owner');
  checkRemarkIntegrity(db);
+ if(timings)lap('remarks');
  remarkPhotoRefs(db);
+ if(timings)lap('remark_photo_refs');
  checkRemarkRoutingIntegrity(db);
+ if(timings)lap('remark_routing');
  checkOrgLinksIntegrity(db);
+ if(timings)lap('org_links');
  checkInstructorStatusIntegrity(db);
+ if(timings)lap('instructor_status');
  checkMatrixPeriodIntegrity(db);
+ if(timings)lap('matrix_period');
  checkMatrixLayoutIntegrity(db);
+ if(timings)lap('matrix_layout');
  checkMatrixRuleIntegrity(db);
+ if(timings)lap('matrix_rule');
  checkMatrixCycleIntegrity(db);
+ if(timings)lap('matrix_cycle');
  checkGrantBindingIntegrity(db,[cfg.admin,cfg.manager]);
+ if(timings)lap('grant_binding');
  checkAccessRequestsIntegrity(db);
+ if(timings)lap('access_requests');
  checkLeadershipIntegrity(db);
+ if(timings)lap('leadership');
  checkProductionReportingIntegrity(db);
+ if(timings)lap('production_reporting');
  checkLeadershipTaskIntegrity(db);
+ if(timings)lap('leadership_task');
  checkTransferRequestsIntegrity(db);
+ if(timings)lap('transfer_requests');
  checkTemplateIntegrity(db);
+ if(timings)lap('role_templates');
  checkConsoleIntegrity(db);
+ if(timings)lap('admin_console');
  if(isCleanLc9(db))checkOwnerWorkRoleIntegrity(db,cfg.site,day(db),firstSetupState(db),cfg.manager);
+ if(timings)lap('owner_work_roles');
+ if(timings)Object.freeze(timings);
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function pack(db){
  const b=Buffer.from(bytesOf(db));must(b.length<=MAX,503,'Лимит QA-хранилища');
  return Buffer.concat([MAGIC,Buffer.from(digest(b)+'\n'),b]);
 }
-async function unpack(SQL,file){
+async function unpack(SQL,file,checkTimings=null){
  const st=await fs.stat(file);must(st.isFile()&&st.size<=MAX+MAGIC.length+65&&st.size>MAGIC.length+165,503,'Размер QA-хранилища');
- return unpackBytes(SQL,await fs.readFile(file));
+ return unpackBytes(SQL,await fs.readFile(file),checkTimings);
 }
-function unpackBytes(SQL,b){
+function unpackBytes(SQL,b,checkTimings=null){
  must(b.length<=MAX+MAGIC.length+65&&b.length>MAGIC.length+165,503,'Размер QA-хранилища');
  const off=MAGIC.length+65,body=b.subarray(off);
  must(b.subarray(0,MAGIC.length).equals(MAGIC)&&b.subarray(MAGIC.length,off).toString()===digest(body)+'\n',503,'Повреждён контрольный снимок');
@@ -552,7 +590,7 @@ function unpackBytes(SQL,b){
  // in openDb. Bounds, FK enforcement and every distinct check remain.
  must(body.length>100&&body.length<=MAX_DB,503,'Недопустимый размер базы');
  const db=new SQL.Database(new Uint8Array(body));
- try{db.run('PRAGMA foreign_keys=ON');checkPrivate(db);return db}catch(e){db.close();throw e}
+ try{db.run('PRAGMA foreign_keys=ON');checkPrivate(db,checkTimings);return db}catch(e){db.close();throw e}
 }
 async function checkSources(db,dir){
  let total=0;
@@ -757,7 +795,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   ready();
   if(copying||queued>=8){const e=new PilotError(429,'Очередь сохранения занята');e.retryAfter=1;throw e}
   queued++;
-  const profile=mutationProfile?{queue_depth:queued}:null,admittedAt=profile?performance.now():0;
+  const profile=mutationProfile?{queue_depth:queued,candidate_checks_ms:{},readback_checks_ms:{}}:null,admittedAt=profile?performance.now():0;
   let last=admittedAt;
   const phase=name=>{if(profile){const now=performance.now();profile[name]=now-last;last=now}};
   const task=tail.then(async()=>{
@@ -765,14 +803,14 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const candidate=openDb(SQL,bytesOf(current),{upgrade:false});phase('clone_ms');
    try{
     const result=tx(candidate,()=>{const mark=domainEventWatermark(candidate),value=fn(candidate);captureDomainNotices(candidate,mark,siteClock(candidate));protectLastAccessAdmin(current,candidate,config(candidate).site,day(candidate));return value});
-    phase('transaction_ms');checkPrivate(candidate);phase('candidate_check_ms');
+    phase('transaction_ms');checkPrivate(candidate,profile?.candidate_checks_ms??null);phase('candidate_check_ms');
     if(beforeWrite)await beforeWrite(candidate);
     phase('source_write_ms');
     try{
      const packed=pack(candidate);phase('pack_ms');
      if(profile)profile.checkpoint_bytes=packed.length;
      await write(file,packed);phase('durable_write_ms');
-     const back=await unpack(SQL,file);
+     const back=await unpack(SQL,file,profile?.readback_checks_ms??null);
      try{phase('readback_check_ms');must((await fs.readFile(file)).equals(packed),503,'Запись не подтверждена')}finally{back.close()}
      phase('byte_compare_ms');
     }catch(e){poisoned=true;throw new PilotError(503,'Запись не подтверждена; требуется проверка хранилища')}

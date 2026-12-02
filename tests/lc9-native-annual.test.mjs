@@ -46,14 +46,22 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
  };
  const openYear=opts=>openSecureQA({...opts,mutationProfile:largeYear?observeWrite:null});
  const profileStart=performance.now(),cpuStart=process.cpuUsage();
- let raceProfile=null;
+ let raceProfile=null,raceCheckProfile=null;
+ const checkNames=["sqlite","clean_schema","first_setup","temporary_password","shift_grants","account_policy_config","sop_approval","familiarization","notifications","background","push","email","task_ownership","domain_notices","sop_review_owner","remarks","remark_photo_refs","remark_routing","org_links","instructor_status","matrix_period","matrix_layout","matrix_rule","matrix_cycle","grant_binding","access_requests","leadership","production_reporting","leadership_task","transfer_requests","role_templates","admin_console","owner_work_roles"];
+ const checkDetailStages=[['candidate_checks_ms','candidate_check_ms'],['readback_checks_ms','readback_check_ms']];
  function summarizeProfile(samples){
   assert(samples.length>0);
   const keys=['queue_depth','checkpoint_bytes','total_ms','rss_bytes','heap_used_bytes','external_bytes','array_buffer_bytes',...profileStages];
   for(const sample of samples){
-   assert.deepEqual(Object.keys(sample).sort(),keys.slice().sort());
+   assert.deepEqual(Object.keys(sample).sort(),[...keys,...checkDetailStages.map(([k])=>k)].sort());
    assert(Object.isFrozen(sample));
    for(const k of keys)assert(Number.isFinite(sample[k])&&sample[k]>=0,k);
+   for(const [detail,parent] of checkDetailStages){
+    const checks=sample[detail];assert(Object.isFrozen(checks),detail);
+    assert.deepEqual(Object.keys(checks).sort(),checkNames.slice().sort(),detail);
+    for(const k of checkNames)assert(Number.isFinite(checks[k])&&checks[k]>=0,detail+'.'+k);
+    assert(checkNames.reduce((n,k)=>n+checks[k],0)<=sample[parent]+0.01,'Nested timings exceed parent: '+parent);
+   }
    assert(Number.isSafeInteger(sample.queue_depth)&&sample.queue_depth>=1&&sample.queue_depth<=8);
    assert(sample.checkpoint_bytes>100);
    assert(Math.abs(profileStages.reduce((n,k)=>n+sample[k],0)-sample.total_ms)<0.01,'Monotonic stage accounting');
@@ -66,6 +74,26 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   const shares=Object.fromEntries(profileStages.filter(k=>k!=='queue_ms').map(k=>[k,serviceTotal?Math.round(samples.reduce((n,v)=>n+v[k],0)/serviceTotal*1000)/10:0]));
   const peak=Object.fromEntries(['rss_bytes','heap_used_bytes','external_bytes','array_buffer_bytes'].map(k=>[k,Math.max(...samples.map(v=>v[k]))]));
   return {commits:samples.length,queue_depth:stat('queue_depth'),checkpoint_bytes:stat('checkpoint_bytes'),total_ms:stat('total_ms'),phases,service_time_share_pct:shares,peak_sampled_memory_bytes:peak};
+ }
+ // Preserve the 4A summary contract; report detailed checks separately.
+ function summarizeChecks(samples){
+  assert(samples.length>0);
+  const sum=values=>values.reduce((n,v)=>n+v,0),round=v=>Math.round(v*100)/100;
+  const stats=values=>{
+   const sorted=values.slice().sort((a,b)=>a-b),total=sum(sorted);
+   return {p50:round(sorted[Math.ceil(sorted.length*.5)-1]),p95:round(sorted[Math.ceil(sorted.length*.95)-1]),max:round(sorted.at(-1)),mean:round(total/sorted.length),total:round(total)};
+  };
+  const totalService=sum(samples.map(v=>v.total_ms-v.queue_ms));
+  const parts=samples.map(v=>checkNames.map(k=>[v.candidate_checks_ms[k],v.readback_checks_ms[k]]));
+  const totalChecks=sum(parts.map(x=>sum(x.map(([a,b])=>a+b))));
+  const ranked=checkNames.map((name,i)=>{
+   const a=parts.map(p=>p[i][0]),b=parts.map(p=>p[i][1]),both=a.map((v,j)=>v+b[j]),total=sum(both);
+   return {name,candidate_ms:stats(a),readback_ms:stats(b),combined_ms:stats(both),share_of_checks_pct:round(totalChecks?total/totalChecks*100:0),share_of_service_pct:round(totalService?total/totalService*100:0)};
+  }).sort((a,b)=>b.combined_ms.total-a.combined_ms.total||a.name.localeCompare(b.name));
+  const outside=Object.fromEntries(checkDetailStages.map(([detail,parent])=>[parent,stats(samples.map(v=>Math.max(0,v[parent]-sum(checkNames.map(k=>v[detail][k])))))]));
+  const serviceTotal=round(totalService),checksTotal=round(totalChecks);
+  assert(totalChecks<=totalService+0.01);
+  return {commits:samples.length,check_count:checkNames.length,service_total_ms:serviceTotal,checks_total_ms:checksTotal,checks_share_of_service_pct:round(totalService?totalChecks/totalService*100:0),outside_check_ms:outside,ranked};
  }
  t.mock.timers.enable({apis:['Date'],now:Date.parse(from+'T10:00:00Z')});
  const day=()=>new Date().toISOString().slice(0,10);
@@ -577,6 +605,10 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     if(!retry)w.started=began;
     const r=await req('tasks/change',w.user,w.payload,{tick:false});
     const body=await r.json(),ms=performance.now()-began;
+    // The observer exists only in the QA process; protected HTTP responses
+    // must not expose detailed timing maps or the in-process sample.
+    const wire=JSON.stringify(body);
+    for(const key of ['candidate_checks_ms','readback_checks_ms','rss_bytes','checkpoint_bytes'])assert(!wire.includes('"'+key+'"'),'Unexpected diagnostic data in protected response');
     attemptMs.push(ms);writeStats.write_attempts++;
     const counts=retry?writeStats.retry_statuses:writeStats.first_statuses;
     counts[r.status]=(counts[r.status]||0)+1;
@@ -665,6 +697,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const measuredRace=writeProfile.slice(raceProfileStart);
    assert.equal(measuredRace.length,writeStats.committed,'Profile exactly the accepted durable CAS writes');
    raceProfile=summarizeProfile(measuredRace);
+   raceCheckProfile=summarizeChecks(measuredRace);
   }
   const beforeMoney=await verifyMoneyYear();
   const periodQuery='matrix/periods?'+qs({unit_id:unit,month:months.at(-1)});
@@ -1129,6 +1162,16 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const usage=process.cpuUsage(cpuStart),mem=process.memoryUsage();
    const diagnostics={version:1,runner:{node:process.version,platform:process.platform,arch:process.arch,logical_cpus:os.cpus().length,available_parallelism:os.availableParallelism(),cpu_model:os.cpus()[0]?.model??null,total_memory_bytes:os.totalmem()},fixture:{employees:summary.employees,months:summary.months,read_requests:summary.read_requests,checkpoint_bytes:summary.bytes},process:{wall_ms:Math.round(performance.now()-profileStart),cpu_user_ms:Math.round(usage.user/1000),cpu_system_ms:Math.round(usage.system/1000),max_rss_kib:process.resourceUsage().maxRSS,final_rss_bytes:mem.rss},all_commits:summarizeProfile(writeProfile),first_100:summarizeProfile(writeProfile.slice(0,100)),last_100:summarizeProfile(writeProfile.slice(-100)),concurrent_24_commits:raceProfile,http:{concurrent_writes:scaleWriteSummary,results}};
    console.log('LC95_RELEASE4A_NATIVE_DURABLE_WRITE_PROFILE_OK',JSON.stringify(diagnostics));
+   assert(raceCheckProfile&&raceCheckProfile.commits===24);
+   const detail={version:1,fixture:diagnostics.fixture,all_commits:summarizeChecks(writeProfile),concurrent_24_commits:raceCheckProfile};
+   assert.equal(detail.all_commits.commits,diagnostics.all_commits.commits);
+   for(const [window,data] of Object.entries({all_commits:detail.all_commits,concurrent_24_commits:detail.concurrent_24_commits})){
+    assert.equal(data.check_count,checkNames.length);
+    assert.equal(new Set(data.ranked.map(r=>r.name)).size,checkNames.length);
+    console.log('LC95_RELEASE4B2_PRIVATE_CHECK_PROFILE_DETAIL',JSON.stringify({window,...data}));
+   }
+   console.log('LC95_RELEASE4B2_PRIVATE_CHECK_PROFILE_OK',JSON.stringify({commits:detail.all_commits.commits,concurrent:raceCheckProfile.commits,checks:checkNames.length,top5:raceCheckProfile.ranked.slice(0,5).map(x=>({name:x.name,combined_mean_ms:x.combined_ms.mean,share_of_service_pct:x.share_of_service_pct})),outside_check_ms:raceCheckProfile.outside_check_ms}));
+   if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## RELEASE-4B2 — internal integrity check timings (lab, not VPS SLA)\n\n```json\n'+JSON.stringify(detail,null,2)+'\n```\n');
    if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## RELEASE-4A — durable write profile (lab, not VPS SLA)\n\n```json\n'+JSON.stringify(diagnostics,null,2)+'\n```\n');
    if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## CLEAN-7 — native scale year\n\n```json\n'+JSON.stringify(summary,null,2)+'\n```\n');
   }
