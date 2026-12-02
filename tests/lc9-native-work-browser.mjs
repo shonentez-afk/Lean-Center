@@ -159,6 +159,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      if(x.note)await field(block,'note_'+i).fill(x.note);
     }
     await field(form,'feedback').fill(packet.audit.feedback);
+    // Reproduce the important edge case: all form fields are already saved.
+    const draftResponse=wait(page,'quality/planned-audit/draft','POST');
+    await form.getByRole('button',{name:'Сохранить черновик',exact:true}).click();
+    const fullDraft=await checked(await draftResponse);await ready(page);
+    assert.equal(fullDraft.rev,packet.expected_draft_revision+1);
+    assert.equal(await form.evaluate(f=>f.lcIsDirty()),false);
    }else{
     for(const [i,x] of packet.responses.entries()){
      const block=content.locator(selector).nth(i);await openSection(block);
@@ -183,10 +189,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const readback=async()=>checked(await page.request.get(origin+'/api/lc81/calendar/detail?id='+encodeURIComponent(id)));
     assert.equal((await readback()).state,'planned');assert.equal(await field(form,'feedback').inputValue(),packet.audit.feedback);
     assert(await field(form,'feedback').isDisabled());
+    assert.equal(await form.evaluate(f=>f.lcIsDirty()),true,'Pending receipt must protect an otherwise saved draft');
+    assert.equal(await page.locator('#save-indicator').innerText(),'Результат отправки аудита не подтверждён');
+    const leave=page.waitForEvent('dialog');
+    await content.getByRole('button',{name:'← Назад к плану',exact:true}).click();
+    const warning=await leave;assert.match(warning.message(),/точный запрос для безопасного повтора/);
+    await content.locator('[data-lc9-audit-uncertain="1"]').waitFor();await ready(page);
+    console.log('LC95_RELEASE5A_R2_PENDING_RECEIPT_GUARDS_SAVED_DRAFT_OK');
     await content.getByRole('button',{name:'Повторить отправку',exact:true}).click();
     await content.locator('[data-lc9-audit-uncertain="2"]').waitFor();await ready(page);
     const stored=await readback();assert.equal(stored.state,'done');assert.equal(stored.fact.id,committed.audit_id);
     assert.equal(await field(form,'feedback').inputValue(),packet.audit.feedback);
+    assert.equal(await page.locator('#save-indicator').innerText(),'Результат отправки аудита не подтверждён');
     accepted=wait(page,spec.submit,'POST');await content.getByRole('button',{name:'Повторить отправку',exact:true}).click();
    }else if(kind==='self'){
     accepted=wait(page,spec.submit,'POST');await content.getByRole('button',{name:'Подтвердить отправку',exact:true}).click();

@@ -902,7 +902,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function plannedAuditEditor(host,context){
   if(!discard())return;
-  const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',context.back),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
+  const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',()=>{if(d.lc9&&n.querySelector('[data-lc9-audit-pending="1"]')&&!discard())return;return context.back()}),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
   if(!d.method||!d.assignment){n.append(el('p','Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа. План остаётся открытым.','lc81-notice'));setContent(host,n);return}
   const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,d.lc9?(s.stage_label||'Фактический этап инструктажа')+' · '+s.held_at.replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})$/,'$3.$2.$1, $4'):s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),feedback=fill(input('feedback','Обратная связь по результатам'),prior?.feedback||''),responses=[];
   const names={1:'Да',0:'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[];
@@ -943,12 +943,12 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const envelope=(f,b)=>({schedule_id:d.plan.id,expected_revision:d.plan.rev,workplace_id:context.workplace_id??null,expected_draft_revision:rev,audit:audit(f),...b});
   // R5A-02: freeze the exact reviewed submission (including both revisions
   // and receipt key) before sending. No automatic retry or second result.
-  const unlock=()=>{for(const [control,disabled] of locked)control.disabled=disabled;locked=[];pending=null;uncertainAttempts=0};
+  const unlock=()=>{for(const [control,disabled] of locked)control.disabled=disabled;locked=[];pending=null;uncertainAttempts=0;delete f.dataset.lc9AuditPending};
   const submitAudit=async packet=>{
    if(!d.lc9){await api('quality/planned-audit/submit',packet);f.lcResetForm?.();note('Аудит принят сервером, план завершён');await context.back();return}
    const retry=!!pending;
    if(!retry){
-    pending=structuredClone(packet);
+    pending=structuredClone(packet);f.dataset.lc9AuditPending='1';
     locked=[...f.querySelectorAll('input,select,textarea,button')].map(control=>[control,control.disabled]);
     for(const [control] of locked)control.disabled=true;
    }
@@ -983,6 +983,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    },'primary')));review.scrollIntoView({block:'nearest'});
   });
   f.noValidate=true;
+  if(d.lc9){const fieldChanges=f.lcIsDirty;f.lcIsDirty=()=>!!pending||fieldChanges()}
   const update=()=>{const x=audit(f),answered=x.responses.filter(r=>r.value!==null).length,observed=x.responses.filter(r=>r.value===1||r.value===0),yes=observed.filter(r=>r.value===1).length;progress.textContent='Заполнено '+answered+' из '+m.criteria.length+' · Наблюдалось '+observed.length+' · Балл '+(observed.length?(100*yes/observed.length).toFixed(1)+'%':'не определён');x.responses.forEach((r,i)=>responses[i].sync(r))};
   f.addEventListener('input',()=>{if(pending)return;lastReview=null;requestId=crypto.randomUUID();review.replaceChildren();update()});
   const save=button('Сохранить черновик',async()=>{if(pending)return;const r=await api('quality/planned-audit/draft',envelope(f,{}));rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});

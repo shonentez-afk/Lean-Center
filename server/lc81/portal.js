@@ -58,12 +58,13 @@ for(const [action,type] of Object.entries(directoryActions)){
 }
 const pageActions={person:['person.read_directory','person.read_basic'],home:['lc9.shift.read','center.read','lc9.leadership.read'],ai:['assistant.read'],my_plan:['plan.read'],calendar:['calendar.read'],actions:['task.read','remarks.read'],sop:['sop.read_effective','sop.read_steps','sop.read_history','sop.approvals'],sop_constructor:['sop.constructor'],frv:['frv.read','sop.read_linked_frv'],twi_plans:['sop.read_twi'],twi:['training.read'],instruction:['instruction.view'],mentoring:['mentoring.view'],journal:['journal.view'],retraining:['retraining.view'],sop_evaluation:['sop.evaluation.read'],skills:['matrix.read','requirement.read','coverage.read'],practical:['assessment.read'],skill:['skill.read'],knowledge_bank:['bank.read'],development:['development.read'],appointments:['authorization.read'],audit:['audit.read','audit.history.read'],self_eval:['self.read'],analytics:['analytics.read'],metrics:['metrics.read'],roi:['roi.read'],org_unit:['org.read'],workplace:['workplace.read'],operation:['operation.read'],equipment:['equipment.read'],profession:['profession.read'],position:['position.read'],work_shift:['shift.read'],skill_category:['category.read'],rating_scale:['scale.read'],business_role:['role.read'],person_assignment:['employment.read'],role_assignment:['role_assignment.read'],forms:['forms.read'],import_xlsx:['import.view'],storage:['admin']};
 let leaveApproved=0,hashQueued=false;
-const dirty=()=>hasUnsavedForms($('content'))||libraryUI?.active()===true||[...document.querySelectorAll('dialog[open]')].some(hasUnsavedForms);
-const discard=()=>{if(leaveApproved)return true;if(libraryUI?.active()&&!libraryUI.close())return false;return !hasUnsavedForms($('content'))||confirm('Есть несохранённые изменения. Продолжить без сохранения?')};
+const auditPending=()=>$('content').querySelector('[data-lc9-audit-pending="1"]')!==null;
+const dirty=()=>auditPending()||hasUnsavedForms($('content'))||libraryUI?.active()===true||[...document.querySelectorAll('dialog[open]')].some(hasUnsavedForms);
+const discard=()=>{if(leaveApproved)return true;if(libraryUI?.active()&&!libraryUI.close())return false;if(auditPending())return confirm('Результат регистрации аудита не подтверждён. При уходе будет потерян точный запрос для безопасного повтора. Проверьте исходный план перед новой регистрацией. Покинуть форму?');return !hasUnsavedForms($('content'))||confirm('Есть несохранённые изменения. Продолжить без сохранения?')};
 function refreshIndicator(){
  document.documentElement.classList.toggle('lc840-local-offline',!!user&&navigator.onLine===false&&document.visibilityState==='visible'&&recovery.active());
  if(!user)return;
- const value=cloudSaveState({dirty:dirty(),saving,checking,offline:navigator.onLine===false||networkFailed,saveFailed});
+ const value=auditPending()&&!saving?{kind:'error',text:'Результат отправки аудита не подтверждён'}:cloudSaveState({dirty:dirty(),saving,checking,offline:navigator.onLine===false||networkFailed,saveFailed});
  const n=$('save-indicator'),locked=busy||checking||document.documentElement.classList.contains('lc81-access-check');
  n.dataset.kind=value.kind;
  n.textContent=value.kind==='offline'?'Нет связи · изменения не отправлены':value.text;
