@@ -8,11 +8,15 @@ import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import * as plan from './lc9-demo-plan.mjs';
 import {replayHistory} from './lc9-demo-history.mjs';
+import {pilotSql} from '../server/lc74-store.mjs';
+import {one,rows} from '../src/core/primitives.js';
 const secret=()=>randomBytes(24).toString('base64url'),note='DEMO: synthetic scenario; not for performing work',origin='https://demo.invalid';
 const idx=(xs,k='key')=>new Map(xs.map(p=>[p[k],p]));
 const peopleByLogin=idx(plan.people.filter(p=>p.login),'login'),unitIndex=idx(plan.units),protectedKeys=new Set(['unit_head','director','safety_head','chief_engineer','twi_effect_planner','twi_fact_registrar','twi_fact_verifier','instructor_status_registrar']);
-const args=process.argv.slice(2);assert(args.length===2&&args[0]==='--new-demo','Usage: node tools/lc9-demo-replay.mjs --new-demo /absolute/lc9-demo-unique');
+const args=process.argv.slice(2);assert((args.length===2||args.length===4&&args[2]==='--from-roster')&&args[0]==='--new-demo','Usage: node tools/lc9-demo-replay.mjs --new-demo /absolute/lc9-demo-unique [--from-roster /absolute/lc9-demo-roster]');
 const root=args[1];assert(path.isAbsolute(root)&&/^lc9-demo-[a-zA-Z0-9_-]+$/.test(path.basename(root))&&path.normalize(root)===root,'Explicit new lc9-demo-* directory required');assert.equal(await fs.realpath(path.dirname(root)),path.dirname(root),'Parent must be a real canonical directory');
+const source=args[3]??null;
+if(source){assert(path.isAbsolute(source)&&/^lc9-demo-[a-zA-Z0-9_-]+$/.test(path.basename(source))&&path.normalize(source)===source&&await fs.realpath(source)===source&&source!==root&&!root.startsWith(source+path.sep)&&!source.startsWith(root+path.sep),'Explicit separate canonical demo roster required');}
 process.umask(0o077);await fs.mkdir(root,{mode:0o700}); // exclusive, no overwrite or existing data
 const dataDir=path.join(root,'data'),writePrivate=(name,value)=>fs.writeFile(path.join(root,name),JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'});
 const report={scenario:plan.scenarioVersion,seed:plan.seed,calendar:plan.calendar,status:'INCOMPLETE',expected:plan.expectedCounts,counts:{},blocks:[],receipts:{},roleChecks:{}};
@@ -69,12 +73,91 @@ async function roster(){
  for(const link of plan.reportingPlan){operationLabel=link.person;const s=person(link.person),m=person(link.manager);const r=await personnelLink({command:'assign_reporting',subject_employment_id:s.employment_id,manager_employment_id:m.employment_id,kind:link.kind,valid_from:day,valid_to:link.to,note});reporting.set(link.person,r);}
  // Exercise the real validation for staff of the master's additional area.
  // Do not fabricate a reporting link or quietly substitute another manager.
- for(const p of plan.people.filter(p=>p.unit==='INSUL')){operationLabel=p.key;try{const r=await personnelLink({command:'assign_reporting',subject_employment_id:person(p.key).employment_id,manager_employment_id:loginPerson('demo.master').employment_id,kind:'direct',valid_from:day,valid_to:null,note});reporting.set(p.key,r);}catch(e){if(e.status!==422)throw e;report.blocks.push({key:p.key,kind:'reporting',reason:e.message});}}
+ await completeMasterReporting();
  for(const op of plan.operations){operationLabel=op.key;const r=await directory(plan.trainerOf(op.unit),'operation',{unit_id:getId(unitIds,op.unit),equipment_id:null,workplace_id:getId(placeIds,op.place),code:op.code,name:op.name,criticality:op.criticality});opIds.set(op.key,r.id);}
  for(const s of plan.statusPlan.filter(s=>s.confirmed)){operationLabel=s.login;await ok('quality/instructor-status',s.registrar,{command:'confirm',person_id:loginPerson(s.login).id,valid_from:day,valid_to:s.valid_to,basis:s.basis});}
  report.counts={people:staff.size,accounts:[...users.values()].filter(u=>u.id).length,workplaces:placeIds.size,operations:opIds.size,reporting:reporting.size};say('roster complete',JSON.stringify(report.counts));
 }
+async function completeMasterReporting(){
+ const master=loginPerson('demo.master'),view=await ok('lc9/personnel-links',bootstrapHead);
+ for(const p of plan.people.filter(p=>p.unit==='INSUL')){
+  operationLabel=p.key;const e=person(p.key),existing=view.reporting.filter(x=>x.subject_employment_id===e.employment_id&&x.kind==='direct'&&x.valid_from<=day&&(!x.valid_to||x.valid_to>=day));
+  if(existing.length){assert(existing.length===1&&existing[0].manager_employment_id===master.employment_id,'Unexpected existing reporting '+p.key);reporting.set(p.key,existing[0]);continue;}
+  assert(view.production_report_pairs.some(x=>x.subject_employment_id===e.employment_id&&x.manager_employment_id===master.employment_id),'No exact eligible reporting '+p.key);
+  const r=await personnelLink({command:'assign_reporting',subject_employment_id:e.employment_id,manager_employment_id:master.employment_id,kind:'direct',valid_from:day,valid_to:null,note});reporting.set(p.key,r);
+ }
+ assert.equal([...reporting.keys()].filter(k=>k.startsWith('INSUL-')).length,7);
+ say('master-reporting',7);
+}
+const accountSecrets=()=>[...users.values()].filter(u=>u.id).map(({login,password})=>({login,password}));
+async function restoreRoster(){
+ // This reads the synthetic fixture only, and writes exclusively through a
+ // verified copy and native commands. It is not a migration or general import.
+ const input=path.join(source,'data'),file=path.join(input,'secure.lc81');
+ assert.equal(await fs.realpath(input),input);assert.equal(await fs.realpath(file),file);
+ for(const name of ['INCOMPLETE.json','private-logins.json']){const f=path.join(source,name);assert.equal(await fs.realpath(f),f);const st=await fs.stat(f);assert(st.isFile()&&(st.mode&0o077)===0,'Private roster files must be regular and private');}
+ const marker=JSON.parse(await fs.readFile(path.join(source,'INCOMPLETE.json'),'utf8'));
+ assert(marker.scenario===plan.scenarioVersion&&marker.seed===plan.seed&&marker.status==='INCOMPLETE'&&marker.counts.people===plan.expectedCounts.people&&marker.counts.accounts===users.size,'Not the exact synthetic roster');
+ const saved=JSON.parse(await fs.readFile(path.join(source,'private-logins.json'),'utf8'));
+ assert(Array.isArray(saved)&&saved.length===users.size&&new Set(saved.map(u=>u.login)).size===users.size&&saved.every(u=>users.has(u.login)&&typeof u.password==='string'&&u.password.length>=12),'Invalid private synthetic logins');
+ const bytes=await fs.readFile(file),header=Buffer.from('LC81QA1\n'),off=header.length+65;
+ if(marker.roster_sha256)assert.equal(createHash('sha256').update(bytes).digest('hex'),marker.roster_sha256,'Roster checkpoint hash changed');
+ assert(bytes.subarray(0,header.length).equals(header)&&bytes.subarray(header.length,off).toString()===createHash('sha256').update(bytes.subarray(off)).digest('hex')+'\n','Invalid checkpoint digest');
+ const {SQL}=await pilotSql(),db=new SQL.Database(bytes.subarray(off));
+ try{
+  assert.equal(one(db,'PRAGMA quick_check').quick_check,'ok');
+  for(const table of ['document','document_revision','training_assignment','frv_study','action_item','audit_session','assessment_session','competency_matrix'])assert.equal(one(db,'SELECT count(*) n FROM '+table).n,0,'Only a roster-only snapshot may be reused: '+table);
+  site=one(db,"SELECT id FROM org_unit WHERE parent_id IS NULL AND code='LC9-DEMO' AND archived=0")?.id;assert(site);
+  const exact=(table,items,code,key=x=>x.key)=>{const actual=rows(db,'SELECT * FROM '+table+' WHERE archived=0');assert.equal(actual.length,items.length+(table==='org_unit'?1:0),table);const m=new Map();for(const item of items){const matches=actual.filter(x=>x.code===code(item));assert.equal(matches.length,1,table+' '+key(item));m.set(key(item),matches[0]);}return m;};
+  for(const [k,v] of exact('org_unit',plan.units,x=>x.code)){const u=unitIndex.get(k);assert.equal(v.name,u.name);unitIds.set(k,v.id);}
+  for(const u of plan.units){const actual=one(db,'SELECT parent_id FROM org_unit WHERE id=?',[getId(unitIds,u.key)]);assert.equal(actual.parent_id,u.parent?getId(unitIds,u.parent):site);}
+  for(const [k,v] of exact('workplace',plan.workplaces,x=>x.code)){assert.equal(v.unit_id,getId(unitIds,plan.workplaces.find(x=>x.key===k).unit));placeIds.set(k,v.id);}
+  for(const [k,v] of exact('operation',plan.operations,x=>x.code)){const op=plan.operations.find(x=>x.key===k);assert.equal(v.unit_id,getId(unitIds,op.unit));assert.equal(v.workplace_id,getId(placeIds,op.place));opIds.set(k,v.id);}
+  for(const [k,v] of exact('profession',plan.professions,x=>x.code))professionIds.set(k,v.id);
+  for(const [k,v] of exact('position',[...new Set(plan.positionPlan.map(p=>p.position))].map(key=>({key})),x=>'DEMO-POS-'+x.key.toUpperCase()))positionIds.set(k,v.id);
+  for(const [k,v] of exact('work_shift',plan.shifts,x=>x.code,x=>x.unit+'-'+x.key))shiftIds.set(k,v.id);
+  assert.equal(one(db,'SELECT count(*) n FROM person').n,plan.people.length);
+  for(const p of plan.people){const person=one(db,'SELECT * FROM person WHERE employee_code=? AND archived=0',[p.employee_code]);assert(person&&person.display_name===p.name,p.key);const emp=rows(db,'SELECT * FROM person_assignment WHERE person_id=?',[person.id]);assert(emp.length===1&&emp[0].valid_from===day&&emp[0].valid_to===null&&emp[0].unit_id===getId(unitIds,p.unit),p.key);staff.set(p.key,{id:person.id,employment_id:emp[0].id,rev:person.rev,unit:p.unit});}
+  const live=rows(db,"SELECT id,login,person_id FROM lc81_account WHERE bootstrap=0 AND state='active'");assert.equal(live.length,users.size);
+  for(const a of saved){const u=user(a.login),p=loginPerson(a.login),v=live.find(x=>x.login===a.login);assert(v&&v.person_id===p.id);u.password=a.password;u.id=v.id;}
+  for(const g of rows(db,"SELECT g.id,g.scope_json,a.login,b.code FROM lc81_grant g JOIN lc81_account a ON a.id=g.account_id JOIN business_role b ON b.id=g.role_id WHERE g.state='active'")){
+   const r=JSON.parse(g.scope_json),area=r.unit_id===site?'SITE':r.unit_id?[...unitIds].find(([,id])=>id===r.unit_id)?.[0]:null,shift=r.shift_id?plan.shifts.find(s=>getId(shiftIds,s.unit+'-'+s.key)===r.shift_id)?.key:null;
+   const k=g.login+'|'+g.code.replace('LC81_TWI_','').toLowerCase()+'|'+(area??'')+'|'+(shift??'');assert(!grants.has(k),k);grants.set(k,g.id);
+  }
+  assert.equal(grants.size,plan.people.reduce((sum,p)=>sum+p.roles.length,0),'Unexpected active roster grants');
+  for(const p of plan.people.filter(p=>p.login))for(const r of p.roles){assert(grants.has(p.login+'|'+r.key+'|'+(r.area??'')+'|'+(r.shift??'')),'Missing exact roster role '+p.login+' '+r.key);}
+  for(const r of rows(db,'SELECT * FROM lc9_reporting_line')){const key=[...staff].find(([,v])=>v.employment_id===r.subject_employment_id)?.[0];assert(key&&!reporting.has(key));reporting.set(key,r);}
+  const wanted=new Map(plan.reportingPlan.map(r=>[r.person,r]));
+  for(const p of plan.people.filter(p=>p.unit==='INSUL'))wanted.set(p.key,{manager:peopleByLogin.get('demo.master').key,kind:'direct',from:day,to:null});
+  for(const [key,r] of reporting){const w=wanted.get(key);assert(w&&r.manager_employment_id===person(w.manager).employment_id&&r.kind===w.kind&&r.valid_from===w.from&&r.valid_to===w.to,'Unexpected roster reporting '+key);}
+  for(const r of plan.reportingPlan)assert(reporting.has(r.person),'Missing roster reporting '+r.person);
+  const latest=one(db,'SELECT max(occurred_at) latest FROM lc81_audit').latest;assert(latest.slice(0,10)===day);clock=Math.max(clock,Date.parse(latest)+10);mock.timers.setTime(clock);
+ }finally{db.close();}
+ const previous=await openSecureQA({dataDir:input,nativeOnly:true});try{await previous.copyCheckpoint(dataDir);}finally{await previous.close();}
+ assert((await fs.readFile(file)).equals(bytes),'Source roster changed during copy');
+ await open();await serve();for(const u of users.values())await login(u);
+ roleOptions=(await ok('lc9/access-requests',bootstrapHead)).roles;await completeMasterReporting();
+ report.counts={people:staff.size,accounts:users.size,workplaces:placeIds.size,operations:opIds.size,reporting:reporting.size};say('restored roster',JSON.stringify(report.counts));
+}
+async function verifyMasterRoster(){
+ for(const [login,profile] of [['demo.shop','LC81_TWI_PRODUCTION_HEAD'],['demo.production','LC81_TWI_PRODUCTION_DIRECTOR']]){
+  operationLabel=login;const opts=await ok('center/role-options',login),choice=opts.choices.find(x=>x.profile===profile);assert(choice,profile);
+  const view=await ok('center/role-view?'+new URLSearchParams({grant_id:choice.grant_id,unit_id:'',from:day,to:day}),login);
+  const totals={};for(const [id,n] of [['production_masters',1],['production_areas',2],['production_area_staff',15]]){const section=view.sections.find(x=>x.id===id);assert(section&&section.availability==='available'&&section.total===n,id+' '+login);totals[id]=section.total;}
+  report.roleChecks[login]=[{profile,roster:totals}];
+ }
+ say('master-roster-role-checks',2);
+}
+async function checkpointRoster(){
+ // The roster is an internal restart point, not a second deployed stand.
+ const snapshot=path.join(root,'lc9-demo-roster-checkpoint');await fs.mkdir(snapshot,{mode:0o700});
+ await stop();await open();const copied=await store.copyCheckpoint(path.join(snapshot,'data'));await stop();
+ await fs.writeFile(path.join(snapshot,'INCOMPLETE.json'),JSON.stringify({...report,roster_sha256:copied.sha256},null,2)+'\n',{mode:0o600,flag:'wx'});
+ await fs.writeFile(path.join(snapshot,'private-logins.json'),JSON.stringify(accountSecrets(),null,2)+'\n',{mode:0o600,flag:'wx'});
+ await open();await serve();
+}
 try{
- phase='setup';await setup();phase='roster';await roster();phase='timeline';await replayHistory({plan,report,setDay,get day(){return day},label:key=>operationLabel=key,ok,user,person,loginPerson,unitIds,placeIds,opIds,staff,grants,professionIds,positionIds,shiftIds,reporting,bootstrapHead,portal,access,grant,getId,personnelLink,note,say});
+ if(source){phase='restore-roster';await restoreRoster();}else{phase='setup';await setup();phase='roster';await roster();}
+ phase='roster-role-check';await verifyMasterRoster();phase='roster-checkpoint';await checkpointRoster();phase='timeline';await replayHistory({plan,report,setDay,get day(){return day},label:key=>operationLabel=key,ok,user,person,loginPerson,unitIds,placeIds,opIds,staff,grants,professionIds,positionIds,shiftIds,reporting,bootstrapHead,portal,access,grant,getId,personnelLink,note,say});
 }catch(e){report.blocks.push({phase,key:operationLabel,day,reason:String(e.message).slice(0,500)});console.error('LC9_DEMO_INCOMPLETE',phase,operationLabel,day,String(e.message).slice(0,500));}
-finally{await stop();mock.timers.reset();report.counts={...report.counts,people:staff.size,accounts:[...users.values()].filter(u=>u.id).length,workplaces:placeIds.size,operations:opIds.size};await writePrivate('private-logins.json',[...users.values()].filter(u=>u.id).map(({login,password})=>({login,password})));await writePrivate('INCOMPLETE.json',report);process.exitCode=1;}
+finally{await stop();mock.timers.reset();report.counts={...report.counts,people:staff.size,accounts:[...users.values()].filter(u=>u.id).length,workplaces:placeIds.size,operations:opIds.size};await writePrivate('private-logins.json',accountSecrets());await writePrivate('INCOMPLETE.json',report);process.exitCode=1;}

@@ -22,3 +22,11 @@ test('demo replay never overwrites existing destination or follows symlink paren
  assert.deepEqual(await fs.readdir(dst),['sentinel']);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+
+test('demo replay rejects unqualified, aliased or nested roster source',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-roster-test-'));
+ try{const source=path.join(dir,'lc9-demo-source'),target=path.join(dir,'lc9-demo-target'),alias=path.join(dir,'lc9-demo-alias');await fs.mkdir(source);await fs.symlink(source,alias,'dir');
+  for(const [dst,src] of [[target,'relative'],[target,alias],[path.join(source,'lc9-demo-child'),source]])assert.match(rejected(['--new-demo',dst,'--from-roster',src]),/Explicit separate canonical demo roster/);
+  assert.deepEqual(await fs.readdir(source),[]);assert.deepEqual((await fs.readdir(dir)).sort(),['lc9-demo-alias','lc9-demo-source']);
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
