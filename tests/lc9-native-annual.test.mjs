@@ -877,6 +877,151 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    await login(actor);await login(admin);await login(head);
    assert.deepEqual(await verifySecurity(),expected);
    console.log('LC95_RELEASE3B_NATIVE_TRANSFER_CONCURRENT_RECOVERY_OK',snapshot.sha256);
+   const restoredTransferDay=day();
+   // RELEASE-3B2: two non-overlapping, independently issued native HR
+   // scopes. The initial UNIT_HEAD profile is setup-only; do not forge
+   // another unit head or enlarge a role to manufacture this test.
+   const commercial=await directory(admin,'org_unit',{code:'YEAR-R3B-C',name:'Учебный коммерческий участок',kind:'Участок',parent_id:unit});
+   await ok('admin/lc9-organisation',admin,{command:'classify_branch',unit_id:commercial.id,kind:'commercial',effective_from:day(),expected_revision:0,note:'Отдельная коммерческая ветка QA'});
+   const commercialShift=await directory(admin,'work_shift',{code:'YEAR-R3B-CS',name:'Учебная коммерческая смена'});
+   await ok('admin/lc9-organisation',admin,{command:'bind_shift',shift_id:commercialShift.id,unit_id:commercial.id,local_code:'01',valid_from:day(),valid_to:null,note:'Независимая принимающая смена'});
+   const commercialPlace=await directory(head,'workplace',{unit_id:commercial.id,code:'YEAR-R3B-CW',name:'Учебное коммерческое место'});
+   const sourceHR=await issue('year-r3b-source-hr','HR',{kind:'unit_tree',unit_id:outside.id},outside.id);
+   const targetHR=await issue('year-r3b-target-hr','HR',{kind:'unit_tree',unit_id:commercial.id},commercial.id);
+   const queue=u=>ok('employment/requests',u);
+   assert.deepEqual((await queue(sourceHR)).units.map(u=>u.id),[outside.id]);
+   assert.deepEqual((await queue(targetHR)).units.map(u=>u.id),[commercial.id]);
+   assert.equal((await ok(resource(actor.person.id),sourceHR)).data.id,actor.person.id);
+   await deny(resource(actor.person.id),targetHR,404);
+   await deny('employment/detail?id='+moved.id,targetHR,404);
+   await deny(resource(targetHR.person.id),sourceHR,404);
+   await deny(resource(sourceHR.person.id),targetHR,404);
+   await deny('employment/requests',admin,403);
+   const plannedDate=plus(day(),2);
+   assert(plannedDate<endGrant);
+   const transferPacket={employee_code:actor.name.toUpperCase(),unit_id:commercial.id,profession_id:profession.id,position_id:null,shift_id:commercialShift.id,valid_from:plannedDate,mode:'shift',workplace_ids:[commercialPlace.id],reason:'Независимый плановый межветочный перевод'};
+   const decision=(r,command='approve')=>({id:r.id,expected_revision:r.rev,command,note:'Независимое решение кадрового ответственного'});
+   const startMove=await ok('employment/detail?id='+moved.id,sourceHR);assert(startMove.can_transfer);assert.deepEqual(startMove.units.map(u=>u.id),[outside.id]);
+   const direct={id:moved.id,expected_revision:startMove.rev,unit_id:commercial.id,profession_id:profession.id,position_id:null,shift_id:commercialShift.id,valid_from:plannedDate,mode:'shift',workplace_ids:[commercialPlace.id],reason:transferPacket.reason};
+   await deny('employment/transfer',sourceHR,403,direct);
+   await deny('employment/transfer',targetHR,403,direct);
+   await deny('employment/request',targetHR,403,{...transferPacket,unit_id:outside.id});
+   await deny('employment/request',targetHR,422,{...transferPacket,shift_id:destShift.id});
+   await deny('employment/request',targetHR,403,{...transferPacket,workplace_ids:[destPlace.id]});
+   const unknown=await ok('employment/request',targetHR,{...transferPacket,employee_code:'YEAR-R3B-NOT-FOUND'});
+   const stale=await ok('employment/request',targetHR,transferPacket);
+   assert.deepEqual(await ok('employment/request',targetHR,transferPacket),stale);
+   assert.deepEqual(Object.keys(unknown).sort(),Object.keys(stale).sort());assert.equal(unknown.state,stale.state);
+   const out=(await queue(targetHR)).items.find(v=>v.id===stale.id);
+   const incoming=(await queue(sourceHR)).items.find(v=>v.id===stale.id);
+   assert.equal(out.direction,'outgoing');assert.equal(incoming.direction,'incoming');assert(incoming.can_approve);
+   for(const k of ['person_id','person_name','source_employment_id','source_unit','source_revision','review','matched'])assert(!Object.hasOwn(out,k),k);
+   assert(!JSON.stringify(out).includes(actor.person.id));assert(!JSON.stringify(out).includes(moved.id));
+   assert(!(await queue(sourceHR)).items.some(v=>v.id===unknown.id));
+   await deny('employment/request/change',targetHR,404,decision(stale));
+   await deny('employment/request/change',sourceHR,404,decision(unknown));
+   await deny('employment/request/change',admin,404,decision(stale));
+   await deny('employment/request/change',sourceHR,409,{...decision(stale),expected_revision:stale.rev+1});
+   await ok('employment/request/change',targetHR,decision(unknown,'cancel'));
+   const receivingGrant=(await grants()).find(g=>g.id===targetHR.grant.grant_id);assert(receivingGrant?.can_revoke);
+   await ok('lc9/admin-revoke',admin,{grant_id:receivingGrant.id,expected_policy_revision:receivingGrant.policy_revision,note:'Отзыв принимающего основания до решения',confirmed:true});
+   await deny('employment/requests',targetHR,403);
+   await deny('employment/request/change',sourceHR,403,decision(stale));
+   const replacementHR=await grant(targetHR.person,'HR',{kind:'unit_tree',unit_id:commercial.id});
+   assert.notEqual(replacementHR.grant_id,receivingGrant.id);
+   await deny('employment/request/change',sourceHR,403,decision(stale));
+   assert.equal((await ok('employment/detail?id='+moved.id,sourceHR)).rev,startMove.rev);
+   assert.equal((await ok('employment/detail?id='+moved.id,sourceHR)).valid_to,null);
+   assert.equal((await ok('employment/request/change',targetHR,decision(stale,'cancel'))).state,'cancelled');
+   const pendingMove=await ok('employment/request',targetHR,transferPacket);assert.notEqual(pendingMove.id,stale.id);
+   assert.equal((await ok('employment/request/change',sourceHR,decision(pendingMove))).state,'approved');
+   assert.equal((await queue(targetHR)).items.find(v=>v.id===pendingMove.id).state,'approved');
+   await deny('employment/request/change',sourceHR,404,decision(pendingMove));
+   const futureRows=(await ok('resources?action=employment.read',head)).items.filter(e=>e.person_id===actor.person.id);
+   assert.equal(futureRows.length,3);
+   const future=futureRows.find(e=>e.unit_id===commercial.id);assert(future);assert.equal(future.valid_from,plannedDate);assert.equal(future.shift_id,commercialShift.id);
+   const scheduled=await ok('employment/detail?id='+moved.id,sourceHR);
+   assert.equal(scheduled.valid_to,plus(plannedDate,-1));assert.equal(scheduled.rev,startMove.rev+1);assert(!scheduled.can_transfer);
+   await deny('employment/detail?id='+future.id,sourceHR,404);await deny('employment/detail?id='+future.id,targetHR,404);
+   await deny(resource(actor.person.id),targetHR,404);
+   assert.equal((await session()).permissions.includes('training.detail'),true);
+   assert.deepEqual((await ok('lc9/own-organisation',actor)).workplaces.map(w=>w.workplace_id),[destPlace.id]);
+   console.log('LC95_RELEASE3B2_NATIVE_INDEPENDENT_TRANSFER_REQUEST_AND_PINNED_REVOKE_OK');
+   // Fresh cookies just before midnight; cross the date boundary in the
+   // SAME live HTTP sessions (not beyond the ordinary session TTL).
+   const beforeMidnight=Date.parse(plus(plannedDate,-1)+'T23:50:00Z');
+   assert(beforeMidnight>Date.now());t.mock.timers.setTime(beforeMidnight);
+   for(const u of [actor,sourceHR,targetHR,admin,head])await login(u);
+   assert.equal(day(),plus(plannedDate,-1));
+   const priorSession=await session(),cutoverCookie=actor.cookie,sourceCookie=sourceHR.cookie,targetCookie=targetHR.cookie;
+   assert(priorSession.permissions.includes('training.detail'));assert(priorSession.permissions.includes('lc9.workplace.assign'));
+   assert.equal((await ok(resource(actor.person.id),sourceHR)).data.id,actor.person.id);
+   await deny(resource(actor.person.id),targetHR,404);
+   assert.deepEqual((await ok('lc9/own-organisation',actor)).workplaces.map(w=>w.workplace_id),[destPlace.id]);
+   t.mock.timers.setTime(Date.parse(plannedDate+'T00:01:00Z'));assert.equal(day(),plannedDate);
+   assert.deepEqual((await session()).permissions,[]);
+   assert.notEqual((await session()).access_stamp,priorSession.access_stamp);
+   await deny('lc9/own-organisation',actor,403);
+   await deny('training/detail?id='+jan.training,actor,404);
+   await deny(resource(actor.person.id),sourceHR,404);
+   await deny('employment/detail?id='+moved.id,sourceHR,404);
+   await deny('employment/detail?id='+moved.id,targetHR,404);
+   assert.equal((await ok(resource(actor.person.id),targetHR)).data.id,actor.person.id);
+   const received=await ok('employment/detail?id='+future.id,targetHR);
+   assert.equal(received.unit_id,commercial.id);assert.equal(received.shift_id,commercialShift.id);
+   const commercialPerson={...actor.person,employment_id:future.id};
+   const commercialPersonal=await grant(commercialPerson,'TRAINEE',{kind:'self'});
+   const commercialHead=await grant(commercialPerson,'SHIFT_HEAD',{kind:'shift',unit_id:commercial.id,shift_id:commercialShift.id});
+   async function verifyFuture(){
+    const a=await session();assert(a.permissions.includes('training.detail'));assert(a.permissions.includes('lc9.workplace.assign'));
+    await deny(shiftUrl(newShift.grant_id),actor,404);await ok(shiftUrl(commercialHead.grant_id),actor);
+    await deny(resource(actor.person.id),sourceHR,404);await deny('employment/detail?id='+moved.id,targetHR,404);
+    assert.equal((await ok(resource(actor.person.id),targetHR)).data.id,actor.person.id);
+    const own=await ok('lc9/own-organisation',actor);assert.deepEqual(own.workplaces.map(w=>w.workplace_id),[commercialPlace.id]);
+    const training=await ok('training/detail?id='+jan.training,actor);assert.equal(training.state,'completed');assert.equal(training.practical.id,jan.practical);
+    await deny('training/detail?id='+items[1].training,actor,404);
+    const o=await ok('lc9/personnel-links',head),history=o.employment.filter(e=>e.person_id===actor.person.id).sort((a,b)=>a.valid_from.localeCompare(b.valid_from));
+    assert.deepEqual(history.map(e=>e.id),[old.id,moved.id,future.id]);
+    assert.deepEqual(history.map(e=>e.valid_to),[plus(restoredTransferDay,-1),plus(plannedDate,-1),null]);
+    const places=o.places.filter(p=>history.some(e=>e.id===p.employment_id)).sort((a,b)=>a.effective_from.localeCompare(b.effective_from));
+    assert.deepEqual(places.map(p=>[p.workplace_id,p.effective_to]),[[work.id,plus(restoredTransferDay,-1)],[destPlace.id,plus(plannedDate,-1)],[commercialPlace.id,null]]);
+    const statuses=(await grants()).filter(g=>g.account_id===a.id).map(g=>[g.id,g.status]).sort();
+    assert.deepEqual(statuses,[[actor.grant.grant_id,'employment_changed'],[personal.grant_id,'revoked'],[shiftGrant.grant_id,'employment_changed'],[newPersonal.grant_id,'employment_changed'],[newShift.grant_id,'employment_changed'],[commercialPersonal.grant_id,'effective'],[commercialHead.grant_id,'effective']].sort());
+    return {history,places,statuses,own,training:{id:training.id,state:training.state,practical:training.practical.id}};
+   }
+   const futureState=await verifyFuture();
+   assert.equal(actor.cookie,cutoverCookie);assert.equal(sourceHR.cookie,sourceCookie);assert.equal(targetHR.cookie,targetCookie);
+   console.log('LC95_RELEASE3B2_NATIVE_FUTURE_CUTOVER_LIVE_SESSIONS_OK');
+   // Compare the entire original business-fact tables, not just totals.
+   // Business state is deliberately read-only here: only кадровые events,
+   // org records, identities and grants may have been added during 3B.
+   function businessSnapshot(checkpoint){
+    assert(checkpoint.subarray(0,magic.length).equals(magic));
+    const copyDb=new SQL.Database(new Uint8Array(checkpoint.subarray(magic.length+65)));
+    try{
+     checkCleanLc9Schema(copyDb);assert.deepEqual(rows(copyDb,'PRAGMA foreign_key_check'),[]);assert.equal(one(copyDb,'PRAGMA integrity_check').integrity_check,'ok');
+     const tables=rows(copyDb,"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").map(r=>r.name).filter(n=>/^(document(?:_|$)|frv(?:_|$)|training(?:_|$)|assessment(?:_|$)|audit(?:_|$)|mentor_authorization$|mentor_self_evaluation$|competency_matrix(?:_|$)|matrix(?:_|$)|lc9_matrix(?:_|$)|skill(?:_|$)|requirement(?:_|$)|economic(?:_|$)|action(?:_|$)|finding(?:_|$)|schedule_event$|sop_evaluation(?:_|$)|lc83_sop(?:_|$)|development(?:_|$)|checklist(?:_|$)|rating(?:_|$))/.test(n));
+     for(const name of ['document','document_revision','frv_study','training_assignment','training_session','assessment_session','audit_session','audit_response','mentor_self_evaluation','action_item','sop_evaluation','competency_matrix','lc9_matrix_period','economic_effect','economic_fact'])assert(tables.includes(name),name);
+     const fingerprint=records=>({count:records.length,sha256:digest(Buffer.from(JSON.stringify(records.map(r=>JSON.stringify(r)).sort())))});
+     const data=Object.fromEntries(tables.map(name=>{assert(/^[a-zA-Z0-9_]+$/.test(name));return [name,fingerprint(rows(copyDb,'SELECT * FROM "'+name+'"'))]}));
+     const events=rows(copyDb,'SELECT * FROM change_event').filter(e=>tables.includes(e.entity_type));
+     return {data,events:fingerprint(events)};
+    }finally{copyDb.close()}
+   }
+   await close(server);server=null;
+   const finalCopy=path.join(root,'future-recovered'),finalBackup=await store.copyCheckpoint(finalCopy);
+   const finalBytes=await fs.readFile(path.join(finalCopy,'secure.lc81')),liveBytes=await fs.readFile(path.join(securityCopy,'secure.lc81'));
+   assert.equal(digest(finalBytes),finalBackup.sha256);assert(finalBytes.equals(liveBytes));
+   const originalBusiness=businessSnapshot(bytes),finalBusiness=businessSnapshot(finalBytes);
+   assert.deepEqual(finalBusiness,originalBusiness,'All original business records and their events must survive both transfers');
+   await store.close();store=null;store=await openSecureQA({dataDir:finalCopy});await openServer();
+   for(const u of [actor,sourceHR,targetHR])await deny('session',u,401);
+   for(const u of [actor,sourceHR,targetHR,admin,head])await login(u);
+   assert.deepEqual(await verifyFuture(),futureState);
+   assert.equal((await queue(targetHR)).items.find(v=>v.id===pendingMove.id).state,'approved');
+   assert.equal((await queue(targetHR)).items.find(v=>v.id===stale.id).state,'cancelled');
+   console.log('LC95_RELEASE3B2_NATIVE_BUSINESS_FACTS_AND_FUTURE_RECOVERY_OK',JSON.stringify({tables:Object.keys(finalBusiness.data).length,events:finalBusiness.events.count,sha256:finalBackup.sha256}));
+
   }
   if(largeYear){
    const summary={...restored,working_accounts:staff.length+items.length+scaleRows.length,training:14+scaleRows.length,completed_training:12+scaleRows.filter(x=>x.practical).length,l1_audits:14+scaleRows.filter(x=>x.audit).length,tasks:26+scaleRows.length*5,monthly_matrices:items.length,read_requests:results.reduce((n,r)=>n+r.requests,0),same_revision_conflicts:scaleRace.length,concurrent_writes:scaleWriteSummary,results};
