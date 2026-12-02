@@ -199,6 +199,8 @@ for(let i=tasks.length;i<70;i++){
  const t=trainingPlan[(i*7+seed)%trainingPlan.length];
  tasks.push({key:'TASK-'+number(i+1,3),unit:t.unit,owner:t.instructor,creator:t.trainer,source:null,created_on:t.assigned_on,due_on:dayPlus(t.assigned_on,10),state:i%4===0?'verified':i%4===1?'implemented':'open'});
 }
+// A monetary fact still requires a genuine independently verified technical measure.
+const energyEffectBasis=tasks.find(t=>t.key==='TASK-051');if(energyEffectBasis?.unit!=='ENERGY'||energyEffectBasis.source!==null)throw Error('Missing ROI technical basis');energyEffectBasis.state='verified';
 export const controlChain={operation:'MECH-OP-02',sop:sops.find(s=>s.operation==='MECH-OP-02').key,remark:'REMARK-001',remarkTask:tasks.find(x=>x.source?.kind==='remark').key,remark_on:'2026-02-15',revision_on:'2026-09-10',originTraining:original.key,repeatTraining:positiveRepeat.key,positiveAudit:auditPlan.find(a=>a.training===positiveRepeat.key).key,action:tasks.find(x=>x.repeatEvidence).key};
 export const sopAuthors=sops.map((s,i)=>{
  const pool=teachers.filter(p=>p.unit===s.unit&&p.roles.some(r=>r.key==='sop_author'));
