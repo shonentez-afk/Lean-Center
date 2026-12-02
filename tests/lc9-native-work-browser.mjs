@@ -62,7 +62,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   const loaded=wait(page,'resources','GET',{action:'sop.read_effective'});await nav.click();
   const catalog=await checked(await loaded);await ready(page);
   const r=catalog.items.find(x=>(x.revision_id??x.id)===revisionId);assert(r,'Expected effective SOP is not in this role catalog');
-  const row=content.locator('tbody tr').filter({has:page.getByRole('cell',{name:r.code,exact:true})});
+  // Mobile record cards include the CSS field label in the accessible
+  // cell name (e.g. "Код LC9-..."). Match the exact data value in its
+  // declared column, not the presentation-dependent accessible name.
+  const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Код"]').filter({has:page.getByText(r.code,{exact:true})})});
+  await row.first().waitFor({state:'visible'});
   assert.equal(await row.count(),1,'One current catalog row per SOP');
   const opened=wait(page,'library/current-card','GET',{document_id:r.document_id});
   await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
