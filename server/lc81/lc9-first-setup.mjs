@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {one,rows,isId,uuid,foldKey,canonical,applyEvent} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {normalizeLogin,validPassword,verifyPassword,hashPassword} from './credentials.mjs';
+import {passwordChangeRequired,requirePasswordChange} from './lc9-temporary-password.mjs';
 import {rolePresetStatus} from './role-presets.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {administrativeCapabilities,canRequestAccessAtUnit} from './lc9-access-requests.mjs';
@@ -48,6 +49,18 @@ function requireSetup(db,actor,revision){
 }
 const currentLogin=(db,id)=>one(db,'SELECT * FROM lc9_first_setup_login WHERE account_id=?',[id]);
 const accountById=(db,id)=>one(db,"SELECT * FROM lc81_account WHERE id=? AND bootstrap=0 AND state='active'",[id]);
+// RELEASE-5A-R1: the startup operator issues only a temporary secret.
+// A genuine own-password event after issuance/reset is required in
+// addition to the normal pending marker and a fresh login receipt.
+// This also fails closed for an unfinished earlier LC9 candidate with
+// a missing marker; no storage migration or secret is introduced.
+export function setupPasswordChangeRequired(db,id,state=firstSetupState(db)){
+ if(state?.phase!=='configured'||!state.roster.some(r=>r.account_id===id))return false;
+ const a=accountById(db,id);
+ if(!a||a.credential_revision<2||passwordChangeRequired(db,id))return true;
+ const last=one(db,"SELECT action,actor_account_id FROM lc81_audit WHERE target_id=? AND action IN('account.create','lc9.first_setup.password_reset','account.password.change') ORDER BY rowid DESC LIMIT 1",[id]);
+ return last?.action!=='account.password.change'||last.actor_account_id!==id;
+}
 const readPreset=(db,key,protectedRoles)=>rolePresetStatus(db,protectedRoles).find(p=>p.key===key&&p.status==='ready');
 function roles(db,ctx){
  return [...REQUIRED,OPTIONAL].map(key=>{
@@ -90,7 +103,8 @@ function effectiveRole(db,r,g,ctx){
 function rosterView(db,s,ctx){
  return (s.roster||[]).map(r=>{
   const a=accountById(db,r.account_id),p=one(db,'SELECT display_name,employee_code FROM person WHERE id=?',[r.person_id]),login=currentLogin(db,r.account_id),grants=r.grants.map(g=>({...g,effective:effectiveRole(db,r,g,ctx)}));
-  return {...r,display_name:p?.display_name??null,employee_code:p?.employee_code??null,login:a?.login??null,credential_revision:a?.credential_revision??null,login_verified:!!a&&a.person_id===r.person_id&&login?.credential_revision===a.credential_revision,grants};
+  const password_change_required=setupPasswordChangeRequired(db,r.account_id,s);
+  return {...r,display_name:p?.display_name??null,employee_code:p?.employee_code??null,login:a?.login??null,credential_revision:a?.credential_revision??null,password_change_required,login_verified:!!a&&a.person_id===r.person_id&&!password_change_required&&login?.credential_revision===a.credential_revision,grants};
  });
 }
 function independent(db,s,roster,ctx){
@@ -126,6 +140,7 @@ export function configureFirstSetup(db,actor,revision,f,ctx){
    const employment_id=ctx.create('person_assignment',{person_id,unit_id:unit,profession_id:null,position_id:null,shift_id:null,shift_code:null,valid_from:ctx.day,valid_to:null});
    changeOrgLinks(db,orgCtx,{command:'confirm_regime',employment_id,mode:'day_5_2',note:'Первичное дневное назначение'});
    const a=ctx.createAccount({person_id,login:v.login,password:v.password,generate:false}),grants=[];
+   requirePasswordChange(db,a.id);
    for(const key of v.roles){
     const role=p.available.find(r=>r.key===key),unit_id=key==='unit_head'?unit:s.site;
     const g=ctx.assignAccess({account_id:a.id,role_id:role.id,scope:{kind:'unit_tree',unit_id},valid_to:null});
@@ -145,7 +160,7 @@ export function finishFirstSetup(db,actor,revision,f,ctx){
  must(s.phase==='configured'&&f.expected_revision===s.rev,409,'Состояние настройки изменилось');
  const v=viewFirstSetup(db,actor,revision,ctx);
  must(v.independent,422,'Назначьте другого согласующего или руководителя подразделения');
- must(v.can_close,422,'Проверьте реальные входы и действующие полномочия всех ответственных');
+ must(v.can_close,422,'Все ответственные должны сменить временный пароль, повторно войти и подтвердить действующие полномочия');
  // A fresh start needs reference data and approved methods, not example
  // employees, training facts, qualifications, admissions or old programs.
  seedWorkingAudit(db,ctx.at);seedWorkingSelf(db,ctx.at);seedWorkingPractical(db,ctx.at);seedWorkingSop(db,ctx.at);
@@ -159,7 +174,9 @@ export function resetFirstSetupLogin(db,actor,revision,f,ctx){
  const s=requireSetup(db,actor,revision);
  must(s.phase==='configured'&&exact(f,['account_id','expected_revision','password','confirmed'])&&f.confirmed===true&&validPassword(f.password)&&s.roster.some(r=>r.account_id===f.account_id),400,'Укажите первого ответственного и новый пароль');
  const a=accountById(db,f.account_id);must(a?.credential_revision===f.expected_revision,409,'Учётная запись изменилась');
+ must(!verifyPassword(f.password,a.password_hash),422,'Новый временный пароль должен отличаться от текущего');
  db.run('UPDATE lc81_account SET password_hash=?,credential_revision=credential_revision+1 WHERE id=?',[hashPassword(f.password),a.id]);
+ requirePasswordChange(db,a.id);
  db.run('DELETE FROM lc9_first_setup_login WHERE account_id=?',[a.id]);ctx.audit('lc9.first_setup.password_reset',a.id);
  return {id:a.id,credential_revision:a.credential_revision+1};
 }
@@ -175,7 +192,8 @@ export function effectiveAccessAdmins(db,site,day,{durable=false}={}){
 }
 export function needsSetupLoginReceipt(db,id,revision,ctx){
  const s=firstSetupState(db);if(!s)return false;
- if(s.phase==='configured'&&!s.roster.some(r=>r.account_id===id))return false;
+ if(passwordChangeRequired(db,id))return false;
+ if(s.phase==='configured'&&(!s.roster.some(r=>r.account_id===id)||setupPasswordChangeRequired(db,id,s)))return false;
  if(s.phase==='authorized')return false;
  if(s.phase==='closed'&&!effectiveAccessAdmins(db,ctx.site,ctx.day).some(g=>g.account_id===id&&!g.verified))return false;
  const old=currentLogin(db,id);

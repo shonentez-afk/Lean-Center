@@ -81,7 +81,7 @@ import {applyDirectoryCommand,directorySchema} from './directory-commands.mjs';
 import {initialPersonnelOptions,createInitialEmployee} from './lc9-initial-person.mjs';
 import {personnelView,employmentDetail,transferEmployment} from './personnel-commands.mjs';
 import {taskOwnershipIntegrity} from '../../src/modules/training/task-ownership.js';
-import {firstSetupState,firstSetupPending,initializeFirstSetup,setupActor,setupSession,viewFirstSetup,previewFirstSetup,configureFirstSetup,finishFirstSetup,resetFirstSetupLogin,needsSetupLoginReceipt,confirmSetupLogin,protectLastAccessAdmin,ownerAccessAppointment,ownerAccessRevoke,checkFirstSetupIntegrity} from './lc9-first-setup.mjs';
+import {firstSetupState,firstSetupPending,setupPasswordChangeRequired,initializeFirstSetup,setupActor,setupSession,viewFirstSetup,previewFirstSetup,configureFirstSetup,finishFirstSetup,resetFirstSetupLogin,needsSetupLoginReceipt,confirmSetupLogin,protectLastAccessAdmin,ownerAccessAppointment,ownerAccessRevoke,checkFirstSetupIntegrity} from './lc9-first-setup.mjs';
 import {ownerWorkAppointment,ownerWorkRevoke,ownerWorkReplace,checkOwnerWorkRoleIntegrity} from './lc9-owner-work-roles.mjs';
 import {PORTAL_EFFECT_CODE} from './lc9-portal-effect-boundary.mjs';
 import {receivingUnits,transferRequests,requestEmploymentTransfer,changeEmploymentRequest,checkTransferRequestsIntegrity} from './lc9-transfer-requests.mjs';
@@ -137,7 +137,7 @@ function sanitized(db,a){
 // includes changes to organizational/assigned resource relationships.
 function sessionView(db,a,withWorkspace=true){
  // No working permission or projection before changing an issued secret.
- if(passwordChangeRequired(db,a.id))return {id:a.id,person_id:a.person_id,login:a.login,state:a.state,display_name:activePerson(db,a.person_id)?.display_name||'Сотрудник',admin:false,credential_revision:a.credential_revision,permissions:[],workspace_actions:[],lc9_menu:null,lc9:true,lc9_admin:{access:false,reference:false,request:false},notifications_enabled:false,password_change_required:true,access_stamp:'lc9-password:'+a.credential_revision};
+ if(passwordChangeRequired(db,a.id)||setupPasswordChangeRequired(db,a.id))return {id:a.id,person_id:a.person_id,login:a.login,state:a.state,display_name:activePerson(db,a.person_id)?.display_name||'Сотрудник',admin:false,credential_revision:a.credential_revision,permissions:[],workspace_actions:[],lc9_menu:null,lc9:true,lc9_admin:{access:false,reference:false,request:false},notifications_enabled:false,password_change_required:true,access_stamp:'lc9-password:'+a.credential_revision};
  const view=sanitized(db,a);view.lc9=!!firstSetupState(db);
  if(firstSetupPending(db))view.first_setup='verification';
  const lc9_admin=administrativeCapabilities(db,lc9AdminContext(db,a));

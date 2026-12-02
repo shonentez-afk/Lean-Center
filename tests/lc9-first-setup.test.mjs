@@ -39,8 +39,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
  // Fixture secrets are rotated through the actual HTTP/browser contract,
  // not by modifying the database or disabling the security check.
  const rotated=new Map(),fixtureSecret=secret=>rotated.get(secret)??secret;
+ const firstSecrets=Object.fromEntries(['first-admin','first-head','first-twi'].map(name=>[name,randomBytes(24).toString('base64url')]));
  async function rawLogin(name,secret){const res=await req('login',null,{login:name,password:secret});assert.equal(res.status,200,await res.clone().text());const b=await res.json();return {cookie:res.headers.get('set-cookie').split(';')[0],user:b.user}}
- async function login(name,secret=password){
+ async function login(name,secret=firstSecrets[name]??password){
   const issued=fixtureSecret(secret),a=await rawLogin(name,issued);
   if(!a.user.password_change_required)return a;
   const limited=await ok('session',a.cookie);
@@ -63,9 +64,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   return fresh;
  }
  const plan={request_id:randomUUID(),expected_revision:1,enterprise:{code:'P001',name:'Учебное предприятие LC9'},unit:{code:'U001',name:'Участок LC9',kind:'Участок',branch:'production'},people:[
-  {employee_code:'0001',display_name:'Первый администратор',login:'first-admin',password,roles:['access_admin','reference_admin']},
-  {employee_code:'0002',display_name:'Первый руководитель',login:'first-head',password,roles:['unit_head']},
-  {employee_code:'0003',display_name:'Руководитель TWI',login:'first-twi',password,roles:['twi_portal_head']}
+  {employee_code:'0001',display_name:'Первый администратор',login:'first-admin',password:firstSecrets['first-admin'],roles:['access_admin','reference_admin']},
+  {employee_code:'0002',display_name:'Первый руководитель',login:'first-head',password:firstSecrets['first-head'],roles:['unit_head']},
+  {employee_code:'0003',display_name:'Руководитель TWI',login:'first-twi',password:firstSecrets['first-twi'],roles:['twi_portal_head']}
  ]};
  try{
   if(process.env.LC9_NATIVE_BROWSER==='1'){
@@ -113,17 +114,51 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // again; actual password checks, not account creation, unlock closure.
   await stop();await boot({});op=await login('setup');
   assert.deepEqual((await ok('lc9/first-setup',op.cookie)).roster,saved.roster);
-  let admin=await login('first-admin'),head=await login('first-head');
-  assert.equal(admin.user.first_setup,'verification');assert.equal((await req('lc9/first-setup',admin.cookie)).status,403);
-  assert.equal((await req('admin',admin.cookie)).status,403);assert.equal((await req('lc9/first-setup/finish',op.cookie,{expected_revision:2,confirmed:true})).status,422);
-  const twi=await login('first-twi');assert.equal(twi.user.first_setup,'verification');
-  assert((await ok('lc9/first-setup',op.cookie)).can_close);
-  // A reset invalidates exactly that verification, no duplicate login.
+  assert(saved.roster.every(r=>r.password_change_required&&!r.login_verified));
+  const roster=()=>ok('lc9/first-setup',op.cookie);
+  const cannotClose=async()=>{assert(!(await roster()).can_close);assert.equal((await req('lc9/first-setup/finish',op.cookie,{expected_revision:2,confirmed:true})).status,422)};
+  async function firstPersonal(name,issued){
+   const initial=await rawLogin(name,issued),twin=await rawLogin(name,issued);
+   assert(initial.user.password_change_required);assert(twin.user.password_change_required);
+   assert.deepEqual(initial.user.permissions,[]);
+   assert.equal((await ok('session',initial.cookie)).recovery,null);
+   assert.equal((await req('lc9/first-setup',initial.cookie)).status,403);
+   assert.equal((await req('admin',initial.cookie)).status,403);
+   assert.equal((await req('resources?action=person.read_directory',initial.cookie)).status,403);
+   assert.equal((await roster()).roster.find(r=>r.login===name).login_verified,false);
+   await cannotClose();
+   // An identical password is not a personal replacement.
+   assert.equal((await req('password/change',initial.cookie,{current_password:issued,new_password:issued})).status,422);
+   const next=randomBytes(24).toString('base64url');
+   const changed=await ok('password/change',initial.cookie,{current_password:issued,new_password:next});
+   assert.equal(changed.credential_revision,initial.user.credential_revision+1);
+   assert.equal((await req('session',initial.cookie)).status,401);assert.equal((await req('session',twin.cookie)).status,401);
+   assert.equal((await req('login',null,{login:name,password:issued})).status,401);
+   const pending=(await roster()).roster.find(r=>r.login===name);
+   assert(!pending.password_change_required);assert(!pending.login_verified);await cannotClose();
+   rotated.set(issued,next);
+   const fresh=await rawLogin(name,next);
+   assert.equal(fresh.user.first_setup,'verification');assert(!fresh.user.password_change_required);
+   assert((await roster()).roster.find(r=>r.login===name).login_verified);
+   return fresh;
+  }
+  let admin=await firstPersonal('first-admin',firstSecrets['first-admin']),head=await firstPersonal('first-head',firstSecrets['first-head']);
+  const twi=await firstPersonal('first-twi',firstSecrets['first-twi']);assert((await roster()).can_close);
+  // A reset invalidates exactly that verification and restores the
+  // mandatory personal-password gate. Others remain verified.
   const newer=randomBytes(24).toString('base64url');
-  await ok('lc9/first-setup/reset',op.cookie,{account_id:tid.account_id,expected_revision:1,password:newer,confirmed:true});
-  assert.equal((await req('session',twi.cookie)).status,401);assert(!(await ok('lc9/first-setup',op.cookie)).can_close);
-  await login('first-twi',newer);
-  assert((await ok('lc9/first-setup',op.cookie)).can_close);
+  assert.equal((await req('lc9/first-setup/reset',op.cookie,{account_id:tid.account_id,expected_revision:twi.user.credential_revision,password:fixtureSecret(firstSecrets['first-twi']),confirmed:true})).status,422);
+  await ok('lc9/first-setup/reset',op.cookie,{account_id:tid.account_id,expected_revision:twi.user.credential_revision,password:newer,confirmed:true});
+  assert.equal((await req('session',twi.cookie)).status,401);
+  assert.equal((await req('login',null,{login:'first-twi',password:fixtureSecret(firstSecrets['first-twi'])})).status,401);
+  const afterReset=await roster();
+  assert(afterReset.roster.find(r=>r.login==='first-twi').password_change_required);
+  assert(afterReset.roster.filter(r=>r.login!=='first-twi').every(r=>r.login_verified));
+  await cannotClose();
+  const twiPersonal=await firstPersonal('first-twi',newer);
+  const twiRevision=twiPersonal.user.credential_revision;
+  assert((await roster()).can_close);
+  console.log('LC95_RELEASE5A_R1_FIRST_SETUP_PERSONAL_PASSWORD_RECEIPT_OK');
   assert.deepEqual(await ok('lc9/first-setup/finish',op.cookie,{expected_revision:2,confirmed:true}),{phase:'closed',rev:3});
   assert.equal((await req('session',op.cookie)).status,401);assert.equal((await req('login',null,{login:'setup',password})).status,401);
   assert.equal((await req('lc9/first-setup',admin.cookie)).status,403);
@@ -131,15 +166,15 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const actualAdmin=(await ok('session',admin.cookie)).user,actualHead=(await ok('session',head.cookie)).user;
   assert(actualAdmin.lc9_admin.access&&actualAdmin.lc9_admin.reference);assert(!actualAdmin.permissions.includes('task.read'));assert(!actualAdmin.admin);
   assert(actualHead.lc9_admin.request&&!actualHead.lc9_admin.access);assert(actualHead.permissions.includes('person.create')&&actualHead.permissions.includes('workplace.create'));
-  assert(!s.session(tid.account_id,2).permissions.includes('sop.approval.director'));assert(!s.session(tid.account_id,2).permissions.includes('roi.read'));
+  assert(!s.session(tid.account_id,twiRevision).permissions.includes('sop.approval.director'));assert(!s.session(tid.account_id,twiRevision).permissions.includes('roi.read'));
   assert.equal((await req('resources?action=task.read',admin.cookie)).status,404);
-  const create=(actor,type,fields)=>s.changeDirectory(actor,1,{type,operation:'create',id:null,expected_revision:0,fields});
+  const create=(actor,type,fields)=>s.changeDirectory(actor,actor===aid.account_id?admin.user.credential_revision:actor===hid.account_id?head.user.credential_revision:1,{type,operation:'create',id:null,expected_revision:0,fields});
   const prof=await create(aid.account_id,'profession',{code:'P002',name:'Профессия LC9'});
   const foreign=await create(aid.account_id,'org_unit',{code:'U002',name:'Чужой участок',kind:'Участок',parent_id:saved.site});
   assert((await s.directoryInfo(hid.account_id,'person')).refs.org_unit.some(r=>r.id===saved.unit_id));
   await assert.rejects(create(hid.account_id,'workplace',{unit_id:foreign.id,code:'W002',name:'Чужое место'}),reject(403));
   const work=await create(hid.account_id,'workplace',{unit_id:saved.unit_id,code:'W001',name:'Реальное место'});assert(work.id);
-  const emp=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'0004',display_name:'Обычный сотрудник',unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Первый штатный сотрудник'}});
+  const emp=await s.changeDirectory(hid.account_id,head.user.credential_revision,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'0004',display_name:'Обычный сотрудник',unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Первый штатный сотрудник'}});
   const options=await ok('lc9/access-requests?mode=mine',head.cookie);
   for(const u of [admin,head]){
    assert((await ok('session',u.cookie)).user.id);
@@ -149,8 +184,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   }
   console.log('LC95_CLEAN6_NATIVE_RC1_HTTP_AND_MENU_ISOLATION_OK');
   const role=options.roles.find(r=>r.code==='LC81_TWI_EMPLOYEE');assert(role);
-  const request=await s.lc9RequestAccess(hid.account_id,1,{person_id:emp.id,employment_id:emp.employment_id,role_id:role.id,expected_policy_revision:role.policy_revision,scope:{kind:'self'},valid_to:plus(saved.day,365),reason:'Штатный вход и личный план'});
-  await assert.rejects(s.lc9ChangeAccessRequest(hid.account_id,1,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'}),reject(403));
+  const request=await s.lc9RequestAccess(hid.account_id,head.user.credential_revision,{person_id:emp.id,employment_id:emp.employment_id,role_id:role.id,expected_policy_revision:role.policy_revision,scope:{kind:'self'},valid_to:plus(saved.day,365),reason:'Штатный вход и личный план'});
+  await assert.rejects(s.lc9ChangeAccessRequest(hid.account_id,head.user.credential_revision,{id:request.id,expected_revision:request.rev,command:'approve',note:'Самосогласование'}),reject(403));
   const employee=await ok('lc9/access-request/change',admin.cookie,{id:request.id,expected_revision:request.rev,command:'create_account',login:'ordinary',note:'Отдельный вход'});
   assert.deepEqual(s.session(employee.id,1).permissions,[]);
   const pending=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(v=>v.id===request.id);
@@ -176,7 +211,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const [i,t] of roleCases.entries()){
    const profile=options.roles.find(r=>r.code==='LC81_TWI_'+t.key);assert(profile,t.key);
    assert.deepEqual(profile.scopes,[t.scope.kind]);
-   const person=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'TWI'+i,display_name:'Штатная роль '+t.key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Штатный сотрудник TWI'}});
+   const person=await s.changeDirectory(hid.account_id,head.user.credential_revision,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'TWI'+i,display_name:'Штатная роль '+t.key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Штатный сотрудник TWI'}});
    const payload={person_id:person.id,employment_id:person.employment_id,role_id:profile.id,expected_policy_revision:profile.policy_revision,scope:t.scope,valid_to:plus(saved.day,365),reason:'Рабочая роль TWI'};
    const invalidScope=await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'unit_tree',unit_id:foreign.id}});assert.equal(invalidScope.status,422,t.key+': '+await invalidScope.clone().text());assert.equal((await invalidScope.json()).error,'Роль, версия или область недоступна для запроса');
    assert.equal((await req('lc9/access-request',head.cookie,{...payload,scope:{kind:'self'}})).status,422);
@@ -262,7 +297,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // A standalone registrar must have no other enterprise-wide read grant.
   // The portal head with an additional local confirmation grant is tested
   // separately: combined roles are not the same as a restricted profile.
-  const registrarPerson=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'TWI-REG',display_name:'Регистратор внешнего статуса',unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Изолированный профиль для проверки области'}});
+  const registrarPerson=await s.changeDirectory(hid.account_id,head.user.credential_revision,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'TWI-REG',display_name:'Регистратор внешнего статуса',unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Изолированный профиль для проверки области'}});
   const registrarAccount=await ok('lc9/admin-account',admin.cookie,{command:'create',person_id:registrarPerson.id,login:'status-only',note:'Отдельный личный вход без иных прав',confirmed:true});
   assert.deepEqual(s.session(registrarAccount.id,1).permissions,[]);
   await assert.rejects(async()=>s.lc9OwnerWorkAppointment(directorRequest),reject(403));
@@ -545,7 +580,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert.deepEqual(mainActions(menuAfter),['calendar.read','plan.read']);assert.equal(menuAfter.lc9_navigation.menu.find(x=>x.action==='sop.read_effective').place,'more');
    const inspected=await ok('admin/lc9-effective-access?person_id='+traineePerson.id,admin.cookie);assert.deepEqual(inspected.navigation,menuAfter.lc9_navigation);
    assert.equal((await req('admin/lc9-effective-access?person_id='+traineePerson.id,learner.cookie)).status,403);
-   if(nativeBrowser)await nativeBrowser.inspectNativeMenu({adminLogin:'first-admin',adminPassword:password,learnerLogin:'native-learner',learnerPassword:learnerAccount.issued_password,personId:traineePerson.id,code:learnerCode});
+   if(nativeBrowser)await nativeBrowser.inspectNativeMenu({adminLogin:'first-admin',adminPassword:firstSecrets['first-admin'],learnerLogin:'native-learner',learnerPassword:learnerAccount.issued_password,personId:traineePerson.id,code:learnerCode});
    const afterBrowserMenu=(await ok('lc9/native-menu',admin.cookie)).roles.find(x=>x.code===learnerCode);
    assert.equal(afterBrowserMenu.version,nativeBrowser?5:1);assert.deepEqual(afterBrowserMenu.items,changedMenu);
    const restoredMenu=await ok('lc9/native-menu',admin.cookie,menuPacket(learnerCode,afterBrowserMenu.version,null,0));assert.equal(restoredMenu.version,afterBrowserMenu.version+1);assert.equal(restoredMenu.restored_from,0);assert.deepEqual(restoredMenu.items,learnerMenu.items);
@@ -777,10 +812,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // not a broad unit-tree grant, govern the leadership dashboard.
   const commercial=await create(aid.account_id,'org_unit',{code:'C2A-COM',name:'Коммерческий контур QA',kind:'Служба',parent_id:saved.unit_id});
   const pendingBranch=await create(aid.account_id,'org_unit',{code:'C2A-PENDING',name:'Контур с изменяемой классификацией',kind:'Участок',parent_id:saved.unit_id});
-  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:commercial.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Явная коммерческая ветка'});
+  await s.lc9ChangeOrgLinks(aid.account_id,admin.user.credential_revision,{command:'classify_branch',unit_id:commercial.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Явная коммерческая ветка'});
   const createShift=async(code,name,unit_id)=>{
    const sh=await create(aid.account_id,'work_shift',{code,name});
-   const binding=await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'bind_shift',shift_id:sh.id,unit_id,local_code:code,valid_from:saved.day,valid_to:null,note:'Точное закрепление смены'});
+   const binding=await s.lc9ChangeOrgLinks(aid.account_id,admin.user.credential_revision,{command:'bind_shift',shift_id:sh.id,unit_id,local_code:code,valid_from:saved.day,valid_to:null,note:'Точное закрепление смены'});
    return {id:sh.id,binding:binding.id,unit_id};
   };
   const ps=await createShift('C2A-P1','Производственная смена 1',saved.unit_id),otherPs=await createShift('C2A-P2','Производственная смена 2',saved.unit_id),cs=await createShift('C2A-C1','Коммерческая смена 1',commercial.id),crossCs=await createShift('C2A-C2','Коммерческая смена 2',commercial.id);
@@ -802,7 +837,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    assert.equal((await req('lc9/access-request',head.cookie,packet)).status,422);
   }
   const stale=await ok('lc9/access-request',head.cookie,leadPacket(stalePerson,'PRODUCTION_HEAD',unitScope(pendingBranch.id)));
-  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:pendingBranch.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Изменение унаследованной ветки перед решением'});
+  await s.lc9ChangeOrgLinks(aid.account_id,admin.user.credential_revision,{command:'classify_branch',unit_id:pendingBranch.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Изменение унаследованной ветки перед решением'});
   assert.equal((await req('lc9/access-request/change',admin.cookie,{id:stale.id,expected_revision:stale.rev,command:'create_account',login:'c2a-stale',note:'Устаревшее основание'})).status,409);
   await ok('lc9/access-request/change',head.cookie,{id:stale.id,expected_revision:stale.rev,command:'cancel',note:'Требуется новый запрос'});
   async function issueLead(p,key,scope,name){
@@ -992,7 +1027,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const areaB=await create(aid.account_id,'org_unit',{code:'C3-B',name:'Учебный участок B QA',kind:'Участок',parent_id:saved.unit_id});
   const areaC=await create(aid.account_id,'org_unit',{code:'C3-C',name:'Чужой производственный участок QA',kind:'Участок',parent_id:saved.unit_id});
   const outsideArea=await create(aid.account_id,'org_unit',{code:'C3-OUTSIDE',name:'Производственная область вне прав заявителя QA',kind:'Участок',parent_id:saved.site});
-  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:outsideArea.id,kind:'production',effective_from:saved.day,expected_revision:0,note:'Допустимая классификация за границей гранта заявителя'});
+  await s.lc9ChangeOrgLinks(aid.account_id,admin.user.credential_revision,{command:'classify_branch',unit_id:outsideArea.id,kind:'production',effective_from:saved.day,expected_revision:0,note:'Допустимая классификация за границей гранта заявителя'});
   const master=await leadershipPeople('MASTER','Мастер двух участков QA',areaA.id);
   const aWorker=await leadershipPeople('A-WORKER','Работник участка A QA',areaA.id);
   const bWorker=await leadershipPeople('B-WORKER','Работник участка B QA',areaB.id);
@@ -1007,7 +1042,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   }
   const forbiddenArea=await req('lc9/access-request',head.cookie,leadPacket(master,'LINE_MANAGER',unitScope(outsideArea.id)));
   assert.equal(forbiddenArea.status,403,await forbiddenArea.clone().text());assert.equal((await forbiddenArea.json()).error,'Дополнительная область вне полномочия заявителя');
-  const extraRequest=nativeBrowser?await nativeBrowser.requestArea({login:'first-head',password,personId:master.id,roleId:preset('LINE_MANAGER').id,areaId:areaB.id,validTo:areaPacket.valid_to,reason:areaPacket.reason}):await ok('lc9/access-request',head.cookie,areaPacket);
+  const extraRequest=nativeBrowser?await nativeBrowser.requestArea({login:'first-head',password:firstSecrets['first-head'],personId:master.id,roleId:preset('LINE_MANAGER').id,areaId:areaB.id,validTo:areaPacket.valid_to,reason:areaPacket.reason}):await ok('lc9/access-request',head.cookie,areaPacket);
   assert.equal((await req('lc9/access-request',head.cookie,areaPacket)).status,409);
   const requestInfo=(await ok('lc9/access-requests?mode=manage',admin.cookie)).items.find(x=>x.id===extraRequest.id);
   assert.equal(requestInfo.scope_unit,areaB.name??'Учебный участок B QA');assert.equal(requestInfo.scope.unit_id,areaB.id);assert.equal(requestInfo.account.id,masterLogin.account.id);
@@ -1165,7 +1200,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await readPerson(cWorker)).status,200);
   assert.deepEqual((await areaChoices()).map(x=>x.unit_id).sort(),[areaA.id,areaC.id].sort());
   const beforeBranchChange=(await ok('session',masterLogin.actual.cookie)).user.access_stamp;
-  await s.lc9ChangeOrgLinks(aid.account_id,1,{command:'classify_branch',unit_id:areaC.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Изменение унаследованной ветки после подтверждения области'});
+  await s.lc9ChangeOrgLinks(aid.account_id,admin.user.credential_revision,{command:'classify_branch',unit_id:areaC.id,kind:'commercial',effective_from:saved.day,expected_revision:0,note:'Изменение унаследованной ветки после подтверждения области'});
   assert.equal((await readPerson(cWorker)).status,404);assert.equal((await readPerson(aWorker)).status,200);
   assert.deepEqual((await areaChoices()).map(x=>x.unit_id),[areaA.id]);
   assert.notEqual((await ok('session',masterLogin.actual.cookie)).user.access_stamp,beforeBranchChange);
@@ -1284,7 +1319,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const [key,right] of [['HR','person.read_directory'],['CHANGE_AGENT','analytics.read'],['OBSERVER','center.read']]){
    const t={key,right,scope:{kind:'unit_tree',unit_id:saved.unit_id}};
    const profile=(await ok('lc9/access-requests?mode=mine',head.cookie)).roles.find(r=>r.code==='LC81_TWI_'+key);assert(profile,key);assert.deepEqual(profile.scopes,['unit_tree']);
-   const person=await s.changeDirectory(hid.account_id,1,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'QA6-'+key,display_name:'Учебный профиль '+key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Изолированная проверка штатной роли'}});
+   const person=await s.changeDirectory(hid.account_id,head.user.credential_revision,{type:'person',operation:'create',id:null,expected_revision:0,fields:{employee_code:'QA6-'+key,display_name:'Учебный профиль '+key,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null},initial:{valid_from:saved.day,mode:'day_5_2',workplace_ids:[work.id],reason:'Изолированная проверка штатной роли'}});
    const packet={person_id:person.id,employment_id:person.employment_id,role_id:profile.id,expected_policy_revision:profile.policy_revision,scope:t.scope,valid_to:plus(saved.day,30),reason:'Приёмка точного штатного профиля'};
    assert.equal((await req('lc9/access-request',head.cookie,{...packet,scope:{kind:'unit_tree',unit_id:foreign.id}})).status,422,key);
    assert.equal((await req('lc9/access-request',head.cookie,{...packet,scope:{kind:'self'}})).status,422,key);
@@ -1320,8 +1355,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   if(nativeBrowser){
    await nativeBrowser.inspectEffect({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title});
    const matrixCases=[
-    {login:'first-admin',password,profiles:['ACCESS_ADMIN','REFERENCE_ADMIN']},
-    {login:'first-head',password,profiles:['UNIT_HEAD','CHIEF_ENGINEER']},
+    {login:'first-admin',password:firstSecrets['first-admin'],profiles:['ACCESS_ADMIN','REFERENCE_ADMIN']},
+    {login:'first-head',password:firstSecrets['first-head'],profiles:['UNIT_HEAD','CHIEF_ENGINEER']},
     {login:'first-twi',password:newer,profiles:['TWI_PORTAL_HEAD','TWI_EFFECT_PLANNER','INSTRUCTOR_STATUS_REGISTRAR']},
     {login:'ordinary',password:employee.issued_password,profiles:['EMPLOYEE','DIRECTOR']},
     {login:'ordinary-twi-0',password:instructor.account.issued_password,profiles:['INSTRUCTOR','SOP_AUTHOR']},
@@ -1712,7 +1747,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await stop();await boot({});
   admin=await login('first-admin');head=await login('first-head');
   assert(!s.session(employee.id,worker.user.credential_revision).permissions.includes('sop.approval.director'));
-  assert(!s.session(tid.account_id,2).permissions.includes('instructor.status.confirm'));
+  assert(!s.session(tid.account_id,twiRevision).permissions.includes('instructor.status.confirm'));
   assert(!s.session(registrarAccount.id,registrarLogin.user.credential_revision).permissions.includes('instructor.status.confirm'));
   // Revoke authoring separately from instructor access; no residual floor.
   const instructorAgain=await login('ordinary-twi-0',instructor.account.issued_password);
@@ -1947,9 +1982,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await ok('library/current-card?document_id='+nativeDraft.id,learnerAgain.cookie)).revision.revision_id,nativeRevision);
   console.log('LC95_CLEAN4D2C2_NATIVE_EXPLICIT_AUTHOR_GRANT_AND_REVOKE_NO_RECEIPT_BYPASS_OK');
   // Future employment change must not strand the sole access administrator.
-  const old=s.employmentDetail(hid.account_id,1,aid.employment_id);
-  await assert.rejects(s.transferEmployment(hid.account_id,1,{id:aid.employment_id,expected_revision:old.rev,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null,valid_from:plus(saved.day,1),mode:'day_5_2',workplace_ids:[],reason:'Попытка убрать кадровое основание единственного администратора'}),reject(409));
-  assert.equal(s.employmentDetail(hid.account_id,1,aid.employment_id).valid_to,null);
+  const old=s.employmentDetail(hid.account_id,head.user.credential_revision,aid.employment_id);
+  await assert.rejects(s.transferEmployment(hid.account_id,head.user.credential_revision,{id:aid.employment_id,expected_revision:old.rev,unit_id:saved.unit_id,profession_id:prof.id,position_id:null,shift_id:null,valid_from:plus(saved.day,1),mode:'day_5_2',workplace_ids:[],reason:'Попытка убрать кадровое основание единственного администратора'}),reject(409));
+  assert.equal(s.employmentDetail(hid.account_id,head.user.credential_revision,aid.employment_id).valid_to,null);
   await assert.rejects(async()=>s.lc9OwnerAccessAppointment({mode:'appoint',person_id:emp.id,login:null,password:null,reason:'Не HTTP',confirmed:true}),reject(403));
   await stop();await boot({firstSetup:true,ownerMaintenance:true});
   const accessGrant=aid.grants.find(g=>g.key==='access_admin').grant_id;
@@ -1961,7 +1996,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await assert.rejects(s.lc9OwnerAccessRevoke({grant_id:accessGrant,reason:'Вход не проверен',confirmed:true}),reject(409));
   await login('ordinary',employee.issued_password);
   await s.lc9OwnerAccessRevoke({grant_id:accessGrant,reason:'Преемник проверил вход',confirmed:true});
-  assert(!s.session(aid.account_id,1).lc9_admin.access);assert(s.session(aid.account_id,1).lc9_admin.reference);assert(s.session(employee.id,worker.user.credential_revision).lc9_admin.access);
+  assert(!s.session(aid.account_id,admin.user.credential_revision).lc9_admin.access);assert(s.session(aid.account_id,admin.user.credential_revision).lc9_admin.reference);assert(s.session(employee.id,worker.user.credential_revision).lc9_admin.access);
   await stop();await boot({});
   const backup=await s.copyCheckpoint(copy);copyStore=await openSecureQA({dataDir:copy});assert.equal(copyStore.authenticate('setup',password),null);
   assert(/^[a-f0-9]{64}$/.test(backup.sha256));

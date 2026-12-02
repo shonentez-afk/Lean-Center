@@ -17,7 +17,7 @@ async function freePort(){
 }
 test('RELEASE-2B isolated native server package, resources, clean-only startup and restart',{timeout:240000},async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-native-package-')),staged=path.join(root,'staged'),target=path.join(root,'runtime'),data=path.join(root,'new-data'),legacy=path.join(root,'legacy-data');
- const password=randomBytes(24).toString('base64url'),env={PATH:process.env.PATH,HOME:root,LC81_QA:'1',LC81_LOOPBACK_ONLY:'1',LC81_ORIGIN:origin,LC81_SCHEDULER_DISABLED:'1'};
+ const password=randomBytes(24).toString('base64url'),firstSecrets=Object.fromEntries(['pkg-admin','pkg-head','pkg-twi'].map(name=>[name,randomBytes(24).toString('base64url')])),personalSecrets={},env={PATH:process.env.PATH,HOME:root,LC81_QA:'1',LC81_LOOPBACK_ONLY:'1',LC81_ORIGIN:origin,LC81_SCHEDULER_DISABLED:'1'};
  let running=null,legacyStore=null,manifest;
  async function stop(){
   if(!running)return;const {child,done}=running;running=null;let timer;
@@ -40,7 +40,7 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
   assert(health,'Staged health did not respond');assert.equal(health.ok,true);assert.equal(health.complete,false);assert.equal(health.sourceCommit,manifest.sourceCommit);
   const request=(route,cookie=null,body=undefined)=>fetch(base+route,{headers:{...(cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{Origin:origin,'X-LC81-Request':'1','Content-Type':'application/json'})},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(30000)});
   const ok=async(route,cookie,body)=>{const r=await request('/api/lc81/'+route,cookie,body);assert.equal(r.status,200,route);return r.json()};
-  const login=async name=>{const r=await request('/api/lc81/login',null,{login:name,password});assert.equal(r.status,200,name);return {cookie:r.headers.get('set-cookie').split(';')[0],user:(await r.json()).user}};
+  const login=async(name,secret=personalSecrets[name]??firstSecrets[name]??password)=>{const r=await request('/api/lc81/login',null,{login:name,password:secret});assert.equal(r.status,200,name);return {cookie:r.headers.get('set-cookie').split(';')[0],user:(await r.json()).user}};
   return {request,ok,login};
  }
  function refused(entry,extra,reason){
@@ -105,16 +105,44 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
   }
   let op=await client.login('setup');assert.deepEqual(op.user.permissions,[]);assert.equal(op.user.first_setup,'operator');
   const plan={request_id:randomUUID(),expected_revision:1,enterprise:{code:'PKG1',name:'Учебный пакет LC9'},unit:{code:'PKG2',name:'Учебный участок',kind:'Участок',branch:'production'},people:[
-   {employee_code:'P01',display_name:'Администратор пакета',login:'pkg-admin',password,roles:['access_admin','reference_admin']},
-   {employee_code:'P02',display_name:'Руководитель участка',login:'pkg-head',password,roles:['unit_head']},
-   {employee_code:'P03',display_name:'Руководитель TWI',login:'pkg-twi',password,roles:['twi_portal_head']}
+   {employee_code:'P01',display_name:'Администратор пакета',login:'pkg-admin',password:firstSecrets['pkg-admin'],roles:['access_admin','reference_admin']},
+   {employee_code:'P02',display_name:'Руководитель участка',login:'pkg-head',password:firstSecrets['pkg-head'],roles:['unit_head']},
+   {employee_code:'P03',display_name:'Руководитель TWI',login:'pkg-twi',password:firstSecrets['pkg-twi'],roles:['twi_portal_head']}
   ]};
   const preview=await client.ok('lc9/first-setup/preview',op.cookie,plan);
   const configured=await client.ok('lc9/first-setup/configure',op.cookie,{plan,confirmation:preview.confirmation,confirmed:true});assert.equal(configured.phase,'configured');
   await stop();client=await start();op=await client.login('setup');
   assert.deepEqual((await client.ok('lc9/first-setup',op.cookie)).roster,configured.roster);
-  for(const name of ['pkg-admin','pkg-head','pkg-twi'])assert.equal((await client.login(name)).user.first_setup,'verification');
-  assert((await client.ok('lc9/first-setup',op.cookie)).can_close);
+  const roster=()=>client.ok('lc9/first-setup',op.cookie);
+  const cannotClose=async()=>{assert(!(await roster()).can_close);assert.equal((await client.request('/api/lc81/lc9/first-setup/finish',op.cookie,{expected_revision:2,confirmed:true})).status,422)};
+  async function personalLogin(name,issued){
+   const a=await client.login(name,issued),twin=await client.login(name,issued);
+   assert(a.user.password_change_required&&twin.user.password_change_required);
+   assert.deepEqual(a.user.permissions,[]);
+   assert.equal((await client.request('/api/lc81/resources?action=person.read_directory',a.cookie)).status,403);
+   assert.equal((await roster()).roster.find(r=>r.login===name).login_verified,false);await cannotClose();
+   const next=randomBytes(24).toString('base64url');
+   await client.ok('password/change',a.cookie,{current_password:issued,new_password:next});
+   assert.equal((await client.request('/api/lc81/session',twin.cookie)).status,401);
+   assert.equal((await client.request('/api/lc81/login',null,{login:name,password:issued})).status,401);
+   assert.equal((await roster()).roster.find(r=>r.login===name).login_verified,false);await cannotClose();
+   personalSecrets[name]=next;
+   const fresh=await client.login(name);assert.equal(fresh.user.first_setup,'verification');assert(!fresh.user.password_change_required);return fresh;
+  }
+  assert(configured.roster.every(r=>r.password_change_required&&!r.login_verified));
+  const verified={};for(const name of ['pkg-admin','pkg-head','pkg-twi'])verified[name]=await personalLogin(name,firstSecrets[name]);
+  assert((await roster()).can_close);
+  const resetSecret=randomBytes(24).toString('base64url'),old=personalSecrets['pkg-admin'],adminRow=(await roster()).roster.find(r=>r.login==='pkg-admin');
+  await client.ok('lc9/first-setup/reset',op.cookie,{account_id:adminRow.account_id,expected_revision:adminRow.credential_revision,password:resetSecret,confirmed:true});
+  assert.equal((await client.request('/api/lc81/session',verified['pkg-admin'].cookie)).status,401);
+  assert.equal((await client.request('/api/lc81/login',null,{login:'pkg-admin',password:old})).status,401);
+  assert((await roster()).roster.filter(r=>r.login!=='pkg-admin').every(r=>r.login_verified));await cannotClose();
+  // Persist the reset and gate through a real process restart.
+  await stop();client=await start();op=await client.login('setup');await cannotClose();
+  assert((await roster()).roster.find(r=>r.login==='pkg-admin').password_change_required);
+  await personalLogin('pkg-admin',resetSecret);
+  assert((await roster()).can_close);
+  console.log('LC95_RELEASE5A_R1_EXACT_ARCHIVE_FIRST_PASSWORD_AND_RESET_OK');
   assert.deepEqual(await client.ok('lc9/first-setup/finish',op.cookie,{expected_revision:2,confirmed:true}),{phase:'closed',rev:3});
   await stop();client=await start();
   const admin=await client.login('pkg-admin'),head=await client.login('pkg-head');
