@@ -74,6 +74,10 @@ jobs:
         run: |
           set -euo pipefail
           node --test tests/lc9-unit-head-owner.test.mjs
+      - name: RELEASE-5B full-year scenario input consistency (no database writes)
+        run: |
+          set -euo pipefail
+          node --test tests/lc9-demo-plan.test.mjs
       - name: E2 provision independent QR decoder from signed Ubuntu mirrors
         shell: bash
         run: |
