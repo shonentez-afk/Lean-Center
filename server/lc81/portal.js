@@ -115,9 +115,20 @@ function table(headers,values,{wide=false}={}){
  for(const row of values){const r=el('tr');for(const [i,v] of row.entries()){
   const d=el('td');d.dataset.label=headers[i]??'';
   if(v instanceof Element&&(v.matches('button,a')||v.querySelector('button,a'))){interactive=true;d.classList.add('lc81-action-cell')}
-  d.append(v instanceof Node?v:el('span',v??'—'));r.append(d)
+  if(v instanceof Node)d.append(v);
+  else{
+   const span=el('span',v??'—');
+   // Keep ISO calendar dates readable even in narrow mobile registries.
+   if(typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v))span.classList.add('lc81-date-value');
+   d.append(span);
+  }
+  r.append(d)
  }b.append(r)}
- t.append(b);wrap.append(t);if(interactive&&!wide)wrap.classList.add('lc81-action-table');if(wide)wrap.classList.add('lc81-wide-table');return wrap
+ t.append(b);wrap.append(t);
+ if(wide)wrap.classList.add('lc81-wide-table');
+ else if(interactive)wrap.classList.add('lc81-action-table');
+ else if(headers.length>=4)wrap.classList.add('lc81-readonly-table');
+ return wrap
 }
 function input(name,label,type='text',required=true){const n=el('input');n.name=name;n.type=type;n.required=required;if(type==='password')n.autocomplete='new-password';const l=el('label',label,'field');l.append(n);return l}
 function select(name,label,items){const s=el('select');s.name=name;s.required=true;for(const [id,title] of items){const o=el('option',title);o.value=id;s.append(o)}const l=el('label',label,'field');l.append(s);return l}

@@ -96,6 +96,10 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 
 .lc834-photo{display:block;max-width:min(100%,640px);height:auto;margin:10px 0;border:1px solid var(--line)}.lc81-form textarea{width:100%;min-height:100px;resize:vertical;box-sizing:border-box}
 
+/* RELEASE-1B: dates are atomic values, not break-anywhere prose.
+   Multi-column readonly registries use the same mobile record layout as
+   interactive ones. Explicit wide matrices keep the existing worksheet. */
+.lc81-rows td>.lc81-date-value{white-space:nowrap;overflow-wrap:normal;word-break:normal}
 /* E4 mobile UX: actions remain reachable; only actual matrices retain wide scroll. */
 .lc81-settings-guard,.lc81-pending-hash{border:1px solid var(--border,#bbb);padding:10px;border-radius:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
 .lc81-settings-guard p{flex-basis:100%;margin:0}.lc81-settings-guard[hidden],.lc81-pending-hash[hidden]{display:none}
@@ -105,16 +109,16 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
  .lc81-form input:not([type=checkbox]):not([type=radio]),.lc81-form select,.lc81-form textarea,.lc81-form button{min-width:0;max-width:100%;box-sizing:border-box}
  .lc81-form select,.lc81-form input:not([type=checkbox]):not([type=radio]),.lc81-form textarea{width:100%}
  .lc81-form label,.lc81-form button{overflow-wrap:anywhere;white-space:normal}
- .lc81-action-table{overflow:visible;max-height:none;min-width:0}
- .lc81-action-table table,.lc81-action-table tbody{display:block;width:100%;min-width:0}
- .lc81-action-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
- .lc81-action-table tr{display:flex;flex-direction:column;border:1px solid var(--border,#bbb);border-radius:8px;margin:8px 0;padding:8px;gap:4px;min-width:0}
- .lc81-action-table td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px;align-items:start;white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;border:0;padding:5px}
- .lc81-action-table td::before{content:attr(data-label);font-size:.85em;color:var(--muted,#666)}
- .lc81-action-table td>*{min-width:0;max-width:100%}
- .lc81-action-table td.lc81-action-cell{order:-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
- .lc81-action-table td.lc81-action-cell::before{display:none}
- .lc81-action-table button,.lc81-action-table a{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+ :is(.lc81-action-table,.lc81-readonly-table){overflow:visible;max-height:none;min-width:0}
+ :is(.lc81-action-table,.lc81-readonly-table) table,:is(.lc81-action-table,.lc81-readonly-table) tbody{display:block;width:100%;min-width:0}
+ :is(.lc81-action-table,.lc81-readonly-table) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ :is(.lc81-action-table,.lc81-readonly-table) tr{display:flex;flex-direction:column;border:1px solid var(--border,#bbb);border-radius:8px;margin:8px 0;padding:8px;gap:4px;min-width:0}
+ :is(.lc81-action-table,.lc81-readonly-table) td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px;align-items:start;white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;border:0;padding:5px}
+ :is(.lc81-action-table,.lc81-readonly-table) td::before{content:attr(data-label);font-size:.85em;color:var(--muted,#666)}
+ :is(.lc81-action-table,.lc81-readonly-table) td>*{min-width:0;max-width:100%}
+ :is(.lc81-action-table,.lc81-readonly-table) td.lc81-action-cell{order:-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+ :is(.lc81-action-table,.lc81-readonly-table) td.lc81-action-cell::before{display:none}
+ :is(.lc81-action-table,.lc81-readonly-table) button,:is(.lc81-action-table,.lc81-readonly-table) a{white-space:normal;overflow-wrap:anywhere;max-width:100%}
  .lc81-wide-table{overflow-x:auto;max-width:100%}
  .lc81-wide-table::before{content:'← Прокрутите матрицу →';display:block;position:sticky;left:0;padding:6px;font-size:.85em}
 }

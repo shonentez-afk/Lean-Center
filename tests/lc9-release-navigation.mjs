@@ -21,7 +21,7 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
  try{
   for(const width of report.widths){
    const covered=new Set(),visited=new Set();
-   let intended=0,passed=0,historyChecks=0;
+   let intended=0,passed=0,historyChecks=0,dateChecks=0,readonlyRows=0;
    for(const [index,x] of cases.entries()){
     const account='case-'+String(index+1).padStart(2,'0'),ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:900}}),page=await ctx.newPage();
     const errors=[],dialogs=[],httpErrors=[];
@@ -46,7 +46,16 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
      await active.waitFor({state:'attached'});await ready(page);
      const state=await page.evaluate(()=>{
       const root=document.documentElement,content=document.getElementById('content'),status=document.getElementById('status'),heading=document.querySelector('#page-heading h1');
-      return {page:history.state?.lc81Page??null,heading:heading?.textContent?.trim()||'',visibleHeading:!!heading?.getClientRects().length,children:content?.childElementCount||0,contentVisible:!!content?.getClientRects().length,active:document.querySelectorAll('#nav [aria-current="page"]').length,error:status&&!status.hidden&&status.classList.contains('error')?status.textContent.trim():null,overflow:Math.max(0,root.scrollWidth-innerWidth)};
+      const dates=[...content.querySelectorAll('.lc81-rows:not(.lc81-wide-table) td > span')].filter(e=>/^\d{4}-\d{2}-\d{2}$/.test(e.textContent.trim())&&e.getClientRects().length);
+      // Measure the actual text fragments, not merely document overflow.
+      const wrappedDates=dates.filter(e=>{
+       const range=document.createRange();range.selectNodeContents(e);
+       return new Set([...range.getClientRects()].filter(r=>r.width>0).map(r=>Math.round(r.top))).size>1;
+      }).length;
+      const records=[...content.querySelectorAll('.lc81-readonly-table tbody tr')].filter(e=>e.getClientRects().length);
+      const invalidRecordRows=innerWidth<=768?records.filter(e=>getComputedStyle(e).display!=='flex').length:0;
+      const invalidWideTables=[...content.querySelectorAll('.lc81-wide-table table')].filter(e=>e.getClientRects().length&&getComputedStyle(e).display!=='table').length;
+      return {page:history.state?.lc81Page??null,heading:heading?.textContent?.trim()||'',visibleHeading:!!heading?.getClientRects().length,children:content?.childElementCount||0,contentVisible:!!content?.getClientRects().length,active:document.querySelectorAll('#nav [aria-current="page"]').length,error:status&&!status.hidden&&status.classList.contains('error')?status.textContent.trim():null,overflow:Math.max(0,root.scrollWidth-innerWidth),dates:dates.length,wrappedDates,readonlyRows:records.length,invalidRecordRows,invalidWideTables};
      });
      assert.equal(state.page,action,'History must point to the rendered section');
      assert.equal(state.active,1,'Exactly one current menu item');
@@ -54,11 +63,15 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
      assert(state.contentVisible&&state.children>0,'Authorized destination rendered empty');
      assert.equal(state.error,null,'Visible navigation error: '+state.error);
      assert(state.overflow<=2,'Horizontal page overflow '+state.overflow+' px');
+     assert.equal(state.wrappedDates,0,'Date text broke into multiple lines');
+     assert.equal(state.invalidRecordRows,0,'Readonly registry did not use the responsive record layout');
+     assert.equal(state.invalidWideTables,0,'Wide worksheet became a card list');
+     dateChecks+=state.dates;readonlyRows+=state.readonlyRows;
      if(source==='menu'&&await page.locator('#menu').isVisible()){
       assert.equal(await page.locator('#menu').getAttribute('aria-expanded'),'false','Mobile menu did not close');
       assert(await page.locator('#page-heading h1').evaluate(e=>e===document.activeElement),'Focus not returned to the mobile heading');
      }
-     report.results.push({width,account,profiles,action,source,heading:state.heading,overflow:state.overflow,checkMs:Math.round(performance.now()-began)});
+     report.results.push({width,account,profiles,action,source,heading:state.heading,overflow:state.overflow,dates:state.dates,wrappedDates:state.wrappedDates,readonlyRows:state.readonlyRows,checkMs:Math.round(performance.now()-began)});
      if(source==='landing'||source==='menu'){
       visited.add(action);passed++;
       const k=width+':'+action;
@@ -130,9 +143,10 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
      await ctx.close();await save();
     }
    }
-   report.coverage.push({width,profiles:[...covered].sort(),distinctActions:[...visited].sort(),intended,passed,historyChecks});
+   report.coverage.push({width,profiles:[...covered].sort(),distinctActions:[...visited].sort(),intended,passed,historyChecks,dateChecks,readonlyRows});
    await save();
    assert.equal(covered.size,24,'Incomplete native role coverage at '+width);
+   assert(dateChecks>0&&readonlyRows>0,'Missing date/readonly registry test coverage at '+width);
    if(passed!==intended)report.issues.push({width,where:'coverage',message:'Visited '+passed+' of '+intended+' visible destinations'});
   }
  }finally{await save()}
