@@ -43,7 +43,7 @@ import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
 import {passwordChangeRequired,requirePasswordChange,checkTemporaryPasswordIntegrity} from './lc9-temporary-password.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,canConductAssignedPractical,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
-import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS} from './access-contract.mjs';
+import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS,LC9_PERMISSIONS,LC9_MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
 import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,matrixPeriodCorrectionPreview,correctMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixLayoutOptions,saveMatrixLayout,archiveMatrixLayout,applyMatrixLayout,checkMatrixLayoutIntegrity,matrixPeriodRuleOptions,changeMatrixPeriodRule} from './matrix-periods.mjs';
@@ -412,6 +412,8 @@ function projectView(db,a,action,data,d){
  const view=qualityView(db,trainingAccess(db,a,d),action,data),t=one(db,'SELECT kind,followup_assignment_id FROM action_item WHERE id=?',[data.id]);
  return {...view,can_implement:a.bootstrap!==1&&['open','in_progress','ineffective'].includes(view.state)&&canImplementOwnTask(db,security(db,a.id),a.id,data.id,d)&&(t.kind!=='trainee_training'||!!t.followup_assignment_id)&&(t.kind!=='instructor_training'||!!t.followup_assignment_id)};
 }
+const policyCatalogue=db=>isCleanLc9(db)?LC9_PERMISSIONS:PERMISSIONS;
+const managerPolicy=db=>isCleanLc9(db)?LC9_MANAGER_PERMISSIONS:MANAGER_PERMISSIONS;
 function permissionsFor(db,a){
  if(a.bootstrap===1)return [...READ_ACTIONS,...DIRECTORY_COMMANDS,...DETAIL_ACTIONS,...LIBRARY_COMMANDS.filter(x=>x!=='frv.finalize')]; // Unbound bootstrap cannot perform personal decisions.
  const d=day(db),s=security(db,a.id),out=new Set();
@@ -422,7 +424,7 @@ function permissionsFor(db,a){
   const policy=s.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
   for(const p of policy?.permissions||[])out.add(p);
  }
- return PERMISSIONS.filter(p=>out.has(p));
+ return policyCatalogue(db).filter(p=>out.has(p));
 }
 function createAccountRecord(db,actor,input,revision,delegated=false){
  if(!delegated)requireAdmin(db,actor,revision);must(keys(input,['person_id','login','password','generate']),400,'Неверные поля аккаунта');
@@ -492,8 +494,12 @@ function checkPrivate(db){
  const cfg=config(db);
  must(isId(cfg.site)&&isId(cfg.admin)&&isId(cfg.manager)&&cfg.admin!==cfg.manager&&admins.length===1&&admins[0].state==='active'&&roleRow(db,cfg.admin)&&roleRow(db,cfg.manager)&&rootUnit(db,cfg.site)===cfg.site,503,'Нарушена целостность начального администратора');
  for(const a of rows(db,'SELECT login,password_hash FROM lc81_account'))must(normalizeLogin(a.login)===a.login&&validHash(a.password_hash),503,'Повреждены данные авторизации');
+ const native=isCleanLc9(db);
  for(const p of rows(db,'SELECT * FROM lc81_policy')){
   const ps=JSON.parse(p.permissions_json);must(Array.isArray(ps)&&new Set(ps).size===ps.length&&ps.every(x=>PERMISSIONS.includes(x))&&p.role_id!==cfg.admin,503,'Неверная политика');
+  // Fail closed on a pre-release/altered checkpoint. Do not silently strip
+  // a persisted permission, upgrade its revision or alter any old database.
+  if(native)must(ps.every(x=>LC9_PERMISSIONS.includes(x)),503,'Исключённое архивное право в чистой базе LC9');
  }
  must(!!one(db,'SELECT role_id FROM lc81_policy WHERE role_id=?',[cfg.manager]),503,'Нет политики управляющего');
  checkApprovalIntegrity(db);
@@ -680,7 +686,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     must(admin!==manager,422,'Административная и рабочая роли должны различаться');
     for(const [k,v] of [['site_id',site],['admin_role_id',admin],['manager_role_id',manager]])current.run('INSERT INTO lc81_meta VALUES(?,?)',[k,v]);
     if(seed)current.run("INSERT INTO lc81_meta VALUES('migrated_snapshot_sha256',?)",[seed.snapshot.manifest.snapshot_sha256]);
-    current.run('INSERT INTO lc81_policy VALUES(?,1,?)',[manager,JSON.stringify(MANAGER_PERMISSIONS)]);
+    current.run('INSERT INTO lc81_policy VALUES(?,1,?)',[manager,JSON.stringify(managerPolicy(current))]);
     const id=uuid();current.run('INSERT INTO lc81_account(id,person_id,login,password_hash,state,bootstrap,created_at) VALUES(?,NULL,?,?,\'active\',1,?)',[id,normalizeLogin(login),hashPassword(password),at()]);
     audit(current,id,seed?'bootstrap.migrated':'bootstrap',id);
     if(!seed)installMissingRolePresets(current,[admin,manager],payload=>domainCreate(current,'business_role',payload),roleId=>audit(current,id,'role.preset.install',roleId));
@@ -809,7 +815,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     employment:rows(db,'SELECT id,person_id,unit_id,valid_from,valid_to,rev FROM person_assignment ORDER BY valid_from DESC,id'),
     policies:rows(db,'SELECT * FROM lc81_policy').map(p=>({role_id:p.role_id,revision:p.revision,permissions:JSON.parse(p.permissions_json)})),
     grants:rows(db,'SELECT id,account_id,role_id,assignment_id,employment_id,scope_json,policy_revision,state,valid_from,valid_to,revoked_at FROM lc81_grant ORDER BY issued_at DESC,id').map(g=>{const x={...g,scope:JSON.parse(g.scope_json)};const cfg=config(db),status=grantStatus(db,x,day(db),cfg.site);return {...x,status,...grantBindingView(db,x,cfg.site,[cfg.admin,cfg.manager],status)}}),
-    actions:PERMISSIONS,lc9_managed_roles:rows(db,'SELECT id FROM business_role WHERE archived=0').filter(r=>managedTemplate(db,r.id)).map(r=>r.id),audit:auditView(db),site:config(db).site,protectedRoles:[config(db).admin,config(db).manager],rolePresets:rolePresetStatus(db,[config(db).admin,config(db).manager])};
+    actions:policyCatalogue(db),lc9_managed_roles:rows(db,'SELECT id FROM business_role WHERE archived=0').filter(r=>managedTemplate(db,r.id)).map(r=>r.id),audit:auditView(db),site:config(db).site,protectedRoles:[config(db).admin,config(db).manager],rolePresets:rolePresetStatus(db,[config(db).admin,config(db).manager])};
   })},
   // Transitional QA entry. Final reference/access administrator profiles are
   // separate work; do not grant these commands to ordinary role assignments.
@@ -1032,7 +1038,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     requireAdmin(db,actor,revision);must(keys(input,['role_id','revision','permissions']),400,'Неверные поля политики');
     const {role_id,revision:policyRevision,permissions}=input;
     must(roleRow(db,role_id)&&role_id!==config(db).admin&&role_id!==config(db).manager&&!managedTemplate(db,role_id),403,'Системная или версионная политика защищена');
-    must(Array.isArray(permissions)&&permissions.length<=PERMISSIONS.length&&new Set(permissions).size===permissions.length&&permissions.every(p=>PERMISSIONS.includes(p)),422,'Неизвестное право');
+    const catalogue=policyCatalogue(db);
+    must(Array.isArray(permissions)&&permissions.length<=catalogue.length&&new Set(permissions).size===permissions.length&&permissions.every(p=>catalogue.includes(p)),422,'Неизвестное право');
     must(validAdministrativePolicy(permissions),422,'Административный профиль нельзя смешивать с рабочими, подписными и финансовыми полномочиями в одной политике');
     const old=one(db,'SELECT revision FROM lc81_policy WHERE role_id=?',[role_id]);must(policyRevision===(old?.revision||0),409,'Политика изменилась');
     db.run('INSERT INTO lc81_policy VALUES(?,?,?) ON CONFLICT(role_id) DO UPDATE SET revision=excluded.revision,permissions_json=excluded.permissions_json',[role_id,policyRevision+1,JSON.stringify([...permissions].sort())]);
@@ -1713,8 +1720,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     requireAdmin(db,actor,revision);must(keys(input,['revision']),400,'Неверные поля политики');
     const id=config(db).manager,old=one(db,'SELECT * FROM lc81_policy WHERE role_id=?',[id]);
     must(old&&old.revision===input.revision,409,'Политика изменилась');
-    if(JSON.stringify([...JSON.parse(old.permissions_json)].sort())===JSON.stringify([...MANAGER_PERMISSIONS].sort()))return {revision:old.revision};
-    db.run('UPDATE lc81_policy SET revision=revision+1,permissions_json=? WHERE role_id=?',[JSON.stringify(MANAGER_PERMISSIONS),id]);
+    const permissions=managerPolicy(db);
+    if(JSON.stringify([...JSON.parse(old.permissions_json)].sort())===JSON.stringify([...permissions].sort()))return {revision:old.revision};
+    db.run('UPDATE lc81_policy SET revision=revision+1,permissions_json=? WHERE role_id=?',[JSON.stringify(permissions),id]);
     audit(db,actor,'policy.manager_upgrade',id);
     return {revision:old.revision+1};
    });

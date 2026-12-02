@@ -62,4 +62,9 @@ export const LC9_REFERENCE_PERMISSIONS=Object.freeze(['lc9.reference.admin','org
 export const LC9_ACCESS_PERMISSIONS=Object.freeze(['lc9.access.admin']);
 export const PERMISSIONS=Object.freeze([...READ_ACTIONS,...COMMAND_ACTIONS,...DETAIL_ACTIONS,...LC9_ADMIN_ACTIONS]);
 export const MANAGER_PERMISSIONS=Object.freeze(PERMISSIONS.filter(k=>!SOP_APPROVAL_COMMANDS.includes(k)&&!LC9_ADMIN_ACTIONS.includes(k)&&k!=='task.handoff'&&!['instructor.status.confirm','instructor.status.close'].includes(k)));
+// The common QA contract still serves the separate historical test suite.
+// A clean LC9 database must never persist either archive permission.
+export const LC9_RETIRED_PERMISSIONS=Object.freeze(['audit.history.read','audit.history.import']);
+export const LC9_PERMISSIONS=Object.freeze(PERMISSIONS.filter(k=>!LC9_RETIRED_PERMISSIONS.includes(k)));
+export const LC9_MANAGER_PERMISSIONS=Object.freeze(MANAGER_PERMISSIONS.filter(k=>LC9_PERMISSIONS.includes(k)));
 export const REFERENCE_CREATE_TYPES=Object.freeze(['person','org_unit','business_role','role_assignment','person_assignment']);

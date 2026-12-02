@@ -6,6 +6,8 @@ import fs from 'node:fs/promises';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {PERMISSIONS,MANAGER_PERMISSIONS,LC9_PERMISSIONS,LC9_MANAGER_PERMISSIONS,LC9_RETIRED_PERMISSIONS} from '../server/lc81/access-contract.mjs';
+import {COPY_PERMISSIONS} from '../server/lc81/lc9-role-templates.mjs';
 import {pilotSql} from '../server/lc74-store.mjs';
 import {rows,one,tx,applyEvent} from '../src/core/db.js';
 import {verifyDomainEvents} from '../src/modules/library/domain.js';
@@ -74,6 +76,14 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // new wizard; it never receives the new marker or a new bootstrap secret.
   legacyStore=await openSecureQA({dataDir:legacy,initialize:true,login:'legacy',password,siteTimeZone:'UTC'});
   const legacyAdmin=legacyStore.authenticate('legacy',password);
+  assert.deepEqual(LC9_RETIRED_PERMISSIONS,['audit.history.read','audit.history.import']);
+  assert.deepEqual(PERMISSIONS.filter(k=>!LC9_PERMISSIONS.includes(k)).sort(),[...LC9_RETIRED_PERMISSIONS].sort());
+  assert.deepEqual(MANAGER_PERMISSIONS.filter(k=>!LC9_MANAGER_PERMISSIONS.includes(k)).sort(),[...LC9_RETIRED_PERMISSIONS].sort());
+  const legacyPolicies=legacyStore.adminData(legacyAdmin.id,legacyAdmin.credential_revision);
+  for(const k of LC9_RETIRED_PERMISSIONS){
+   assert(legacyPolicies.actions.includes(k));assert(legacyPolicies.policies.some(p=>p.permissions.includes(k)));
+   assert(!COPY_PERMISSIONS.includes(k));
+  }
   assert.throws(()=>legacyStore.lc9FirstSetup(legacyAdmin.id,1),reject(403));await legacyStore.close();legacyStore=null;
   await assert.rejects(openSecureQA({dataDir:legacy,firstSetup:true}),reject(409));
   await boot({initialize:true,firstSetup:true,login:'setup',password,siteTimeZone:'UTC'});
@@ -1961,6 +1971,14 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   {
    const bytes=await fs.readFile(path.join(copy,'secure.lc81')),magic=Buffer.from('LC81QA1\n'),{SQL}=await pilotSql(),db=new SQL.Database(new Uint8Array(bytes.subarray(magic.length+65)));
    try{
+    const policies=rows(db,'SELECT role_id,permissions_json FROM lc81_policy');
+    assert(policies.length>=24);
+    const managerId=one(db,"SELECT value FROM lc81_meta WHERE key='manager_role_id'").value;
+    const manager=policies.find(p=>p.role_id===managerId);assert(manager);
+    assert.deepEqual(JSON.parse(manager.permissions_json),LC9_MANAGER_PERMISSIONS);
+    for(const p of policies)assert(JSON.parse(p.permissions_json).every(k=>LC9_PERMISSIONS.includes(k)),p.role_id+' contains an excluded permission');
+    assert.equal(one(db,'SELECT count(*) n FROM lc81_grant WHERE role_id=?',[managerId]).n,0,'Reserved technical role must never be granted');
+    console.log('LC95_RELEASE2_NATIVE_PERSISTED_PERMISSION_CATALOGUE_OK',policies.length);
     for(const [code,count] of [[AUDIT_CODE,20],[SELF_CODE,16],[PRACTICAL_CODE,11]]){
      const methods=trainingMethods(db,code).filter(m=>m.state==='active');
      assert.equal(methods.length,1,code);assert.equal(practicalCriteria(db,methods[0].id).length,count,code);
@@ -2121,6 +2139,29 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   }
   console.log('LC95_CLEAN_NEW_FIRST_SETUP_METHODS_AND_WORKING_ROLE_REQUESTS_OK');
   assert.throws(()=>copyStore.lc9FirstSetup(op.user.id,1),reject(403));await copyStore.close();copyStore=null;
+  // On the detached synthetic copy only, give a correctly checksummed
+  // checkpoint each retired permission. Opening must fail on policy
+  // integrity, not a bad checksum or a missing file. Never migrate it.
+  {
+   const file=path.join(copy,'secure.lc81'),magic=Buffer.from('LC81QA1\n'),original=await fs.readFile(file),{SQL}=await pilotSql();
+   try{
+    for(const forbidden of LC9_RETIRED_PERMISSIONS){
+     const db=new SQL.Database(new Uint8Array(original.subarray(magic.length+65)));
+     try{
+      const id=one(db,"SELECT value FROM lc81_meta WHERE key='manager_role_id'").value;
+      const p=one(db,'SELECT permissions_json FROM lc81_policy WHERE role_id=?',[id]);
+      db.run('UPDATE lc81_policy SET permissions_json=? WHERE role_id=?',[JSON.stringify([...JSON.parse(p.permissions_json),forbidden]),id]);
+      const body=Buffer.from(db.export());
+      await fs.writeFile(file,Buffer.concat([magic,Buffer.from(createHash('sha256').update(body).digest('hex')+'\n'),body]));
+     }finally{db.close()}
+     await assert.rejects(async()=>{const unexpected=await openSecureQA({dataDir:copy});await unexpected.close()},e=>e?.status===503&&e.lc81StorageStep==='CHECKPOINT'&&e.message==='Исключённое архивное право в чистой базе LC9',forbidden);
+     await assert.rejects(fs.access(path.join(copy,'writer.lock')),e=>e?.code==='ENOENT');
+    }
+   }finally{await fs.writeFile(file,original)}
+   copyStore=await openSecureQA({dataDir:copy});assert.equal(copyStore.authenticate('setup',password),null);
+   await copyStore.close();copyStore=null;
+   console.log('LC95_RELEASE2_NATIVE_RETIRED_POLICY_CHECKPOINT_FAIL_CLOSED_OK',LC9_RETIRED_PERMISSIONS.length);
+  }
   // Simulate an already lost admin in an isolated checkpoint (not an API
   // path): corrupt neither history nor data, but revoke its final live grant.
   await stop();

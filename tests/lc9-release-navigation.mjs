@@ -9,7 +9,19 @@ import path from 'node:path';
 export async function inspectReleaseNavigation({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases}){
  const dir=evidenceDir?path.join(evidenceDir,'release-1'):null;
  if(dir)await fs.mkdir(dir,{recursive:true});
- const report={widths:[1440,390],expectedProfiles:24,accounts:cases.length,results:[],issues:[],coverage:[]};
+ const report={widths:[1440,390],expectedProfiles:24,accounts:cases.length,results:[],issues:[],coverage:[],retiredChecks:[]};
+ const retiredKey=k=>/^(audit\.history\.|program\.|training\.enrollment\.|preparation\.|credential\.|appointment\.|internship\.|adaptation\.|order\.|supplement\.)/.test(k);
+ // Exercise real authenticated endpoints once per account, separately
+ // from the existing 610 navigation visits and browser diagnostics.
+ const retiredRoutes=[
+  ...['history/options','history/list','history/detail','history/archive','program/options','program/detail','enrollment/options','enrollment/detail','preparation/options','preparation/fact-options','preparation/detail','order/options','order/detail','supplement/options','supplement/detail','mentor/candidate-options','mentor/candidate','mentor/options?kind=credential','mentor/options?kind=appointment'].map(p=>['GET','/api/lc81/'+p,404]),
+  ...['program.read','training.enrollment.read','preparation.read','credential.read','appointment.read','order.read','supplement.read','audit.history.read'].map(k=>['GET','/api/lc81/resources?action='+k,404]),
+  ...['history/preview','history/import','program/save','program/retire','enrollment/create','enrollment/change','preparation/fact','preparation/create','order/register','supplement/create','supplement/change','mentor/candidate','mentor/candidate-void'].map(p=>['POST','/api/lc81/'+p,404,{}]),
+  ...['credential','appointment'].map(kind=>['POST','/api/lc81/mentor/change',404,{kind,command:'register',id:null,expected_revision:0,fields:{}}]),
+  ...['/api/v1/head','/api/v1/snapshot','/api/v1/documents/'+'a'.repeat(64),'/index.html','/dist/index.html'].map(p=>['GET',p,404]),
+  ['POST','/api/v1/packages',404,{}],
+  ['POST','/api/lc81/admin/policy',403,{}],['POST','/api/lc81/admin/manager-policy',403,{}]
+ ];
  const captured=new Set();
  const actionKey=a=>String(a).replace(/[^a-zA-Z0-9._-]/g,'_');
  const save=async()=>{
@@ -106,9 +118,10 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
      assert.deepEqual([...keys].sort(),[...expected].sort(),'Visible menu differs from authorized account layout');
      assert.equal(new Set(keys).size,keys.length,'Duplicate menu destination');
      assert(start&&keys.includes(start),'Missing authorized landing destination');
-     assert(!keys.includes('audit.history.read'),'Retired history route is visible');
-     assert(!u.workspace_actions.some(k=>/^(program\.|training\.enrollment\.|preparation\.|credential\.|appointment\.|internship\.|adaptation\.)/.test(k)),'Retired workspace action in native session');
-     assert(!u.permissions.some(k=>/^(program\.|training\.enrollment\.|preparation\.|credential\.|appointment\.|internship\.|adaptation\.)/.test(k)),'Retired program/credential permission in native session');
+     assert(!keys.some(retiredKey),'Retired navigation action is visible');
+     assert(!u.workspace_actions.some(retiredKey),'Retired workspace action in native session');
+     assert(!u.permissions.some(retiredKey),'Retired permission in native session');
+     assert(![...(u.lc9_navigation.menu||[]),...(u.lc9_menu||[])].some(m=>retiredKey(m.action)),'Retired action in server-owned menu layout');
      intended+=keys.length;
      phase='landing:'+start;
      await screen(start,'landing');
@@ -134,6 +147,23 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
       await page.evaluate(()=>history.forward());
       await screen(opened.at(-1),'forward');
      }
+     if(width===1440&&failures===0){
+      phase='retired:http';
+      let denied=0;
+      for(const [method,route,status,data] of retiredRoutes){
+       const response=await page.request.fetch(origin+route,{method,headers:{origin,'x-lc81-request':'1'},...(method==='POST'?{data}:{})});
+       const actual=response.status();await response.dispose();
+       assert.equal(actual,status,method+' '+route+' must be denied under '+account);
+       denied++;
+      }
+      const again=await checked(await page.request.get(origin+'/api/lc81/session'));
+      assert.equal(again.user.id,u.id,'A denied route must not terminate or replace the authenticated session');
+      assert.deepEqual(again.user.permissions,u.permissions);
+      assert.deepEqual(again.user.workspace_actions,u.workspace_actions);
+      assert.equal(again.user.access_stamp,u.access_stamp);
+      report.retiredChecks.push({account,profiles,denied});
+      console.log('LC95_RELEASE2_RETIRED_HTTP_ACCOUNT_OK',account,denied);
+     }
      phase='finish';
      assert.deepEqual(errors,[],'Unhandled browser exceptions');
      assert.deepEqual(dialogs,[],'Navigation without edits must not prompt to discard');
@@ -155,7 +185,11 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
    if(passed!==intended)report.issues.push({width,where:'coverage',message:'Visited '+passed+' of '+intended+' visible destinations'});
   }
  }finally{await save()}
- assert.deepEqual(report.issues,[],'RELEASE-1A navigation defects; see synthetic evidence');
+ assert.deepEqual(report.issues,[],'RELEASE-1A navigation / RELEASE-2 retired route defects; see synthetic evidence');
+ assert.equal(report.retiredChecks.length,cases.length);
+ assert(report.retiredChecks.every(x=>x.denied===retiredRoutes.length));
+ assert.equal(new Set(report.retiredChecks.flatMap(x=>x.profiles)).size,24);
+ console.log('LC95_RELEASE2_RETIRED_HTTP_NATIVE_24_PROFILES_OK',JSON.stringify({accounts:report.retiredChecks.length,profiles:24,perAccount:retiredRoutes.length,total:report.retiredChecks.reduce((n,x)=>n+x.denied,0)}));
  console.log('LC95_RELEASE1_NATIVE_24_ALL_VISIBLE_NAVIGATION_OK',JSON.stringify(report.coverage));
  return report;
 }
