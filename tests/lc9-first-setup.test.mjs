@@ -355,14 +355,19 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const nativeSource=await makeSop('Первая инструкция LC9');
   const initialOpen=await ok('library/open',authorCookie,nativeCtx);
   assert.equal(initialOpen.expected_revision,0);
-  const nativeDraft=await ok('library/save',authorCookie,{request_id:randomUUID(),context:nativeCtx,expected_revision:initialOpen.expected_revision,title:'Первая инструкция LC9',code:'LC9-NATIVE-PROTECTED-SOP',observed_at:null,text:nativeSource.text});
+  const nativeAuthorBrowser={login:'ordinary-twi-0',password:instructor.account.issued_password};
+  const nativePacket={request_id:randomUUID(),context:nativeCtx,expected_revision:initialOpen.expected_revision,title:'Первая инструкция LC9',code:'LC9-NATIVE-PROTECTED-SOP',observed_at:null,text:nativeSource.text};
+  const nativeDraft=nativeBrowser?await nativeBrowser.saveImportedLibraryDraft({...nativeAuthorBrowser,width:1440,packet:nativePacket}):await ok('library/save',authorCookie,nativePacket);
   assert.equal(nativeDraft.state,'draft');
   const nativeRevision=nativeDraft.revision_id;
   assert((await roleEvidence('sop','draft')).items.some(x=>x.route?.id===nativeRevision));
   const directorDraftView=await roleEvidence('sop','',directorLogin,protectedDirectorScope);
   assert(!JSON.stringify(directorDraftView).includes(nativeRevision),'Narrow signatory cannot see hidden draft in dashboard');
   assert(directorDraftView.items.some(x=>x.route?.type==='operation'&&x.route.id===nativeOperation.id));
-  await ok('library/passport',authorCookie,{id:nativeDraft.id,revision_id:nativeRevision,expected_revision:nativeDraft.rev,print_format:'portrait',changed_on:saved.day});
+  const storedSource=await ok('library/open',authorCookie,{...nativeCtx,command:'save',id:nativeDraft.id,revision_id:nativeRevision});
+  assert.equal(storedSource.text,nativeSource.text);assert.equal(storedSource.expected_revision,nativeDraft.rev);
+  if(nativeBrowser)await nativeBrowser.saveAuthorPassport({...nativeAuthorBrowser,doc:nativeDraft,code:nativePacket.code,day:saved.day,format:'portrait'});
+  else await ok('library/passport',authorCookie,{id:nativeDraft.id,revision_id:nativeRevision,expected_revision:nativeDraft.rev,print_format:'portrait',changed_on:saved.day});
   const nativeDetail=u=>ok('sop-approval/detail?id='+nativeRevision,u.cookie);
   const nativeEffective=async u=>(await ok('resources?action=sop.read_effective',u.cookie)).items.some(r=>r.revision_id===nativeRevision||r.id===nativeRevision);
   const before=await nativeDetail(author);
@@ -1866,11 +1871,36 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const authorSession=(await ok('session',learnerAgain.cookie)).user;
   assert(authorSession.workspace_actions.includes('sop.constructor'));assert(!authorSession.lc9_navigation.learner_only);
   const temporaryRequest={...deniedCreate,request_id:randomUUID(),title:'Учебный отдельный черновик QA',code:'QA-EXPLICIT-AUTHOR'};
-  const draft=await ok('library/save',learnerAgain.cookie,temporaryRequest);
+  let draft=await ok('library/save',learnerAgain.cookie,temporaryRequest);
   assert.equal(draft.state,'draft');
   const draftCtx={...nativeCtx,command:'save',id:draft.id,revision_id:draft.revision_id};
   const draftInfo=await ok('library/open',learnerAgain.cookie,draftCtx);assert.equal(draftInfo.expected_revision,draft.rev);
   assert((await ok('sop-approval/detail?id='+draft.revision_id,learnerAgain.cookie)).can_submit);
+  if(nativeBrowser){
+   const profile={login:'native-learner',password:learnerAccount.issued_password};
+   const action='Уточнённый учебный шаг отдельного черновика';
+   draft=await nativeBrowser.editAuthorSop({...profile,doc:draft,code:temporaryRequest.code,action});
+   const persisted=await ok('library/open',learnerAgain.cookie,draftCtx);assert.equal(persisted.expected_revision,draft.rev);
+   assert.equal(JSON.parse(persisted.text).constructor.steps[0].action,action);
+   // Independent measured FRV and derived SOP: do this after all existing
+   // training/matrix fixtures; never mutate the accepted native SOP.
+   const frvTitle='Учебные замеры для приёмки ФРВ',planned=18,observed=30;
+   const raw={schemaVersion:'FRV-1.3',study:{studyId:'QA-RELEASE1B-FRV',operationId:'Первая операция TWI'},cycles:[
+    {id:'c1',cycleNo:1,phase:'baseline',observations:[{id:'o1',actionRaw:'Проверка',valueType:'VA',durationSec:40,standardCandidate:true}]},
+    {id:'c2',cycleNo:2,phase:'improved',observations:[{id:'o2',actionRaw:'Проверка',valueType:'VA',durationSec:20,standardCandidate:true}]},
+    {id:'c3',cycleNo:3,phase:'improved',observations:[{id:'o3',actionRaw:'Ожидание',valueType:'WAIT',durationSec:null}]}],
+    comparisonApproved:true,standard:{outdated:false,steps:[{action:'Проверка',plannedTimeSec:planned,sourceObservationIds:['o1','o2'],keyMoment:'Учебный КМ',reason:'Учебная причина',valueType:'VA'}]}};
+   const {frvSummary}=await import('../src/modules/library/frv-summary.js'),summary={...frvSummary(raw),source:'measured_frv'};
+   assert.equal(summary.before,40);assert.equal(summary.after,20);assert.equal(summary.delta,20);assert.equal(summary.missing,1);
+   const frvContext={...nativeCtx,kind:'frv'},frvPacket={request_id:randomUUID(),context:frvContext,expected_revision:0,title:frvTitle,code:null,observed_at:saved.day,text:JSON.stringify(raw)};
+   const study=await nativeBrowser.saveImportedLibraryDraft({...profile,width:390,packet:frvPacket});
+   const reopen=await ok('library/open',learnerAgain.cookie,{...frvContext,command:'save',id:study.id});
+   assert.equal(reopen.text,frvPacket.text);assert.equal(reopen.expected_revision,study.rev);
+   const final=await nativeBrowser.finalizeAuthorFrv({...profile,study,title:frvTitle,summary});
+   const derived=await nativeBrowser.createSopFromAuthorFrv({...profile,study:final,frvTitle,title:'Учебный проект СОП из ФРВ',code:'QA-RELEASE1B-FRV-SOP',operationId:nativeOperation.id,summary,planned,observed});
+   const snapshot=await ok('library/origin?id='+derived.revision_id,learnerAgain.cookie);assert.equal(snapshot.study_id,study.id);assert.deepEqual(snapshot.summary,summary);
+   assert.equal((await ok('library/current-card?document_id='+nativeDraft.id,learnerAgain.cookie)).revision.revision_id,nativeRevision);
+  }
   const workerAgain=await login('ordinary',employee.issued_password);
   for(const u of [workerAgain,admin]){
    await libraryDenied(u,'library/card?id='+draft.revision_id);

@@ -1205,6 +1205,218 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return saved;
   });
  }
+
+ // RELEASE-1B: real author sessions and the actual isolated document editor.
+ // The fixtures are synthetic; use only the authorized document workflow.
+ async function withLibraryProfile({login,password,width},fn){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await field(page.locator('#login'),'login').fill(login);await field(page.locator('#login'),'password').fill(fixtureSecret(password));
+   const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+   await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   const content=page.locator('#content');
+   const go=async(action,endpoint,query)=>{
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    const nav=page.locator('#nav [data-action="'+action+'"]');await openSection(nav);
+    const [response]=await Promise.all([wait(page,endpoint,'GET',query),nav.click()]);
+    const result=await checked(response);await ready(page);return result;
+   };
+   const valueRow=async(label,value)=>{
+    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="'+label+'"]').filter({has:page.getByText(value,{exact:true})})});
+    await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1);return row;
+   };
+   const result=await fn({page,content,go,valueRow});
+   assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),width+' library document overflow');
+   return result;
+  }finally{await ctx.close()}
+ }
+ async function waitLibraryEditor(page){
+  const host=page.locator('#lc81-library-host'),frame=host.locator('#lc81-editor-frame');
+  await frame.waitFor();assert.equal(await frame.getAttribute('sandbox'),'allow-scripts allow-modals');
+  const editor=await (await frame.elementHandle()).contentFrame();assert(editor);
+  await editor.locator('#lc-editor-status').filter({hasText:'Рабочая копия готова'}).waitFor({timeout:40000});
+  assert.equal(await editor.evaluate(()=>window.origin),'null');
+  return {host,editor};
+ }
+ async function closeLibraryEditor(page,host){
+  page.removeAllListeners('dialog');page.once('dialog',d=>d.accept());
+  await host.getByRole('button',{name:'Закрыть редактор',exact:true}).click();
+  await host.waitFor({state:'detached'});await ready(page);
+  page.on('dialog',d=>d.dismiss());
+ }
+ async function saveImportedLibraryDraft({login,password,width,packet}){
+  return withLibraryProfile({login,password,width},async({page,content,go})=>{
+   const kind=packet.context.kind;
+   const info=await go(kind==='sop'?'sop.constructor':'frv.read','library/info',{kind});
+   assert(info.can_prepare);assert(info.operations.some(o=>o.id===packet.context.operation_id));
+   const root=content.getByRole('heading',{name:kind==='sop'?'Новый СОП':'Новое исследование ФРВ',exact:true}).locator('xpath=..');
+   await root.waitFor();await field(root,'create_operation').selectOption(packet.context.operation_id);
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),root.locator('input[type=file]').setInputFiles({name:'lc9-synthetic-'+kind+'.json',mimeType:'application/json',buffer:Buffer.from(packet.text)})]);
+   assert.deepEqual(opened.request().postDataJSON(),packet.context);
+   const context=await checked(opened);assert.equal(context.expected_revision,packet.expected_revision);
+   const host=page.locator('#lc81-library-host'),preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');
+   await preview.waitFor();
+   await field(preview,'library_title').fill(packet.title);
+   if(kind==='sop')await field(preview,'library_code').fill(packet.code);
+   else await field(preview,'library_observed').fill(packet.observed_at);
+   await captureReleaseCard(page,preview,evidenceDir,'library-'+kind+'-import-preview-'+width);
+   const [saved]=await Promise.all([wait(page,'library/save','POST'),preview.getByRole('button',{name:'Сохранить новый черновик',exact:true}).click()]);
+   const {request_id,...sent}=saved.request().postDataJSON(),{request_id:fixtureId,...expected}=packet;
+   assert(request_id);assert.deepEqual(sent,expected);
+   const result=await checked(saved);assert.equal(result.state,'draft');assert(result.id);
+   if(kind==='sop')assert(result.revision_id);else assert.equal(result.revision_id,null);
+   await host.waitFor({state:'detached'});await ready(page);
+   console.log('LC95_RELEASE1B_LIBRARY_IMPORT_BROWSER_SAVE_OK',kind,width);
+   return result;
+  });
+ }
+ async function openAuthorSop({page,go,valueRow,doc,code}){
+  const registry=await go('sop.read_history','resources',{action:'sop.read_history'});
+  const item=registry.items.find(x=>x.document_id===doc.id&&x.revision_id===doc.revision_id);
+  assert(item&&item.code===code&&item.state==='draft'&&item.can_edit);
+  const row=await valueRow('Код',code);
+  return {item,row};
+ }
+ async function saveAuthorPassport({login,password,doc,code,day,format}){
+  return withLibraryProfile({login,password,width:390},async session=>{
+   const {page,content}=session;
+   const open=async()=>{
+    const {row}=await openAuthorSop({...session,doc,code});
+    const [response]=await Promise.all([wait(page,'library/card','GET',{id:doc.revision_id}),row.getByRole('button',{name:'Карточка СОП',exact:true}).click()]);
+    const d=await checked(response);assert.equal(d.revision.revision_id,doc.revision_id);assert.equal(d.revision.state,'draft');
+    const card=content.getByRole('heading',{name:'Карточка СОП · '+code+' · v'+d.revision.version_no,exact:true}).locator('xpath=..');await card.waitFor();
+    await card.locator('button[data-tab="passport"]').click();
+    const body=card.locator(':scope > .lc81-card-tabs').locator('xpath=following-sibling::*[1]');
+    await body.getByRole('heading',{name:'Паспорт',exact:true}).waitFor();await ready(page);
+    return {d,body,card};
+   };
+   const {d,body}=await open();assert.equal(d.revision.document_rev,doc.rev);assert(d.revision.can_passport);
+   const section=body.locator('details').filter({has:page.locator('summary').filter({hasText:/^Паспорт СОП$/})});
+   assert.equal(await section.count(),1);await section.locator('summary').click();
+   await field(section,'format').selectOption(format);await field(section,'changed').fill(day);
+   await captureReleaseCard(page,section,evidenceDir,'sop-passport-filled-390');
+   const [saved]=await Promise.all([wait(page,'library/passport','POST'),section.getByRole('button',{name:'Сохранить паспорт',exact:true}).click()]);
+   assert.deepEqual(saved.request().postDataJSON(),{id:doc.id,revision_id:doc.revision_id,expected_revision:doc.rev,print_format:format,changed_on:day});
+   const result=await checked(saved);assert.equal(result.id,doc.id);assert.equal(result.revision_id,doc.revision_id);assert.equal(result.rev,doc.rev+1);
+   await section.waitFor({state:'detached'});await ready(page);
+   const fresh=await open();assert.equal(fresh.d.revision.document_rev,result.rev);
+   assert.equal(fresh.d.revision.print_format,format);assert.equal(fresh.d.revision.changed_on,day);
+   const text=await fresh.body.innerText();assert(text.includes(format==='portrait'?'Вертикальный':'Горизонтальный'));assert(text.includes(day));
+   await captureReleaseCard(page,fresh.card,evidenceDir,'sop-passport-persisted-390');
+   console.log('LC95_RELEASE1B_SOP_PASSPORT_CARD_SAVE_REOPEN_OK',390);
+   return result;
+  });
+ }
+ async function editAuthorSop({login,password,doc,code,action}){
+  const saved=await withLibraryProfile({login,password,width:1440},async session=>{
+   const {page}=session,{row,item}=await openAuthorSop({...session,doc,code});
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),row.getByRole('button',{name:'Открыть редактор',exact:true}).click()]);
+   const d=await checked(opened);assert.equal(d.context.command,'save');assert.equal(d.context.id,doc.id);assert.equal(d.context.revision_id,doc.revision_id);assert.equal(d.expected_revision,doc.rev);
+   const old=JSON.parse(d.text),step=old.constructor.steps[0];
+   assert(step.hasPhoto&&step.action!==action);
+   const {editor,host}=await waitLibraryEditor(page);
+   const input=editor.locator('[data-step-field=action]').first();assert.equal(await input.inputValue(),step.action);
+   assert(await editor.evaluate(()=>state.steps[0].hasPhoto&&!!state.steps[0].imageData));
+   await input.fill(action);await input.blur();
+   assert.equal(await input.inputValue(),action);
+   await captureReleaseCard(page,host,evidenceDir,'sop-editor-changed-1440');
+   await editor.locator('#lc-editor-send').click();
+   const preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');await preview.waitFor();
+   const [saved]=await Promise.all([wait(page,'library/save','POST'),preview.getByRole('button',{name:'Сохранить изменения черновика',exact:true}).click()]);
+   const sent=saved.request().postDataJSON(),raw=JSON.parse(sent.text),next=raw.constructor.steps[0];
+   assert.deepEqual(sent.context,d.context);assert.equal(sent.expected_revision,doc.rev);assert.equal(sent.title,item.title);assert.equal(sent.code,null);
+   assert.equal(raw.constructor.steps.length,old.constructor.steps.length);assert.equal(next.action,action);
+   assert.equal(next.reason,step.reason);assert.equal(next.durationSeconds,step.durationSeconds);assert(next.keyMoments.includes(step.keyMoments[0]));
+   assert(next.hasPhoto&&Object.keys(raw.photoAssets).length===Object.keys(old.photoAssets).length);
+   const result=await checked(saved);assert.equal(result.id,doc.id);assert.equal(result.revision_id,doc.revision_id);assert.equal(result.rev,doc.rev+1);assert.equal(result.state,'draft');
+   await host.waitFor({state:'detached'});await ready(page);
+   return result;
+  });
+  await withLibraryProfile({login,password,width:390},async session=>{
+   const {page}=session,{row}=await openAuthorSop({...session,doc:saved,code});
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),row.getByRole('button',{name:'Открыть редактор',exact:true}).click()]);
+   const d=await checked(opened),raw=JSON.parse(d.text);
+   assert.equal(d.context.revision_id,saved.revision_id);assert.equal(d.expected_revision,saved.rev);assert.equal(raw.constructor.steps[0].action,action);assert(raw.constructor.steps[0].hasPhoto);
+   const {editor,host}=await waitLibraryEditor(page);
+   assert.equal(await editor.locator('[data-step-field=action]').first().inputValue(),action);
+   assert(await editor.evaluate(()=>state.steps[0].hasPhoto&&!!state.steps[0].imageData));
+   await captureReleaseCard(page,host,evidenceDir,'sop-editor-reopened-390');
+   await closeLibraryEditor(page,host);
+   console.log('LC95_RELEASE1B_SOP_EDITOR_CHANGE_REOPEN_OK',1440,390);
+  });
+  return saved;
+ }
+ async function openFrvRegistry({go,valueRow,study,title,state}){
+  const data=await go('frv.read','resources',{action:'frv.read'}),item=data.items.find(x=>x.id===study.id);
+  assert(item&&item.title===title&&item.state===state&&item.can_summary);
+  const row=await valueRow('Название',title);return {item,row};
+ }
+ async function checkFrvSummary(page,row,id,expected){
+  const [detail]=await Promise.all([wait(page,'library/detail','GET',{action:'frv.read_summary',id}),row.getByRole('button',{name:'Замеры',exact:true}).click()]);
+  const {data}=await checked(detail);assert.deepEqual(data,expected);
+  await row.getByText(/Фактические замеры · полных до:/).waitFor();
+  assert((await row.innerText()).includes('после: '+expected.improvedCount+' · незаполнено: '+expected.missing));
+  return data;
+ }
+ async function finalizeAuthorFrv({login,password,study,title,summary}){
+  return withLibraryProfile({login,password,width:1440},async session=>{
+   const {page}=session,{row,item}=await openFrvRegistry({...session,study,title,state:'draft'});
+   assert(item.can_edit&&item.can_finalize);assert.equal(item.rev,study.rev);
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),row.getByRole('button',{name:'Открыть редактор',exact:true}).click()]);
+   const d=await checked(opened);assert.equal(d.context.id,study.id);assert.equal(d.expected_revision,study.rev);assert.equal(JSON.parse(d.text).cycles.length,summary.cycles.length);
+   const {host}=await waitLibraryEditor(page);await captureReleaseCard(page,host,evidenceDir,'frv-editor-reopened-1440');await closeLibraryEditor(page,host);
+   await checkFrvSummary(page,row,study.id,summary);
+   const section=row.locator('details').filter({has:page.locator('summary').filter({hasText:/^Завершить исследование$/})});
+   assert.equal(await section.count(),1);await section.locator('summary').click();
+   const note='Учебная фиксация фактических циклов';
+   await field(section,'note').fill(note);
+   await captureReleaseCard(page,row,evidenceDir,'frv-finalize-filled-1440');
+   const [saved]=await Promise.all([wait(page,'library/finalize','POST'),section.getByRole('button',{name:'Подтвердить завершение',exact:true}).click()]);
+   assert.deepEqual(saved.request().postDataJSON(),{id:study.id,expected_revision:study.rev,note});
+   const result=await checked(saved);assert.equal(result.id,study.id);assert.equal(result.rev,study.rev+1);assert.equal(result.state,'final');
+   await section.waitFor({state:'detached'});await ready(page);
+   const fresh=await openFrvRegistry({...session,study:result,title,state:'final'});
+   assert(!fresh.item.can_edit&&!fresh.item.can_finalize);assert.equal(await fresh.row.getByRole('button',{name:'Открыть редактор',exact:true}).count(),0);
+   await checkFrvSummary(page,fresh.row,study.id,summary);
+   await captureReleaseCard(page,fresh.row,evidenceDir,'frv-finalized-1440');
+   console.log('LC95_RELEASE1B_FRV_FINALIZE_REOPEN_OK',1440);
+   return result;
+  });
+ }
+ async function createSopFromAuthorFrv({login,password,study,frvTitle,title,code,operationId,summary,planned,observed}){
+  return withLibraryProfile({login,password,width:390},async session=>{
+   const {page}=session,{row,item}=await openFrvRegistry({...session,study,title:frvTitle,state:'final'});
+   assert(item.can_create_sop);await checkFrvSummary(page,row,study.id,summary);
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),row.getByRole('button',{name:'Создать СОП из ФРВ',exact:true}).click()]);
+   const d=await checked(opened);
+   assert.deepEqual(d.context,{kind:'sop',command:'create',id:null,revision_id:null,operation_id:operationId,origin_id:study.id,origin_revision:study.rev});
+   assert.equal(d.expected_revision,0);
+   const first=JSON.parse(d.text).constructor.steps[0];assert.equal(first.durationSeconds,planned);assert.equal(first.frvSource.observedTimeSec,observed);assert.equal(first.frvSource.projectTimeSec,planned);
+   const {editor,host}=await waitLibraryEditor(page);assert.equal(await editor.locator('[data-step-field=action]').first().inputValue(),first.action);
+   await captureReleaseCard(page,host,evidenceDir,'frv-to-sop-editor-390');
+   await editor.locator('#lc-editor-send').click();
+   const preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');await preview.waitFor();
+   await field(preview,'library_title').fill(title);await field(preview,'library_code').fill(code);
+   assert((await preview.innerText()).includes('Связь сохранится с черновиком'));
+   const [saved]=await Promise.all([wait(page,'library/save','POST'),preview.getByRole('button',{name:'Сохранить новый черновик',exact:true}).click()]);
+   const sent=saved.request().postDataJSON(),step=JSON.parse(sent.text).constructor.steps[0];
+   assert.deepEqual(sent.context,d.context);assert.equal(sent.title,title);assert.equal(sent.code,code);assert.equal(step.durationSeconds,planned);
+   const doc=await checked(saved);assert.equal(doc.state,'draft');assert(doc.revision_id);await host.waitFor({state:'detached'});await ready(page);
+   const {row:docRow}=await openAuthorSop({...session,doc,code});
+   const [cardResponse]=await Promise.all([wait(page,'library/card','GET',{id:doc.revision_id}),docRow.getByRole('button',{name:'Карточка СОП',exact:true}).click()]);
+   const card=await checked(cardResponse);assert.equal(card.revision.revision_id,doc.revision_id);assert(card.origin);
+   const root=session.content.getByRole('heading',{name:'Карточка СОП · '+code+' · v'+card.revision.version_no,exact:true}).locator('xpath=..');
+   await root.waitFor();
+   const [originResponse]=await Promise.all([wait(page,'library/origin','GET',{id:doc.revision_id}),root.locator('button[data-tab="frv"]').click()]);
+   const source=await checked(originResponse);assert.equal(source.study_id,study.id);assert(source.current);assert.deepEqual(source.summary,summary);
+   const sourcePanel=root.getByRole('heading',{name:'Сохранённый снимок исходного ФРВ',exact:true}).locator('xpath=..');await sourcePanel.waitFor();
+   await captureReleaseCard(page,sourcePanel,evidenceDir,'frv-to-sop-origin-390');
+   console.log('LC95_RELEASE1B_FRV_TO_SOP_ORIGIN_BROWSER_OK',390);
+   return doc;
+  });
+ }
  async function inspectMonthlyMatrix({login,password,unitId,month,view,personId,shiftId}){
   for(const width of [1440,390]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
@@ -1469,5 +1681,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
