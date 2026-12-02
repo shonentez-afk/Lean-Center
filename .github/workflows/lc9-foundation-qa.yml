@@ -149,6 +149,7 @@ jobs:
           node tests/lc9-templates-browser.mjs
           node tests/lc9-first-setup-browser.mjs
           node --check tests/lc9-native-work-browser.mjs
+          node --check tests/lc9-release-navigation.mjs
           LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
           node tests/lc9-shift-access-browser.mjs
 
@@ -169,6 +170,15 @@ jobs:
             ${{ runner.temp }}/lc9-visual-evidence/*.png
             ${{ runner.temp }}/lc9-visual-evidence/*.xlsx
           if-no-files-found: error
+          retention-days: 7
+
+      - name: RELEASE-1A synthetic all-profile navigation evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lc9-release1-navigation-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-visual-evidence/release-1/
+          if-no-files-found: warn
           retention-days: 7
 
       - name: E3 remarks, exact source revision, photo validation and corrective task

@@ -1291,6 +1291,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    for(const r of reports)assert(Array.isArray(r.metrics)&&!r.metrics.some(m=>m.id.startsWith('prep_')||m.id==='supplements_draft'));
   }
   console.log('LC95_CLEAN6_NATIVE_YEAR_WINDOW_MIXED_READ_SMOKE_OK',mixedReaders.length*3,Date.now()-readStarted);
+  let releaseCases=null;
   if(nativeBrowser){
    await nativeBrowser.inspectEffect({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title});
    const matrixCases=[
@@ -1311,6 +1312,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    ];
    assert.equal(new Set(matrixCases.flatMap(x=>x.profiles)).size,22);
    await nativeBrowser.inspectRoleMatrix(matrixCases);
+   releaseCases=matrixCases;
   }
   // CLEAN-6K1: two separate financial roles on the genuinely new DB.
   // Existing portal planning grant remains unchanged; no money access by
@@ -1370,6 +1372,15 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual((await ok(cashReportUrl,roiUser.cookie)).currencies,[]);
   const moneyReplacement=await ok('roi/change',roiUser.cookie,factCommand('fact.create',{...factFields,evidence:'Учебный первичный документ QA-ROI-02'}));
   await ok('roi/change',cashReviewer.cookie,factCommand('fact.confirm',{fact_id:moneyReplacement.id,fact_rev:moneyReplacement.rev,note:'Независимая сверка исправленного факта'}));
+  // RELEASE-1A: all native profiles must actually navigate their visible
+  // destinations. The monetary profiles exist at this exact point; the
+  // two combined accounts retain their independently granted work roles.
+  // Run on the same live fixture, without changing its business records.
+  if(nativeBrowser){
+   const cases=releaseCases.map(x=>({...x,profiles:[...x.profiles,...(x.login==='first-twi'?['TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER']:x.login==='status-only'?['TWI_FACT_VERIFIER']:[])]}));
+   assert.equal(new Set(cases.flatMap(x=>x.profiles)).size,24);
+   await nativeBrowser.inspectReleaseNavigation(cases);
+  }
   await stop();await boot({ownerMaintenance:true});
   const reviewerRegistrar=await s.lc9OwnerWorkAppointment({...cashRequest,person_id:registrarPerson.id});
   await stop();await boot({});
