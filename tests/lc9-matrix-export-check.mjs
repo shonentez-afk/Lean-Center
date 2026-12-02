@@ -13,6 +13,9 @@ export async function assertNativeMatrixWorkbook(input,d){
  assert(sheet&&detail);assert.equal(sheet.views[0].xSplit,3);assert.equal(sheet.views[0].ySplit,6);
  assert.equal(sheet.pageSetup.orientation,'landscape');assert.equal(sheet.pageSetup.paperSize,8);assert.equal(sheet.pageSetup.fitToWidth,1);
  assert(sheet.getCell('A1').value.includes(d.unit));
+ const unit=d.unit||'';
+ if(unit)assert.equal(sheet.getCell('A1').value.split(' · ').filter(x=>x===unit).length,1,'Unit must not be repeated in title');
+ if(d.view?.person_id)assert(sheet.getCell('A1').value.includes('Индивидуальный разрез'));
  assert(sheet.getCell('A2').value.includes(d.base_on));assert(sheet.getCell('A2').value.includes(d.day));assert(sheet.getCell('A2').value.includes(d.target_on));
  const keys=['base','actual','target','need'],right=d.columns.length+4,start=7;
  assert(sheet.getCell('A3').value.includes('Предприятие: '+(d.enterprise_name||'Не зафиксировано / недоступно')));
@@ -21,6 +24,9 @@ export async function assertNativeMatrixWorkbook(input,d){
  assert.equal(sheet.getCell(5,right).fill.fgColor.argb,'FFFFCCCC');
  assert.equal(sheet.getCell(5,right+3).value,'Потребности сотрудника');
  assert.equal(sheet.getCell(5,right+3).fill.fgColor.argb,'FFFFCCFF');
+ assert.deepEqual([0,1,2].map(j=>sheet.getCell(6,right+j).value),['Исходный\n'+d.base_on,'Факт\n'+d.day,'Цель\n'+d.target_on]);
+ assert.equal(sheet.getCell(start+d.roster.length,1).value,'Исходное состояние · '+d.base_on);
+ assert.equal(sheet.getCell(start+d.roster.length+1,1).value,'Фактическое состояние · '+d.day);
  // Pinned ExcelJS 2023 FormulaValue._copyModel() uses a truthiness
  // check, so cell.value.result discards both 0 and ''. The public direct
  // cell.result getter returns the actual formula cache. Compare it strictly.

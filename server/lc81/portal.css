@@ -156,7 +156,36 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-sop-checklist-meta h3{margin:0 0 8px}
 .lc9-sop-checklist-meta p{margin:3px 0}
 .lc9-sop-checklist-total{font-weight:700;padding:8px 0}
-/* Monthly corporate worksheet: preserve native scrolling, row order and values. */
+/* Monthly corporate worksheet: preserve native scrolling, row order and values.
+ * Fixed colgroup geometry leaves one complete scrollable column beyond the
+ * pinned employee identity on a 390px mobile viewport. Do not truncate names. */
+.lc9-corporate-matrix{--mk-no:40px;--mk-person:185px;--mk-position:130px;--mk-skill:144px;--mk-total:104px;--mk-need:128px}
+.lc9-corporate-matrix table{table-layout:fixed;min-width:0;max-width:none;width:calc(var(--mk-no) + var(--mk-person) + var(--mk-position) + var(--mk-skill) * var(--lc9-matrix-skill-count,1) + var(--mk-total) * 3 + var(--mk-need))}
+.lc9-corporate-matrix col.lc9-matrix-col-no{width:var(--mk-no)}
+.lc9-corporate-matrix col.lc9-matrix-col-person{width:var(--mk-person)}
+.lc9-corporate-matrix col.lc9-matrix-col-position{width:var(--mk-position)}
+.lc9-corporate-matrix col.lc9-matrix-col-skill{width:var(--mk-skill)}
+.lc9-corporate-matrix col.lc9-matrix-col-total{width:var(--mk-total)}
+.lc9-corporate-matrix col.lc9-matrix-col-need{width:var(--mk-need)}
+.lc9-corporate-matrix :is(th,td){min-width:0;max-width:none;width:auto;padding:4px 5px;white-space:normal;overflow-wrap:anywhere;line-height:1.28}
+.lc9-corporate-matrix .lc9-matrix-columns th:first-child,.lc9-corporate-matrix tbody td:first-child{width:var(--mk-no);min-width:var(--mk-no);max-width:var(--mk-no);left:0;text-align:center}
+.lc9-corporate-matrix .lc9-matrix-columns th:nth-child(2),.lc9-corporate-matrix tbody td:nth-child(2){width:var(--mk-person);min-width:var(--mk-person);max-width:var(--mk-person);left:var(--mk-no)}
+.lc9-corporate-matrix tbody td:nth-child(3){min-width:0}
+.lc9-corporate-matrix tbody td:nth-child(n+4){text-align:center}
+.lc9-corporate-matrix tbody td:nth-child(2) button{width:100%;min-width:0;max-width:100%;padding:2px 0;text-align:left;white-space:normal;overflow-wrap:anywhere;background:transparent;border:0;color:inherit;text-decoration:underline;text-underline-offset:2px}
+.lc9-corporate-matrix tbody td[data-level="1"]{background:#d9e2f3;color:#242e40}
+.lc9-corporate-matrix tbody td[data-level="2"]{background:#ffff00;color:#242e40}
+.lc9-corporate-matrix tbody td[data-level="3"]{background:#ffd966;color:#242e40}
+.lc9-corporate-matrix tbody td[data-level="4"]{background:#ff7c80;color:#242e40}
+.lc9-corporate-matrix tbody td[data-excluded="1"]{background:#e7e9ec;color:#242e40}
+.lc9-corporate-matrix tbody td[data-gap="1"]{box-shadow:inset 0 0 0 2px #c72026}
+.lc9-corporate-matrix tbody td .lc81-matrix-cell{background:transparent;color:inherit;border:0;padding:3px;min-width:0;max-width:100%;width:100%}
+.lc9-corporate-matrix tbody td .lc81-matrix-cell[data-gap="1"]{box-shadow:none}
+@media(max-width:768px){
+ .lc9-corporate-matrix{--mk-no:32px;--mk-person:clamp(72px,26vw,108px);--mk-position:110px;--mk-skill:120px;--mk-total:92px;--mk-need:120px}
+ .lc9-corporate-matrix :is(th,td){padding:4px;font-size:.81rem}
+}
+
 .lc9-matrix-passport{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;border:1px solid var(--line);padding:10px 12px;margin:12px 0;background:var(--surface,#fff);overflow-wrap:anywhere}
 .lc9-matrix-passport p{margin:4px 0;font-size:.88rem}
 .lc9-matrix-passport>div+div{border-left:1px solid var(--line);padding-left:12px}

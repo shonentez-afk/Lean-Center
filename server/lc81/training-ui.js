@@ -381,6 +381,13 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  function corporateMatrixStyle(sheet,d){
   const n=d.columns.length,right=n+3,body=sheet.querySelector('tbody'),head=sheet.querySelector('thead'),columns=head.querySelector('tr'),groups=el('tr',undefined,'lc9-matrix-groups');
+  const grid=sheet.querySelector('table'),cg=el('colgroup');
+  // Explicit widths keep the frozen name column's offset independent of
+  // long operation titles and of how many skill columns are present.
+  for(const name of ['no','person','position',...Array(n).fill('skill'),'total','total','total','need']){
+   cg.append(el('col',undefined,'lc9-matrix-col-'+name));
+  }
+  grid.prepend(cg);grid.style.setProperty('--lc9-matrix-skill-count',String(n));
   columns.classList.add('lc9-matrix-columns');
   const group=(title,span,style='')=>{const h=el('th',title,style);h.colSpan=span;h.scope='colgroup';return h};
   groups.append(group('Сотрудники',3),group('СОП / компетенции',n),group('Компетенции сотрудника',3,'lc9-matrix-totals'),group('Потребности сотрудника',1,'lc9-matrix-needs'));
@@ -391,8 +398,11 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    if(i<d.roster.length){
     if(d.roster[i].instructor)cells[1].classList.add('lc9-matrix-instructor-name');
     d.cells[i].forEach((x,j)=>{
+     const td=cells[j+3],mark=td.querySelector('.lc81-matrix-cell');
+     if(x.applicability==='exclude')td.dataset.excluded='1';
+     else if(x.actual!==null)td.dataset.level=String(x.actual);
      if(x.applicability!=='exclude'&&x.target_level!==null&&(x.need>0||x.actual===null)){
-      const mark=cells[j+3].querySelector('.lc81-matrix-cell');
+      td.dataset.gap='1';
       if(mark){mark.dataset.gap='1';mark.title=(mark.title?mark.title+' · ':'')+'Требуется развитие или подтверждение цели';}
      }
     });
@@ -624,13 +634,14 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const sheet=table(headings,lines,{wide:true});sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='full';
   if(d.monthly){appendExports(n,d);if(d.slice_export_token)n.append(button('Скачать выбранный разрез XLSX',()=>downloadForm('matrix_slice',{id:d.id,person_id:d.view.person_id,shift_id:d.view.shift_id,token:d.slice_export_token})))}
   if(d.monthly){
-   const shift=d.view?.shift_id?d.view.shifts.find(s=>s.id===d.view.shift_id)?.name:d.shift||'Все строки сохранённого состава';
+   const shift=d.view?.shift_id?d.view.shifts.find(s=>s.id===d.view.shift_id)?.name:d.shift||null;
+   const scopeLabel=[d.view?.person_id?'Индивидуальный разрез':null,shift].filter(Boolean).join(' · ')||'Все строки сохранённого состава';
    corporateMatrixStyle(sheet,d);
-   n.append(corporateMatrixHeader(d,shift));
+   n.append(corporateMatrixHeader(d,scopeLabel));
   }
   n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
   if(d.monthly)n.append(corporateMatrixLegend(d));
-  n.append(el('p',Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · Цели без факта: '+d.totals.unknown+' · Н/П: '+(d.totals.excluded??0)+' · Конфликтов применимости: '+(d.totals.applicabilityConflicts??0),'muted'));
+  n.append(el('p',(d.monthly?'':Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · ')+'Цели без факта: '+d.totals.unknown+' · Н/П: '+(d.totals.excluded??0)+' · Конфликтов применимости: '+(d.totals.applicabilityConflicts??0),'muted'));
   if(d.can_develop){
    n.append(groups('Поставить персональную цель по ячейке',[pick('person_id','Сотрудник',d.roster.map(r=>[r.person_id,r.name])),pick('skill_id','Навык',d.columns.map(c=>[c.skill_id,c.title])),pick('target_level','Цель',Object.entries(d.levels)),dt('due_on','Срок',d.target_on)],'Создать план и цель',async f=>{
     await api('development/from-matrix',{matrix_id:d.id,matrix_rev:d.rev,person_id:value(f,'person_id'),skill_id:value(f,'skill_id'),target_level:Number(value(f,'target_level')),due_on:value(f,'due_on')});note('Персональная цель создана');await render()

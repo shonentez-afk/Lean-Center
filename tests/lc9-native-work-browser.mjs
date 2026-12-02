@@ -41,6 +41,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   await fs.mkdir(evidenceDir,{recursive:true});
   await page.screenshot({path:path.join(evidenceDir,name+'.png'),fullPage:true,animations:'disabled'});
  }
+ async function evidenceElement(locator,name){
+  if(!evidenceDir)return;
+  await fs.mkdir(evidenceDir,{recursive:true});
+  await locator.screenshot({path:path.join(evidenceDir,name+'.png'),animations:'disabled'});
+ }
  async function evidenceWorkbook(download,name){
   if(!evidenceDir)return;
   await fs.mkdir(evidenceDir,{recursive:true});
@@ -748,7 +753,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       for(const [j,z] of d.bySkill.entries())assert.equal((await row.locator('td').nth(j+3).innerText()).trim(),z[k+'Count']?String(z[k]):'—');
      }
      assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),width+' document overflow');
-     if(width===390){const sizes=await sheet.evaluate(e=>{e.scrollLeft=e.scrollWidth;const result={width:e.clientWidth,scroll:e.scrollWidth,left:e.scrollLeft};e.scrollLeft=0;return result});assert(sizes.scroll>sizes.width&&sizes.left>0,'Mobile matrix must scroll inside its own sheet');}
+     if(width===390){
+      const sizes=await sheet.evaluate(e=>{
+       e.scrollLeft=e.scrollWidth;
+       const box=e.getBoundingClientRect(),row=e.querySelector('tbody tr'),name=row.cells[1].getBoundingClientRect(),last=row.cells[row.cells.length-1].getBoundingClientRect();
+       const result={width:e.clientWidth,scroll:e.scrollWidth,left:e.scrollLeft,pinned:Math.round(name.right-box.left),rightVisible:last.left>=name.right-2&&last.right<=box.left+e.clientWidth+2};
+       e.scrollLeft=0;return result;
+      });
+      assert(sizes.scroll>sizes.width&&sizes.left>0,'Mobile matrix must scroll inside its own sheet');
+      assert(sizes.pinned<=Math.round(sizes.width*.55),'Frozen identity must not occupy the whole mobile sheet: '+JSON.stringify(sizes));
+      assert(sizes.rightVisible,'Rightmost need column must be visible in full beyond the pinned identity: '+JSON.stringify(sizes));
+     }
     };
     const download=async(label,d)=>{
      const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:label,exact:true}).click()]);
@@ -757,10 +772,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     };
     await compare(view);
     await evidenceScreenshot(page,'matrix-full-'+width);
-    if(width===390&&evidenceDir){
-     await sheet.evaluate(e=>{e.scrollLeft=e.scrollWidth});
-     await evidenceScreenshot(page,'matrix-full-right-'+width);
-     await sheet.evaluate(e=>{e.scrollLeft=0});
+    await evidenceElement(sheet,'matrix-grid-top-'+width);
+    if(evidenceDir){
+     await sheet.evaluate(e=>{e.scrollTop=e.scrollHeight});
+     const bottom=await sheet.evaluate(e=>{const b=e.getBoundingClientRect(),row=e.querySelector('tbody tr:last-child').getBoundingClientRect();return row.bottom<=b.top+e.clientHeight+3});
+     assert(bottom,'The final totals row must be reachable inside the worksheet');
+     await evidenceElement(sheet,'matrix-grid-bottom-'+width);
+     if(width===390){
+      await sheet.evaluate(e=>{e.scrollLeft=e.scrollWidth});
+      await evidenceElement(sheet,'matrix-grid-right-bottom-'+width);
+      await sheet.evaluate(e=>{e.scrollTop=0});
+      await evidenceElement(sheet,'matrix-grid-right-top-'+width);
+      await evidenceScreenshot(page,'matrix-full-right-'+width);
+     }
+     await sheet.evaluate(e=>{e.scrollLeft=0;e.scrollTop=0});
     }
     await download('Матрица XLSX',view);
     const i=view.roster.findIndex(r=>r.person_id===personId);assert(i>=0);
@@ -773,9 +798,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      const [response]=await Promise.all([wait(page,'matrix/detail','GET',{id:view.id,...query}),content.getByRole('button',{name:'Показать выбранный разрез',exact:true}).click()]);
      const d=await checked(response);await compare(d);return d;
     };
-    const personal=await filter('matrix_person',personId,{person_id:personId});assert.deepEqual(personal.roster.map(r=>r.person_id),[personId]);await download('Скачать выбранный разрез XLSX',personal);
+    const personal=await filter('matrix_person',personId,{person_id:personId});assert.deepEqual(personal.roster.map(r=>r.person_id),[personId]);assert((await content.locator('.lc9-matrix-passport').innerText()).includes('Индивидуальный разрез'));await evidenceElement(sheet,'matrix-grid-person-'+width);await download('Скачать выбранный разрез XLSX',personal);
     const [restored]=await Promise.all([wait(page,'matrix/detail','GET',{id:view.id}),content.getByRole('button',{name:'Вернуть полный лист',exact:true}).click()]);await compare(await checked(restored));
-    const shift=await filter('matrix_shift',shiftId,{shift_id:shiftId});assert.equal(shift.view.shift_id,shiftId);await download('Скачать выбранный разрез XLSX',shift);
+    const shift=await filter('matrix_shift',shiftId,{shift_id:shiftId});assert.equal(shift.view.shift_id,shiftId);await evidenceElement(sheet,'matrix-grid-shift-'+width);await download('Скачать выбранный разрез XLSX',shift);
     assert.deepEqual(errors,[]);console.log('LC95_CLEAN6G_NATIVE_MATRIX_BROWSER_REAL_DOWNLOAD_OK',width);
    }finally{await ctx.close()}
   }

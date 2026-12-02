@@ -110,7 +110,8 @@ function l1Workbook(X,d){
 // Native workbook labels come from the SAME authorized screen projection.
 function nativeMatrixHeader(db,v){
  if(!isCleanLc9(db)||!v.monthly)return null;
- return {unit:v.unit,enterprise:v.enterprise_name,shift:v.view?.shift_id?v.view.shifts.find(s=>s.id===v.view.shift_id)?.name:v.shift||'Все строки сохранённого состава',author:v.author};
+ const shift=v.view?.shift_id?v.view.shifts.find(s=>s.id===v.view.shift_id)?.name:v.shift||null;
+ return {unit:v.unit,enterprise:v.enterprise_name,shift:[v.view?.person_id?'Индивидуальный разрез':null,shift].filter(Boolean).join(' · ')||'Все строки сохранённого состава',author:v.author};
 }
 function populated(db,a,kind,id){
  must(canExportForm(db,a,kind,id),404,'Выгрузка недоступна');
@@ -217,12 +218,13 @@ function sopEvaluationWorkbook(db,a,id){
  must(method.source_sha256===BUILTIN_SOP.source_sha256&&d.questions.length===20&&d.questions.every((q,i)=>q.position===BUILTIN_SOP.criteria[i].code&&q.question===BUILTIN_SOP.criteria[i].question&&[0,1].includes(q.value)),422,'Методика не соответствует зарегистрированному приложению 4');
  const X=excelJS(),book=new X.Workbook(),s=book.addWorksheet('Оценка СОП',{pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0}});
  s.columns=[{width:7},{width:76},{width:11},{width:50}];
- const line=(i,t,bold=false)=>{s.mergeCells(i,1,i,4);const x=s.getCell(i,1);x.value=t;x.font={name:'Arial',size:i===1?14:10,bold};x.alignment={wrapText:true,vertical:'middle'};s.getRow(i).height=Math.max(24,Math.ceil(String(t).length/115)*14+10)};
- line(1,'Приложение 4. Чек-лист оценки СОП',true);
+ const line=(i,t,bold=false)=>{s.mergeCells(i,1,i,4);const x=s.getCell(i,1);x.value=t;x.font={name:'Arial',size:i===1?14:10,bold};x.alignment={wrapText:true,vertical:'middle'};s.getRow(i).height=Math.max(i===1?24:18,Math.ceil(String(t).length/115)*13+5)};
+ line(1,'Чек-лист оценки СОП',true);
  line(2,'СОП: '+d.sop);line(3,'Оценщик: '+(d.actor||'—')+' · Дата: '+d.date);line(4,'Место: '+d.place+' · '+d.method);
- line(5,'1 — замечаний нет; 0 — требование не выполнено. Зарегистрированная выписка без подписи.');
+ line(5,'Форма приложения 4 (СБЕ ПИ, 2023). 1 — замечаний нет; 0 — требование не выполнено. Выписка без подписи.');
+ s.pageSetup.margins={left:.35,right:.35,top:.4,bottom:.4,header:.2,footer:.2};
  s.addRow(['№ п/п','Проверяемые требования','Оценка','Комментарий']);
- for(const q of d.questions){const row=s.addRow([q.position,q.question,q.value,q.note||'']);row.height=Math.max(26,Math.ceil(q.question.length/72)*14+10,Math.ceil((q.note||'').length/46)*14+10);}
+ for(const q of d.questions){const row=s.addRow([q.position,q.question,q.value,q.note||'']);const lines=(text,width)=>String(text||'').split('\n').reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/width)),0);row.height=Math.max(18,lines(q.question,69)*13+5,lines(q.note,45)*13+5);}
  s.addRow(['','ИТОГО',d.yes,'из '+d.total+' · замечаний: '+(d.total-d.yes)]);
  s.addRow(['','Результат',d.score,'Доля выполненных требований']);s.getCell(s.rowCount,3).numFmt='0%';
  s.addRow(['','Подпись оценщика','','']);s.getRow(s.rowCount).height=27;
@@ -235,7 +237,7 @@ export function prepareForm(db,a,f,c=null){
  if(f?.kind==='sop_evaluation'){
   must(exact(f,['kind','id','appendix'])&&f.appendix===null&&isId(f.id),400,'Выберите зарегистрированную оценку СОП');
   const book=sopEvaluationWorkbook(db,a,f.id);a.audit('forms.export.sop_evaluation',f.id);
-  return {book,extension:'xlsx',filename:'TWI-03-4-'+f.id.slice(0,8)+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+  return {book,extension:'xlsx',filename:'SOP-evaluation-'+f.id.slice(0,8)+'.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
  }
  if(f?.kind==='matrix_scoped'){
   must(c&&exact(f,['kind','scope_kind','grant_id','id','token'])&&['self','shift'].includes(f.scope_kind)&&isId(f.id)&&(f.scope_kind==='self'?f.grant_id===null:isId(f.grant_id))&&typeof f.token==='string'&&/^[0-9a-f]{64}$/.test(f.token),400,'Выберите разрешённый разрез и его актуальный снимок');
