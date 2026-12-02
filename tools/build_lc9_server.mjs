@@ -4,17 +4,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
 import {buildSync} from 'esbuild';
 import {cloudIdentity} from './cloud-identity.mjs';
 import {PUBLIC_FILES} from '../server/lc81/public-files.mjs';
+import {manifestName,nativePackageName,sha,valid,check,mode,roots,npmNames,allowedNpm,walk,verifyLc9ServerPackage} from '../server/lc9-package-verify.mjs';
+export {verifyLc9ServerPackage} from '../server/lc9-package-verify.mjs';
 const root=fs.realpathSync(fileURLToPath(new URL('../',import.meta.url)));
-const manifestName='lc9-server-manifest.json';
-const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-const valid=p=>typeof p==='string'&&p.length>0&&p.split('/').every(x=>x&&x!=='.'&&x!=='..'&&!x.includes('\\'))&&!path.isAbsolute(p);
-const check=(v,m)=>{if(!v)throw Error(m)};
-const mode=s=>s.mode&0o777;
-const roots=['server/lc9-main.mjs','server/lc9-access-maintenance.mjs'];
 const editorRoots=['src/ui/people-picker.js','src/modules/library/linked-materials.js','server/lc81/editor-memory.js'];
 const assets=[
  'server/lc81/security-schema.sql','server/lc81/vendor/qrcode-LICENSE.txt','tools/cloud-source.json',
@@ -24,39 +19,9 @@ const assets=[
  'baselines/sop-stage43/releases/stage43-sop-print-formats-20261125.html',
  'baselines/sop-stage43/src/vendor/exceljs.min.js','baselines/sop-stage43/src/vendor/ExcelJS_LICENSE.txt'
 ];
-const npmNames=['sql.js','echarts','zrender','tslib','esbuild','fake-indexeddb','@esbuild/linux-x64'];
-const allowedNpm=p=>npmNames.some(n=>p.startsWith('node_modules/'+n+'/'));
-function walk(dir,base=''){
- const list=[];
- for(const n of fs.readdirSync(dir).sort()){
-  const p=base?base+'/'+n:n,full=path.join(dir,n),st=fs.lstatSync(full);
-  check(valid(p)&&!st.isSymbolicLink(),'Invalid package entry: '+p);
-  if(st.isDirectory())list.push(...walk(full,p));
-  else{check(st.isFile(),'Not a regular file: '+p);list.push(p)}
- }
- return list;
-}
 function graph(entryPoints,platform){
  const result=buildSync({absWorkingDir:root,entryPoints,bundle:true,platform,format:platform==='node'?'esm':'iife',target:platform==='node'?'node22':'es2020',packages:'external',outdir:'lc9-graph-not-written',write:false,metafile:true,logLevel:'silent'});
  return Object.keys(result.metafile.inputs).map(p=>p.split(path.sep).join('/'));
-}
-export function verifyLc9ServerPackage(target){
- const manifest=JSON.parse(fs.readFileSync(path.join(target,manifestName),'utf8'));
- check(manifest.format===1&&manifest.mode==='LC9_NATIVE_QA'&&/^[a-f0-9]{40}$/.test(manifest.sourceCommit)&&/^[a-f0-9]{64}$/.test(manifest.sourceFingerprint)&&Array.isArray(manifest.files),'Invalid package manifest');
- const entries=new Set(),actual=walk(target).filter(p=>p!==manifestName);
- for(const f of manifest.files){
-  check(valid(f.path)&&f.path!==manifestName&&!entries.has(f.path),'Invalid or duplicate manifest path');
-  entries.add(f.path);const p=path.join(target,f.path),st=fs.lstatSync(p);
-  check(st.isFile()&&st.size===f.size&&mode(st)===f.mode&&sha(fs.readFileSync(p))===f.sha256,'Changed package file: '+f.path);
- }
- check(actual.length===entries.size&&actual.every(p=>entries.has(p)),'Unexpected or missing package files');
- check(roots.every(p=>entries.has(p)),'Missing native entrypoint');
- for(const [url,file] of PUBLIC_FILES){
-  const p=path.posix.normalize(path.posix.join('server/lc81',file));
-  check(entries.has(p),'Missing public asset '+url);
- }
- check(!actual.some(p=>/^(?:tests|deploy|dist|\.git|data|docs|\.runtime)(?:\/|$)/.test(p)||['server/main.mjs','server/lc74-http.mjs','server/maintenance.mjs','server/lc81-maintenance.mjs','src/app.js','src/ui/folder.html','src/ui/index.html','tools/build_folder.mjs','amvera.yml'].includes(p)||p.startsWith('node_modules/')&&!allowedNpm(p)),'Excluded package component');
- return manifest;
 }
 export function buildLc9Server(target){
  check(process.platform==='linux'&&process.arch==='x64'&&Number(process.versions.node.split('.')[0])===22,'This QA package requires Linux x64 / Node 22');
@@ -90,10 +55,10 @@ export function buildLc9Server(target){
  for(const n of npmNames){
   const dir='node_modules/'+n;for(const p of walk(path.join(root,dir)))copy(dir+'/'+p);
  }
- put('package.json',Buffer.from(JSON.stringify({name:'lean-center-lc9-native-qa',version:'0.1.0',private:true,type:'module',scripts:{start:'node server/lc9-main.mjs'},dependencies:Object.fromEntries(npmNames.filter(n=>!n.startsWith('@esbuild/')).map(n=>[n,versions[n]]))},null,2)+'\n'));
+ put('package.json',Buffer.from(JSON.stringify({name:nativePackageName,version:'0.1.0',private:true,type:'module',scripts:{start:'node server/lc9-main.mjs'},dependencies:Object.fromEntries(npmNames.filter(n=>!n.startsWith('@esbuild/')).map(n=>[n,versions[n]]))},null,2)+'\n'));
  // Evidence of the exact source dependency lock, not a new npm install recipe.
  put('release-lock.json',fs.readFileSync(path.join(root,'package-lock.json')));
- put('README_QA_RU.txt',Buffer.from('Отдельный испытательный пакет LC9. Node.js 22, Linux x64.\nЗапуск из корня: npm start. Для новой базы: LC81_QA=1, LC81_INIT=1, LC9_FIRST_SETUP=1, абсолютный LC81_DATA_DIR вне пакета, LC81_ORIGIN=https://..., LC81_SITE_TIME_ZONE и уникальный LC_BOOTSTRAP_ADMIN_PASSWORD. После создания убрать начальные параметры и пароль. Старые базы и импорт запрещены.\nПакет содержит уже установленные библиотеки; не запускать npm install. release-lock.json — исходный lock для сверки. SHA256 каждого файла в lc9-server-manifest.json. Не является установочной или эксплуатационно принятой сборкой.\n'));
+ put('README_QA_RU.txt',Buffer.from('Отдельный испытательный пакет LC9. Node.js 22, Linux x64.\nЗапуск из корня: npm start. Для новой базы: LC81_QA=1, LC81_INIT=1, LC9_FIRST_SETUP=1, абсолютный LC81_DATA_DIR вне пакета, LC81_ORIGIN=https://..., LC81_SITE_TIME_ZONE и уникальный LC_BOOTSTRAP_ADMIN_PASSWORD. После создания убрать начальные параметры и пароль. Старые базы и импорт запрещены.\nПакет содержит уже установленные библиотеки; не запускать npm install. release-lock.json — исходный lock для сверки. SHA256 каждого файла проверяется перед запуском. lc9-server-manifest.json не является цифровой подписью; хранить отдельно доверенную контрольную сумму поставки. Не является установочной или эксплуатационно принятой сборкой.\n'));
  const manifest={format:1,mode:'LC9_NATIVE_QA',...identity,platform:process.platform,arch:process.arch,node:process.version,entry:roots[0],sourceFiles:source.size,dependencies:versions,files:files.sort((a,b)=>a.path.localeCompare(b.path,'en'))};
  fs.writeFileSync(path.join(target,manifestName),JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o644});
  verifyLc9ServerPackage(target);

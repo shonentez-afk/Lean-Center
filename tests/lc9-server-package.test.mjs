@@ -107,5 +107,52 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
   await stop();
   assert.deepEqual(verifyLc9ServerPackage(target),manifest);
   console.log('LC95_RELEASE2B_NATIVE_PACKAGE_FIRST_SETUP_RESTART_ASSETS_OK',PUBLIC_FILES.length);
+  // All probes use the detached synthetic package and a stopped database.
+  const stored=await fs.readFile(path.join(data,'secure.lc81')),storedMarker=await fs.readFile(path.join(data,'initialized'));
+  const unchanged=async()=>{
+   assert((await fs.readFile(path.join(data,'secure.lc81'))).equals(stored));
+   assert((await fs.readFile(path.join(data,'initialized'))).equals(storedMarker));
+   await assert.rejects(fs.access(path.join(data,'writer.lock')),{code:'ENOENT'});
+  };
+  const refusePackage=async()=>{
+   for(const entry of ['server/lc9-main.mjs','server/lc81-main.mjs'])refused(entry,{},'NATIVE_PACKAGE_INTEGRITY');
+   await unchanged();
+  };
+  const manifestPath=path.join(target,'lc9-server-manifest.json'),manifestBytes=await fs.readFile(manifestPath);
+  await fs.unlink(manifestPath);
+  try{await refusePackage()}finally{await fs.writeFile(manifestPath,manifestBytes)}
+  await fs.writeFile(extra,'unexpected');
+  try{await refusePackage()}finally{await fs.unlink(extra)}
+  await fs.appendFile(html,'changed');
+  try{
+   await refusePackage();
+   // Even rehashing a changed source in the manifest is insufficient
+   // while the originally pinned source tree remains unchanged.
+   const changed=await fs.readFile(html),forged=JSON.parse(manifestBytes);
+   Object.assign(forged.files.find(f=>f.path==='server/lc81/portal.html'),{size:changed.length,sha256:createHash('sha256').update(changed).digest('hex')});
+   await fs.writeFile(manifestPath,JSON.stringify(forged));
+   assert.throws(()=>verifyLc9ServerPackage(target),/Pinned source changed/);
+   await refusePackage();
+   const owner=spawnSync(process.execPath,['server/lc9-access-maintenance.mjs','revoke',data,randomUUID()],{cwd:target,env:{...env,LC9_OWNER_MAINTENANCE:'1',LC9_OWNER_REASON:'Synthetic package integrity probe'},encoding:'utf8',timeout:15000});
+   assert.equal(owner.error,undefined);assert.equal(owner.status,1);assert.match(owner.stderr,/LC9 owner maintenance refused/);await unchanged();
+  }finally{await fs.writeFile(html,original);await fs.writeFile(manifestPath,manifestBytes)}
+  await fs.unlink(html);
+  try{await fs.symlink(path.join(root,'external.html'),html);await refusePackage()}finally{await fs.unlink(html);await fs.writeFile(html,original)}
+  const previousMode=(await fs.stat(html)).mode&0o777;await fs.chmod(html,0o600);
+  try{await refusePackage()}finally{await fs.chmod(html,previousMode)}
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  const inside=path.join(target,'private-storage'),alias=path.join(root,'package-alias');
+  await fs.symlink(target,alias);
+  try{
+   for(const bad of [inside,path.join(alias,'private-storage'),target,root]){
+    refused('server/lc9-main.mjs',{LC81_DATA_DIR:bad,LC81_INIT:'1',LC9_FIRST_SETUP:'1',LC_BOOTSTRAP_ADMIN_PASSWORD:password,LC81_SITE_TIME_ZONE:'UTC'},'NATIVE_DATA_PATH_INVALID');
+    await unchanged();
+   }
+   await assert.rejects(fs.access(inside),{code:'ENOENT'});
+  }finally{await fs.unlink(alias)}
+  client=await start();assert.equal((await client.login('pkg-head')).user.id,head.user.id);
+  await stop();await unchanged();
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  console.log('LC95_RELEASE3A_PACKAGE_TAMPER_AND_STORAGE_SEPARATION_OK',JSON.stringify({tamperCases:6,entrypoints:2,unsafeStoragePaths:4}));
  }finally{try{await stop();await legacyStore?.close()}finally{await fs.rm(root,{recursive:true,force:true})}}
 });

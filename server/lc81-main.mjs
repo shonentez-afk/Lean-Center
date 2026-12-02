@@ -2,15 +2,7 @@
 // Diagnostics are fixed codes, never raw exceptions or environment values.
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
-import {openSecureQA,restoreUploadedQA} from './lc81/store.mjs';
-import {createSecureQAServer} from './lc81/http.mjs';
-import {normalizeLogin,validPassword} from './lc81/credentials.mjs';
-import {normalizeZone} from './lc81/site-clock.mjs';
-import {startSopPublicationScheduler} from './lc81/sop-publication-scheduler.mjs';
-import {startNotificationBackground,startPushDelivery,startEmailDelivery,startMatrixPeriodBackground} from './lc81/notification-scheduler.mjs';
-import {loadPushConfig} from './lc81/web-push-transport.mjs';
-import {loadEmailConfig} from './lc81/email-transport.mjs';
+import {verifyInstalledNativePackage,checkNativeDataPath} from './lc9-package-verify.mjs';
 class StartupError extends Error{
  constructor(code){super(code);this.code=code}
 }
@@ -51,10 +43,22 @@ async function main(){
  requireSetting(env.LC9_NATIVE_ONLY===undefined||env.LC9_NATIVE_ONLY==='1','NATIVE_MODE_INVALID');
  // The staged package itself also enforces native mode, including when
  // its shared server entrypoint is invoked directly.
- const nativeOnly=env.LC9_NATIVE_ONLY==='1'||!!await exists(fileURLToPath(new URL('../lc9-server-manifest.json',import.meta.url)));
+ let packaged;try{packaged=verifyInstalledNativePackage()}catch{throw new StartupError('NATIVE_PACKAGE_INTEGRITY')}
+ const nativeOnly=env.LC9_NATIVE_ONLY==='1'||packaged;
  requireSetting(env.LC_PILOT_DEMO!=='1'&&!env.LC_PILOT_USERS,'LEGACY_ENV_PRESENT');
  const dataDir=env.LC81_DATA_DIR;
  requireSetting(dataDir&&path.isAbsolute(dataDir)&&path.resolve(dataDir)!==path.parse(path.resolve(dataDir)).root,'DATA_PATH_INVALID');
+ if(packaged)try{checkNativeDataPath(dataDir)}catch{throw new StartupError('NATIVE_DATA_PATH_INVALID')}
+ // Do not evaluate the application or load its npm dependencies until
+ // the local package and the external storage path have been verified.
+ const {openSecureQA,restoreUploadedQA}=await import('./lc81/store.mjs');
+ const {createSecureQAServer}=await import('./lc81/http.mjs');
+ const {normalizeLogin,validPassword}=await import('./lc81/credentials.mjs');
+ const {normalizeZone}=await import('./lc81/site-clock.mjs');
+ const {startSopPublicationScheduler}=await import('./lc81/sop-publication-scheduler.mjs');
+ const {startNotificationBackground,startPushDelivery,startEmailDelivery,startMatrixPeriodBackground}=await import('./lc81/notification-scheduler.mjs');
+ const {loadPushConfig}=await import('./lc81/web-push-transport.mjs');
+ const {loadEmailConfig}=await import('./lc81/email-transport.mjs');
  const origin=env.LC81_ORIGIN;
  let u;try{u=new URL(origin)}catch{}
  requireSetting(u?.protocol==='https:'&&u.origin===origin,'ORIGIN_INVALID');
