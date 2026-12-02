@@ -2,6 +2,7 @@
 // Diagnostics are fixed codes, never raw exceptions or environment values.
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
 import {openSecureQA,restoreUploadedQA} from './lc81/store.mjs';
 import {createSecureQAServer} from './lc81/http.mjs';
 import {normalizeLogin,validPassword} from './lc81/credentials.mjs';
@@ -33,7 +34,8 @@ const storageReasons=new Map([
  ['Контрольная сумма загрузки QA не совпадает','IMPORT_CHECKSUM_INVALID'],
  ['Неверный формат загрузки QA','IMPORT_FORMAT_INVALID'],
  ['Набор загруженных документов не совпадает','IMPORT_DOCUMENTS_INVALID'],
- ['Неверный файл загрузки QA','IMPORT_FILE_INVALID']
+ ['Неверный файл загрузки QA','IMPORT_FILE_INVALID'],
+ ['Требуется чистая база LC9','NATIVE_SCHEMA_REQUIRED']
 ]);
 function report(e){
  const step=phase==='STORAGE_OPEN'&&['LOCK','CHECKPOINT','MARKER','DOCUMENTS','PHOTOS'].includes(e?.lc81StorageStep)?'STORAGE_'+e.lc81StorageStep:phase;
@@ -46,6 +48,10 @@ async function exists(file){
 async function main(){
  const env=process.env;
  requireSetting(env.LC81_QA==='1','QA_MODE_REQUIRED');
+ requireSetting(env.LC9_NATIVE_ONLY===undefined||env.LC9_NATIVE_ONLY==='1','NATIVE_MODE_INVALID');
+ // The staged package itself also enforces native mode, including when
+ // its shared server entrypoint is invoked directly.
+ const nativeOnly=env.LC9_NATIVE_ONLY==='1'||!!await exists(fileURLToPath(new URL('../lc9-server-manifest.json',import.meta.url)));
  requireSetting(env.LC_PILOT_DEMO!=='1'&&!env.LC_PILOT_USERS,'LEGACY_ENV_PRESENT');
  const dataDir=env.LC81_DATA_DIR;
  requireSetting(dataDir&&path.isAbsolute(dataDir)&&path.resolve(dataDir)!==path.parse(path.resolve(dataDir)).root,'DATA_PATH_INVALID');
@@ -73,6 +79,7 @@ async function main(){
  // existing empty directory, or replace an existing administrator.
  phase='STORAGE_PREFLIGHT';
  const importFile=env.LC81_IMPORT_FILE||null,importDigest=env.LC81_IMPORT_SHA256||null;
+ requireSetting(!nativeOnly||(!importFile&&!importDigest),'NATIVE_IMPORT_DISABLED');
  requireSetting((importFile===null)===(importDigest===null),'IMPORT_SETTINGS_INVALID');
  if(importFile){requireSetting(!firstSetup&&!initialize&&path.isAbsolute(importFile)&&path.resolve(importFile)===importFile&&path.resolve(dataDir)===dataDir&&path.dirname(importFile)===path.dirname(dataDir)&&importFile!==dataDir&&/^[a-f0-9]{64}$/.test(importDigest),'IMPORT_SETTINGS_INVALID')}
  let dir=await exists(dataDir);
@@ -86,6 +93,7 @@ async function main(){
   const parent=await fs.stat(path.dirname(path.resolve(dataDir))).catch(e=>{if(e.code==='ENOENT')throw new StartupError('DATA_PARENT_MISSING');throw e});
   requireSetting(parent.isDirectory(),'DATA_PARENT_INVALID');
   requireSetting(initialize,'INIT_REQUIRED');
+  requireSetting(!nativeOnly||firstSetup,'NATIVE_FIRST_SETUP_REQUIRED');
   requireSetting(!!normalizeLogin(login),'BOOTSTRAP_LOGIN_INVALID');
   requireSetting(validPassword(password),'BOOTSTRAP_SECRET_INVALID');
  }else{
@@ -95,7 +103,7 @@ async function main(){
   requireSetting(checkpoint?.isFile()&&marker?.isFile(),'STORAGE_INCOMPLETE');
  }
  phase='STORAGE_OPEN';
- const store=await openSecureQA({dataDir,initialize,login,password,siteTimeZone,importDigest,pushConfig,emailConfig,firstSetup});
+ const store=await openSecureQA({dataDir,initialize,login,password,siteTimeZone,importDigest,pushConfig,emailConfig,firstSetup,nativeOnly});
  phase='HTTP_CREATE';
  let server;
  try{server=createSecureQAServer({store,origin,cloudAiEnabled:env.LC81_CLOUD_AI==='1',editorAiEnabled:env.LC81_EDITOR_AI==='1'});}catch(e){await store.close();throw e}

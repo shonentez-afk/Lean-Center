@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
 import {editorFrame} from './editor-frame.mjs';
+import {PUBLIC_FILES} from './public-files.mjs';
 import {askEditorCloud,validateEditorCloud} from './editor-cloud.mjs';
 import {askCenterCloud,CENTER_MODELS} from '../../src/modules/assistant/cloud.js';
 import {PilotError} from '../lc74-store.mjs';
@@ -12,38 +13,7 @@ const COOKIE='__Host-lc81',SESSION_MS=8*60*60*1000,MAX_SESSIONS=256;
 const sourceCommit=JSON.parse(await fs.readFile(new URL('../../tools/cloud-source.json',import.meta.url),'utf8')).sourceCommit;
 if(!/^[a-f0-9]{40}$/.test(sourceCommit))throw Error('Missing LC8.1 source identity');
 const must=(ok,status,msg)=>{if(!ok)throw new PilotError(status,msg)};
-const publicFiles=new Map(await Promise.all([
- ['/', './portal.html','text/html; charset=utf-8'],
- ['/portal.js','./portal.js','text/javascript; charset=utf-8'],
- ['/sw.js','./sw.js','text/javascript; charset=utf-8'],
- ['/push-ui.js','./push-ui.js','text/javascript; charset=utf-8'],
- ['/library-ui.js','./library-ui.js','text/javascript; charset=utf-8'],
- ['/remarks-ui.js','./remarks-ui.js','text/javascript; charset=utf-8'],
- ['/private-recovery.js','./private-recovery.js','text/javascript; charset=utf-8'],
- ['/sop-approval-ui.js','./sop-approval-ui.js','text/javascript; charset=utf-8'],
- ['/training-ui.js','./training-ui.js','text/javascript; charset=utf-8'],
- ['/lc9-org-ui.js','./lc9-org-ui.js','text/javascript; charset=utf-8'],
- ['/lc9-access-ui.js','./lc9-access-ui.js','text/javascript; charset=utf-8'],
- ['/lc9-template-ui.js','./lc9-template-ui.js','text/javascript; charset=utf-8'],
- ['/lc9-admin-ui.js','./lc9-admin-ui.js','text/javascript; charset=utf-8'],
- ['/center-ui.js','./center-ui.js','text/javascript; charset=utf-8'],
- ['/assistant-ui.js','./assistant-ui.js','text/javascript; charset=utf-8'],
- ['/final-ui.js','./final-ui.js','text/javascript; charset=utf-8'],
- ['/assets/echarts.min.js','../../node_modules/echarts/dist/echarts.min.js','text/javascript; charset=utf-8'],
- ['/shared/center-report.js','../../src/ui/center-report.js','text/javascript; charset=utf-8'],
- ['/analytics/palette.js','../../src/analytics/palette.js','text/javascript; charset=utf-8'],
- ['/portal.css','./portal.css','text/css; charset=utf-8'],
- ['/assets/styles.css','../../src/ui/styles.css','text/css; charset=utf-8'],
- ['/assets/cloud-pilot.css','../../src/ui/cloud-pilot.css','text/css; charset=utf-8'],
- ['/assets/twi-workplace.webp','../../src/ui/brand/twi-workplace.webp','image/webp'],
- ['/assets/tn-two-line-light.svg','../../src/ui/brand/tn-two-line-light.svg','image/svg+xml'],
- ['/assets/tn-two-line-dark.svg','../../src/ui/brand/tn-two-line-dark.svg','image/svg+xml'],
- ['/assets/favicon.png','../../src/ui/brand/favicon.png','image/png'],
- ['/shared/navigation.js','../../src/ui/navigation.js','text/javascript; charset=utf-8'],
- ['/shared/registry-fields.js','../../src/ui/registry-fields.js','text/javascript; charset=utf-8'],
- ['/shared/form-guard.js','../../src/ui/form-guard.js','text/javascript; charset=utf-8'],
- ['/shared/cloud-save-state.js','../../src/ui/cloud-save-state.js','text/javascript; charset=utf-8']
-].map(async ([url,file,type])=>[url,{type,bytes:await fs.readFile(fileURLToPath(new URL(file,import.meta.url)))}])));
+const publicFiles=new Map(await Promise.all(PUBLIC_FILES.map(async ([url,file,type])=>[url,{type,bytes:await fs.readFile(fileURLToPath(new URL(file,import.meta.url)))}])));
 const keys=(o,k)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
 function reply(res,status,value,type='application/json; charset=utf-8',headers={}){
  const bytes=Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value),'utf8');

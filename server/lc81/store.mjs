@@ -646,8 +646,9 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
 async function storageStep(step,fn){
  try{return await fn()}catch(e){if(e&&typeof e==='object')e.lc81StorageStep=step;throw e}
 }
-export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp,firstSetup=false,ownerMaintenance=false}){
- must(typeof firstSetup==='boolean'&&typeof ownerMaintenance==='boolean'&&!(firstSetup&&seed),400,'Мастер только для новой базы без импорта');
+export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp,firstSetup=false,ownerMaintenance=false,nativeOnly=false}){
+ must(typeof firstSetup==='boolean'&&typeof ownerMaintenance==='boolean'&&typeof nativeOnly==='boolean'&&!(firstSetup&&seed),400,'Мастер только для новой базы без импорта');
+ must(!nativeOnly||(!seed&&!importDigest),409,'Требуется чистая база LC9');
  const selectedZone=siteTimeZone===null?null:normalizeZone(siteTimeZone);
  must(siteTimeZone===null||selectedZone,422,'Укажите корректный IANA часовой пояс предприятия');
  must(path.isAbsolute(dataDir)&&dataDir!==path.parse(dataDir).root,503,'Требуется отдельная абсолютная папка QA');
@@ -658,6 +659,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
  // Never initialize an existing empty/corrupt directory or legacy volume.
  if(seed&&!fresh)throw new PilotError(409,'Миграция только в новую папку');
  if(fresh&&!initialize){await fs.rmdir(dataDir);throw new PilotError(503,'Первичный запуск требует явной инициализации')}
+ if(fresh&&nativeOnly&&!firstSetup){await fs.rmdir(dataDir);throw new PilotError(409,'Требуется чистая база LC9')}
  if(fresh&&firstSetup&&!selectedZone){await fs.rmdir(dataDir);throw new PilotError(422,'Для первичной настройки укажите часовой пояс предприятия')}
  if(fresh&&(!normalizeLogin(login)||!validPassword(password))){await fs.rmdir(dataDir);throw new PilotError(503,'Требуется начальный секрет администратора')}
  const lock=path.join(dataDir,'writer.lock'),file=path.join(dataDir,'secure.lc81'),marker=path.join(dataDir,'initialized');
@@ -700,6 +702,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    current.close();current=null;
   }
   current=await storageStep('CHECKPOINT',()=>unpack(SQL,file));
+  must(!nativeOnly||isCleanLc9(current),409,'Требуется чистая база LC9');
   must(!firstSetup||!!firstSetupState(current),409,'Мастер не запускается на действующей или мигрированной базе');
   must(importDigest===null||uploadSha(importDigest)&&one(current,'SELECT value FROM lc81_meta WHERE key=?',[UPLOAD_KEY])?.value===importDigest,409,'Загрузка QA не совпадает с существующим хранилищем');
   must(!selectedZone||siteClock(current).configured&&normalizeZone(siteClock(current).zone)===selectedZone,409,'Часовой пояс уже хранится в базе; настройте его явно через администратора');

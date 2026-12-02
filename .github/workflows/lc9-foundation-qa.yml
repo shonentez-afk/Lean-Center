@@ -54,6 +54,12 @@ jobs:
           node --test tests/lc81-amvera-smoke.test.mjs
           node tools/lc81-inventory.mjs
           git diff --exit-code -- package-lock.json
+      - name: RELEASE-2B detached native server package (no deployment)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check tools/build_lc9_server.mjs
+          node --test tests/lc9-server-package.test.mjs
       - name: LC9.1 directory, organisation and navigation contracts
         shell: bash
         run: |

@@ -1,0 +1,111 @@
+// Actual isolated runtime rehearsal. No SSH, deployment or real data.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import {randomBytes,randomUUID,createHash} from 'node:crypto';
+import {spawn,spawnSync} from 'node:child_process';
+import {buildLc9Server,verifyLc9ServerPackage} from '../tools/build_lc9_server.mjs';
+import {openSecureQA} from '../server/lc81/store.mjs';
+import {PUBLIC_FILES} from '../server/lc81/public-files.mjs';
+const origin='https://native-package.invalid',pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function freePort(){
+ const s=net.createServer();await new Promise((resolve,reject)=>{s.once('error',reject);s.listen(0,'127.0.0.1',resolve)});
+ const p=s.address().port;await new Promise((resolve,reject)=>s.close(e=>e?reject(e):resolve()));return p;
+}
+test('RELEASE-2B isolated native server package, resources, clean-only startup and restart',{timeout:240000},async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-native-package-')),target=path.join(root,'runtime'),data=path.join(root,'new-data'),legacy=path.join(root,'legacy-data');
+ const password=randomBytes(24).toString('base64url'),env={PATH:process.env.PATH,HOME:root,LC81_QA:'1',LC81_LOOPBACK_ONLY:'1',LC81_ORIGIN:origin,LC81_SCHEDULER_DISABLED:'1'};
+ let running=null,legacyStore=null,manifest;
+ async function stop(){
+  if(!running)return;const {child,done}=running;running=null;let timer;
+  if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
+  try{const x=await Promise.race([done,new Promise((_,reject)=>{timer=setTimeout(()=>{child.kill('SIGKILL');reject(Error('Native package shutdown timeout'))},15000)})]);assert.equal(x.code,0,'Native package shutdown failed')}
+  finally{clearTimeout(timer)}
+ }
+ async function start(extra={}){
+  const port=await freePort(),base='http://127.0.0.1:'+port;
+  const child=spawn(process.execPath,['server/lc9-main.mjs'],{cwd:target,env:{...env,PORT:String(port),LC81_DATA_DIR:data,...extra},stdio:['ignore','ignore','pipe']});
+  let stderr='';child.stderr.setEncoding('utf8');child.stderr.on('data',x=>stderr=(stderr+x).slice(-4096));
+  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}))});done.catch(()=>{});
+  running={child,done};
+  let health;
+  for(let i=0;i<200;i++){
+   if(child.exitCode!==null||child.signalCode!==null)throw Error('Staged process exited: '+stderr.replaceAll(password,'[REDACTED]'));
+   try{const r=await fetch(base+'/healthz',{signal:AbortSignal.timeout(1000)});if(r.ok){health=await r.json();break}}catch{}
+   await pause(100);
+  }
+  assert(health,'Staged health did not respond');assert.equal(health.ok,true);assert.equal(health.complete,false);assert.equal(health.sourceCommit,manifest.sourceCommit);
+  const request=(route,cookie=null,body=undefined)=>fetch(base+route,{headers:{...(cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{Origin:origin,'X-LC81-Request':'1','Content-Type':'application/json'})},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(30000)});
+  const ok=async(route,cookie,body)=>{const r=await request('/api/lc81/'+route,cookie,body);assert.equal(r.status,200,route);return r.json()};
+  const login=async name=>{const r=await request('/api/lc81/login',null,{login:name,password});assert.equal(r.status,200,name);return {cookie:r.headers.get('set-cookie').split(';')[0],user:(await r.json()).user}};
+  return {request,ok,login};
+ }
+ function refused(entry,extra,reason){
+  const r=spawnSync(process.execPath,[entry],{cwd:target,env:{...env,PORT:'18081',LC81_DATA_DIR:data,...extra},encoding:'utf8',timeout:15000});
+  assert.equal(r.error,undefined);assert.equal(r.status,1);assert.match(r.stderr,new RegExp(reason));assert(!r.stderr.includes(password));
+ }
+ try{
+  manifest=buildLc9Server(target);
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  assert.throws(()=>buildLc9Server(target),{code:'EEXIST'});
+  const extra=path.join(target,'unexpected.txt');await fs.writeFile(extra,'unexpected');
+  assert.throws(()=>verifyLc9ServerPackage(target),/Unexpected or missing/);await fs.unlink(extra);
+  const html=path.join(target,'server/lc81/portal.html'),original=await fs.readFile(html);
+  await fs.appendFile(html,'changed');
+  assert.throws(()=>verifyLc9ServerPackage(target),/Changed package file/);await fs.writeFile(html,original);
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  // A real legacy checkpoint made by the original QA source; no native
+  // migration or marker editing. Both staged entrypoints must refuse it.
+  legacyStore=await openSecureQA({dataDir:legacy,initialize:true,login:'setup',password,siteTimeZone:'UTC'});await legacyStore.close();legacyStore=null;
+  const checkpoint=await fs.readFile(path.join(legacy,'secure.lc81')),before=await fs.readFile(path.join(legacy,'initialized'));
+  for(const entry of ['server/lc9-main.mjs','server/lc81-main.mjs'])refused(entry,{LC81_DATA_DIR:legacy},'NATIVE_SCHEMA_REQUIRED');
+  assert((await fs.readFile(path.join(legacy,'secure.lc81'))).equals(checkpoint));assert((await fs.readFile(path.join(legacy,'initialized'))).equals(before));await assert.rejects(fs.access(path.join(legacy,'writer.lock')),{code:'ENOENT'});
+  refused('server/lc9-main.mjs',{LC81_INIT:'1',LC_BOOTSTRAP_ADMIN_PASSWORD:password},'NATIVE_FIRST_SETUP_REQUIRED');await assert.rejects(fs.access(data),{code:'ENOENT'});
+  refused('server/lc9-main.mjs',{LC81_IMPORT_FILE:path.join(root,'old.json'),LC81_IMPORT_SHA256:'a'.repeat(64)},'NATIVE_IMPORT_DISABLED');await assert.rejects(fs.access(data),{code:'ENOENT'});
+  const generator=spawnSync(process.execPath,['--input-type=module','-e',[
+   "import {editorFrame} from './server/lc81/editor-frame.mjs';",
+   "import {excelJS} from './server/lc81/form-commands.mjs';",
+   "import {randomUUID} from 'node:crypto';",
+   "const id=randomUUID();for(const kind of ['sop','frv']){const html=editorFrame(id,kind,null).toString('utf8');if(!html.includes(id)||!html.includes('protectedMemory'))throw Error('Missing isolated editor');}",
+   "const wb=new (excelJS().Workbook)();wb.addWorksheet('QA').getCell('A1').value='LC9';const bytes=Buffer.from(await wb.xlsx.writeBuffer());if(bytes.subarray(0,2).toString()!=='PK')throw Error('Invalid XLSX');"
+  ].join('\n')],{cwd:target,env,encoding:'utf8',timeout:60000});
+  assert.equal(generator.error,undefined);assert.equal(generator.status,0,generator.stderr);
+  console.log('LC95_RELEASE2B_DETACHED_EDITOR_AND_XLSX_OK');
+  let client=await start({LC81_INIT:'1',LC9_FIRST_SETUP:'1',LC_BOOTSTRAP_ADMIN_LOGIN:'setup',LC_BOOTSTRAP_ADMIN_PASSWORD:password,LC81_SITE_TIME_ZONE:'UTC'});
+  const hashes=new Map(manifest.files.map(f=>[f.path,f.sha256]));
+  for(const [route,file,type] of PUBLIC_FILES){
+   const res=await client.request(route);assert.equal(res.status,200,route);assert.equal(res.headers.get('content-type'),type);
+   assert.equal(createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex'),hashes.get(path.posix.normalize(path.posix.join('server/lc81',file))),route);
+  }
+  let op=await client.login('setup');assert.deepEqual(op.user.permissions,[]);assert.equal(op.user.first_setup,'operator');
+  const plan={request_id:randomUUID(),expected_revision:1,enterprise:{code:'PKG1',name:'Учебный пакет LC9'},unit:{code:'PKG2',name:'Учебный участок',kind:'Участок',branch:'production'},people:[
+   {employee_code:'P01',display_name:'Администратор пакета',login:'pkg-admin',password,roles:['access_admin','reference_admin']},
+   {employee_code:'P02',display_name:'Руководитель участка',login:'pkg-head',password,roles:['unit_head']},
+   {employee_code:'P03',display_name:'Руководитель TWI',login:'pkg-twi',password,roles:['twi_portal_head']}
+  ]};
+  const preview=await client.ok('lc9/first-setup/preview',op.cookie,plan);
+  const configured=await client.ok('lc9/first-setup/configure',op.cookie,{plan,confirmation:preview.confirmation,confirmed:true});assert.equal(configured.phase,'configured');
+  await stop();client=await start();op=await client.login('setup');
+  assert.deepEqual((await client.ok('lc9/first-setup',op.cookie)).roster,configured.roster);
+  for(const name of ['pkg-admin','pkg-head','pkg-twi'])assert.equal((await client.login(name)).user.first_setup,'verification');
+  assert((await client.ok('lc9/first-setup',op.cookie)).can_close);
+  assert.deepEqual(await client.ok('lc9/first-setup/finish',op.cookie,{expected_revision:2,confirmed:true}),{phase:'closed',rev:3});
+  await stop();client=await start();
+  const admin=await client.login('pkg-admin'),head=await client.login('pkg-head');
+  assert(admin.user.lc9_admin.access&&admin.user.lc9_admin.reference);assert(head.user.lc9_admin.request);
+  assert(!admin.user.permissions.some(k=>k.startsWith('audit.history.')));
+  for(const route of ['/api/v1/head','/api/v1/snapshot','/index.html','/dist/index.html','/api/lc81/history/options','/api/lc81/program/options'])assert.equal((await client.request(route,admin.cookie)).status,404,route);
+  for(const kind of ['sop','frv']){
+   const res=await client.request('/editor/frame?kind='+kind+'&session='+randomUUID(),head.cookie);
+   assert.equal(res.status,200);assert.match(res.headers.get('content-security-policy'),/^sandbox allow-scripts allow-modals;/);
+   assert((await res.text()).includes('protectedMemory'));
+  }
+  assert.equal((await client.request('/api/lc81/login',null,{login:'setup',password})).status,401);
+  await stop();
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  console.log('LC95_RELEASE2B_NATIVE_PACKAGE_FIRST_SETUP_RESTART_ASSETS_OK',PUBLIC_FILES.length);
+ }finally{try{await stop();await legacyStore?.close()}finally{await fs.rm(root,{recursive:true,force:true})}}
+});
