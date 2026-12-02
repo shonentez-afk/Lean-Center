@@ -41,6 +41,10 @@ try{
  server=createSecureQAServer({store,origin:url,editorAiEnabled:true,cloudFetcher:async(url,options)=>{editorCalls.push({url,payload:JSON.parse(options.body)});return new Response(JSON.stringify({choices:[{message:{content:'OK'}}]}),{status:200})}});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  browser=await chromium.launch({headless:true});const errors=[];
  const button=(p,name)=>p.getByRole('button',{name,exact:true}),indicator=(p,kind)=>p.locator('#save-indicator[data-kind="'+kind+'"]');
+ // The mobile registry includes its data-label in the accessible name.
+ // Use the exact value in the personnel-number column for BOTH presence
+ // and absence assertions; a hidden record must not look detached.
+ const personNumber=(p,code)=>p.locator('td[data-label="Табельный номер"]').filter({has:p.getByText(code,{exact:true})});
  async function profile(login,password,viewport){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport}),p=await ctx.newPage();
   const initialErrors=errors.length;
@@ -60,19 +64,19 @@ try{
  }
  const m=await profile('manager',managerPassword,{width:1440,height:900});
  await m.p.locator('#nav [data-action="person.read_directory"]').click();
- await m.p.getByRole('cell',{name:'BROWSER-A',exact:true}).waitFor();
- await m.p.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor();
+ await personNumber(m.p,'BROWSER-A').waitFor();
+ await personNumber(m.p,'BROWSER-B').waitFor();
  const staffSearch=m.p.getByRole('searchbox',{name:'Поиск по справочнику'});
  await staffSearch.fill('browser-b');await button(m.p,'Найти').click();
- await m.p.getByRole('cell',{name:'BROWSER-A',exact:true}).waitFor({state:'detached'});
- await m.p.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor();
- await button(m.p,'Сбросить фильтр').click();await m.p.getByRole('cell',{name:'BROWSER-A',exact:true}).waitFor();
+ await personNumber(m.p,'BROWSER-A').waitFor({state:'detached'});
+ await personNumber(m.p,'BROWSER-B').waitFor();
+ await button(m.p,'Сбросить фильтр').click();await personNumber(m.p,'BROWSER-A').waitFor();
  await m.p.getByRole('combobox',{name:'Подразделение сотрудников'}).selectOption(b);
- await m.p.getByRole('cell',{name:'BROWSER-A',exact:true}).waitFor({state:'detached'});
- await m.p.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor();
- await button(m.p,'Сбросить фильтр').click();await m.p.getByRole('cell',{name:'BROWSER-A',exact:true}).waitFor();
+ await personNumber(m.p,'BROWSER-A').waitFor({state:'detached'});
+ await personNumber(m.p,'BROWSER-B').waitFor();
+ await button(m.p,'Сбросить фильтр').click();await personNumber(m.p,'BROWSER-A').waitFor();
  await indicator(m.p,'saved').waitFor();
- await m.p.getByRole('row').filter({has:m.p.getByRole('cell',{name:'BROWSER-B',exact:true})}).getByRole('button',{name:'Карточка',exact:true}).click();
+ await m.p.getByRole('row').filter({has:personNumber(m.p,'BROWSER-B')}).getByRole('button',{name:'Карточка',exact:true}).click();
  await m.p.getByRole('heading',{name:'Карточка сотрудника · Учебный сотрудник Б',exact:true}).waitFor();
  await button(m.p,'Назначения и роли').click();
  await m.p.getByRole('heading',{name:'Кадровые назначения',exact:true}).waitFor();
@@ -98,10 +102,10 @@ try{
  assert.equal(await m.p.locator('.lc81-editor input[name=employee_code]').inputValue(),'BROWSER-C');
  assert.equal(await m.p.locator('.lc81-editor input[name=display_name]').inputValue(),'Учебный созданный');
  assert(!store.listResources(manager.id,'person.read_directory').some(x=>x.employee_code==='BROWSER-C'));
- await button(m.p,'Сохранить').click();await m.p.getByRole('cell',{name:'BROWSER-C',exact:true}).waitFor();await indicator(m.p,'saved').waitFor();
+ await button(m.p,'Сохранить').click();await personNumber(m.p,'BROWSER-C').waitFor();await indicator(m.p,'saved').waitFor();
  console.log('R61_QA03_BROWSER_FORM_RETRY_OK');
  assert.equal(await m.p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),false);
- await m.p.getByRole('row').filter({has:m.p.getByRole('cell',{name:'BROWSER-C',exact:true})}).getByRole('button',{name:'Изменить',exact:true}).click();
+ await m.p.getByRole('row').filter({has:personNumber(m.p,'BROWSER-C')}).getByRole('button',{name:'Изменить',exact:true}).click();
  await m.p.locator('.lc81-editor input[name=display_name]').fill('Учебный исправленный');
  await button(m.p,'Сохранить').click();await m.p.getByRole('cell',{name:'Учебный исправленный',exact:true}).waitFor();
  // The old individual document registers are absent even for a site manager.
@@ -540,8 +544,9 @@ try{
  assert.equal(mobileOpenings,40,'Every responsive opening must be completed');
  await m.p.setViewportSize({width:1440,height:900});
  console.log('R61_QA05_RESPONSIVE_OPENINGS '+mobileOpenings);
- const r=await profile('reader',readerPassword,{width:390,height:844});await r.p.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor();
- assert.equal(await r.p.getByRole('cell',{name:'BROWSER-A',exact:true}).count(),0);assert.equal(await r.p.getByRole('cell',{name:'BROWSER-C',exact:true}).count(),0);
+ const r=await profile('reader',readerPassword,{width:390,height:844});await personNumber(r.p,'BROWSER-B').waitFor();
+ assert.equal(await personNumber(r.p,'BROWSER-B').count(),1,'One exact authorized employee');
+ assert.equal(await personNumber(r.p,'BROWSER-A').count(),0);assert.equal(await personNumber(r.p,'BROWSER-C').count(),0);
  assert.equal(await button(r.p,'Добавить').count(),0);assert.equal(await button(r.p,'Изменить').count(),0);
  await button(r.p,'Меню').click();await r.p.locator('#nav').waitFor();
  assert.equal(await r.p.locator('#nav [data-action=admin]').count(),0);
@@ -573,19 +578,25 @@ try{
   await p.locator('#nav[aria-busy="false"]').waitFor({state:'attached',timeout:30000});
  };
  await goReader(r.p,'org.read');await r.p.locator('#status.error').filter({hasText:'QA: отказ предыдущего раздела'}).waitFor();
- await goReader(r.p,'person.read_directory');await r.p.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor();await r.p.locator('#status.error').waitFor({state:'detached'});
+ await goReader(r.p,'person.read_directory');await personNumber(r.p,'BROWSER-B').waitFor();await r.p.locator('#status.error').waitFor({state:'detached'});
  await r.p.waitForFunction(()=>document.activeElement===document.querySelector('#page-heading h1'));
  assert.equal(await r.p.locator('#menu').getAttribute('aria-expanded'),'false');
  console.log('R61_QA05_MENU_ESCAPE_FOCUS_OK');
  // QA-03: no navigation/reload is needed to invalidate already shown data.
  const second=await r.ctx.newPage();second.on('pageerror',e=>errors.push(e.message));await second.goto(url);
- await second.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor();
+ await personNumber(second,'BROWSER-B').waitFor();
+ for(const p of [r.p,second]){
+  assert.equal(await personNumber(p,'BROWSER-B').count(),1,'Authorized row must exist before revocation');
+  assert.equal(await personNumber(p,'BROWSER-A').count(),0);
+  assert.equal(await personNumber(p,'BROWSER-C').count(),0);
+ }
  await store.revoke(admin.id,readerGrant.id);
  for(const p of [r.p,second]){
-  await p.bringToFront();await p.getByRole('cell',{name:'BROWSER-B',exact:true}).waitFor({state:'detached',timeout:20000});
+  await p.bringToFront();await personNumber(p,'BROWSER-B').waitFor({state:'detached',timeout:20000});
   await p.locator('#nav [data-action="person.read_directory"]').waitFor({state:'detached'});
   assert.equal(await p.locator('#nav [data-action="sop.constructor"]').count(),1);
  }
+ console.log('LC95_RELEASE1B_RESPONSIVE_DIRECTORY_SCOPE_REVOKE_OK');
  await second.close();
  const aa=await profile('admin',adminPassword,{width:1440,height:900});
  await aa.p.getByRole('heading',{name:'Начало работы',exact:true}).waitFor();
