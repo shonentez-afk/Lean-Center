@@ -840,15 +840,30 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     assert.equal(own.regime,'shift');assert.deepEqual(own.workplaces.map(w=>w.workplace_id),[destPlace.id]);
     const training=await ok('training/detail?id='+jan.training,actor);
     assert.equal(training.id,jan.training);assert.equal(training.state,'completed');assert.equal(training.practical.id,jan.practical);
-    const org=await ok('admin/lc9-organisation',admin);
+    // The global reference administrator is intentionally not a personnel
+    // administrator. Keep this negative boundary; use the existing unit
+    // head's grant covering both old and new employment for the history.
+    const references=await ok('admin/lc9-organisation',admin);
+    assert.equal(references.mode,'reference');
+    for(const key of ['people','employment','workplaces','regimes','places','reporting'])assert.deepEqual(references[key],[],key);
+    await deny('lc9/personnel-links',admin,403);
+    const org=await ok('lc9/personnel-links',head);
+    assert.equal(org.mode,'personnel');assert(org.can_manage);
     const history=org.employment.filter(e=>e.person_id===actor.person.id);
     assert.equal(history.length,2);
+    const shiftHistory=(await ok('lc9/personnel-links',actor)).employment.filter(e=>e.person_id===actor.person.id);
+    assert.deepEqual(shiftHistory.map(e=>e.id),[moved.id],'New shift must not expose old employment');
+    const oldPlaces=org.places.filter(p=>p.employment_id===old.id);
+    assert.equal(oldPlaces.length,1);assert.equal(oldPlaces[0].workplace_id,work.id);
+    assert.equal(oldPlaces[0].effective_to,plus(day(),-1));
+    const newPlaces=org.places.filter(p=>p.employment_id===moved.id);
+    assert.equal(newPlaces.length,1);assert.equal(newPlaces[0].workplace_id,destPlace.id);assert.equal(newPlaces[0].effective_to,null);
     assert.equal(history.find(e=>e.id===old.id).valid_to,plus(day(),-1));
     const current=history.find(e=>e.id===moved.id);
     assert.equal(current.unit_id,outside.id);assert.equal(current.shift_id,destShift.id);assert.equal(current.valid_to,null);
     const statuses=(await grants()).filter(g=>g.account_id===initial.id).map(g=>[g.id,g.status]).sort();
     assert.deepEqual(statuses,[[actor.grant.grant_id,'employment_changed'],[personal.grant_id,'revoked'],[shiftGrant.grant_id,'employment_changed'],[newPersonal.grant_id,'effective'],[newShift.grant_id,'effective']].sort());
-    return {history:history.slice().sort((a,b)=>a.id.localeCompare(b.id)),statuses,own,training:{id:training.id,state:training.state,practical:training.practical.id}};
+    return {history:history.slice().sort((a,b)=>a.id.localeCompare(b.id)),places:[...oldPlaces,...newPlaces].sort((a,b)=>a.id.localeCompare(b.id)),statuses,own,training:{id:training.id,state:training.state,practical:training.practical.id}};
    };
    const expected=await verifySecurity();
    assert.equal(actor.cookie,liveCookie,'No re-login before all scope/revocation checks');
