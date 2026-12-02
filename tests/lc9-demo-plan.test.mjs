@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as p from '../tools/lc9-demo-plan.mjs';
+import {timeline} from '../tools/lc9-demo-timeline.mjs';
 const index=(xs,k='key')=>new Map(xs.map(x=>[x[k],x]));
 const unique=(xs,k='key')=>assert.equal(index(xs,k).size,xs.length,k);
 const units=index(p.units),people=index(p.people),logins=index(p.people.filter(x=>x.login),'login'),places=index(p.workplaces),ops=index(p.operations),sops=index(p.sops),revs=index(p.revisionPlan),training=index(p.trainingPlan),audits=index(p.auditPlan),tasks=index(p.tasks),remarks=index(p.remarkPlan);
@@ -56,4 +57,15 @@ test('Reference role filters and confirmed ROI are expectations, not database re
  }
  assert.deepEqual(result,p.expectedEngineering);
  const confirmed=p.roi.filter(r=>r.fact?.state==='confirmed');assert.equal(confirmed.length,2);assert.equal(confirmed.reduce((n,r)=>n+r.fact.gross,0),140000);assert.equal(confirmed.reduce((n,r)=>n+r.fact.cost,0),75000);assert.equal(confirmed.reduce((n,r)=>n+r.fact.gross-r.fact.cost,0),65000);assert(confirmed.some(x=>x.fact.gross<x.fact.cost));assert(p.roi.some(x=>x.fact?.state==='registered'));assert(p.roi.some(x=>x.plan?.cost===0&&x.fact===null));
+});
+
+test('Full scenario chronology and three distinct future assignments',()=>{
+ const first=p.frvs.find(f=>f.remeasured_on);assert(first);assert.equal(first.measured_on,'2026-01-02');assert.equal(first.remeasured_on,'2026-09-05');
+ const pairs=new Set(p.trainingPlan.map(x=>x.learner+'|'+x.operation));assert.equal(p.januaryPlans.length,3);
+ for(const x of p.januaryPlans){const pair=x.learner+'|'+x.operation;assert(!pairs.has(pair));pairs.add(pair);assert(x.assigned_on.startsWith('2027-01'));assert(x.due_on>=x.assigned_on);assert.equal(revs.get(x.revision).state,'effective');assert(revs.get(x.revision).created_on<=day);}
+ const handlers=Object.fromEntries(['frv','remeasure','revision','training','remark','self','task','transfer','substitute','matrix','verifyRepeat','futureTraining'].map(k=>[k,()=>{}]));
+ const events=timeline(p,handlers),keys=events.map(x=>x.key);
+ assert.equal(new Set(keys).size,keys.length);assert(events.every(e=>e.d<=day));
+ assert(keys.indexOf(first.key)<keys.indexOf(first.sop+'-R1'));assert(keys.indexOf(first.key+'-REMEASURE')<keys.indexOf(first.sop+'-R2'));
+ for(const x of [...p.transfers,...p.substitutions,...p.januaryPlans])assert(keys.includes(x.key));
 });

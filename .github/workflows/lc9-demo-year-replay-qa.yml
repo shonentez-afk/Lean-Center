@@ -1,0 +1,53 @@
+name: LC9 - full synthetic demo year (no deployment)
+on:
+  push:
+    branches: [feature/lc9-twi-role-redesign]
+    paths:
+      - '.github/workflows/lc9-demo-year-replay-qa.yml'
+      - 'tools/lc9-demo-*.mjs'
+      - 'tests/lc9-demo-*.test.mjs'
+      - 'src/**'
+      - 'server/**'
+      - 'db/**'
+      - 'package*.json'
+permissions:
+  contents: read
+concurrency:
+  group: lc9-full-demo-replay
+  cancel-in-progress: true
+jobs:
+  full-demo-year:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc9-twi-role-redesign'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build exact source and check calendar regression
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs
+          node --check tools/lc9-demo-readback.mjs
+      - name: Native twelve-month synthetic replay and independent SQLite readback
+        run: |
+          set -euo pipefail
+          umask 077
+          temp="$(mktemp -d "$RUNNER_TEMP/lc9-qa-XXXXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          demo="$temp/lc9-demo-ci"
+          # The generator deliberately returns 1 for an unaccepted candidate.
+          # Never publish the raw log, database or credentials.
+          set +e
+          node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1
+          rc=$?
+          set -e
+          echo "Replay exit: $rc (independent acceptance remains open)"
+          node tools/lc9-demo-readback.mjs "$demo"
+          git diff --exit-code -- package-lock.json

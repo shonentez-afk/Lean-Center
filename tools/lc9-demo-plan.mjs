@@ -113,7 +113,7 @@ const byOperation=new Map(operations.map(o=>[o.key,o]));
 const queued=new Set(queue.map(x=>x[0]));
 const rest=operations.filter(o=>!queued.has(o.key)&&!noSop.has(o.key));
 export const sops=[...queue.map(([operation,revisions,final])=>({operation,revisions,final})),...rest.map((o,i)=>({operation:o.key,revisions:i<15?2:1,final:'effective'}))].map((x,i)=>({...x,key:'SOP-'+number(i+1,3),code:'DEMO-СОП-'+number(i+1,3),unit:byOperation.get(x.operation).unit}));
-export const frvs=units.filter(u=>u.operations).flatMap(u=>sops.filter(s=>s.unit===u.key&&s.final==='effective').slice(0,2)).map((s,i)=>({key:'FRV-'+number(i+1,3),operation:s.operation,sop:s.key,state:i===0?'remeasured':i===1?'draft':'final',measured_on:i===0?'2026-09-05':'2026-01-02'}));
+export const frvs=units.filter(u=>u.operations).flatMap(u=>sops.filter(s=>s.unit===u.key&&s.final==='effective').slice(0,2)).map((s,i)=>({key:'FRV-'+number(i+1,3),operation:s.operation,sop:s.key,state:i===0?'remeasured':i===1?'draft':'final',measured_on:'2026-01-02',...(i===0?{remeasured_on:'2026-09-05'}:{})}));
 export const trainerOf=unit=>['MECH','ENERGY','ELECTRO'].includes(unit)?'demo.trainer-engineering':['SHOP','WASTE','INSUL'].includes(unit)?'demo.trainer-production':unit==='WAREHOUSE'?'demo.trainer-commercial':null;
 export const expectedEngineering=Object.freeze({'demo.mech-01':'overdue','demo.mech-02':'no_fact','demo.mech-03':'no_assignment','demo.mech-04':'fact','demo.mech-05':'fact','demo.energy-01':'fact','demo.energy-02':'no_fact','demo.electro-01':'overdue','demo.electro-02':'no_assignment'});
 export const months=Array.from({length:12},(_,i)=>'2026-'+number(i+1));
@@ -226,4 +226,12 @@ export const substitutions=[{key:'SUBSTITUTE-001',unit:'SHOP',subject:'demo.shif
 export const approvalPlan=sops.slice(0,8).map((s,i)=>({sop:s.key,revision:s.key+'-R'+s.revisions,mode:i===3?'parallel':'sequential',sent_on:'2026-11-25',decisions:[[],['safety'],['safety','engineering'],['safety'],['safety','engineering','trainer'],['safety','engineering','trainer','director'],['safety'],[]][i],due_on:i===1?'2026-12-01':'2026-12-10',...(i===5?{publish_on:'2026-12-15'}:{}),...(i===6?{return_by:'engineering',reason:'DEMO: clarify the training description'}:{}),...(i===7?{withdrawn:true}:{})}));
 export const professions=units.filter(u=>u.operations).map(u=>({key:'PROF-'+u.key,code:'DEMO-PROF-'+u.key,name:'Учебный специалист: '+u.name}));
 export const positionPlan=people.map(p=>({person:p.key,profession:professions.find(x=>x.key==='PROF-'+p.unit)?.key??null,position:p.roles.length?p.roles[0].key:'employee'}));
-export const januaryPlans=trainingPlan.filter(t=>t.month==='2026-12'&&['no_fact','intro'].includes(t.state)).slice(0,3).map((t,i)=>({key:'JAN-PLAN-'+number(i+1,3),unit:t.unit,learner:t.learner,instructor:t.instructor,operation:t.operation,due_on:'2027-01-'+number(8+i*3),state:'planned',notCountedInYear:true}));
+// Future work is entered on the December cut-off, never by advancing the clock.
+export const januaryPlans=Array.from({length:3},(_,i)=>{
+ for(let j=0;j<nonEngineering.length;j++){
+  const t=nonEngineering[(seed+i+j)%nonEngineering.length],q=selection(t,calendar.slice);if(!q)continue;
+  const {p,s}=q,assigned_on='2027-01-'+number(8+i*3);
+  return {key:'JAN-PLAN-'+number(i+1,3),unit:t.unit,learner:p.login,instructor:t.login,operation:s.operation,sop:s.key,revision:revisionOn(s,calendar.slice),trainer:trainerOf(t.unit),responsible:responsible(p.unit,p.shift),head:approver(p.unit),targetLevel:2,assigned_on,due_on:dayPlus(assigned_on,10),state:'planned',notCountedInYear:true};
+ }
+ throw Error('No unused January trainee/operation pair');
+});
