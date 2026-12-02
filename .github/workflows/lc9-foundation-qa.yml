@@ -237,6 +237,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --check tests/lc9-native-annual.test.mjs
+          node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
           node --test tests/lc9-native-annual.test.mjs
           git diff --exit-code -- package-lock.json
