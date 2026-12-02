@@ -168,7 +168,182 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return {packet:submitted,result};
   }finally{await ctx.close()}
  }
- async function inspectDashboard({login,password,grantId,instructorId,trainingId,revisionId,day}){
+ // RELEASE-1B: the completed facts must remain reachable through their
+ // exact live source rows, not just exist in the database or menu.
+ async function inspectRegisteredDashboardCards(page,{grantId,day,trainingId,practicalId,auditId}){
+  const content=page.locator('#content'),width=page.viewportSize().width;
+  const cases=[
+   {section:'training',type:'training',id:trainingId,endpoint:'training/detail',query:{id:trainingId},label:'Открыть обучение'},
+   {section:'practical',type:'assessment',id:practicalId,endpoint:'assessment/detail',query:{id:practicalId},label:'Открыть оценку'},
+   {section:'audit',type:'audit',id:auditId,endpoint:'quality/detail',query:{kind:'audit',id:auditId},label:'Открыть аудит'}
+  ];
+  for(const x of cases){
+   const scope={grant_id:grantId,section:x.section,status:'fact',person_id:'',offset:'0',unit_id:'',from:day.slice(0,7)+'-01',to:day};
+   const [source]=await Promise.all([wait(page,'center/role-evidence','GET',scope),content.locator('[data-lc9-role-section="'+x.section+'"] [data-lc9-role-status="fact"]').click()]);
+   const e=await checked(source);await ready(page);
+   const item=e.items.find(v=>v.route?.type===x.type&&v.route.id===x.id);assert(item,'Missing exact registered '+x.section+' fact');
+   const row=content.locator('[data-lc9-role-evidence="'+x.section+'"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+item.key+'"]')});
+   await row.first().waitFor({state:'visible'});
+   assert.equal(await row.count(),1);
+   const [refresh,response]=await Promise.all([wait(page,'center/role-evidence','GET',scope),wait(page,x.endpoint,'GET',x.query),row.getByRole('button',{name:x.label,exact:true}).click()]);
+   assert((await checked(refresh)).items.some(v=>v.key===item.key&&v.route?.type===x.type&&v.route.id===x.id));
+   const d=await checked(response);assert.equal(d.id,x.id);
+   const card=content.locator('[data-lc9-linked-record] > section.panel');await card.waitFor();await ready(page);
+   const tables=card.locator(':scope > .lc81-rows');
+   if(x.type==='training'){
+    assert.equal(d.state,'completed');assert.equal(d.complete,true);assert.equal(d.participation.pending.length,0);
+    assert.equal(await card.getByRole('heading',{name:'Карточка обучения · '+d.trainee,exact:true}).count(),1);
+    assert.equal(await tables.nth(0).locator('tbody tr').count(),d.stages.length);
+    assert.equal(await tables.nth(1).locator('tbody tr').count(),d.facts.length);
+    assert.equal(await tables.nth(2).locator('tbody tr').count(),d.verification.length);
+    assert((await card.innerText()).includes('Квалификация: '+d.qualification.level));
+    assert((await card.innerText()).includes(d.admission));
+   }else if(x.type==='assessment'){
+    assert.equal(await tables.first().locator('tbody tr').count(),d.items.length);
+    assert(d.items.length>0);
+    assert((await card.innerText()).includes(d.assessed_on));
+    for(const z of d.items)assert((await card.innerText()).includes(z.skill));
+   }else{
+    assert.equal(d.questions.length,20);
+    const rows=tables.first().locator('tbody tr');assert.equal(await rows.count(),20);
+    for(const [i,q] of d.questions.entries()){
+     const cells=await rows.nth(i).locator('td').allTextContents();
+     assert.equal(cells[0],String(q.position));assert.equal(cells[2],q.question);
+     assert.equal(cells[3],String(d.labels[q.response]||q.response));
+     assert.equal(cells[4],q.note??'—');
+    }
+    assert((await card.innerText()).includes('Результат '+d.stats.pct.toFixed(1)+'%'));
+   }
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),x.section+' card overflow');
+   assert.equal(await page.locator('#status.error:visible').count(),0);
+   await captureReleaseCard(page,card,evidenceDir,'registered-'+x.section+'-'+width);
+   const [back]=await Promise.all([wait(page,'center/role-evidence','GET',scope),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
+   assert((await checked(back)).items.some(v=>v.key===item.key));await ready(page);
+   assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);await row.waitFor();
+   const after=await checked(await page.request.get(origin+'/api/lc81/'+x.endpoint+'?'+new URLSearchParams(x.query)));
+   assert.equal(after.id,d.id);
+   // No revision or registered facts can be changed by opening and returning.
+   for(const key of ['rev','state','stages','facts','verification','qualification','admission','items','questions','stats'])if(Object.hasOwn(d,key))assert.deepEqual(after[key],d[key],x.section+' changed '+key);
+   console.log('LC95_RELEASE1B_REGISTERED_CARD_RETURN_OK',width,x.section);
+  }
+ }
+
+ // RELEASE-1B: perform the existing corrective-task transaction through
+ // the actual registered L1 criterion on mobile. No extra business fact.
+ // Use the browser's real receipt for the subsequent HTTP replay contract.
+ async function submitAuditTask({login,password,grantId,day,packet}){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}}),page=await ctx.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+  try{
+   await page.goto(origin);await field(page.locator('#login'),'login').fill(login);await field(page.locator('#login'),'password').fill(fixtureSecret(password));
+   const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+   await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   const content=page.locator('#content');
+   const go=async(action,endpoint,query)=>{
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    const nav=page.locator('#nav [data-action="'+action+'"]');await openSection(nav);
+    const [response]=await Promise.all([wait(page,endpoint,'GET',query),nav.click()]);
+    const d=await checked(response);await ready(page);return d;
+   };
+   const view=await go('mentoring.view','center/role-view',{});
+   assert.equal(view.day,day);
+   const role=field(content,'role_grant_id'),unit=field(content,'role_unit_id');
+   await role.waitFor();await role.selectOption(grantId);await unit.selectOption('');
+   await field(content,'role_from').fill(day.slice(0,7)+'-01');await field(content,'role_to').fill(day);
+   const scope={grant_id:grantId,unit_id:'',from:day.slice(0,7)+'-01',to:day};
+   const [refreshed]=await Promise.all([wait(page,'center/role-view','GET',scope),content.getByRole('button',{name:'Обновить ролевой дашборд',exact:true}).click()]);
+   assert.equal((await checked(refreshed)).choice.grant_id,grantId);
+   const filter={...scope,section:'audit',status:'fact',person_id:'',offset:'0'};
+   const [evidence]=await Promise.all([wait(page,'center/role-evidence','GET',filter),content.locator('[data-lc9-role-section="audit"] [data-lc9-role-status="fact"]').click()]);
+   const e=await checked(evidence),item=e.items.find(x=>x.route?.type==='audit'&&x.route.id===packet.source.id);
+   assert(item,'Exact registered audit must appear in this role and period');
+   const row=content.locator('[data-lc9-role-evidence="audit"] tbody tr').filter({has:page.locator('[data-lc9-role-record="'+item.key+'"]')});
+   await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1);
+   const [projection,response]=await Promise.all([wait(page,'center/role-evidence','GET',filter),wait(page,'quality/detail','GET',{kind:'audit',id:packet.source.id}),row.getByRole('button',{name:'Открыть аудит',exact:true}).click()]);
+   assert((await checked(projection)).items.some(x=>x.key===item.key&&x.route?.id===packet.source.id));
+   const audit=await checked(response);assert.equal(audit.id,packet.source.id);assert(audit.can_task);
+   const criterion=audit.questions.find(q=>q.id===packet.source.criterion_id);assert(criterion?.response==='no');
+   const card=content.locator('[data-lc9-linked-record] > section.panel');await card.waitFor();
+   const criterionRow=card.locator(':scope > .lc81-rows tbody tr').filter({has:page.locator('td[data-label="№"]').filter({has:page.getByText(String(criterion.position),{exact:true})})});
+   assert.equal(await criterionRow.count(),1);
+   assert.equal((await criterionRow.locator('td[data-label="Критерий"]').textContent()),criterion.question);
+   const [options]=await Promise.all([wait(page,'tasks/options','POST'),criterionRow.getByRole('button',{name:'Создать мероприятие',exact:true}).click()]);
+   assert.deepEqual(options.request().postDataJSON(),packet.source);
+   const choices=await checked(options);assert(choices.owners.some(x=>x.id===packet.owner_id));assert(choices.kinds.some(x=>x[0]===packet.kind));
+   const editor=card.getByRole('heading',{name:'Новое мероприятие',exact:true}).locator('xpath=..');await editor.waitFor();
+   for(const name of ['title','due_on'])await field(editor,name).fill(packet[name]);
+   for(const name of ['owner_id','kind','priority'])await field(editor,name).selectOption(packet[name]);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   await captureReleaseCard(page,editor,evidenceDir,'audit-corrective-task-filled-390');
+   const [saved]=await Promise.all([wait(page,'tasks/create','POST'),editor.getByRole('button',{name:'Создать мероприятие',exact:true}).click()]);
+   const sent=saved.request().postDataJSON(),{request_id:browserId,...actual}=sent,{request_id:fixtureId,...expected}=packet;
+   assert(typeof browserId==='string'&&browserId.length>0);assert.deepEqual(actual,expected);
+   const result=await checked(saved);assert(result.id);assert(!result.duplicate);
+   // The successful save rerenders the current section. Reopen through a
+   // fresh navigation and verify the actual linked record, not a local draft.
+   await editor.waitFor({state:'detached'});await ready(page);
+   const list=await go('task.read','resources',{action:'task.read'});
+   assert.equal(list.items.filter(t=>t.id===result.id&&t.title===packet.title).length,1);
+   const taskRow=content.locator('tbody tr').filter({has:page.locator('td[data-label="Мероприятие"]').filter({has:page.getByText(packet.title,{exact:true})})});
+   await taskRow.first().waitFor({state:'visible'});assert.equal(await taskRow.count(),1);
+   const [opened]=await Promise.all([wait(page,'tasks/detail','GET',{id:result.id}),taskRow.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
+   const d=await checked(opened);
+   assert.equal(d.id,result.id);
+   for(const k of ['title','due_on','kind','priority'])assert.equal(d[k],packet[k]);
+   assert.deepEqual(d.source_link,{type:'audit',id:packet.source.id});
+   const task=content.getByRole('heading',{name:packet.title,exact:true}).locator('xpath=..');await task.waitFor();
+   await captureReleaseCard(page,task,evidenceDir,'audit-corrective-task-registered-390');
+   const [back]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:packet.source.id}),task.getByRole('button',{name:'Открыть исходный аудит',exact:true}).click()]);
+   const related=await checked(back);assert.equal(related.id,audit.id);assert.deepEqual(related.questions,audit.questions);
+   assert.equal(related.related_tasks.filter(t=>t.id===result.id&&t.relation==='source').length,1);
+   const linked=task.getByRole('heading',{name:'Связанные мероприятия',exact:true}).locator('xpath=..');await linked.waitFor();
+   assert.equal(await linked.getByText(packet.title,{exact:true}).count(),1);
+   await captureReleaseCard(page,linked,evidenceDir,'audit-corrective-task-reciprocal-link-390');
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   assert.deepEqual(errors,[]);
+   console.log('LC95_RELEASE1B_AUDIT_CRITERION_TASK_BROWSER_CREATE_REOPEN_LINK_OK',390);
+   return {packet:sent,result};
+  }finally{await ctx.close()}
+ }
+ async function inspectStaffCard(page,personId){
+  const content=page.locator('#content'),nav=page.locator('#nav [data-action="person.read_directory"]');
+  if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+  await openSection(nav);
+  const loaded=wait(page,'resources','GET',{action:'person.read_directory'});await nav.click();
+  const data=await checked(await loaded);await ready(page);
+  const p=data.items.find(x=>x.id===personId);assert(p?.can_card,'Fixture employee card must be available to trainer');
+  // Match the exact personnel number, not the responsive accessible name.
+  // Names may coincide; mobile ::before includes the column caption.
+  assert(typeof p.employee_code==='string'&&p.employee_code.length>0,'Missing authorized personnel number');
+  const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Табельный номер"]').filter({has:page.getByText(p.employee_code,{exact:true})})});
+  await row.first().waitFor({state:'visible'});
+  assert.equal(await row.count(),1,'One exact personnel number');
+  const opened=wait(page,'person/card','GET',{id:personId});
+  await row.getByRole('button',{name:'Карточка',exact:true}).click();
+  const d=await checked(await opened);assert.equal(d.person.id,personId);assert.equal(d.own_competences,null);
+  const card=content.getByRole('heading',{name:'Карточка сотрудника · '+d.person.display_name,exact:true}).locator('xpath=..');
+  await card.waitFor();await ready(page);
+  await inspectCardTabs({page,root:card,expected:personTabs(d),bodyOffset:2,ready,evidenceDir,tag:'person-trainer-'+page.viewportSize().width});
+  // Search must not silently return another record; a unique absent
+  // query on the training tab gives the actual empty state, then restores.
+  const tabs=card.locator(':scope > .lc81-card-tabs'),training=tabs.locator('button[data-tab="training"]');
+  assert.equal(await training.count(),1,'Trainer must see the fixture training tab');
+  await training.click();await ready(page);
+  const search=card.locator('[name=person_records_search]');
+  const body=tabs.locator('xpath=following-sibling::*[2]'),rows=body.locator('tbody tr');
+  const before=await rows.count();
+  assert(before>0,'Fixture training records must not be empty before search');
+  await search.fill('LC9-QA-NO-SUCH-RECORD-999999');
+  await body.getByText('Нет доступных записей',{exact:true}).first().waitFor();
+  assert.equal(await rows.count(),0,'Absent query must not display unrelated records');
+  await captureReleaseCard(page,card,evidenceDir,'person-trainer-empty-'+page.viewportSize().width);
+  await search.fill('');await ready(page);
+  assert.equal(await rows.count(),before,'Clearing search must restore the original rows');
+  const same=await checked(await page.request.get(origin+'/api/lc81/person/card?id='+encodeURIComponent(personId)));
+  assert.equal(same.person.id,personId);assert.equal(same.person.employee_code,p.employee_code);
+  console.log('LC95_RELEASE1B_SCOPED_EMPLOYEE_CARD_OK',page.viewportSize().width);
+ }
+ async function inspectDashboard({login,password,grantId,instructorId,trainingId,revisionId,day,practicalId,auditId,personId}){
   for(const mobile of [false,true]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -248,6 +423,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2);
     assert(!overflow,'Role dashboard overflows viewport '+page.viewportSize().width);
     console.log('LC95_CLEAN4C1_NATIVE_BROWSER_ROLE_DASHBOARD_OK',page.viewportSize().width,mobile?'instructor-training':'sop-revision');
+    await inspectRegisteredDashboardCards(page,{grantId,day,trainingId,practicalId,auditId});
+    await inspectStaffCard(page,personId);
     await inspectCatalogCard(page,revisionId,'trainer');
     assert.deepEqual(errors,[]);
    }finally{await ctx.close()}
@@ -464,7 +641,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const weekPanel=content.locator('[data-calendar-view=week]');await weekPanel.waitFor();assert.equal(await weekPanel.locator('.lc81-cal-day').count(),7);
       assert.equal(await weekPanel.locator('.lc81-cal-day[data-date="'+day+'"]').count(),1);
       const weekRow=weekPanel.locator('tbody tr').filter({hasText:title});await weekRow.waitFor();assert.equal(await weekRow.count(),1);
-      const opened=wait(page,'tasks/detail','GET',{id});await weekRow.getByRole('button',{name:'Открыть мероприятие',exact:true}).click();assert.equal((await checked(await opened)).id,id);
+      const opened=wait(page,'tasks/detail','GET',{id});await weekRow.getByRole('button',{name:'Открыть мероприятие',exact:true}).click();
+      const task=await checked(await opened);assert.equal(task.id,id);assert.equal(task.title,title);
+      const taskRoot=content.locator('[data-lc9-linked-record] > section.panel');
+      await taskRoot.waitFor();await ready(page);
+      assert.equal(await taskRoot.getByRole('heading',{name:title,exact:true}).count(),1);
+      const taskText=await taskRoot.innerText();assert(taskText.includes(task.state_label)&&taskText.includes(task.due_on));
+      assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+      await captureReleaseCard(page,taskRoot,evidenceDir,'task-week-'+page.viewportSize().width);
       const [returned]=await Promise.all([wait(page,'calendar/view','GET',{mode,from,to}),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);await checked(returned);
       await weekPanel.waitFor();assert.equal(await content.getByRole('button',{name:'Неделя',exact:true}).getAttribute('aria-pressed'),'true');
       const [listResponse]=await Promise.all([wait(page,'calendar/view','GET',{mode}),content.getByRole('button',{name:'Список',exact:true}).click()]);
@@ -1002,5 +1186,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,submitSopEvaluation,inspectSopEvaluation,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

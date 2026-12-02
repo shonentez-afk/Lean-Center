@@ -744,7 +744,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'training',status:'fact',person_id:registrarPerson.id}),reviewer.cookie)).status,404);
   assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'training',status:'fact'}),registrarLogin.cookie)).status,403);
   assert(!((await ok('session',learner.cookie)).user.workspace_actions.includes('center.read')));
-  if(nativeBrowser)await nativeBrowser.inspectDashboard({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,instructorId:instructor.person.id,trainingId:liveTraining.id,revisionId:nativeRevision,day:saved.day});
+  if(nativeBrowser)await nativeBrowser.inspectDashboard({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,instructorId:instructor.person.id,trainingId:liveTraining.id,revisionId:nativeRevision,day:saved.day,practicalId:recordedPractical.practical_id,auditId:recordedAudit.audit_id,personId:traineePerson.id});
   console.log('LC95_CLEAN4C1_NATIVE_ROLE_DASHBOARD_EXACT_FACTS_AND_DRILLDOWN_OK');
   // CLEAN-4C2A: actual separately approved leadership roles in the new
   // checkpoint. Production and commercial branches may even be nested in
@@ -1745,8 +1745,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('tasks/create',instructorAgain.cookie,{...auditTaskPacket,request_id:randomUUID(),source:null})).status,403);
   const yesCriterion=audited.questions.find(q=>q.response==='yes');assert(yesCriterion);
   assert.equal((await req('tasks/create',reviewerAgain.cookie,{...auditTaskPacket,request_id:randomUUID(),source:{...auditTaskSource,criterion_id:yesCriterion.id}})).status,422);
-  const auditTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);
-  const replayTask=await ok('tasks/create',reviewerAgain.cookie,auditTaskPacket);assert(replayTask.duplicate);assert.equal(replayTask.id,auditTask.id);
+  const browserAuditTask=nativeBrowser?await nativeBrowser.submitAuditTask({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,day:saved.day,packet:auditTaskPacket}):null;
+  const acceptedAuditTaskPacket=browserAuditTask?.packet||auditTaskPacket;
+  const auditTask=browserAuditTask?.result||await ok('tasks/create',reviewerAgain.cookie,acceptedAuditTaskPacket);
+  const replayTask=await ok('tasks/create',reviewerAgain.cookie,acceptedAuditTaskPacket);assert(replayTask.duplicate);assert.equal(replayTask.id,auditTask.id);
   assert.equal((await ok('resources?action=task.read&id='+auditTask.id,instructorAgain.cookie)).data.id,auditTask.id);
   const ownAuditTask=await ok('tasks/detail?id='+auditTask.id,instructorAgain.cookie);assert(ownAuditTask.cap.start&&ownAuditTask.cap.implement);assert(!ownAuditTask.cap.verify&&!ownAuditTask.cap.handoff);assert.equal(ownAuditTask.source_link,null,'own task does not grant access to its audit');
   assert.equal((await req('tasks/detail?id='+auditTask.id,learnerForTask.cookie)).status,404);
