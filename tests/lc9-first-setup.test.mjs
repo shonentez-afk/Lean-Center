@@ -1710,7 +1710,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual(nativeEvaluationDetail.questions.map(q=>q.value),evaluationPacket.responses.map(q=>q.value));assert.equal(nativeEvaluationDetail.questions.filter(q=>q.can_task).length,2);
   assert(nativeEvaluationDetail.can_export);
   const sopExport={kind:'sop_evaluation',id:nativeEvaluation.id,appendix:null};
-  await assertNativeSopEvaluationWorkbook(await req('forms/export',reviewerAgain.cookie,sopExport),nativeEvaluationDetail);
+  const sopExportResponse=await req('forms/export',reviewerAgain.cookie,sopExport);
+  assert.equal(sopExportResponse.headers.get('content-disposition'),'attachment; filename="SOP-evaluation-'+nativeEvaluation.id.slice(0,8)+'.xlsx"');
+  await assertNativeSopEvaluationWorkbook(sopExportResponse,nativeEvaluationDetail);
   for(const u of [learnerForTask,instructorAgain])assert.equal((await req('forms/export',u.cookie,sopExport)).status,404);
   if(nativeBrowser)await nativeBrowser.inspectSopEvaluation({login:'ordinary-twi-1',password:trainer.account.issued_password,detail:nativeEvaluationDetail});
   console.log('LC95_CLEAN6N_SOP_BINARY_PRINT_EXPORT_PERMISSIONS_OK');

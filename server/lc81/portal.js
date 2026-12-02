@@ -703,7 +703,14 @@ async function downloadForm(kind,id=null,appendix=null,version=null){
  const generation=authGeneration;
  const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:kind==='production_overview'?{kind,filter:id.filter,token:id.token}:['matrix_slice','matrix_scoped','annual_l1'].includes(kind)?{kind,...id}:{kind,id,appendix})});
  if(!r.ok){const b=await r.json().catch(()=>({}));throw Object.assign(Error(b.error||'Выгрузка не подтверждена'),{status:r.status})}
- const filename=r.headers.get('Content-Disposition')?.match(/filename="(TWI-03-[A-Za-z0-9-]+\.(?:xlsx|docx|zip))"/)?.[1];
+ const disposition=r.headers.get('Content-Disposition');
+ // The SOP checklist is not appendix 4 of TWI-03. Accept its neutral
+ // filename only on that export route, and only for the selected record.
+ // Keep the existing restricted filename policy for every other form.
+ const filename=kind==='sop_evaluation'
+  ?disposition?.match(/^attachment; filename="(SOP-evaluation-[A-Za-z0-9-]{8}\.xlsx)"$/)?.[1]
+  :disposition?.match(/filename="(TWI-03-[A-Za-z0-9-]+\.(?:xlsx|docx|zip))"/)?.[1];
+ if(kind==='sop_evaluation'&&filename!=='SOP-evaluation-'+String(id).slice(0,8)+'.xlsx')throw Error('Сервер не подтвердил имя документа');
  if(!filename)throw Error('Сервер не подтвердил имя документа');
  const blob=await r.blob();if(generation!==authGeneration)throw new DOMException('Контекст доступа изменился','AbortError');const url=URL.createObjectURL(blob),link=el('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
  note('Документ сформирован без подписей');

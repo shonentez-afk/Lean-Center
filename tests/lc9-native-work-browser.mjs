@@ -920,8 +920,43 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert((await content.locator('.lc9-sop-checklist-meta').innerText()).includes('Дата: '+d.date));
    await content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).waitFor();
    await evidenceScreenshot(page,'sop-evaluation-'+width);
-   const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).click()]);
-   assert.equal(response.status(),200);await assertNativeSopEvaluationWorkbook(await download.path(),d);
+   const exportButton=content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true});
+   const expectedFilename='SOP-evaluation-'+d.id.slice(0,8)+'.xlsx';
+   const exportRoute='**/api/lc81/forms/export';
+   const expectedDisposition='attachment; filename="'+expectedFilename+'"';
+   // Check a mismatched but otherwise syntactically valid filename without
+   // altering the server, data or credentials. A synthetic response must not
+   // cause a browser download, even though its status is 200.
+   if(width===1440){
+    const intercepted=[];
+    const onDownload=x=>intercepted.push(x.suggestedFilename());
+    page.on('download',onDownload);
+    const wrongName=(d.id.slice(0,8)==='00000000'?'11111111':'00000000');
+    await page.route(exportRoute,async route=>{
+     assert.equal(route.request().postDataJSON().kind,'sop_evaluation');
+     await route.fulfill({status:200,contentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers:{'Content-Disposition':'attachment; filename="SOP-evaluation-'+wrongName+'.xlsx"'},body:'synthetic invalid export response'});
+    });
+    try{
+     const [rejected]=await Promise.all([wait(page,'forms/export','POST'),exportButton.click()]);
+     assert.equal(rejected.status(),200);
+     await page.locator('#status.error').filter({hasText:'Сервер не подтвердил имя документа'}).waitFor();
+     assert.deepEqual(intercepted,[]);
+    }finally{
+     await page.unroute(exportRoute);
+     page.off('download',onDownload);
+    }
+   }
+   // Arm the real browser event before the click. Check HTTP immediately
+   // rather than masking an HTTP or filename error behind a download timeout.
+   const pendingDownload=page.waitForEvent('download').then(value=>({value}),error=>({error}));
+   const [response]=await Promise.all([wait(page,'forms/export','POST'),exportButton.click()]);
+   assert.equal(response.status(),200,'SOP form export HTTP status');
+   assert.equal(response.headers()['content-disposition'],expectedDisposition);
+   const completed=await pendingDownload;
+   if(completed.error)throw Error('SOP export did not trigger a download: '+(await page.locator('#status').textContent())+'; '+completed.error.message);
+   const download=completed.value;
+   assert.equal(download.suggestedFilename(),expectedFilename);
+   await assertNativeSopEvaluationWorkbook(await download.path(),d);
    await evidenceWorkbook(download,'sop-evaluation-'+width);
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
