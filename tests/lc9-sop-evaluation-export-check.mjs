@@ -11,6 +11,7 @@ export async function assertNativeSopEvaluationWorkbook(input,d){
  assert(s.getCell('A2').value.includes(d.sop));assert(s.getCell('A3').value.includes(d.date));assert(s.getCell('A4').value.includes(d.place));
  assert.equal(s.pageSetup.paperSize,9);assert.equal(s.pageSetup.orientation,'landscape');assert.equal(s.pageSetup.fitToWidth,1);
  assert.equal(d.questions.length,20);
+ assert.deepEqual([1,2,3,4].map(i=>s.getCell(6,i).value),['№ п/п','Проверяемые требования','Оценка','Комментарий']);
  for(const [i,q] of d.questions.entries()){
   const row=7+i;
   assert.equal(s.getCell(row,1).value,q.position);assert.equal(s.getCell(row,2).value,q.question);assert.equal(s.getCell(row,3).value,q.value);assert.equal(s.getCell(row,4).value??'',q.note||'');

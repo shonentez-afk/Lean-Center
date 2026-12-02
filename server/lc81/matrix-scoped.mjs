@@ -2,7 +2,7 @@
 // matrix.read grant, no full-sheet metadata, no hidden evaluator/mentor links.
 import {createHash} from 'node:crypto';
 import {one,rows,isId,canonical} from '../../src/core/primitives.js';
-import {matrixFromRecord,matrixProjection,closedMatrixSnapshot,sliceMatrixProjection,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
+import {matrixFromRecord,matrixProjection,closedMatrixSnapshot,sliceMatrixProjection,matrixEnterpriseLabel,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
 import {shiftWorkspaceGrants} from './lc9-shift-workspace.mjs';
 import {shiftDirectoryAllows} from './lc9-shift-boundary.mjs';
 import {confirmedRegime} from './lc9-org-links.mjs';
@@ -98,7 +98,8 @@ export function scopedMatrix(db,c,a,f){
  }
  const v=selection(db,a,s,f.id);
  const {m,snap,people,columns,summary}=v,selected=new Set(people.map(r=>r.person_id)),p=sliceMatrixProjection({...m,columns},matrixProjection(db,m,a.day),selected);
- const result={kind:s.kind,day:p.day, ...summary,target_on:m.target_on,levels:LEVEL_TEXT,columns:columns.map(c=>({title:c.title})),roster:people.map(r=>({name:r.name,position:r.position,instructor:r.instructor})),cells:people.map(r=>columns.map(c=>{
+ const shift_label=s.kind==='shift'?(snap?snap.roster.find(r=>r.closing_membership?.shift_id===s.shift_id)?.closing_membership?.shift??null:s.shift):null;
+ const result={kind:s.kind,day:p.day, ...summary,target_on:m.target_on,enterprise_name:matrixEnterpriseLabel(db,m,p.snapshot,id=>!!a.read('org.read',id)),shift_label,levels:LEVEL_TEXT,columns:columns.map(c=>({title:c.title})),roster:people.map(r=>({name:r.name,position:r.position,instructor:r.instructor})),cells:people.map(r=>columns.map(c=>{
   const x=p.cells.get(r.person_id+':'+c.skill_id);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,applicability:x.applicability?.status??null};
  })),byPerson:people.map(r=>p.byPerson.get(r.person_id)),bySkill:columns.map(c=>p.bySkill.get(c.skill_id)),totals:p.total};
  // Reading a scoped matrix does not automatically grant export. Check a

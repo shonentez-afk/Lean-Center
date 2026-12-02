@@ -15,6 +15,12 @@ export async function assertNativeMatrixWorkbook(input,d){
  assert(sheet.getCell('A1').value.includes(d.unit));
  assert(sheet.getCell('A2').value.includes(d.base_on));assert(sheet.getCell('A2').value.includes(d.day));assert(sheet.getCell('A2').value.includes(d.target_on));
  const keys=['base','actual','target','need'],right=d.columns.length+4,start=7;
+ assert(sheet.getCell('A3').value.includes('Предприятие: '+(d.enterprise_name||'Не зафиксировано / недоступно')));
+ assert(sheet.getCell('A3').value.includes('Утверждение и подпись: не зарегистрированы'));
+ assert.equal(sheet.getCell(5,right).value,'Компетенции сотрудника');
+ assert.equal(sheet.getCell(5,right).fill.fgColor.argb,'FFFFCCCC');
+ assert.equal(sheet.getCell(5,right+3).value,'Потребности сотрудника');
+ assert.equal(sheet.getCell(5,right+3).fill.fgColor.argb,'FFFFCCFF');
  // Pinned ExcelJS 2023 FormulaValue._copyModel() uses a truthiness
  // check, so cell.value.result discards both 0 and ''. The public direct
  // cell.result getter returns the actual formula cache. Compare it strictly.
@@ -26,6 +32,8 @@ export async function assertNativeMatrixWorkbook(input,d){
  };
  for(const [i,r] of d.roster.entries()){
   const row=start+i;assert.equal(sheet.getCell(row,1).value,i+1);assert.equal(sheet.getCell(row,2).value,r.name);assert.equal(sheet.getCell(row,3).value,r.position??null);
+  assert.equal(!!sheet.getCell(row,2).font.bold,!!r.instructor);
+  for(let j=0;j<4;j++)assert.equal(sheet.getCell(row,right+j).fill.fgColor.argb,j===3?'FFFFCCFF':'FFFFCCCC');
   for(const [j,x] of d.cells[i].entries()){
    const c=sheet.getCell(row,j+4),expected=matrixCellText(x);
    if(x.actual!==null&&x.applicability!=='exclude'){
@@ -40,6 +48,7 @@ export async function assertNativeMatrixWorkbook(input,d){
  }
  for(const [i,k] of keys.entries()){
   const row=start+d.roster.length+i;
+  assert.equal(sheet.getCell(row,1).fill.fgColor.argb,i===3?'FFFFCCFF':'FFFFCCCC');
   for(const [j,z] of d.bySkill.entries())sum(sheet.getCell(row,j+4),z,k);
   sum(sheet.getCell(row,right+i),d.totals,k);
  }

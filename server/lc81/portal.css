@@ -149,3 +149,29 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 
 /* Native LC9 exact workspace chooser. Keep long unit/shift names inside the sidebar. */
 .lc9-context-switcher{display:grid;gap:7px;min-width:0;padding:10px 8px;margin-bottom:8px;border-bottom:1px solid var(--line);font-size:13px}.lc9-context-switcher>label{font-weight:600}.lc9-context-switcher>select,.lc9-context-switcher>button{width:100%;min-width:0;max-width:100%;box-sizing:border-box}.lc9-context-switcher>p{margin:0;overflow-wrap:anywhere;line-height:1.35}
+
+
+/* Corporate checklist: the displayed facts have the same header and order as the printable record. */
+.lc9-sop-checklist-meta{border:1px solid var(--line);padding:10px 12px;margin:12px 0;overflow-wrap:anywhere}
+.lc9-sop-checklist-meta h3{margin:0 0 8px}
+.lc9-sop-checklist-meta p{margin:3px 0}
+.lc9-sop-checklist-total{font-weight:700;padding:8px 0}
+/* Monthly corporate worksheet: preserve native scrolling, row order and values. */
+.lc9-matrix-passport{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;border:1px solid var(--line);padding:10px 12px;margin:12px 0;background:var(--surface,#fff);overflow-wrap:anywhere}
+.lc9-matrix-passport p{margin:4px 0;font-size:.88rem}
+.lc9-matrix-passport>div+div{border-left:1px solid var(--line);padding-left:12px}
+.lc9-corporate-matrix thead{position:sticky;top:0;z-index:5}
+.lc9-corporate-matrix thead th{position:relative;top:auto}
+.lc9-corporate-matrix .lc9-matrix-groups th{position:relative;left:auto;top:auto;min-width:0;width:auto;max-width:none;z-index:0;text-align:center;white-space:normal}
+.lc9-corporate-matrix .lc9-matrix-columns th:nth-child(-n+2){position:sticky;z-index:4}
+.lc9-corporate-matrix .lc9-matrix-columns th{white-space:normal;overflow-wrap:anywhere}
+.lc9-corporate-matrix .lc9-matrix-totals,.lc9-corporate-matrix .lc9-matrix-process-total td{background:#ffdddd;color:#242e40}
+.lc9-corporate-matrix .lc9-matrix-needs,.lc9-corporate-matrix .lc9-matrix-process-needs td{background:#f7d8fb;color:#242e40}
+.lc9-corporate-matrix .lc9-matrix-totals,.lc9-corporate-matrix .lc9-matrix-needs{text-align:center}
+.lc9-corporate-matrix .lc9-matrix-process-total td,.lc9-corporate-matrix .lc9-matrix-process-needs td{font-weight:600}
+.lc9-corporate-matrix .lc9-matrix-instructor-name,.lc9-corporate-matrix .lc9-matrix-instructor-name button,.lc9-corporate-matrix .lc9-matrix-instructor-name span{font-weight:700}
+.lc9-corporate-matrix .lc81-matrix-cell[data-gap="1"]{box-shadow:inset 0 0 0 2px #c72026}
+.lc9-matrix-legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin:10px 0}
+.lc9-matrix-legend-item{display:flex;align-items:center;gap:6px;max-width:100%;font-size:.86rem}
+.lc9-matrix-legend-item .lc81-matrix-cell{display:inline-block;min-width:28px;padding:3px 5px}
+@media(max-width:600px){.lc9-matrix-passport{grid-template-columns:minmax(0,1fr)}.lc9-matrix-passport>div+div{border-left:0;border-top:1px solid var(--line);padding:8px 0 0}}

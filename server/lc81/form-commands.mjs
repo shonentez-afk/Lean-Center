@@ -110,7 +110,7 @@ function l1Workbook(X,d){
 // Native workbook labels come from the SAME authorized screen projection.
 function nativeMatrixHeader(db,v){
  if(!isCleanLc9(db)||!v.monthly)return null;
- return {unit:v.unit,shift:v.view?.shift_id?v.view.shifts.find(s=>s.id===v.view.shift_id)?.name:v.shift||'Все строки сохранённого состава',author:v.author};
+ return {unit:v.unit,enterprise:v.enterprise_name,shift:v.view?.shift_id?v.view.shifts.find(s=>s.id===v.view.shift_id)?.name:v.shift||'Все строки сохранённого состава',author:v.author};
 }
 function populated(db,a,kind,id){
  must(canExportForm(db,a,kind,id),404,'Выгрузка недоступна');
@@ -193,7 +193,7 @@ function productionOverviewWorkbook(d){
 }
 export function matrixSliceToken(db,a,v){
  if(!v.view?.filtered||!canExportForm(db,a,'matrix',v.id))return null;
- return createHash('sha256').update(canonical({id:v.id,rev:v.rev,day:v.day,view:v.view,roster:v.roster,columns:v.columns,cells:v.cells,totals:v.totals,byPerson:v.byPerson,bySkill:v.bySkill,snapshot:v.snapshot})).digest('hex');
+ return createHash('sha256').update(canonical({id:v.id,rev:v.rev,day:v.day,enterprise_name:v.enterprise_name,view:v.view,roster:v.roster,columns:v.columns,cells:v.cells,totals:v.totals,byPerson:v.byPerson,bySkill:v.bySkill,snapshot:v.snapshot})).digest('hex');
 }
 function scopedMatrixBook(v,native=false){
  const roster=v.roster.map((r,i)=>({...r,person_id:'row'+i})),columns=v.columns.map((c,i)=>({...c,skill_id:'column'+i})),cells=new Map();
@@ -203,7 +203,7 @@ function scopedMatrixBook(v,native=false){
  const title=v.kind==='self'?'Личный разрез':'Разрез смены';
  const config={code:'LC9M:SCOPED',title:'Месячная матрица · '+title+' · '+v.unit+(v.correction?' · архивная корректировка':''),version_no:v.version,state:v.state,base_on:v.base_on,target_on:v.target_on,author_name:null,roster,columns};
  const projection={day:v.day,cells,byPerson:new Map(roster.map((r,i)=>[r.person_id,v.byPerson[i]])),bySkill:new Map(columns.map((c,i)=>[c.skill_id,v.bySkill[i]])),total:v.totals,snapshot:v.closed_on?{closed_on:v.closed_on,unit:v.unit,author_name:null,columns:columns.map(()=>({revision_no:null})),correction:null}:null};
- const book=matrixWorkbook(excelJS(),config,projection,v.day,{nativeHeader:native?{unit:v.unit,shift:title,author:null}:null}),basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
+ const book=matrixWorkbook(excelJS(),config,projection,v.day,{nativeHeader:native?{unit:v.unit,enterprise:v.enterprise_name,shift:v.shift_label||title,author:null}:null}),basis=book.addWorksheet('Основание разреза');basis.columns=[{width:32},{width:80}];
  basis.addRows([['Вид выписки',title],['Подразделение',v.unit],['Период',v.month],['Версия',v.version],['Дата состояния',v.day],['Закрыто',v.closed_on],['Строк',roster.length],['Примечание','Только разрешённая проекция; без сведений об оценщиках, инструкторах других смен, других строках и внутренних идентификаторах.']]);
  return book;
 }
@@ -221,7 +221,7 @@ function sopEvaluationWorkbook(db,a,id){
  line(1,'Приложение 4. Чек-лист оценки СОП',true);
  line(2,'СОП: '+d.sop);line(3,'Оценщик: '+(d.actor||'—')+' · Дата: '+d.date);line(4,'Место: '+d.place+' · '+d.method);
  line(5,'1 — замечаний нет; 0 — требование не выполнено. Зарегистрированная выписка без подписи.');
- s.addRow(['№','Требование','Оценка','Комментарий']);
+ s.addRow(['№ п/п','Проверяемые требования','Оценка','Комментарий']);
  for(const q of d.questions){const row=s.addRow([q.position,q.question,q.value,q.note||'']);row.height=Math.max(26,Math.ceil(q.question.length/72)*14+10,Math.ceil((q.note||'').length/46)*14+10);}
  s.addRow(['','ИТОГО',d.yes,'из '+d.total+' · замечаний: '+(d.total-d.yes)]);
  s.addRow(['','Результат',d.score,'Доля выполненных требований']);s.getCell(s.rowCount,3).numFmt='0%';

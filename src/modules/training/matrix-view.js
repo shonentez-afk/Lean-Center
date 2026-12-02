@@ -9,6 +9,20 @@ import {personalTargets} from './corporate-forms.js';
 export const LEVEL_COLORS={1:'D9E2F3',2:'FFFF00',3:'FFD966',4:'FF7C80'};
 export const LEVEL_TEXT={1:'Обучен',2:'Выполняет работу самостоятельно',3:'Выполняет работу мастерски',4:'Инструктор-наставник'};
 export const matrixKey=(p,s)=>p+':'+s;
+function matrixEnterpriseRef(db,unitId){
+ const roots=rows(db,`WITH RECURSIVE parents(id,parent_id,kind,name) AS (
+  SELECT id,parent_id,kind,name FROM org_unit WHERE id=?
+  UNION SELECT u.id,u.parent_id,u.kind,u.name FROM org_unit u JOIN parents p ON u.id=p.parent_id
+ ) SELECT id,name FROM parents WHERE parent_id IS NULL AND kind='Предприятие'`,[unitId]);
+ return roots.length===1?roots[0]:null;
+}
+// Archived metadata is only taken from the frozen slice. Never infer the
+// historic enterprise name from a later organization rename or move.
+export function matrixEnterpriseLabel(db,config,snapshot,canRead){
+ if(!config.code?.startsWith('LC9M:'))return null;
+ const ref=config.state==='retired'?snapshot?.enterprise:matrixEnterpriseRef(db,config.unit_id);
+ return ref&&canRead(ref.id)?ref.name:null;
+}
 export function matrixRoster(db,day,unit='',shift='',profession=''){
  const units=new Set(unit?rows(db,'WITH RECURSIVE scope(id) AS (SELECT ? UNION SELECT u.id FROM org_unit u JOIN scope s ON u.parent_id=s.id) SELECT id FROM scope',[unit]).map(x=>x.id):[]);
  const assigned=rows(db,"SELECT a.* FROM person_assignment a WHERE a.id=(SELECT id FROM person_assignment b WHERE b.person_id=a.person_id AND b.valid_from<=? AND coalesce(b.valid_to,'9999-12-31')>=? ORDER BY b.valid_from DESC,b.id LIMIT 1)",[day,day]);
@@ -121,7 +135,7 @@ export function freezeMatrixVersion(db,row,{day,at,actorId=null,eventId,reason})
  const byPerson=new Set(people.map(r=>r.person_id)),bySkill=new Map(columns.map(c=>[c.skill_id,c]));
  const assignments=rows(db,"SELECT a.id,a.trainee_id,a.skill_id,a.sop_revision_id,a.mentor_id,a.assigned_on,a.due_on,a.state,a.approval_json,r.document_id,r.state revision_state FROM training_assignment a LEFT JOIN document_revision r ON r.id=a.sop_revision_id WHERE a.source_sha256 IS NOT NULL AND a.assigned_on<=? AND a.scale_id=? ORDER BY a.due_on,a.id",[day,cfg.scale_id]).filter(t=>byPerson.has(t.trainee_id)&&bySkill.has(t.skill_id)&&(!bySkill.get(t.skill_id).document_id||bySkill.get(t.skill_id).document_id===t.document_id)).map(({approval_json,...t})=>({...t,instructor:personName(t.mentor_id),approved:!!approval_json}));
  const cells=[...p.cells].map(([key,x])=>[key,{...x,fact:x.fact?{session_id:x.fact.session_id,assessed_at:x.fact.assessed_at,evaluator_id:x.fact.evaluator_id??null,evaluator_name:personName(x.fact.evaluator_id),standard_revision_id:x.fact.standard_revision_id??null,assignment_id:x.fact.assignment_id??null,scale_id:x.fact.scale_id,observation_state:x.fact.observation_state,level:x.fact.level??null,valid_until:x.fact.valid_until??null}:null}]);
- const s={format:'matrix-close-v1',matrix_id:row.id,version_no:row.version_no,closed_on:day,closed_at:at,closed_by:actorId,closed_by_name:personName(actorId),reason,unit:unitName(row.unit_id),shift:shiftName(row.shift_id),author_name:personName(row.author_id),roster:people,columns,assignments,cells,byPerson:[...p.byPerson],bySkill:[...p.bySkill],total:p.total};
+ const s={format:'matrix-close-v1',matrix_id:row.id,version_no:row.version_no,closed_on:day,closed_at:at,closed_by:actorId,closed_by_name:personName(actorId),reason,...(cfg.code?.startsWith('LC9M:')?{enterprise:matrixEnterpriseRef(db,row.unit_id)}:{}),unit:unitName(row.unit_id),shift:shiftName(row.shift_id),author_name:personName(row.author_id),roster:people,columns,assignments,cells,byPerson:[...p.byPerson],bySkill:[...p.bySkill],total:p.total};
  db.run('INSERT INTO '+snapshotTable+'(matrix_id,event_id,payload_json) VALUES(?,?,?)',[row.id,eventId,canonical(s)]);
  return s;
 }
@@ -186,14 +200,17 @@ export function matrixWorkbook(ExcelJS,config,projection,day,{nativeHeader=null}
  const merge=(r,a,b,v)=>{s.mergeCells(r,a,r,b);set(s,r,a,v,'E7E9EC',true)};
  merge(1,1,last,(config.title||'Матрица компетенций')+(nativeHeader?[nativeHeader.unit,nativeHeader.shift].filter(Boolean).map(x=>' · '+x).join(''):(frozen?.unit?' · '+frozen.unit:'')));merge(2,1,last,'Версия '+(config.version_no||'предпросмотр')+' · Исходный срез '+config.base_on+' · Факт '+day+' · Цель '+config.target_on+(frozen?.correction?' · Архивная корректировка '+frozen.correction.registered_at.slice(0,10):frozen?' · Закрытая версия':config.state==='retired'?' · Архив без сохранённого среза':''));
 
- if(nativeHeader)merge(3,1,last,'Разработал: '+(nativeHeader.author||'Не указан')+' · Выписка без подписей. Подтверждение матрицы в портале не является формальной подписью.');
+ if(nativeHeader){
+  merge(3,1,last,'Предприятие: '+(nativeHeader.enterprise||'Не зафиксировано / недоступно')+' · Разработал: '+(nativeHeader.author||'Не указан / недоступен')+' · Утверждение и подпись: не зарегистрированы. Выписка из портала.');
+  s.getRow(3).height=42;
+ }
  else merge(3,1,last,'Утверждаю: ____________________     Разработал: '+(config.author_name||'____________________')+'     Подписи: ____________________');
  merge(4,1,last,(nativeHeader?'Факт / цель. — нет сопоставимого факта или цели; Н/П — исключено по правилу; ⚠ — конфликт применимости. Потребность — известный прирост баллов, не назначение и не допуск.':'Оценки только подтверждённые, пустая ячейка — нет сопоставимого факта. Потребность — известный прирост баллов, отдельно отмечены цели без факта.')+(frozen?.correction?' Допуски и цели сохранены из исходного закрытого листа; поздние оценки не изменяют решение о допуске.':'')+(frozen&&config.code?.startsWith('LC9M:')&&frozen.closed_on!==config.target_on?' Снимок не на последний день периода.':''));
  for(const [i,h] of ['№','ФИО','Должность'].entries()){s.mergeCells(5,i+1,6,i+1);set(s,5,i+1,h,'E7E9EC',true)}
  columns.forEach((c,i)=>{s.mergeCells(5,i+4,6,i+4);const x=set(s,5,i+4,c.title+((nativeHeader?c.revision_no:frozen?.columns[i]?.revision_no)?' · ред. '+(nativeHeader?c.revision_no:frozen.columns[i].revision_no):''),'F2F2F2',true);x.alignment={vertical:'middle',horizontal:'center',textRotation:90,wrapText:true}});
- merge(5,right,right+2,'Компетенции сотрудника');s.mergeCells(5,last,6,last);set(s,5,last,'Потребности сотрудника','FFCCFF',true);
+ merge(5,right,right+2,'Компетенции сотрудника');if(nativeHeader)s.getCell(5,right).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFCCCC'}};s.mergeCells(5,last,6,last);set(s,5,last,'Потребности сотрудника','FFCCFF',true);
  [config.base_on,day,config.target_on].forEach((d,i)=>set(s,6,right+i,d,'FFCCCC',true));
- s.getRow(5).height=125;s.getRow(6).height=27;
+ s.getRow(5).height=nativeHeader?Math.max(125,Math.min(300,Math.max(...columns.map(c=>Math.ceil(String(c.title).length/17)*17+50)))):125;s.getRow(6).height=27;
  const sheets={base:w.addWorksheet('Исходный срез'),target:w.addWorksheet('Целевые уровни'),need:w.addWorksheet('Потребности'),details:w.addWorksheet('Расшифровка')};
  for(const [k,a] of Object.entries(sheets).filter(([k])=>k!=='details')){a.columns=[{width:30},...columns.map(()=>({width:18}))];a.addRow(['Сотрудник',...columns.map(c=>c.title)]);a.views=[{state:'frozen',xSplit:1,ySplit:1}]}
  sheets.details.columns=[{width:28},{width:45},{width:14},{width:14},{width:14},{width:18},{width:28},{width:30}];sheets.details.addRow(['Сотрудник','СОП / навык','Исходный','Факт','Цель','Известный прирост','Причина отсутствия факта','Допуск']);
@@ -212,11 +229,11 @@ export function matrixWorkbook(ExcelJS,config,projection,day,{nativeHeader=null}
     cell.note=['Факт: '+(excluded?'Н/П':x.actual??'—'),'Цель: '+(x.targetLevel??'—'),x.reason||'Сопоставимая оценка','Допуск: '+(x.admission||'—')].join('\n');
    }set(sheets.base,aux,j+2,x.base);set(sheets.target,aux,j+2,x.target);set(sheets.need,aux,j+2,x.need);sheets.details.addRow([r.name,c.title,x.base,x.actual,x.targetLevel,x.need,x.reason,x.admission])});
   const aa=sh=>"'"+sh.name+"'!"+sh.getCell(aux,2).address+':'+sh.getCell(aux,n+1).address;
-  sumCell(rr,right,aa(sheets.base),a,'base');sumCell(rr,right+1,s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,a,'actual');sumCell(rr,right+2,aa(sheets.target),a,'target');const c=sumCell(rr,last,aa(sheets.need),a,'need','FFCCFF');if(a.unknown)c.note='Целей без подтверждённого факта: '+a.unknown;
-  s.getRow(rr).height=32
+  sumCell(rr,right,aa(sheets.base),a,'base',nativeHeader?'FFCCCC':null);sumCell(rr,right+1,s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,a,'actual',nativeHeader?'FFCCCC':null);sumCell(rr,right+2,aa(sheets.target),a,'target',nativeHeader?'FFCCCC':null);const c=sumCell(rr,last,aa(sheets.need),a,'need','FFCCFF');if(a.unknown)c.note='Целей без подтверждённого факта: '+a.unknown;
+  s.getRow(rr).height=nativeHeader?Math.max(32,Math.ceil(String(r.name||'').length/28)*14+6,Math.ceil(String(r.position||'').length/24)*14+6):32
  });
  const footer=[['Состояние подразделения · '+config.base_on,'base',sheets.base],['Состояние подразделения · '+day,'actual',null],['Целевое состояние · '+config.target_on,'target',sheets.target],['Потребности процесса (баллы)','need',sheets.need]];
- footer.forEach(([label,k,sh],i)=>{const rr=end+i+1;s.mergeCells(rr,1,rr,3);set(s,rr,1,label,i===3?'FFCCFF':'E7E9EC',true);columns.forEach((c,j)=>{const a=projection.bySkill.get(c.skill_id),range=sh?"'"+sh.name+"'!"+sh.getCell(2,j+2).address+':'+sh.getCell(roster.length+1,j+2).address:s.getCell(start,j+4).address+':'+s.getCell(end,j+4).address;const cell=sumCell(rr,j+4,range,a,k,i===3?'FFCCFF':'E7E9EC');if(i===3&&a.unknown)cell.note='Целей без подтверждённого факта: '+a.unknown});sumCell(rr,right+Math.min(i,3),s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,projection.total,k,i===3?'FFCCFF':'E7E9EC')});
+ footer.forEach(([label,k,sh],i)=>{const rr=end+i+1,fill=i===3?'FFCCFF':nativeHeader?'FFCCCC':'E7E9EC';s.mergeCells(rr,1,rr,3);set(s,rr,1,label,fill,true);columns.forEach((c,j)=>{const a=projection.bySkill.get(c.skill_id),range=sh?"'"+sh.name+"'!"+sh.getCell(2,j+2).address+':'+sh.getCell(roster.length+1,j+2).address:s.getCell(start,j+4).address+':'+s.getCell(end,j+4).address;const cell=sumCell(rr,j+4,range,a,k,fill);if(i===3&&a.unknown)cell.note='Целей без подтверждённого факта: '+a.unknown});if(nativeHeader)for(let c=right;c<=last;c++)set(s,rr,c,null,fill);sumCell(rr,right+Math.min(i,3),s.getCell(rr,4).address+':'+s.getCell(rr,n+3).address,projection.total,k,fill)});
  const legend=end+6;Object.entries(LEVEL_TEXT).forEach(([v,label],i)=>{set(s,legend+i,1,Number(v),LEVEL_COLORS[v]);s.mergeCells(legend+i,2,legend+i,Math.min(last,8));set(s,legend+i,2,label)});
  merge(legend+4,1,last,(nativeHeader?'Красная рамка — разрыв или цель без факта, не назначение обучения. Целей без факта: ':'Красная рамка — требуется обучение. Целей без факта: ')+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.'+(projection.total.excluded?' Н/П — исключено по правилу: '+projection.total.excluded+'.':'')+(projection.total.applicabilityConflicts?' Конфликтов применимости: '+projection.total.applicabilityConflicts+'.':''));
  s.views=[{state:'frozen',xSplit:3,ySplit:6}];s.pageSetup.printTitlesRow='5:6';s.pageSetup.printArea='A1:'+s.getCell(legend+4,last).address;

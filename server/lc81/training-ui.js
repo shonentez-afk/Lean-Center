@@ -371,6 +371,44 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   setContent(host,n);
  }
+ // Presentation of the same authorized monthly worksheet on desktop/mobile.
+ // Never infer a level, goal or approval from a color or missing value.
+ function corporateMatrixHeader(d,shift){
+  const n=el('div',undefined,'lc9-matrix-passport'),left=el('div'),right=el('div');
+  left.append(el('strong',d.enterprise_name||'Предприятие: не зафиксировано / недоступно'),el('p',[d.unit,shift,d.monthly||d.month].filter(Boolean).join(' · ')));
+  right.append(el('p','Разработал: '+(d.author||'Не указан / недоступен')),el('p','Утверждение и подпись: не зарегистрированы'),el('p','Выписка из портала, без подписи','muted'));
+  n.append(left,right);return n;
+ }
+ function corporateMatrixStyle(sheet,d){
+  const n=d.columns.length,right=n+3,body=sheet.querySelector('tbody'),head=sheet.querySelector('thead'),columns=head.querySelector('tr'),groups=el('tr',undefined,'lc9-matrix-groups');
+  columns.classList.add('lc9-matrix-columns');
+  const group=(title,span,style='')=>{const h=el('th',title,style);h.colSpan=span;h.scope='colgroup';return h};
+  groups.append(group('Сотрудники',3),group('СОП / компетенции',n),group('Компетенции сотрудника',3,'lc9-matrix-totals'),group('Потребности сотрудника',1,'lc9-matrix-needs'));
+  head.prepend(groups);sheet.classList.add('lc9-corporate-matrix');
+  [...columns.cells].forEach((c,i)=>{if(i>=right)c.classList.add(i===right+3?'lc9-matrix-needs':'lc9-matrix-totals')});
+  [...body.rows].forEach((row,i)=>{
+   const cells=[...row.cells];
+   if(i<d.roster.length){
+    if(d.roster[i].instructor)cells[1].classList.add('lc9-matrix-instructor-name');
+    d.cells[i].forEach((x,j)=>{
+     if(x.applicability!=='exclude'&&x.target_level!==null&&(x.need>0||x.actual===null)){
+      const mark=cells[j+3].querySelector('.lc81-matrix-cell');
+      if(mark){mark.dataset.gap='1';mark.title=(mark.title?mark.title+' · ':'')+'Требуется развитие или подтверждение цели';}
+     }
+    });
+    cells.slice(right).forEach((c,j)=>c.classList.add(j===3?'lc9-matrix-needs':'lc9-matrix-totals'));
+   }else row.classList.add(i===d.roster.length+3?'lc9-matrix-process-needs':'lc9-matrix-process-total');
+  });
+ }
+ function corporateMatrixLegend(d){
+  const legend=el('div',undefined,'lc9-matrix-legend');
+  for(const [k,v] of Object.entries(d.levels)){
+   const item=el('span',undefined,'lc9-matrix-legend-item'),level=el('span',k,'lc81-matrix-cell');level.dataset.level=k;
+   item.append(level,el('span',v));legend.append(item);
+  }
+  const help=el('p','Красная рамка — разрыв или цель без факта; не является назначением обучения. — нет оценки / сопоставимого факта; Н/П — не применяется. Допуск проверяется отдельно.','muted');
+  const out=el('div',undefined,'lc9-matrix-legend-block');out.append(legend,help);return out;
+ }
  async function scopedMatrixPanel(host,kind='self',grantId=null,onBack=null,id=null){
   if(!discard())return;
   const query=new URLSearchParams({kind,...(grantId?{grant_id:grantId}:{}),...(id?{id}:{})}),d=await api('matrix/scoped?'+query),title=kind==='self'?'Мои месячные матрицы':'Месячные матрицы моей смены';
@@ -385,7 +423,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
   for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...keys.map(v=>v===k?total(d.totals,k):'')]);
   const sheet=table(['№','ФИО','Должность',...d.columns.map(c=>c.title),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'],lines,{wide:true});
-  sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='scoped';n.append(sheet,el('p','И — инструктор. Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
+  sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='scoped';corporateMatrixStyle(sheet,d);n.append(corporateMatrixHeader(d,d.shift_label||(kind==='self'?'Личный разрез':'Своя смена')),sheet,corporateMatrixLegend(d),el('p','И — инструктор. Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
   if(d.export_token)n.append(button('Скачать разрешённый разрез XLSX',()=>downloadForm('matrix_scoped',{scope_kind:kind,grant_id:grantId,id,token:d.export_token})));
   setContent(host,n);
  }
@@ -585,7 +623,13 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...['base','actual','target','need'].map(v=>v===k?total(d.totals,k):'')]);
   const sheet=table(headings,lines,{wide:true});sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='full';
   if(d.monthly){appendExports(n,d);if(d.slice_export_token)n.append(button('Скачать выбранный разрез XLSX',()=>downloadForm('matrix_slice',{id:d.id,person_id:d.view.person_id,shift_id:d.view.shift_id,token:d.slice_export_token})))}
+  if(d.monthly){
+   const shift=d.view?.shift_id?d.view.shifts.find(s=>s.id===d.view.shift_id)?.name:d.shift||'Все строки сохранённого состава';
+   corporateMatrixStyle(sheet,d);
+   n.append(corporateMatrixHeader(d,shift));
+  }
   n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
+  if(d.monthly)n.append(corporateMatrixLegend(d));
   n.append(el('p',Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · Цели без факта: '+d.totals.unknown+' · Н/П: '+(d.totals.excluded??0)+' · Конфликтов применимости: '+(d.totals.applicabilityConflicts??0),'muted'));
   if(d.can_develop){
    n.append(groups('Поставить персональную цель по ячейке',[pick('person_id','Сотрудник',d.roster.map(r=>[r.person_id,r.name])),pick('skill_id','Навык',d.columns.map(c=>[c.skill_id,c.title])),pick('target_level','Цель',Object.entries(d.levels)),dt('due_on','Срок',d.target_on)],'Создать план и цель',async f=>{
@@ -1322,10 +1366,18 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const d=await api('sop-evaluation/detail?kind='+encodeURIComponent(kind)+'&id='+encodeURIComponent(id)),weighted=kind==='weighted_sop',sub=el('div');
   const n=panel(weighted?'Исторический взвешенный чек-лист':'Корпоративная оценка СОП',el('p',[d.sop,d.date,d.actor||'Оценщик не указан',d.method,d.place,scoreText(d.score)].filter(Boolean).join(' · ')),button('Открыть редакцию СОП',()=>openLinked(sub,{type:'sop',id:d.revision_id})));
+  if(!weighted){
+   const meta=el('div',undefined,'lc9-sop-checklist-meta');
+   meta.append(el('h3','Чек-лист оценки СОП'),el('p','Место: '+d.place),el('p','Дата: '+d.date),el('p','СОП: '+d.sop),el('p','Оценщик: '+(d.actor||'Не указан')));
+   n.append(meta);
+  }
   if(d.can_export)n.append(button('Печатная форма оценки СОП XLSX',()=>downloadForm('sop_evaluation',id)));
   if(d.actor===null&&weighted)n.append(el('p','Оценщик не зарегистрирован. Мероприятие по этому снимку недоступно.'));
    if(!weighted)n.append(el('p','Итого: '+d.yes+' из '+d.total+' · '+scoreText(d.score)+' · замечаний: '+(d.total-d.yes)+'. 1 — замечаний нет; 0 — требование не выполнено.','muted'));
-  n.append(table(['№','Требование','Оценка',...(weighted?['Вес','Источник']:[]),'Комментарий','Действие'],d.questions.map(q=>[q.position,q.question,q.value??'—',...(weighted?[q.weight,q.source]:[]),q.note,q.can_task?button('Создать мероприятие',()=>taskEditor(sub,{kind,id,criterion_id:q.id})):'—'])));
+  const checklist=table([weighted?'№':'№ п/п',weighted?'Требование':'Проверяемые требования','Оценка',...(weighted?['Вес','Источник']:[]),'Комментарий','Действие'],d.questions.map(q=>[q.position,q.question,q.value??'—',...(weighted?[q.weight,q.source]:[]),q.note,q.can_task?button('Создать мероприятие',()=>taskEditor(sub,{kind,id,criterion_id:q.id})):'—']));
+  if(!weighted)checklist.dataset.sopEvaluation='corporate';
+  n.append(checklist);
+  if(!weighted)n.append(el('p','ИТОГО: '+d.yes+' из '+d.total+' · '+scoreText(d.score),'lc9-sop-checklist-total'));
   if(d.tasks.length)n.append(panel('Связанные мероприятия',table(['Задача','Срок','Состояние',''],d.tasks.map(t=>[t.title,t.due_on,taskStates[t.state]||t.state,button('Открыть',()=>taskCard(sub,t.id))]))));
   n.append(sub);n.append(assistant({type:kind,id}));setContent(host,n);
  }

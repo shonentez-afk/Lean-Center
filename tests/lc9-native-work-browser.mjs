@@ -726,10 +726,21 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const sheet=content.locator('[data-matrix-sheet=full]');
     const compare=async d=>{
      await sheet.waitFor();const rr=sheet.locator('tbody tr');
+     assert.deepEqual(await sheet.locator('.lc9-matrix-groups th').allTextContents(),['Сотрудники','СОП / компетенции','Компетенции сотрудника','Потребности сотрудника']);
+     assert.equal(await content.locator('.lc9-matrix-legend-item').count(),4);
+     assert((await content.locator('.lc9-matrix-passport').innerText()).includes(d.enterprise_name||'Предприятие: не зафиксировано / недоступно'));
+     assert((await content.locator('.lc9-matrix-passport').innerText()).includes('Утверждение и подпись: не зарегистрированы'));
      assert.equal(await rr.count(),d.roster.length+4);
      for(const [i,p] of d.roster.entries()){
       assert.equal((await rr.nth(i).locator('td').nth(1).innerText()).trim(),p.name+(p.instructor?' · И':''));
-      for(const [j,x] of d.cells[i].entries())assert.equal((await rr.nth(i).locator('td').nth(j+3).innerText()).trim(),matrixCellText(x));
+      assert.equal(await rr.nth(i).locator('td').nth(1).evaluate(e=>e.classList.contains('lc9-matrix-instructor-name')),!!p.instructor);
+      for(const [j,x] of d.cells[i].entries()){
+       const td=rr.nth(i).locator('td').nth(j+3);
+       assert.equal((await td.innerText()).trim(),matrixCellText(x));
+       const gap=x.applicability!=='exclude'&&x.target_level!==null&&(x.need>0||x.actual===null);
+       assert.equal(await td.locator('.lc81-matrix-cell').getAttribute('data-gap'),gap?'1':null);
+      }
+      for(let j=0;j<4;j++)assert.equal(await rr.nth(i).locator('td').nth(d.columns.length+3+j).evaluate((e,k)=>e.classList.contains(k),j===3?'lc9-matrix-needs':'lc9-matrix-totals'),true);
       for(const [j,k] of ['base','actual','target','need'].entries())assert.equal((await rr.nth(i).locator('td').nth(d.columns.length+3+j).innerText()).trim(),d.byPerson[i][k+'Count']?String(d.byPerson[i][k]):'—');
      }
      for(const [i,k] of ['base','actual','target','need'].entries()){
@@ -834,7 +845,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const button=content.getByRole('button',{name:'Ввести в действие',exact:true});
    await button.waitFor();await evidenceScreenshot(page,'signer-ready-'+width);
    if(width===390){
-    const form=content.locator('form').filter({has:button});
+    const form=button.locator('xpath=ancestor::form[1]');
+    assert.equal(await form.count(),1);
     await field(form,'note').fill('Фактический ввод новым директором QA');
     const [response,refreshed]=await Promise.all([wait(page,'sop-approval/change','POST'),wait(page,'sop-approval/detail','GET',{id}),button.click()]);
     assert.equal((await checked(response)).state,'effective');
@@ -876,6 +888,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('button',{name:'Применить фильтр',exact:true}).click();
    const [read]=await Promise.all([wait(page,'sop-evaluation/detail','GET',{kind:'sop_evaluation',id:detail.id}),content.locator('[data-evaluation-id="'+detail.id+'"]').click()]);
    const d=await checked(read);assert.deepEqual(d.questions,detail.questions);assert.equal(d.score,detail.score);
+   const checkTable=content.locator('[data-sop-evaluation=corporate]');await checkTable.waitFor();
+   assert.deepEqual(await checkTable.locator('thead th').allTextContents(),['№ п/п','Проверяемые требования','Оценка','Комментарий','Действие']);
+   assert.equal(await checkTable.locator('tbody tr').count(),20);
+   assert((await content.locator('.lc9-sop-checklist-meta').innerText()).includes('Место: '+d.place));
+   assert((await content.locator('.lc9-sop-checklist-meta').innerText()).includes('Дата: '+d.date));
    await content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).waitFor();
    await evidenceScreenshot(page,'sop-evaluation-'+width);
    const [response,download]=await Promise.all([wait(page,'forms/export','POST'),page.waitForEvent('download'),content.getByRole('button',{name:'Печатная форма оценки СОП XLSX',exact:true}).click()]);

@@ -1,6 +1,6 @@
 // Existing corporate matrix calculation, no manually assigned scores.
 import {one,rows,uuid,isId,applyEvent} from '../../src/core/db.js';
-import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRecord,sliceMatrixProjection,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
+import {matrixRoster,columnChoices,matrixBaseline,matrixProjection,matrixFromRecord,sliceMatrixProjection,matrixEnterpriseLabel,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
 import {autoMatrix,profileEdits} from '../../src/modules/training/matrix-assistant.js';
 import {matrixData,latestQualification,corporateScaleValid,CORPORATE_SCALE_NAME} from '../../src/modules/training/domain.js';
 import {competencyChange} from './competency-commands.mjs';
@@ -109,7 +109,7 @@ export function matrixDetail(db,a,id,{person_id=null,shift_id=null}={}){
  const people=selected,cols=new Map(m.columns.map(c=>[c.skill_id,c]));
  for(const t of sourceAssignments){const col=cols.get(t.skill_id);if(!people.has(t.trainee_id)||!col||col.document_id&&col.document_id!==t.document_id||!mayTraining(t.id))continue;const key=t.trainee_id+':'+t.skill_id;if(!sourceByCell.has(key))sourceByCell.set(key,[]);sourceByCell.get(key).push({id:t.id,due_on:t.due_on,state:t.state})}
  return {id:m.id,code:m.code,title:m.title,version_no:m.version_no,rev:m.rev,state:m.state,unit_id:m.unit_id,shift_id:m.shift_id,scale_id:m.scale_id,base_on:m.base_on,target_on:m.target_on,day:p.day??a.day,columns:m.columns.map((c,i)=>({...c,revision_no:p.snapshot?.columns[i]?.revision_no??null})),roster,levels:LEVEL_TEXT,view,
- unit:p.snapshot?.unit??a.read('org.read',m.unit_id)?.data.name??null,shift:p.snapshot?.shift??(m.shift_id?a.read('shift.read',m.shift_id)?.data.name??null:null),author:p.snapshot?readablePerson(a,m.author_id)?p.snapshot.author_name:null:readablePerson(a,m.author_id)?.data.display_name??null,
+ enterprise_name:matrixEnterpriseLabel(db,m,p.snapshot,id=>!!a.read('org.read',id)),unit:p.snapshot?.unit??a.read('org.read',m.unit_id)?.data.name??null,shift:p.snapshot?.shift??(m.shift_id?a.read('shift.read',m.shift_id)?.data.name??null:null),author:p.snapshot?readablePerson(a,m.author_id)?p.snapshot.author_name:null:readablePerson(a,m.author_id)?.data.display_name??null,
  snapshot:p.snapshot?{state:'frozen',closed_on:p.snapshot.closed_on,closed_at:p.snapshot.closed_at,reason:p.snapshot.reason,unit:p.snapshot.unit,shift:p.snapshot.shift,correction}:m.state==='retired'?{state:'legacy_unfrozen'}:null,
  cells:roster.map(r=>m.columns.map(c=>{const key=r.person_id+':'+c.skill_id,x=p.cells.get(key);return {base:x.base,actual:x.actual,target:x.target,target_level:x.targetLevel,need:x.need,reason:x.reason,admission:x.admission,...(x.applicability?{applicability:x.applicability.status,source_actual:x.source_actual??null,source_base:x.source_base??null}:{}),fact:factView(x.fact),training:sourceByCell.get(key)||[]}})),
  totals:p.total,byPerson:roster.map(r=>p.byPerson.get(r.person_id)),bySkill:m.columns.map(c=>p.bySkill.get(c.skill_id)),
