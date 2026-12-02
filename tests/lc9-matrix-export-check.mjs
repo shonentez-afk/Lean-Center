@@ -11,7 +11,12 @@ export async function assertNativeMatrixWorkbook(input,d){
  const book=new (excelJS().Workbook)();await book.xlsx.load(bytes);
  const sheet=book.getWorksheet('Матрица компетенций'),detail=book.getWorksheet('Расшифровка');
  assert(sheet&&detail);assert.equal(sheet.views[0].xSplit,3);assert.equal(sheet.views[0].ySplit,6);
- assert.equal(sheet.pageSetup.orientation,'landscape');assert.equal(sheet.pageSetup.paperSize,8);assert.equal(sheet.pageSetup.fitToWidth,1);
+ assert.equal(sheet.pageSetup.orientation,'landscape');assert.equal(sheet.pageSetup.paperSize,8);
+ assert.equal(sheet.pageSetup.fitToPage,false);
+ assert(sheet.pageSetup.scale>=85&&sheet.pageSetup.scale<=100);
+ assert.equal(sheet.pageSetup.printTitlesColumn,'A:C');assert.equal(sheet.pageSetup.printTitlesRow,'5:6');
+ assert.equal(sheet.pageSetup.pageOrder,'overThenDown');
+ assert(sheet.headerFooter.oddFooter.includes('&P / &N'));
  assert(sheet.getCell('A1').value.includes(d.unit));
  const unit=d.unit||'';
  if(unit)assert.equal(sheet.getCell('A1').value.split(' · ').filter(x=>x===unit).length,1,'Unit must not be repeated in title');

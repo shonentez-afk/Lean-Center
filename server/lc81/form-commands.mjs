@@ -26,6 +26,7 @@ import {formsWorkspace} from './workspace-scope.mjs';
 import {rolloutExport,rolloutWorkbook} from './operation-rollout.mjs';
 import {sopEvaluationDetail} from './sop-evaluation-commands.mjs';
 import {BUILTIN_SOP} from '../../src/modules/training/builtin-forms.js';
+import {sopEvaluationPrintSheet} from '../../src/modules/training/print-layout.js';
 const must=(x,s,m)=>{if(!x)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const allowed=(a,k,id,r)=>!!r&&a.scope(k,id,r);
@@ -216,20 +217,8 @@ function sopEvaluationWorkbook(db,a,id){
  must(d.can_export,404,'Выгрузка оценки СОП недоступна');
  const raw=find(db,'sop_evaluation',id),method=methodOf(db,raw.method_id);
  must(method.source_sha256===BUILTIN_SOP.source_sha256&&d.questions.length===20&&d.questions.every((q,i)=>q.position===BUILTIN_SOP.criteria[i].code&&q.question===BUILTIN_SOP.criteria[i].question&&[0,1].includes(q.value)),422,'Методика не соответствует зарегистрированному приложению 4');
- const X=excelJS(),book=new X.Workbook(),s=book.addWorksheet('Оценка СОП',{pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0}});
- s.columns=[{width:7},{width:76},{width:11},{width:50}];
- const line=(i,t,bold=false)=>{s.mergeCells(i,1,i,4);const x=s.getCell(i,1);x.value=t;x.font={name:'Arial',size:i===1?14:10,bold};x.alignment={wrapText:true,vertical:'middle'};s.getRow(i).height=Math.max(i===1?24:18,Math.ceil(String(t).length/115)*13+5)};
- line(1,'Чек-лист оценки СОП',true);
- line(2,'СОП: '+d.sop);line(3,'Оценщик: '+(d.actor||'—')+' · Дата: '+d.date);line(4,'Место: '+d.place+' · '+d.method);
- line(5,'Форма приложения 4 (СБЕ ПИ, 2023). 1 — замечаний нет; 0 — требование не выполнено. Выписка без подписи.');
- s.pageSetup.margins={left:.35,right:.35,top:.4,bottom:.4,header:.2,footer:.2};
- s.addRow(['№ п/п','Проверяемые требования','Оценка','Комментарий']);
- for(const q of d.questions){const row=s.addRow([q.position,q.question,q.value,q.note||'']);const lines=(text,width)=>String(text||'').split('\n').reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/width)),0);row.height=Math.max(18,lines(q.question,69)*13+5,lines(q.note,45)*13+5);}
- s.addRow(['','ИТОГО',d.yes,'из '+d.total+' · замечаний: '+(d.total-d.yes)]);
- s.addRow(['','Результат',d.score,'Доля выполненных требований']);s.getCell(s.rowCount,3).numFmt='0%';
- s.addRow(['','Подпись оценщика','','']);s.getRow(s.rowCount).height=27;
- for(let i=6;i<=s.rowCount;i++){const row=s.getRow(i);row.eachCell({includeEmpty:true},c=>{c.font={name:'Arial',size:10,bold:i===6||i>=27};c.alignment={vertical:'middle',wrapText:true,horizontal:c.col===1||c.col===3?'center':'left'};const b={style:'thin',color:{argb:'FFB4B4B4'}};c.border={top:b,bottom:b,left:b,right:b};if(i===6)c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFE7E9EC'}}})}
- s.views=[{state:'frozen',ySplit:6}];s.pageSetup.printTitlesRow='6:6';s.pageSetup.printArea='A1:D'+s.rowCount;
+ const X=excelJS(),book=new X.Workbook();
+ sopEvaluationPrintSheet(book,d);
  const basis=book.addWorksheet('Основание');basis.columns=[{width:35},{width:95}];basis.addRows([['ID оценки',id],['ID редакции',d.revision_id],['SHA256 редакции',raw.source_sha256],['ID методики',raw.method_id],['SHA256 формы',method.source_sha256],['Статус','Зарегистрированный факт; подпись не сформирована']]);
  return book;
 }

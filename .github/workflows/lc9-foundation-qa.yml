@@ -152,6 +152,15 @@ jobs:
           LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
           node tests/lc9-shift-access-browser.mjs
 
+      - name: CLEAN-8B wide matrix and long registered comment print contracts
+        shell: bash
+        env:
+          LC9_QA_EVIDENCE_DIR: '${{ runner.temp }}/lc9-visual-evidence'
+        run: |
+          set -euo pipefail
+          node --check src/modules/training/print-layout.js
+          node --test tests/lc9-print-layout.test.mjs
+
       - name: CLEAN-8 synthetic browser and form evidence (no private originals)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

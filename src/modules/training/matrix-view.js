@@ -6,6 +6,7 @@ import {matrixData} from './domain.js';
 import {matrixApplicability,activeTrainingPairs,applyCellApplicability} from './matrix-applicability.js';
 import {directoryPeople} from '../master-data/people-directory.js';
 import {personalTargets} from './corporate-forms.js';
+import {configureMatrixPrint,printTextHeight} from './print-layout.js';
 export const LEVEL_COLORS={1:'D9E2F3',2:'FFFF00',3:'FFD966',4:'FF7C80'};
 export const LEVEL_TEXT={1:'Обучен',2:'Выполняет работу самостоятельно',3:'Выполняет работу мастерски',4:'Инструктор-наставник'};
 export const matrixKey=(p,s)=>p+':'+s;
@@ -238,6 +239,14 @@ export function matrixWorkbook(ExcelJS,config,projection,day,{nativeHeader=null}
  const legend=end+6;Object.entries(LEVEL_TEXT).forEach(([v,label],i)=>{set(s,legend+i,1,Number(v),LEVEL_COLORS[v]);s.mergeCells(legend+i,2,legend+i,Math.min(last,8));set(s,legend+i,2,label)});
  merge(legend+4,1,last,(nativeHeader?'Красная рамка — разрыв или цель без факта, не назначение обучения. Целей без факта: ':'Красная рамка — требуется обучение. Целей без факта: ')+projection.total.unknown+'. Баллы не равны числу допущенных сотрудников.'+(projection.total.excluded?' Н/П — исключено по правилу: '+projection.total.excluded+'.':'')+(projection.total.applicabilityConflicts?' Конфликтов применимости: '+projection.total.applicabilityConflicts+'.':''));
  s.views=[{state:'frozen',xSplit:3,ySplit:6}];s.pageSetup.printTitlesRow='5:6';s.pageSetup.printArea='A1:'+s.getCell(legend+4,last).address;
+ if(nativeHeader){
+  // The actual totals and formulas stay in the same cells. Give long
+  // footer labels and dated totals enough room in the printed sheet.
+  for(let rr=end+1;rr<=end+4;rr++)s.getRow(rr).height=Math.max(22,printTextHeight(s.getCell(rr,1).value,48,22));
+  for(let rr=legend;rr<legend+4;rr++)s.getRow(rr).height=18;
+  s.getRow(legend+4).height=printTextHeight(s.getCell(legend+4,1).value,Math.min(96,Math.floor((62+(n+4)*14)*.72)),24);
+  configureMatrixPrint(s,config,nativeHeader,legend+4);
+ }
  if(frozen?.correction){
   const c=frozen.correction,a=w.addWorksheet('Архивная корректировка'),people=new Map(roster.map(r=>[r.person_id,r.name])),skills=new Map(columns.map(r=>[r.skill_id,r.title]));
   a.columns=[{width:32},{width:60},{width:14},{width:14}];
