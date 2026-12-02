@@ -1899,6 +1899,24 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    const final=await nativeBrowser.finalizeAuthorFrv({...profile,study,title:frvTitle,summary});
    const derived=await nativeBrowser.createSopFromAuthorFrv({...profile,study:final,frvTitle,title:'Учебный проект СОП из ФРВ',code:'QA-RELEASE1B-FRV-SOP',operationId:nativeOperation.id,summary,planned,observed});
    const snapshot=await ok('library/origin?id='+derived.revision_id,learnerAgain.cookie);assert.equal(snapshot.study_id,study.id);assert.deepEqual(snapshot.summary,summary);
+   // A second independent research starts with an empty editor: no import,
+   // AI suggestion or domain event seeding. Preserve the accepted import test.
+   const manualTitle='Учебное ФРВ — ручные циклы',manualProfile={...profile,title:manualTitle,day:saved.day};
+   const first=await nativeBrowser.createManualFrv({...manualProfile,operationId:nativeOperation.id});
+   const edited=await nativeBrowser.changeManualFrv({...manualProfile,prior:first});
+   const detail=async id=>(await ok('library/detail?action=frv.read_summary&id='+id,learnerAgain.cookie)).data;
+   const pending=await detail(edited.study.id);
+   assert.equal(pending.before,40);assert.equal(pending.after,24);assert.equal(pending.comparable,false);assert.equal(pending.delta,null);
+   const staleContext={...nativeCtx,origin_id:edited.study.id,origin_revision:edited.study.rev};
+   assert.equal((await req('library/open',learnerAgain.cookie,staleContext)).status,422,'Stale FRV candidate must not create a SOP');
+   const regenerated=await nativeBrowser.changeManualFrv({...manualProfile,prior:edited,regenerate:true});
+   const measured=await detail(regenerated.study.id);
+   assert.deepEqual(measured,{totals:{VA:52,NVA_Necessary:0,NVA_Waste:0,WAIT:12,BREAK:0,OTHER:0},cycles:[{index:1,phase:'baseline',seconds:40,complete:true},{index:2,phase:'improved',seconds:24,complete:true}],missing:0,baselineCount:1,improvedCount:1,before:40,after:24,comparable:true,delta:16,percent:40,source:'measured_frv'});
+   const manualFinal=await nativeBrowser.finalizeAuthorFrv({...manualProfile,study:regenerated.study,summary:measured});
+   const manualSop=await nativeBrowser.createSopFromAuthorFrv({...profile,study:manualFinal,frvTitle:manualTitle,title:'Учебный СОП из ручных замеров',code:'QA-RELEASE1B-MANUAL-SOP',operationId:nativeOperation.id,summary:measured,planned:18,observed:26});
+   const manualOrigin=await ok('library/origin?id='+manualSop.revision_id,learnerAgain.cookie);assert.equal(manualOrigin.study_id,manualFinal.id);assert.deepEqual(manualOrigin.summary,measured);
+   assert.deepEqual(await detail(study.id),summary,'The separate manual FRV must not change the first investigation');
+   console.log('LC95_RELEASE1B_FRV_MANUAL_STALE_REAPPROVE_TRANSFER_OK');
    assert.equal((await ok('library/current-card?document_id='+nativeDraft.id,learnerAgain.cookie)).revision.revision_id,nativeRevision);
   }
   const workerAgain=await login('ordinary',employee.issued_password);

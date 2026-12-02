@@ -156,9 +156,22 @@
   const info=document.getElementById('lc-frv-live-summary');if(!info){const s=document.createElement('p');s.id='lc-frv-live-summary';s.className='text-xs text-slate-600';document.getElementById('frvs-studyId')?.closest('details')?.prepend(s)}
   refreshPassport();
  }
+ // An observation edit invalidates the candidate without rebuilding the
+ // whole editor. Keep the existing preview warning in sync immediately,
+ // preserving field focus, scroll and the previously recorded project.
+ function refreshFrvProjectNotice(d){
+  const header=document.getElementById('frvStudyDraftSteps')?.firstElementChild?.firstElementChild;
+  if(!header)return;
+  const message='Замеры изменились — обновите проект шагов';
+  let notice=[...header.children].find(n=>n.dataset.lcFrvStale==='1'||(n.tagName==='SPAN'&&n.textContent===message));
+  if(!d.standardCandidate?.steps?.length||!d.standardCandidate.outdated){notice?.remove();return}
+  if(!notice){notice=document.createElement('span');notice.className='text-amber-700 text-xs';notice.textContent=message;header.append(notice)}
+  notice.dataset.lcFrvStale='1';notice.setAttribute('role','status');
+ }
  function refreshPassport(){
   if(kind!=='frv')return;const d=ensureFrvStudy(),total=d.cycles.reduce((n,c)=>n+frvStudyTotal(c),0),full=d.cycles.filter(frvStudyCycleComplete).length,e=document.getElementById('lc-frv-live-summary');
   const field=document.getElementById('frvs-status');if(field&&[...field.options].some(x=>x.value===d.status))field.value=d.status;const label=field?.selectedOptions[0]?.textContent||d.status||'Черновик';if(e)e.textContent='Замеры: '+total.toFixed(1)+' сек · полных циклов '+full+' / '+d.cycles.length+' · Состояние: '+label+' (рабочая копия)';const validation=document.getElementById('frvStudyValidation');if(validation&&!d.validation&&validation.textContent.trim())validation.textContent='Замеры изменены. Проведите проверку повторно.';
+  refreshFrvProjectNotice(d);
  }
  const oldDashboard=renderFrvStudyDashboardOnly;renderFrvStudyDashboardOnly=function(...args){const result=oldDashboard.apply(this,args);refreshPassport();return result};
 

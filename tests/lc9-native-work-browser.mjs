@@ -1417,6 +1417,157 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return doc;
   });
  }
+
+ // RELEASE-1B: hand-enter measured cycles in the real isolated FRV
+ // editor; use actual controls, never state assignment or a fabricated POST.
+ const frvField=(editor,ci,oi,key)=>editor.locator('#frvStudyCycles [data-fs="'+key+'"][data-ci="'+ci+'"][data-oi="'+oi+'"]');
+ const measuredShape=raw=>raw.cycles.map(c=>({id:c.id,phase:c.phase,observations:c.observations.map(o=>({id:o.id,action:o.actionRaw,seconds:o.durationSec,category:o.valueType,inSop:o.standardCandidate,comment:o.comment??''}))}));
+ function assertManualFrv(raw,{after,approved,stale,observed,planned,previous=null}){
+  assert.equal(raw.schemaVersion,'FRV-1.3');assert.equal(raw.study.operationId,'Первая операция TWI');
+  assert.equal(raw.study.workplace,'Учебный стенд ФРВ');assert.equal(raw.study.studyId,'QA-RELEASE1B-MANUAL-FRV');
+  assert.equal(raw.study.processDescription,'Ручная фиксация времени проверки и ожидания');
+  const shape=measuredShape(raw);
+  assert.deepEqual(shape.map(c=>c.phase),['baseline','improved']);
+  assert.deepEqual(shape.map(c=>c.observations.map(o=>o.seconds)),[[32,8],[after,4]]);
+  assert.deepEqual(shape.map(c=>c.observations.map(o=>o.action)),[['Контроль детали','Ожидание'],['Контроль детали','Ожидание']]);
+  assert.deepEqual(shape.map(c=>c.observations.map(o=>o.category)),[['VA','WAIT'],['VA','WAIT']]);
+  assert.deepEqual(shape.map(c=>c.observations.map(o=>o.inSop)),[[true,false],[true,false]]);
+  assert.equal(shape[0].observations[0].comment,'Учебное наблюдение');
+  const ids=shape.flatMap(c=>c.observations.map(o=>o.id));assert(ids.every(Boolean));assert.equal(new Set(ids).size,4);
+  if(previous){
+   const expected=measuredShape(previous);expected[1].observations[0].seconds=after;
+   assert.deepEqual(shape,expected,'Editing must preserve every other measurement and its identity');
+  }
+  assert.equal(raw.comparisonApproved,approved);
+  assert(raw.standard);assert.equal(raw.standard.outdated,stale);assert.equal(raw.standard.steps.length,1);
+  const step=raw.standard.steps[0];assert.equal(step.action,'Контроль детали');
+  assert.equal(step.observedTimeSec,observed);assert.equal(step.plannedTimeSec,planned);
+  assert.deepEqual(step.sourceObservationIds,[shape[0].observations[0].id,shape[1].observations[0].id]);
+  assert.equal(step.keyMoment,'Учебный ключевой момент');assert.equal(step.reason,'Учебное основание');
+  return shape;
+ }
+ async function approveManualFrvComparison(editor,expectedAfter,expectedDelta){
+  const approval=editor.locator('#frv34CompareApproved');await approval.waitFor({state:'attached'});
+  const details=approval.locator('xpath=ancestor::details[1]');
+  if(!await details.evaluate(e=>e.open))await details.locator('summary').click();
+  assert(!await approval.isChecked());await approval.check();
+  const actual=await editor.evaluate(()=>frv34AnalyticsData().comparison);
+  assert(actual.approved&&actual.comparable);assert.equal(actual.baselineSec,40);
+  assert.equal(actual.improvedSec,expectedAfter);assert.equal(actual.deltaSec,expectedDelta);
+ }
+ async function prepareManualFrvStandard(editor,observed,planned){
+  await editor.locator('#frvStudyMakeSokBtn').click();
+  const rows=editor.locator('[data-frvs-step="plannedTimeSec"]');await rows.first().waitFor();
+  assert.equal(await rows.count(),1);assert.equal(Number(await rows.first().inputValue()),observed);
+  await rows.first().fill(String(planned));
+  await editor.locator('[data-frvs-step="keyMoment"]').first().fill('Учебный ключевой момент');
+  await editor.locator('[data-frvs-step="reason"]').first().fill('Учебное основание');
+  assert.equal(Number(await rows.first().inputValue()),planned);
+ }
+ async function saveManualFrvEditor({page,editor,host,context,revision,title,day,previous=null,expected,tag}){
+  await editor.locator('#lc-editor-send').click();
+  const preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');await preview.waitFor();
+  if(previous){
+   assert.equal(await field(preview,'library_title').inputValue(),title);
+   assert.equal(await field(preview,'library_observed').inputValue(),day);
+  }else{
+   await field(preview,'library_title').fill(title);await field(preview,'library_observed').fill(day);
+  }
+  assert((await preview.innerText()).includes('Циклов: 2'));
+  const [response]=await Promise.all([wait(page,'library/save','POST'),preview.getByRole('button',{name:previous?'Сохранить изменения черновика':'Сохранить новый черновик',exact:true}).click()]);
+  const sent=response.request().postDataJSON();assert(sent.request_id);
+  assert.deepEqual(sent.context,context);assert.equal(sent.expected_revision,revision);
+  assert.equal(sent.title,title);assert.equal(sent.observed_at,day);assert.equal(sent.code,null);
+  const raw=JSON.parse(sent.text);assertManualFrv(raw,{...expected,previous});
+  const result=await checked(response);assert.equal(result.state,'draft');assert.equal(result.revision_id,null);assert.equal(result.rev,revision+1);
+  if(previous)assert.equal(result.id,context.id);
+  await host.waitFor({state:'detached'});await ready(page);
+  console.log('LC95_RELEASE1B_FRV_MANUAL_EDITOR_PERSIST_OK',tag);
+  return {study:result,raw,text:sent.text};
+ }
+ async function createManualFrv({login,password,operationId,title,day}){
+  return withLibraryProfile({login,password,width:1440},async({page,content,go})=>{
+   const info=await go('frv.read','library/info',{kind:'frv'});
+   assert(info.can_prepare&&info.operations.some(x=>x.id===operationId));
+   const root=content.getByRole('heading',{name:'Новое исследование ФРВ',exact:true}).locator('xpath=..');
+   await field(root,'create_operation').selectOption(operationId);
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),root.getByRole('button',{name:'Открыть конструктор',exact:true}).click()]);
+   const d=await checked(opened);
+   assert.deepEqual(d.context,{kind:'frv',command:'create',id:null,revision_id:null,operation_id:operationId,origin_id:null,origin_revision:null});
+   assert.equal(d.expected_revision,0);assert.equal(d.text,null);
+   const {editor,host}=await waitLibraryEditor(page);
+   assert.equal(await editor.locator('#frvs-operationId').inputValue(),'Первая операция TWI');
+   await editor.locator('#frvs-studyId').fill('QA-RELEASE1B-MANUAL-FRV');
+   await editor.locator('#frvs-workplace').fill('Учебный стенд ФРВ');
+   await editor.locator('#frvs-processDescription').fill('Ручная фиксация времени проверки и ожидания');
+   assert.equal(await editor.locator('#frvStudyCycles [data-fs="actionRaw"]').count(),1);
+   const setRow=async(oi,action,seconds,category)=>{
+    await frvField(editor,0,oi,'actionRaw').fill(action);
+    await frvField(editor,0,oi,'durationSec').fill(String(seconds));
+    await frvField(editor,0,oi,'valueType').selectOption(category);
+   };
+   await setRow(0,'Контроль детали',32,'VA');
+   await frvField(editor,0,0,'comment').fill('Учебное наблюдение');
+   await editor.locator('#frvStudyAddRowBtn').click();
+   await setRow(1,'Ожидание',8,'WAIT');
+   assert(await frvField(editor,0,0,'standardCandidate').isChecked());assert(!await frvField(editor,0,1,'standardCandidate').isChecked());
+   await editor.locator('[data-frvs-phase="0"]').selectOption('baseline');
+   await editor.locator('[data-frvs-repeat="0"]').click();
+   assert.equal(await editor.locator('#frvStudyCycles [data-fs="actionRaw"]').count(),4);
+   for(const [oi,action] of ['Контроль детали','Ожидание'].entries()){
+    assert.equal(await frvField(editor,1,oi,'actionRaw').inputValue(),action);
+    assert.equal(await frvField(editor,1,oi,'durationSec').inputValue(),'','Repeated cycle must never copy the measured time');
+   }
+   await captureReleaseCard(page,editor.locator('[data-frvs-cycle="1"]'),evidenceDir,'frv-manual-repeated-unmeasured-1440');
+   await editor.locator('[data-frvs-phase="1"]').selectOption('improved');
+   await frvField(editor,1,0,'durationSec').fill('24');await frvField(editor,1,1,'durationSec').fill('4');
+   const unapproved=await editor.evaluate(()=>frv34AnalyticsData().comparison);
+   assert.equal(unapproved.baselineSec,40);assert.equal(unapproved.improvedSec,28);assert(!unapproved.comparable);assert.equal(unapproved.deltaSec,null);
+   await approveManualFrvComparison(editor,28,12);
+   await prepareManualFrvStandard(editor,28,22);
+   await captureReleaseCard(page,editor.locator('#frvStudyDraftSteps'),evidenceDir,'frv-manual-standard-1440');
+   return saveManualFrvEditor({page,editor,host,context:d.context,revision:0,title,day,expected:{after:24,approved:true,stale:false,observed:28,planned:22},tag:'create-1440'});
+  });
+ }
+ async function changeManualFrv({login,password,title,day,prior,regenerate=false}){
+  const width=regenerate?1440:390;
+  return withLibraryProfile({login,password,width},async session=>{
+   const {page}=session,{row,item}=await openFrvRegistry({...session,study:prior.study,title,state:'draft'});
+   assert(item.can_edit);assert.equal(item.rev,prior.study.rev);
+   const [opened]=await Promise.all([wait(page,'library/open','POST'),row.getByRole('button',{name:'Открыть редактор',exact:true}).click()]);
+   const d=await checked(opened);
+   assert.equal(d.context.id,prior.study.id);assert.equal(d.context.command,'save');assert.equal(d.expected_revision,prior.study.rev);
+   assert.equal(d.text,prior.text);
+   const {editor,host}=await waitLibraryEditor(page);
+   const before=await editor.evaluate(()=>frvStudyExport());
+   assert.deepEqual(measuredShape(before),measuredShape(prior.raw));
+   assert.deepEqual(before.standard,prior.raw.standard);
+   assert.equal(before.comparisonApproved,prior.raw.comparisonApproved);
+   if(!regenerate){
+    assert.equal(await frvField(editor,1,0,'durationSec').inputValue(),'24');
+    await frvField(editor,1,0,'durationSec').fill('20');
+    const changed=await editor.evaluate(()=>frvStudyExport());
+    assertManualFrv(changed,{after:20,approved:false,stale:true,observed:28,planned:22,previous:prior.raw});
+    const comparison=await editor.evaluate(()=>frv34AnalyticsData().comparison);
+    assert(!comparison.comparable);assert.equal(comparison.deltaSec,null);
+    assert.equal(comparison.baselineSec,40);assert.equal(comparison.improvedSec,24);
+    const oldProject=editor.locator('#frvStudyDraftSteps');const warning=oldProject.locator('[data-lc-frv-stale="1"]');
+    await warning.waitFor({state:'visible'});assert.equal(await warning.count(),1);
+    assert.equal(await warning.textContent(),'Замеры изменились — обновите проект шагов');
+    assert.equal(Number(await oldProject.locator('[data-frvs-step="plannedTimeSec"]').first().inputValue()),22);
+    await captureReleaseCard(page,oldProject,evidenceDir,'frv-manual-stale-project-390');
+   }else{
+    assert.equal(await frvField(editor,1,0,'durationSec').inputValue(),'20');
+    assert(before.standard.outdated&&!before.comparisonApproved);
+    await approveManualFrvComparison(editor,24,16);
+    await prepareManualFrvStandard(editor,26,18);
+    assert.equal(await editor.locator('#frvStudyDraftSteps [data-lc-frv-stale="1"]').count(),0);
+    assert(!(await editor.locator('#frvStudyDraftSteps').innerText()).includes('Замеры изменились'));
+    await captureReleaseCard(page,editor.locator('#frvStudyDraftSteps'),evidenceDir,'frv-manual-regenerated-project-1440');
+   }
+   return saveManualFrvEditor({page,editor,host,context:d.context,revision:prior.study.rev,title,day,previous:prior.raw,expected:{after:20,approved:regenerate,stale:!regenerate,observed:regenerate?26:28,planned:regenerate?18:22},tag:regenerate?'regenerate-1440':'edit-390'});
+  });
+ }
  async function inspectMonthlyMatrix({login,password,unitId,month,view,personId,shiftId}){
   for(const width of [1440,390]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width,height:900}}),page=await ctx.newPage(),errors=[];
@@ -1681,5 +1832,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
