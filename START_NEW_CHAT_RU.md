@@ -1,3 +1,13 @@
+## 02.12.2026 — актуальная точка RELEASE-5A
+
+Ветка `feature/lc9-twi-role-redesign`. RELEASE-4 полностью принят: [c4429e5 / Actions 46892910012](https://github.com/shonentez-afk/Lean-Center/actions/runs/46892910012), оба jobs SUCCESS; 10 отказов уведомлений, 3 rehashed снимка, прежние 3B/4B1. Среднее сохранение 308.1 → 236.4 мс, p95 HTTP запись 5720 → 4742 мс, peak RSS 458276 → 558976 КиБ. В промежуточном профиле другой CPU; не SLA, память проверить на тестовом хосте.
+
+Кандидат RELEASE-5A в коммите с этой записью: автономный Linux x64 / Node 22 ZIP, внешний SHA256 и точный commit, безопасная распаковка без перезаписи, тесты по реально установленному архиву. Новый workflow job release-candidate после regression/scale-year выдаёт Actions artifact с точным испытанным ZIP, установщиком и SHA256SUMS, без данных/паролей и без развёртывания. [Журнал приёмки](docs/LC9_RELEASE_QA_RU.md), [инструкция кандидата](docs/LC9_INSTALL_CANDIDATE_RU.md). Перед изменениями проверить HEAD, свежий CI и маркеры LC95_RELEASE5A_ARCHIVE_VERIFIED_AND_INSTALLED_OK, LC95_RELEASE5A_EXACT_ARCHIVE_FIRST_SETUP_RESTART_OK, наличие артефакта и все три jobs SUCCESS. Затем RELEASE-5B: отдельная синтетическая демо-база, безопасное обновление, backup/restore, отказ и откат. RELEASE-6 только отдельным разрешением; RELEASE-7 эксплуатационная приёмка.
+
+Main, LC8.4.0, VPS, Amvera, реальные данные и исключённые режимы не затрагивать. Открыты ручная визуальная сверка и Excel, дополнительные UNIT_HEAD, доверенная поставка.
+
+---
+
 ## 02.12.2026 — актуальная точка RELEASE-4B2B
 
 Рабочая ветка `feature/lc9-twi-role-redesign`. RELEASE-4B2A принят полностью: [475422f / Actions 46888851393](https://github.com/shonentez-afk/Lean-Center/actions/runs/46888851393), оба задания SUCCESS, 33 проверки, 1829 коммитов. Главный измеренный участок — domain_notices (145.99 мс и 27.20% обслуживания на 24 конкурентных коммитах); затем matrix_period 79.06 мс, sqlite 72.37 мс. Runner AMD, предыдущая база Xeon: не считать различия скорости причинным эффектом кода.

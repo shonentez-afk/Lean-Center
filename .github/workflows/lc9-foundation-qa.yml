@@ -1,4 +1,4 @@
-name: LC9 - foundation and LC8.4.0 regression (no package or deployment)
+name: LC9 - regression, scale and offline release candidate (no deployment)
 on:
   push:
     branches: [feature/lc9-twi-role-redesign]
@@ -59,6 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           node --check tools/build_lc9_server.mjs
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/lc9-release-archive.test.py
           node --test tests/lc9-server-package.test.mjs
       - name: LC9.1 directory, organisation and navigation contracts
         shell: bash
@@ -279,3 +280,41 @@ jobs:
           node tools/build_folder.mjs --cloud
           node --test tests/lc9-native-annual.test.mjs
           git diff --exit-code -- package-lock.json
+
+  release-candidate:
+    needs: [regression, scale-year]
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.event_name == 'push' && github.ref == 'refs/heads/feature/lc9-twi-role-redesign'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: RELEASE-5A build and exercise exact downloadable offline candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          mkdir -m 700 "$RUNNER_TEMP/lc9-delivery"
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/lc9-release-archive.test.py
+          LC9_RELEASE_OUT="$RUNNER_TEMP/lc9-delivery" node --test tests/lc9-server-package.test.mjs
+          cp tools/lc9_release_archive.py "$RUNNER_TEMP/lc9-delivery/"
+          cp docs/LC9_INSTALL_CANDIDATE_RU.md "$RUNNER_TEMP/lc9-delivery/"
+          (
+            cd "$RUNNER_TEMP/lc9-delivery"
+            sha256sum -- "LeanCenter-LC9-${GITHUB_SHA}-linux-x64.zip" lc9_release_archive.py LC9_INSTALL_CANDIDATE_RU.md > SHA256SUMS
+            sha256sum --check SHA256SUMS
+          )
+          git diff --exit-code -- package-lock.json
+      - name: Retain verified candidate only (no deployment or release tag)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: LC9-offline-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-delivery/
+          if-no-files-found: error
+          retention-days: 30

@@ -16,7 +16,7 @@ async function freePort(){
  const p=s.address().port;await new Promise((resolve,reject)=>s.close(e=>e?reject(e):resolve()));return p;
 }
 test('RELEASE-2B isolated native server package, resources, clean-only startup and restart',{timeout:240000},async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-native-package-')),target=path.join(root,'runtime'),data=path.join(root,'new-data'),legacy=path.join(root,'legacy-data');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-native-package-')),staged=path.join(root,'staged'),target=path.join(root,'runtime'),data=path.join(root,'new-data'),legacy=path.join(root,'legacy-data');
  const password=randomBytes(24).toString('base64url'),env={PATH:process.env.PATH,HOME:root,LC81_QA:'1',LC81_LOOPBACK_ONLY:'1',LC81_ORIGIN:origin,LC81_SCHEDULER_DISABLED:'1'};
  let running=null,legacyStore=null,manifest;
  async function stop(){
@@ -48,9 +48,32 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
   assert.equal(r.error,undefined);assert.equal(r.status,1);assert.match(r.stderr,new RegExp(reason));assert(!r.stderr.includes(password));
  }
  try{
-  manifest=buildLc9Server(target);
+  manifest=buildLc9Server(staged);
+  assert.deepEqual(verifyLc9ServerPackage(staged),manifest);
+  assert.throws(()=>buildLc9Server(staged),{code:'EEXIST'});
+  // RELEASE-5A: create the exact candidate archive, install it in a
+  // separate empty directory, then exercise the installed runtime rather
+  // than the source stage. No production config, data, or default password.
+  const delivery=process.env.LC9_RELEASE_OUT||path.join(root,'delivery');
+  if(!process.env.LC9_RELEASE_OUT)await fs.mkdir(delivery,{mode:0o700});
+  assert(path.isAbsolute(delivery));assert.deepEqual(await fs.readdir(delivery),[]);
+  const archive=path.join(delivery,'LeanCenter-LC9-'+manifest.sourceCommit+'-linux-x64.zip');
+  const helper=path.resolve('tools/lc9_release_archive.py');
+  const py=(args,expected=0)=>{
+   const r=spawnSync('python3',[helper,...args],{encoding:'utf8',timeout:120000});
+   assert.equal(r.error,undefined);assert.equal(r.status,expected,r.stderr);return r.stdout.trim();
+  };
+  const expected=py(['pack',staged,archive,'--commit',manifest.sourceCommit]);
+  assert.match(expected,/^[a-f0-9]{64}$/);
+  assert.equal(createHash('sha256').update(await fs.readFile(archive)).digest('hex'),expected);
+  const installArgs=['install',archive,target,'--commit',manifest.sourceCommit,'--sha256',expected];
+  const rejectedTarget=path.join(root,'rejected-install');
+  py(['install',archive,rejectedTarget,'--commit',manifest.sourceCommit,'--sha256','0'.repeat(64)],1);
+  await assert.rejects(fs.access(rejectedTarget),{code:'ENOENT'});
+  py(installArgs);py(installArgs,1);
   assert.deepEqual(verifyLc9ServerPackage(target),manifest);
-  assert.throws(()=>buildLc9Server(target),{code:'EEXIST'});
+  await fs.rm(staged,{recursive:true});
+  console.log('LC95_RELEASE5A_ARCHIVE_VERIFIED_AND_INSTALLED_OK',JSON.stringify({sourceCommit:manifest.sourceCommit,archive_sha256:expected,archive_bytes:(await fs.stat(archive)).size,files:manifest.files.length+1}));
   const extra=path.join(target,'unexpected.txt');await fs.writeFile(extra,'unexpected');
   assert.throws(()=>verifyLc9ServerPackage(target),/Unexpected or missing/);await fs.unlink(extra);
   const html=path.join(target,'server/lc81/portal.html'),original=await fs.readFile(html);
@@ -154,5 +177,9 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
   await stop();await unchanged();
   assert.deepEqual(verifyLc9ServerPackage(target),manifest);
   console.log('LC95_RELEASE3A_PACKAGE_TAMPER_AND_STORAGE_SEPARATION_OK',JSON.stringify({tamperCases:6,entrypoints:2,unsafeStoragePaths:4}));
+  // An uploaded candidate must be exactly the archive that was installed
+  // and exercised, not another build generated after the smoke checks.
+  assert.equal(createHash('sha256').update(await fs.readFile(archive)).digest('hex'),expected);
+  console.log('LC95_RELEASE5A_EXACT_ARCHIVE_FIRST_SETUP_RESTART_OK',expected);
  }finally{try{await stop();await legacyStore?.close()}finally{await fs.rm(root,{recursive:true,force:true})}}
 });
