@@ -18,6 +18,7 @@ import {matrixTrainingCandidates,monthlyMatrixNeeds,monthlyMatrixTrainingContext
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
 import {pilotSql,atomicReplace,PilotError,PILOT_DOCUMENT_LIMIT} from '../lc74-store.mjs';
 import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,readSnapshot} from '../../src/core/db.js';
@@ -646,7 +647,10 @@ export async function restoreUploadedQA({bundleFile,expectedSha,dataDir,password
 async function storageStep(step,fn){
  try{return await fn()}catch(e){if(e&&typeof e==='object')e.lc81StorageStep=step;throw e}
 }
-export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp,firstSetup=false,ownerMaintenance=false,nativeOnly=false}){
+export async function openSecureQA({dataDir,initialize=false,login='admin',password,write=atomicReplace,seed=null,siteTimeZone=null,importDigest=null,pushConfig=null,pushSender=sendWebPush,emailConfig=null,emailSender=sendSmtp,firstSetup=false,ownerMaintenance=false,nativeOnly=false,mutationProfile=null}){
+ // Optional in-process QA observer, never an HTTP or environment option.
+ // It receives only successful write timings/size/memory; no record data.
+ must(mutationProfile===null||typeof mutationProfile==='function',400,'Неверный наблюдатель QA');
  must(typeof firstSetup==='boolean'&&typeof ownerMaintenance==='boolean'&&typeof nativeOnly==='boolean'&&!(firstSetup&&seed),400,'Мастер только для новой базы без импорта');
  must(!nativeOnly||(!seed&&!importDigest),409,'Требуется чистая база LC9');
  const selectedZone=siteTimeZone===null?null:normalizeZone(siteTimeZone);
@@ -746,16 +750,34 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   ready();
   if(copying||queued>=8){const e=new PilotError(429,'Очередь сохранения занята');e.retryAfter=1;throw e}
   queued++;
+  const profile=mutationProfile?{queue_depth:queued}:null,admittedAt=profile?performance.now():0;
+  let last=admittedAt;
+  const phase=name=>{if(profile){const now=performance.now();profile[name]=now-last;last=now}};
   const task=tail.then(async()=>{
-   ready();const candidate=openDb(SQL,bytesOf(current),{upgrade:false});
+   ready();phase('queue_ms');
+   const candidate=openDb(SQL,bytesOf(current),{upgrade:false});phase('clone_ms');
    try{
-    const result=tx(candidate,()=>{const mark=domainEventWatermark(candidate),value=fn(candidate);captureDomainNotices(candidate,mark,siteClock(candidate));protectLastAccessAdmin(current,candidate,config(candidate).site,day(candidate));return value});checkPrivate(candidate);
+    const result=tx(candidate,()=>{const mark=domainEventWatermark(candidate),value=fn(candidate);captureDomainNotices(candidate,mark,siteClock(candidate));protectLastAccessAdmin(current,candidate,config(candidate).site,day(candidate));return value});
+    phase('transaction_ms');checkPrivate(candidate);phase('candidate_check_ms');
     if(beforeWrite)await beforeWrite(candidate);
+    phase('source_write_ms');
     try{
-     const packed=pack(candidate);await write(file,packed);
-     const back=await unpack(SQL,file);try{must((await fs.readFile(file)).equals(packed),503,'Запись не подтверждена')}finally{back.close()}
+     const packed=pack(candidate);phase('pack_ms');
+     if(profile)profile.checkpoint_bytes=packed.length;
+     await write(file,packed);phase('durable_write_ms');
+     const back=await unpack(SQL,file);
+     try{phase('readback_check_ms');must((await fs.readFile(file)).equals(packed),503,'Запись не подтверждена')}finally{back.close()}
+     phase('byte_compare_ms');
     }catch(e){poisoned=true;throw new PilotError(503,'Запись не подтверждена; требуется проверка хранилища')}
-    current.close();current=candidate;staffCache.clear();return result;
+    current.close();current=candidate;staffCache.clear();phase('publish_ms');
+    // Keep diagnostics outside the transaction, durable write, poison and
+    // publication decisions. A failed observer cannot undo a commit or
+    // turn a confirmed write into an HTTP error. No samples for rejects.
+    if(profile)try{
+     const m=process.memoryUsage();
+     mutationProfile(Object.freeze({...profile,total_ms:last-admittedAt,rss_bytes:m.rss,heap_used_bytes:m.heapUsed,external_bytes:m.external,array_buffer_bytes:m.arrayBuffers}));
+    }catch{}
+    return result;
    }finally{if(candidate!==current)candidate.close()}
   });
   tail=task.catch(()=>{}).finally(()=>{queued--});return task;

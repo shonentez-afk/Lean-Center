@@ -36,11 +36,42 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-year-')),dataDir=path.join(root,'clean'),copy=path.join(root,'recovered');
  const origin='https://qa.invalid',password=secret(),items=[],people=[],scaleRows=[],scalePeople=[];
  let store,server,base;
+ // RELEASE-4A: measure the real accepted store write path, using monotonic
+ // performance.now despite the simulated calendar. No record data logged.
+ const writeProfile=[],profileStages=['queue_ms','clone_ms','transaction_ms','candidate_check_ms','source_write_ms','pack_ms','durable_write_ms','readback_check_ms','byte_compare_ms','publish_ms'];
+ const observeWrite=sample=>{
+  writeProfile.push(sample);
+  // A deliberately failing observer cannot fail an already committed write.
+  if(writeProfile.length===1)throw Error('QA observer isolation probe');
+ };
+ const openYear=opts=>openSecureQA({...opts,mutationProfile:largeYear?observeWrite:null});
+ const profileStart=performance.now(),cpuStart=process.cpuUsage();
+ let raceProfile=null;
+ function summarizeProfile(samples){
+  assert(samples.length>0);
+  const keys=['queue_depth','checkpoint_bytes','total_ms','rss_bytes','heap_used_bytes','external_bytes','array_buffer_bytes',...profileStages];
+  for(const sample of samples){
+   assert.deepEqual(Object.keys(sample).sort(),keys.slice().sort());
+   assert(Object.isFrozen(sample));
+   for(const k of keys)assert(Number.isFinite(sample[k])&&sample[k]>=0,k);
+   assert(Number.isSafeInteger(sample.queue_depth)&&sample.queue_depth>=1&&sample.queue_depth<=8);
+   assert(sample.checkpoint_bytes>100);
+   assert(Math.abs(profileStages.reduce((n,k)=>n+sample[k],0)-sample.total_ms)<0.01,'Monotonic stage accounting');
+  }
+  const stat=k=>{const values=samples.map(v=>v[k]).sort((a,b)=>a-b),sum=values.reduce((n,x)=>n+x,0),round=x=>Math.round(x*10)/10;
+   return {p50:round(values[Math.ceil(values.length*.5)-1]),p95:round(values[Math.ceil(values.length*.95)-1]),max:round(values.at(-1)),mean:round(sum/values.length)};
+  };
+  const phases=Object.fromEntries(profileStages.map(k=>[k,stat(k)]));
+  const serviceTotal=samples.reduce((n,v)=>n+v.total_ms-v.queue_ms,0);
+  const shares=Object.fromEntries(profileStages.filter(k=>k!=='queue_ms').map(k=>[k,serviceTotal?Math.round(samples.reduce((n,v)=>n+v[k],0)/serviceTotal*1000)/10:0]));
+  const peak=Object.fromEntries(['rss_bytes','heap_used_bytes','external_bytes','array_buffer_bytes'].map(k=>[k,Math.max(...samples.map(v=>v[k]))]));
+  return {commits:samples.length,queue_depth:stat('queue_depth'),checkpoint_bytes:stat('checkpoint_bytes'),total_ms:stat('total_ms'),phases,service_time_share_pct:shares,peak_sampled_memory_bytes:peak};
+ }
  t.mock.timers.enable({apis:['Date'],now:Date.parse(from+'T10:00:00Z')});
  const day=()=>new Date().toISOString().slice(0,10);
  function advance(d){const n=Date.parse(d+'T10:00:00Z');assert(n>Date.now(),'Only forward test time: '+d);t.mock.timers.setTime(n)}
  async function openServer(){server=createSecureQAServer({store,origin});await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port+'/api/lc81/'}
- async function boot(opts={}){store=await openSecureQA({dataDir,...opts});await openServer()}
+ async function boot(opts={}){store=await openYear({dataDir,...opts});await openServer()}
  async function stop(){await close(server);server=null;await store?.close();store=null}
  function req(route,u=null,body=undefined,{tick=true}={}){
   if(tick)t.mock.timers.setTime(Date.now()+1000);
@@ -111,7 +142,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   // Only the documented stopped-owner procedure issues protected signatures
   // and economic planning. The HTTP server is absent during this operation.
   await stop();
-  store=await openSecureQA({dataDir,ownerMaintenance:true});
+  store=await openYear({dataDir,ownerMaintenance:true});
   const appoint=(role_key,person_id,scope_unit_id)=>store.lc9OwnerWorkAppointment({role_key,person_id,scope_unit_id,valid_to:endGrant,reason:'Обезличенное защищённое назначение на год',confirmed:true});
   await appoint('director',director.person.id,site);
   await appoint('safety_head',manager.person.id,unit);
@@ -454,7 +485,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   for(const x of items)await login(x.learner);
   // Separate, explicitly granted financial work on the same clean yearly
   // history. No clock rewind or SQL insert of a monetary fact.
-  await stop();store=await openSecureQA({dataDir,ownerMaintenance:true});
+  await stop();store=await openYear({dataDir,ownerMaintenance:true});
   const moneyRegistrar=await appoint('twi_fact_registrar',portalPerson,site),moneyVerifier=await appoint('twi_fact_verifier',manager.person.id,site);
   const selfVerifier=!largeYear?await appoint('twi_fact_verifier',portalPerson,site):null;
   await store.close();store=null;await boot();await refresh();
@@ -502,7 +533,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   const moneyShape=d=>d.facts.map(x=>({id:x.id,state:x.state,rev:x.rev,net_minor:x.net_minor})).sort((a,b)=>a.id.localeCompare(b.id));
   jan.moneyFacts=moneyShape(await moneyDetail(jan.roi));mar.moneyFacts=moneyShape(await moneyDetail(mar.roi));
   assert.deepEqual(jan.moneyFacts.map(x=>x.state).sort(),['confirmed','confirmed','void']);assert.deepEqual(mar.moneyFacts.map(x=>[x.state,x.net_minor]),[['confirmed',0]]);
-  await stop();store=await openSecureQA({dataDir,ownerMaintenance:true});
+  await stop();store=await openYear({dataDir,ownerMaintenance:true});
   for(const g of [moneyRegistrar,moneyVerifier,...(selfVerifier?[selfVerifier]:[])])await store.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение независимой годовой финансовой проверки',confirmed:true});
   await store.close();store=null;await boot();await refresh();
   for(const x of items)await login(x.learner);
@@ -532,7 +563,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   if(largeYear){
    assert.equal(people.length+3,200);assert.equal(scalePeople.length,180);assert.equal(new Set(scalePeople).size,180);assert.equal(scaleRows.length,36);
    for(const x of scaleRows)await login(x.learner);
-   const startedRace=performance.now();
+   const startedRace=performance.now(),raceProfileStart=writeProfile.length;
    // The production checkpoint queue deliberately admits at most eight
    // mutations (R6.1 QA-03). A burst of 12 writes plus 8 reads can return
    // explicit, pre-admission 429. Keep the 20-request burst, measure every
@@ -629,6 +660,11 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const p95=xs=>Math.round(xs.sort((a,b)=>a-b)[Math.ceil(xs.length*.95)-1]);
    scaleWriteSummary={...writeStats,races:scaleRace.length,http_requests:writeStats.write_attempts+writeStats.parallel_reads+writeStats.verification_reads+writeStats.scope_reads+writeStats.scope_writes,attempt_p95_ms:p95(attemptMs),logical_write_p95_ms:p95(logicalMs),elapsed_ms:Math.round(performance.now()-startedRace)};
    console.log('LC95_CLEAN7_CONCURRENT_WRITE_CAS_SCOPE_OK',JSON.stringify(scaleWriteSummary));
+   // Rejected conflicts, forbidden writes, queue refusals and reads
+   // cannot be counted as a durable commit by the profiling observer.
+   const measuredRace=writeProfile.slice(raceProfileStart);
+   assert.equal(measuredRace.length,writeStats.committed,'Profile exactly the accepted durable CAS writes');
+   raceProfile=summarizeProfile(measuredRace);
   }
   const beforeMoney=await verifyMoneyYear();
   const periodQuery='matrix/periods?'+qs({unit_id:unit,month:months.at(-1)});
@@ -761,7 +797,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    assert.deepEqual(rows(db,'PRAGMA foreign_key_check'),[]);
    assert.equal(rows(db,'PRAGMA integrity_check')[0].integrity_check,'ok');
   }finally{db.close()}
-  store=await openSecureQA({dataDir:copy});await openServer();await refresh();
+  store=await openYear({dataDir:copy});await openServer();await refresh();
   for(const x of items)await login(x.learner);
   for(const x of scaleRows)await login(x.learner);
   assert.deepEqual(await verifyYear(),before);assert.deepEqual(await verifyMoneyYear(),beforeMoney);
@@ -872,7 +908,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const securityCopy=path.join(root,'security-recovered'),snapshot=await store.copyCheckpoint(securityCopy);
    const sourceBytes=await fs.readFile(path.join(copy,'secure.lc81')),targetBytes=await fs.readFile(path.join(securityCopy,'secure.lc81'));
    assert.equal(digest(sourceBytes),snapshot.sha256);assert(targetBytes.equals(sourceBytes));
-   await store.close();store=null;store=await openSecureQA({dataDir:securityCopy});await openServer();
+   await store.close();store=null;store=await openYear({dataDir:securityCopy});await openServer();
    await deny('session',actor,401);
    await login(actor);await login(admin);await login(head);
    assert.deepEqual(await verifySecurity(),expected);
@@ -1014,7 +1050,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    assert.equal(digest(finalBytes),finalBackup.sha256);assert(finalBytes.equals(liveBytes));
    const originalBusiness=businessSnapshot(bytes),finalBusiness=businessSnapshot(finalBytes);
    assert.deepEqual(finalBusiness,originalBusiness,'All original business records and their events must survive both transfers');
-   await store.close();store=null;store=await openSecureQA({dataDir:finalCopy});await openServer();
+   await store.close();store=null;store=await openYear({dataDir:finalCopy});await openServer();
    for(const u of [actor,sourceHR,targetHR])await deny('session',u,401);
    for(const u of [actor,sourceHR,targetHR,admin,head])await login(u);
    assert.deepEqual(await verifyFuture(),futureState);
@@ -1026,6 +1062,12 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   if(largeYear){
    const summary={...restored,working_accounts:staff.length+items.length+scaleRows.length,training:14+scaleRows.length,completed_training:12+scaleRows.filter(x=>x.practical).length,l1_audits:14+scaleRows.filter(x=>x.audit).length,tasks:26+scaleRows.length*5,monthly_matrices:items.length,read_requests:results.reduce((n,r)=>n+r.requests,0),same_revision_conflicts:scaleRace.length,concurrent_writes:scaleWriteSummary,results};
    console.log('LC95_CLEAN7_SCALE_CHECKPOINT_AND_LOAD_OK',JSON.stringify(summary));
+   assert(raceProfile&&raceProfile.commits===24);
+   assert(writeProfile.length>raceProfile.commits+100);
+   const usage=process.cpuUsage(cpuStart),mem=process.memoryUsage();
+   const diagnostics={version:1,runner:{node:process.version,platform:process.platform,arch:process.arch,logical_cpus:os.cpus().length,available_parallelism:os.availableParallelism(),cpu_model:os.cpus()[0]?.model??null,total_memory_bytes:os.totalmem()},fixture:{employees:summary.employees,months:summary.months,read_requests:summary.read_requests,checkpoint_bytes:summary.bytes},process:{wall_ms:Math.round(performance.now()-profileStart),cpu_user_ms:Math.round(usage.user/1000),cpu_system_ms:Math.round(usage.system/1000),max_rss_kib:process.resourceUsage().maxRSS,final_rss_bytes:mem.rss},all_commits:summarizeProfile(writeProfile),first_100:summarizeProfile(writeProfile.slice(0,100)),last_100:summarizeProfile(writeProfile.slice(-100)),concurrent_24_commits:raceProfile,http:{concurrent_writes:scaleWriteSummary,results}};
+   console.log('LC95_RELEASE4A_NATIVE_DURABLE_WRITE_PROFILE_OK',JSON.stringify(diagnostics));
+   if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## RELEASE-4A — durable write profile (lab, not VPS SLA)\n\n```json\n'+JSON.stringify(diagnostics,null,2)+'\n```\n');
    if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## CLEAN-7 — native scale year\n\n```json\n'+JSON.stringify(summary,null,2)+'\n```\n');
   }
  }finally{
