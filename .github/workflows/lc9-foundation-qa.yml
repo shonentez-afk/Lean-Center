@@ -150,6 +150,7 @@ jobs:
           node tests/lc9-first-setup-browser.mjs
           node --check tests/lc9-native-work-browser.mjs
           node --check tests/lc9-release-navigation.mjs
+          node --check tests/lc9-release-cards.mjs
           LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
           node tests/lc9-shift-access-browser.mjs
 

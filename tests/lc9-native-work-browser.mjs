@@ -11,6 +11,7 @@ import {assertNativeMatrixWorkbook,matrixCellText} from './lc9-matrix-export-che
 import {assertNativeEffectWorkbook} from './lc9-effect-export-check.mjs';
 import {assertNativeSopEvaluationWorkbook} from './lc9-sop-evaluation-export-check.mjs';
 import {inspectReleaseNavigation as inspectReleaseNavigationMatrix} from './lc9-release-navigation.mjs';
+import {sopTabs,personTabs,inspectCardTabs,captureReleaseCard} from './lc9-release-cards.mjs';
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const specs={
  practical:{label:'Практическая оценка',heading:'Назначенная практическая оценка',trigger:'Провести назначенную практическую оценку',options:'quality/planned-practical',submit:'quality/planned-practical/submit'},
@@ -51,6 +52,29 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   if(!evidenceDir)return;
   await fs.mkdir(evidenceDir,{recursive:true});
   await download.saveAs(path.join(evidenceDir,name+'.xlsx'));
+ }
+ // Follow the normal catalog entry, never invoke internal UI functions or
+ // inject session state. Verify the selected exact effective revision.
+ async function inspectCatalogCard(page,revisionId,tag){
+  const nav=page.locator('#nav [data-action="sop.read_effective"]'),content=page.locator('#content');
+  if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+  await openSection(nav);
+  const loaded=wait(page,'resources','GET',{action:'sop.read_effective'});await nav.click();
+  const catalog=await checked(await loaded);await ready(page);
+  const r=catalog.items.find(x=>(x.revision_id??x.id)===revisionId);assert(r,'Expected effective SOP is not in this role catalog');
+  const row=content.locator('tbody tr').filter({has:page.getByRole('cell',{name:r.code,exact:true})});
+  assert.equal(await row.count(),1,'One current catalog row per SOP');
+  const opened=wait(page,'library/current-card','GET',{document_id:r.document_id});
+  await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+  const d=await checked(await opened);
+  assert.equal(d.revision.revision_id,revisionId);
+  assert.equal(d.revision.state,'effective');
+  const root=content.getByRole('heading',{name:'Карточка СОП · '+r.code+' · v'+d.revision.version_no,exact:true}).locator('xpath=..');
+  await root.waitFor();await ready(page);
+  await inspectCardTabs({page,root,expected:sopTabs(d),ready,evidenceDir,tag:'sop-'+tag+'-'+page.viewportSize().width});
+  // A read-only tab sweep must preserve the exact live card revision.
+  const again=await checked(await page.request.get(origin+'/api/lc81/library/current-card?document_id='+encodeURIComponent(r.document_id)));
+  assert.equal(again.revision.revision_id,revisionId);
  }
  const openSection=async block=>{
   const section=block.locator('xpath=ancestor::details[1]');
@@ -99,6 +123,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    if(kind==='audit')assert.equal(opened.draft_revision,packet.expected_draft_revision);
    if(kind==='self')assert.equal(opened.rev,packet.expected_revision);
    console.log('LC95_NATIVE_BROWSER_FORM_OK',kind,mode,page.viewportSize().width,id);
+   // Save the actual authorized form BEFORE entering responses. The
+   // existing submit and exact persisted packet assertions stay intact.
+   if((!mobile&&mode==='plan')||(mobile&&mode==='calendar')){
+    await ready(page);
+    const formRoot=content.getByRole('heading',{name:spec.heading,exact:true}).locator('xpath=..');
+    await captureReleaseCard(page,formRoot,evidenceDir,'form-'+kind+'-'+page.viewportSize().width);
+   }
    if(!mobile){assert.deepEqual(errors,[]);return null}
    const primary=kind==='practical'?'Записать оценку и завершить назначение':kind==='audit'?'Проверить и завершить':'Проверить и отправить';
    const form=content.locator('form').filter({has:page.getByRole('button',{name:primary,exact:true})});
@@ -213,6 +244,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2);
     assert(!overflow,'Role dashboard overflows viewport '+page.viewportSize().width);
     console.log('LC95_CLEAN4C1_NATIVE_BROWSER_ROLE_DASHBOARD_OK',page.viewportSize().width,mobile?'instructor-training':'sop-revision');
+    await inspectCatalogCard(page,revisionId,'trainer');
+    assert.deepEqual(errors,[]);
    }finally{await ctx.close()}
   }
  }
@@ -492,12 +525,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const response=wait(page,'person/card','GET',{id:session.person_id});
       await content.getByRole('button',{name:label,exact:true}).click();
       const d=await checked(await response);assert.equal(d.person.id,session.person_id);
-      await content.getByRole('heading',{name:heading,exact:true}).waitFor();await ready(page);
+      await content.getByRole('heading',{name:heading,exact:true}).waitFor();await ready(page);return d;
      };
      await ownCard('Мои компетенции','Мои компетенции');
      const own=content.getByRole('heading',{name:'Мои компетенции',exact:true}).locator('xpath=..');
      for(const label of ['Факт','Цель','Источник цели','Допуск','Следующий шаг'])assert.equal(await own.locator('thead th').filter({hasText:new RegExp('^'+label+'$')}).count(),1);
-     await ownCard('Мои рабочие места','Рабочие назначения');
+     const personal=await ownCard('Мои рабочие места','Рабочие назначения');
+     const personRoot=content.getByRole('heading',{name:'Карточка сотрудника · '+personal.person.display_name,exact:true}).locator('xpath=..');
+     await inspectCardTabs({page,root:personRoot,expected:personTabs(personal),bodyOffset:2,ready,evidenceDir,tag:'person-learner-'+width});
      const catalog=nav.locator('[data-action="sop.read_effective"]'),group=catalog.locator('xpath=ancestor::details');
      if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
      if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
@@ -508,6 +543,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert.equal(await nav.locator('[data-action="instruction.view"]').count(),1);
      assert.equal(await nav.locator('[data-action="sop.constructor"]').count(),1);
     }
+    await inspectCatalogCard(page,person.revisionId,person.learner?'learner':'instructor');
     assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
     console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_NAV_BROWSER_OK',width,person.learner?'learner':'instructor');
    }finally{await ctx.close()}

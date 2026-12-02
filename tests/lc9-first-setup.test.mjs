@@ -510,7 +510,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   console.log('LC95_CLEAN4D2C1_NATIVE_ROLE_MAIN_MENU_ORDER_OK');
   const ownBefore=(await ok('person/card?id='+traineePerson.id,learner.cookie)).own_competences.find(x=>x.training?.some(t=>t.id===liveTraining.id));
   assert(ownBefore);assert.equal(ownBefore.actual,null);assert.equal(ownBefore.target,2);assert.equal(ownBefore.target_source,'Цель назначения обучения');assert.equal(ownBefore.admission,'Нет решения');assert.equal(ownBefore.training[0].id,liveTraining.id);
-  if(nativeBrowser)await nativeBrowser.inspectNavigation([{login:'native-learner',password:learnerAccount.issued_password,learner:true,day:saved.day},{login:'ordinary-twi-0',password:instructor.account.issued_password,learner:false,day:saved.day}]);
+  if(nativeBrowser)await nativeBrowser.inspectNavigation([{login:'native-learner',password:learnerAccount.issued_password,learner:true,day:saved.day,revisionId:nativeRevision},{login:'ordinary-twi-0',password:instructor.account.issued_password,learner:false,day:saved.day,revisionId:nativeRevision}]);
   console.log('LC95_CLEAN4D2A_NATIVE_PERSONAL_START_EXACT_ROLE_CROSSWALK_OK');
   {
    const menuCatalog=await ok('lc9/native-menu',admin.cookie);assert.equal(menuCatalog.roles.length,24);
