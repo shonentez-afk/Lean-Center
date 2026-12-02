@@ -171,8 +171,30 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const pre=await detail(instructor);assert(pre.can_submit);assert.deepEqual(pre.blockers,[]);
    const actors={safety:manager,engineering:head,twi:trainer,director,publish:director};
    const route={revision_id:revision,expected_revision:pre.document_rev,mode:'sequential',participants:Object.entries(actors).map(([stage,u])=>({stage,account_id:u.user.id,due_on:on})),note:'Годовой штатный маршрут '+month};
+   // RELEASE-3B: a real second working role must not let an author
+   // approve his own standard, or let an instructor audit his own lesson.
+   const combinedTrainer=!largeYear&&i===0?await grant(instructor.person,'INTERNAL_TRAINER',scope):null;
+   if(combinedTrainer){
+    const live=(await ok('session',instructor)).user;
+    assert(live.permissions.includes('sop.approval.twi'));assert(live.permissions.includes('training.stage'));
+    const selfRoute={...route,participants:route.participants.map(p=>p.stage==='twi'?{...p,account_id:instructor.user.id}:p)};
+    await deny('sop-approval/submit',instructor,403,selfRoute);
+    const unchanged=await detail(instructor);
+    assert.equal(unchanged.document_rev,pre.document_rev);assert.deepEqual(unchanged.round,pre.round);
+   }
    await ok('sop-approval/submit',instructor,route);
    const decision=async(stage,command='approve')=>{const d=await detail(instructor);return {revision_id:revision,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command,stage,note:'Штатное решение '+stage}};
+   if(combinedTrainer){
+    const original=await detail(instructor),packet=await decision('safety');
+    await deny('sop-approval/change',instructor,403,packet);
+    await deny('sop-approval/change',trainer,403,packet);
+    await deny('sop-approval/change',manager,403,await decision('publish','publish'));
+    const after=await detail(instructor);
+    assert.equal(after.document_rev,original.document_rev);
+    assert.equal(after.round.rev,original.round.rev);
+    assert.deepEqual(after.round.decisions,original.round.decisions);
+    console.log('LC95_RELEASE3B_NATIVE_SOP_STAGE_ISOLATION_OK');
+   }
    for(const stage of ['safety','engineering','twi','director']){const d=await detail(actors[stage]);assert.deepEqual(d.can_decide,[stage]);await ok('sop-approval/change',actors[stage],await decision(stage))}
    const approved=await detail(trainer);assert(approved.impact.can_review);assert.deepEqual(approved.impact.scope,[]);
    await ok('sop-approval/impact',trainer,{revision_id:revision,round_id:approved.round.id,expected_revision:approved.document_rev,expected_round_revision:approved.round.rev,expected_impact_revision:0,decision:'initial',reason:'Первая редакция новой операции'});
@@ -206,6 +228,28 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const answers=auditOpen.method.criteria.map((q,j)=>({criterion_id:q.id,value:j===0?0:1,note:j===0?'Учебное отклонение':''}));
    const auditDraft={schedule_id:auditPlan.id,expected_revision:auditOpen.plan.rev,workplace_id:null,expected_draft_revision:auditOpen.draft_revision,audit:{assignment_id:training.id,assignment_rev:auditOpen.assignment.rev,method_id:auditOpen.method.id,session_id:observation.id,observed_on:on,responses:answers,feedback:'Аудит первого уровня '+month}};
    const savedDraft=await ok('quality/planned-audit/draft',trainer,auditDraft);
+   if(combinedTrainer){
+    const url='quality/planned-audit?id='+auditPlan.id;
+    const packet={...auditDraft,expected_draft_revision:savedDraft.rev,request_id:randomUUID()};
+    const original=await ok(url,trainer);
+    const live=(await ok('session',instructor)).user;
+    assert(live.permissions.includes('audit.create'));
+    await deny('calendar/create',instructor,403,{type:'audit',source_id:training.id,source_rev:(await tr(instructor)).rev,owner_id:instructor.person.id,due_on:on});
+    for(const actor of [instructor,manager,director]){
+     await deny(url,actor,403);
+     await deny('quality/planned-audit/submit',actor,403,packet);
+    }
+    const after=await ok(url,trainer);
+    assert.deepEqual(after.draft,original.draft);
+    assert.deepEqual(after.plan,original.plan);
+    const extra=(await ok('lc9/admin-console',admin)).grants.find(g=>g.id===combinedTrainer.grant_id);assert(extra);
+    assert.equal((await ok('lc9/admin-revoke',admin,{grant_id:extra.id,expected_policy_revision:extra.policy_revision,note:'Завершение проверки совмещения инструктора и ВТ',confirmed:true})).state,'revoked');
+    const without=(await ok('session',instructor)).user;
+    assert(!without.permissions.includes('audit.create'));assert(!without.permissions.includes('sop.approval.twi'));
+    assert(without.permissions.includes('training.stage'));assert(without.workspace_actions.includes('sop.constructor'));
+    assert.notEqual(without.access_stamp,live.access_stamp);
+    console.log('LC95_RELEASE3B_NATIVE_AUDIT_ACTOR_ISOLATION_OK');
+   }
    const audit=await ok('quality/planned-audit/submit',trainer,{...auditDraft,expected_draft_revision:savedDraft.rev,request_id:randomUUID()});
    const audited=await ok('quality/detail?kind=audit&id='+audit.audit_id,trainer);assert.equal(audited.questions.length,20);assert.equal(audited.stats.no,1);assert.equal(audited.stats.yes,19);
    const deviation=audited.questions.find(q=>q.response==='no');assert(deviation?.response_id);
@@ -412,6 +456,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   // history. No clock rewind or SQL insert of a monetary fact.
   await stop();store=await openSecureQA({dataDir,ownerMaintenance:true});
   const moneyRegistrar=await appoint('twi_fact_registrar',portalPerson,site),moneyVerifier=await appoint('twi_fact_verifier',manager.person.id,site);
+  const selfVerifier=!largeYear?await appoint('twi_fact_verifier',portalPerson,site):null;
   await store.close();store=null;await boot();await refresh();
   for(const x of items)await login(x.learner);
   const jan=items[0],mar=items[2],moneyDetail=(id,u=portal)=>ok('roi/detail?id='+id,u);
@@ -430,6 +475,15 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   assert.deepEqual(draftView.currencies,[]);assert.deepEqual(draftView.draft_currencies.map(x=>[x.currency,x.count,x.net]),[['EUR',1,0],['RUB',2,80000]]);
   assert.equal((await ok('roi/fact-queue?mode=mine&offset=0',portal)).total,3);assert.equal((await ok('roi/fact-queue?mode=review&offset=0',manager)).total,3);
   assert.equal((await targetOf(jan)).actual_minor,null);
+  if(selfVerifier){
+   assert((await ok('session',portal)).user.permissions.includes('roi.fact.confirm'));
+   const original=await moneyDetail(jan.roi),fact=original.facts.find(x=>x.id===firstMoney.id);
+   assert.equal(fact.state,'draft');assert.equal(fact.cap.confirm,false);
+   await deny('roi/change',portal,403,{id:jan.roi,expected_revision:original.rev,command:'fact.confirm',fields:{fact_id:firstMoney.id,fact_rev:firstMoney.rev,note:'Запрещённое самоподтверждение'}});
+   const after=await moneyDetail(jan.roi);
+   assert.equal(after.rev,original.rev);assert.deepEqual(after.facts,original.facts);
+   console.log('LC95_RELEASE3B_NATIVE_ROI_SELF_CONFIRM_DENIED_OK');
+  }
   await confirmMoney(jan,firstMoney);
   const incomplete=await targetOf(jan);assert(!incomplete.complete);assert.equal(incomplete.actual_minor,null);assert.equal(incomplete.partial_minor,30000);assert.equal(incomplete.delta_minor,null);
   const confirmedSecond=await confirmMoney(jan,secondMoney);await confirmMoney(mar,zeroMoney);
@@ -449,7 +503,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   jan.moneyFacts=moneyShape(await moneyDetail(jan.roi));mar.moneyFacts=moneyShape(await moneyDetail(mar.roi));
   assert.deepEqual(jan.moneyFacts.map(x=>x.state).sort(),['confirmed','confirmed','void']);assert.deepEqual(mar.moneyFacts.map(x=>[x.state,x.net_minor]),[['confirmed',0]]);
   await stop();store=await openSecureQA({dataDir,ownerMaintenance:true});
-  for(const g of [moneyRegistrar,moneyVerifier])await store.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение независимой годовой финансовой проверки',confirmed:true});
+  for(const g of [moneyRegistrar,moneyVerifier,...(selfVerifier?[selfVerifier]:[])])await store.lc9OwnerWorkRevoke({grant_id:g.grant_id,reason:'Завершение независимой годовой финансовой проверки',confirmed:true});
   await store.close();store=null;await boot();await refresh();
   for(const x of items)await login(x.learner);
   async function verifyMoneyYear(){
@@ -714,6 +768,101 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   await deny('login',null,401,{login:owner.name,password});
   const restored={months:months.length,employees:people.length+3,shifts:shifts.length,bytes:bytes.length,sha256:backup.sha256,copy_reopen_verify_ms:Math.round(performance.now()-backupStarted)};
   console.log('LC95_CLEAN6D_NATIVE_YEAR_CHECKPOINT_REOPEN_OK',JSON.stringify(restored));
+  // Mutate only this already verified recovered synthetic DB. The earlier
+  // year fixture and the expanded scale-year run keep all original assertions.
+  if(!largeYear){
+   const actor=jan.learner,oldEmployment=actor.person.employment_id,liveCookie=actor.cookie;
+   const session=async()=>(await ok('session',actor)).user;
+   const resource=id=>'resources?'+qs({action:'person.read_directory',id});
+   const shiftUrl=id=>'lc9/shift-workspace?'+qs({grant_id:id,from:day(),to:day()});
+   const same=items[2].learner.person.id,other=items[1].learner.person.id;
+   const personal=await grant(actor.person,'EMPLOYEE',{kind:'self'});
+   const shiftGrant=await grant(actor.person,'SHIFT_HEAD',{kind:'shift',unit_id:unit,shift_id:shifts[0].id});
+   const initial=await session();
+   assert(initial.permissions.includes('lc9.workplace.assign'));
+   assert(initial.permissions.includes('training.detail'));
+   assert.equal((await ok(resource(same),actor)).data.id,same);
+   await deny(resource(other),actor,404);
+   await deny('training/detail?id='+items[2].training,actor,404);
+   await ok(shiftUrl(shiftGrant.grant_id),actor);
+   const getConsole=()=>ok('lc9/admin-console',admin);
+   const grants=async()=>(await getConsole()).grants;
+   const consoleBefore=await getConsole(),extra=consoleBefore.grants.find(g=>g.id===personal.grant_id);assert(extra?.can_revoke);
+   assert.equal(consoleBefore.accounts.find(a=>a.account?.id===initial.id).can_manage,false);
+   await deny('lc9/admin-account',admin,403,{command:'reset_password',account_id:initial.id,expected_revision:initial.credential_revision,note:'Попытка захвата смешанной учётной записи',confirmed:true});
+   const revoke={grant_id:extra.id,expected_policy_revision:extra.policy_revision,note:'Отзыв только дополнительного личного назначения',confirmed:true};
+   await deny('lc9/admin-revoke',head,403,revoke);
+   await deny('lc9/admin-revoke',admin,409,{...revoke,expected_policy_revision:extra.policy_revision+1});
+   assert.equal((await ok('lc9/admin-revoke',admin,revoke)).state,'revoked');
+   const revoked=await session();
+   assert.deepEqual(revoked.permissions.slice().sort(),initial.permissions.slice().sort());
+   assert.notEqual(revoked.access_stamp,initial.access_stamp);
+   assert.equal(revoked.credential_revision,initial.credential_revision);
+   assert.equal((await ok('training/detail?id='+jan.training,actor)).state,'completed');
+   assert.equal((await ok(resource(same),actor)).data.id,same);
+   await deny(resource(other),actor,404);
+   assert.equal(actor.cookie,liveCookie);
+   assert.equal((await getConsole()).accounts.find(a=>a.account?.id===initial.id).can_manage,false);
+   console.log('LC95_RELEASE3B_NATIVE_COMBINED_GRANTS_SELECTIVE_REVOKE_OK');
+   const destShift=await directory(admin,'work_shift',{code:'YEAR-R3B-S',name:'Учебная смена перевода'});
+   await ok('admin/lc9-organisation',admin,{command:'bind_shift',shift_id:destShift.id,unit_id:outside.id,local_code:'03',valid_from:day(),valid_to:null,note:'Изолированная область перевода'});
+   const destPlace=await directory(head,'workplace',{unit_id:outside.id,code:'YEAR-R3B-W',name:'Учебное место перевода'});
+   const old=await ok('employment/detail?id='+oldEmployment,head);assert(old.can_transfer);
+   const move={id:old.id,expected_revision:old.rev,unit_id:outside.id,profession_id:profession.id,position_id:null,shift_id:destShift.id,valid_from:day(),mode:'shift',workplace_ids:[destPlace.id],reason:'Штатный перевод в другую область и смену'};
+   await deny('employment/transfer',actor,403,move);
+   await deny('employment/transfer',head,422,{...move,shift_id:shifts[0].id});
+   const untouched=await ok('employment/detail?id='+oldEmployment,head);
+   assert.equal(untouched.rev,old.rev);assert.equal(untouched.valid_to,null);
+   const competing=await Promise.all([req('employment/transfer',head,move,{tick:false}),req('employment/transfer',head,{...move,reason:'Параллельная конкурирующая запись'},{tick:false})]);
+   const outcomes=await Promise.all(competing.map(async r=>({status:r.status,data:await r.json()})));
+   assert.equal(outcomes.filter(r=>r.status===200).length,1,JSON.stringify(outcomes));
+   assert.equal(outcomes.filter(r=>[403,409].includes(r.status)).length,1,JSON.stringify(outcomes));
+   const moved=outcomes.find(r=>r.status===200).data;
+   assert.equal(moved.closed_id,old.id);assert.equal(moved.closed_revision,old.rev+1);
+   const transferred=await session();
+   assert.deepEqual(transferred.permissions,[]);
+   assert.equal(transferred.id,initial.id);assert.notEqual(transferred.access_stamp,revoked.access_stamp);
+   await deny('training/detail?id='+jan.training,actor,404);
+   await deny(resource(same),actor,404);
+   await deny('lc9/own-organisation',actor,403);
+   await deny(shiftUrl(shiftGrant.grant_id),actor,403);
+   const newPerson={...actor.person,employment_id:moved.id};
+   const newPersonal=await grant(newPerson,'TRAINEE',{kind:'self'});
+   const newShift=await grant(newPerson,'SHIFT_HEAD',{kind:'shift',unit_id:outside.id,shift_id:destShift.id});
+   const verifySecurity=async()=>{
+    const view=await session();assert.equal(view.id,initial.id);
+    assert(view.permissions.includes('training.detail'));assert(view.permissions.includes('lc9.workplace.assign'));
+    await deny(resource(same),actor,404);await deny(resource(other),actor,404);
+    await deny('training/detail?id='+items[2].training,actor,404);
+    await deny(shiftUrl(shiftGrant.grant_id),actor,404);
+    await ok(shiftUrl(newShift.grant_id),actor);
+    const own=await ok('lc9/own-organisation',actor);
+    assert.equal(own.regime,'shift');assert.deepEqual(own.workplaces.map(w=>w.workplace_id),[destPlace.id]);
+    const training=await ok('training/detail?id='+jan.training,actor);
+    assert.equal(training.id,jan.training);assert.equal(training.state,'completed');assert.equal(training.practical.id,jan.practical);
+    const org=await ok('admin/lc9-organisation',admin);
+    const history=org.employment.filter(e=>e.person_id===actor.person.id);
+    assert.equal(history.length,2);
+    assert.equal(history.find(e=>e.id===old.id).valid_to,plus(day(),-1));
+    const current=history.find(e=>e.id===moved.id);
+    assert.equal(current.unit_id,outside.id);assert.equal(current.shift_id,destShift.id);assert.equal(current.valid_to,null);
+    const statuses=(await grants()).filter(g=>g.account_id===initial.id).map(g=>[g.id,g.status]).sort();
+    assert.deepEqual(statuses,[[actor.grant.grant_id,'employment_changed'],[personal.grant_id,'revoked'],[shiftGrant.grant_id,'employment_changed'],[newPersonal.grant_id,'effective'],[newShift.grant_id,'effective']].sort());
+    return {history:history.slice().sort((a,b)=>a.id.localeCompare(b.id)),statuses,own,training:{id:training.id,state:training.state,practical:training.practical.id}};
+   };
+   const expected=await verifySecurity();
+   assert.equal(actor.cookie,liveCookie,'No re-login before all scope/revocation checks');
+   console.log('LC95_RELEASE3B_NATIVE_TRANSFER_LIVE_SESSION_OK',JSON.stringify({statuses:outcomes.map(r=>r.status),prior:old.id,current:moved.id}));
+   await close(server);server=null;
+   const securityCopy=path.join(root,'security-recovered'),snapshot=await store.copyCheckpoint(securityCopy);
+   const sourceBytes=await fs.readFile(path.join(copy,'secure.lc81')),targetBytes=await fs.readFile(path.join(securityCopy,'secure.lc81'));
+   assert.equal(digest(sourceBytes),snapshot.sha256);assert(targetBytes.equals(sourceBytes));
+   await store.close();store=null;store=await openSecureQA({dataDir:securityCopy});await openServer();
+   await deny('session',actor,401);
+   await login(actor);await login(admin);await login(head);
+   assert.deepEqual(await verifySecurity(),expected);
+   console.log('LC95_RELEASE3B_NATIVE_TRANSFER_CONCURRENT_RECOVERY_OK',snapshot.sha256);
+  }
   if(largeYear){
    const summary={...restored,working_accounts:staff.length+items.length+scaleRows.length,training:14+scaleRows.length,completed_training:12+scaleRows.filter(x=>x.practical).length,l1_audits:14+scaleRows.filter(x=>x.audit).length,tasks:26+scaleRows.length*5,monthly_matrices:items.length,read_requests:results.reduce((n,r)=>n+r.requests,0),same_revision_conflicts:scaleRace.length,concurrent_writes:scaleWriteSummary,results};
    console.log('LC95_CLEAN7_SCALE_CHECKPOINT_AND_LOAD_OK',JSON.stringify(summary));

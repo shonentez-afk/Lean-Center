@@ -103,6 +103,15 @@ export function isRequestedWorkingGrant(db,g,personId){
  if(!preset||scope.kind!==preset.scope)return false;
  return !!one(db,"SELECT id FROM "+table+" WHERE state='approved' AND grant_id=? AND role_id=? AND person_id=? AND employment_id=? AND policy_revision=? AND scope_json=?",[g.id,g.role_id,personId,g.employment_id,g.policy_revision,g.scope_json]);
 }
+// RELEASE-3B: revoking one previously approved native personal grant is
+// not account maintenance. A mixed working account must remain protected
+// against password reset, block/rename and protected-role revocation.
+export function isRequestedNativePersonalGrant(db,g,personId,protectedRoles){
+ if(!g||g.state!=='active'||!personId||protectedRoles.includes(g.role_id)||!isCleanLc9(db)||!exists(db))return false;
+ const scope=JSON.parse(g.scope_json),p=readPolicy(db,g.role_id);
+ if(!exact(scope,['kind'])||scope.kind!=='self'||p?.revision!==g.policy_revision||!Array.isArray(p?.permissions)||!safePersonalPreset(db,g.role_id,p.permissions))return false;
+ return !!one(db,"SELECT id FROM "+table+" WHERE state='approved' AND grant_id=? AND role_id=? AND person_id=? AND employment_id=? AND policy_revision=? AND scope_json=? AND valid_to=?",[g.id,g.role_id,personId,g.employment_id,g.policy_revision,g.scope_json,g.valid_to]);
+}
 // Other delegated issuance remains limited to read/personal templates.
 const personal=['person.read_basic','person.read_card','training.read','training.detail','training.read_sop','calendar.read','calendar.detail','plan.read','task.read','task.detail','assessment.read','assessment.detail','development.read','development.detail'];
 const directory=['person.read_basic','person.read_directory','person.read_card','employment.read','employment.detail','org.read','profession.read','position.read','shift.read','operation.read','workplace.read','equipment.read'];
