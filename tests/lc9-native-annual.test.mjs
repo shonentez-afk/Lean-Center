@@ -474,36 +474,107 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   // appointments and server restart. Concurrent writes are real protected
   // commands on the expanded, year-end checkpoint, not SQL updates.
   const scaleRace=[];
+  let scaleWriteSummary=null;
   if(largeYear){
    assert.equal(people.length+3,200);assert.equal(scalePeople.length,180);assert.equal(new Set(scalePeople).size,180);assert.equal(scaleRows.length,36);
    for(const x of scaleRows)await login(x.learner);
    const startedRace=performance.now();
+   // The production checkpoint queue deliberately admits at most eight
+   // mutations (R6.1 QA-03). A burst of 12 writes plus 8 reads can return
+   // explicit, pre-admission 429. Keep the 20-request burst, measure every
+   // attempt, prove the rejected writes had no effect and replay only those
+   // exact payloads after draining the wave and honoring Retry-After.
+   // Never retry conflicts, timeouts, 503 or ambiguous network failures.
+   const writeStats={concurrent:20,waves:0,logical_writes:0,write_attempts:0,queue_rejected:0,retried:0,committed:0,conflicts:0,parallel_reads:0,verification_reads:0,scope_reads:0,scope_writes:0,first_statuses:{},retry_statuses:{}};
+   const attemptMs=[],logicalMs=[];
+   async function attempt(w,retry=false){
+    const began=performance.now();
+    if(!retry)w.started=began;
+    const r=await req('tasks/change',w.user,w.payload,{tick:false});
+    const body=await r.json(),ms=performance.now()-began;
+    attemptMs.push(ms);writeStats.write_attempts++;
+    const counts=retry?writeStats.retry_statuses:writeStats.first_statuses;
+    counts[r.status]=(counts[r.status]||0)+1;
+    assert([200,409,429].includes(r.status),'Unexpected concurrent write '+r.status+' '+JSON.stringify(body));
+    if(r.status===429){
+     assert.equal(body.error,'Очередь сохранения занята');
+     const retryAfter=Number(r.headers.get('Retry-After'));
+     assert(Number.isSafeInteger(retryAfter)&&retryAfter>=1&&retryAfter<=60,'Explicit bounded Retry-After required');
+     assert(!retry,'Queue still busy after drained wave and bounded replay');
+     writeStats.queue_rejected++;w.retryAfter=retryAfter;
+    }else{
+     w.finalStatus=r.status;
+     logicalMs.push(performance.now()-w.started);
+    }
+    if(!retry)w.firstStatus=r.status;
+   }
    for(let i=0;i<12;i+=4){
     const batch=scaleRows.slice(i,i+4);
-    const races=await Promise.all(batch.flatMap(x=>{
-     const start=t=>req('tasks/change',x.learner,{id:t.id,expected_revision:t.rev,command:'start',fields:{}},{tick:false});
-     return [Promise.all([start(x.tasks[1]),start(x.tasks[1])]),start(x.tasks[2]),req('tasks/detail?id='+x.tasks[0].id,x.learner,undefined,{tick:false}),req('training/detail?id='+x.training,x.learner,undefined,{tick:false})];
+    const groups=batch.flatMap(x=>[1,2].map(k=>{
+     const task=x.tasks[k],user=x.learner;
+     const payload={id:task.id,expected_revision:task.rev,command:'start',fields:{}};
+     return {task,user,jobs:Array.from({length:k===1?2:1},()=>({user,payload}))};
     }));
-    for(let j=0;j<batch.length;j++){
-     const x=batch[j],pair=races[j*4],single=races[j*4+1],read1=races[j*4+2],read2=races[j*4+3];
-     assert.deepEqual(pair.map(r=>r.status).sort(),[200,409],'Exactly one same-revision write must commit');
-     assert.equal(single.status,200,await single.clone().text());
-     assert.equal(read1.status,200);assert.equal(read2.status,200);
-     await Promise.all([...pair,single,read1,read2].map(r=>r.json()));
-     for(const task of [x.tasks[1],x.tasks[2]]){
-      const live=await ok('tasks/detail?id='+task.id,x.learner);assert.equal(live.state,'in_progress');assert.equal(live.rev,task.rev+1);task.rev=live.rev;task.state=live.state;
+    const writes=groups.flatMap(g=>g.jobs);
+    assert.equal(writes.length,12);
+    writeStats.waves++;writeStats.logical_writes+=writes.length;
+    const parallelRead=async(user,route)=>{
+     const r=await req(route,user,undefined,{tick:false}),body=await r.json();
+     assert.equal(r.status,200,route+' '+JSON.stringify(body).slice(0,300));writeStats.parallel_reads++;
+    };
+    await Promise.all([...writes.map(w=>attempt(w)),...batch.flatMap(x=>[
+     parallelRead(x.learner,'tasks/detail?id='+x.tasks[0].id),
+     parallelRead(x.learner,'training/detail?id='+x.training)
+    ])]);
+    // Check the actual committed state BEFORE retry. An explicitly rejected
+    // write must not increment the revision; even a same-ID pair commits
+    // at most once. A 409 must correspond to the one accepted mutation.
+    for(const g of groups){
+     const n=g.jobs.filter(w=>w.firstStatus===200).length;
+     assert(n<=1,'Duplicate commit in first wave');
+     if(g.jobs.some(w=>w.firstStatus===409))assert.equal(n,1,'CAS without a winning write');
+     const live=await ok('tasks/detail?id='+g.task.id,g.user);writeStats.verification_reads++;
+     assert.equal(live.state,n?'in_progress':g.task.state);
+     assert.equal(live.rev,g.task.rev+n,'Rejected write or conflict changed the revision');
+    }
+    const rejected=writes.filter(w=>w.firstStatus===429);
+    if(rejected.length){
+     await new Promise(resolve=>setTimeout(resolve,1000*Math.max(...rejected.map(w=>w.retryAfter))));
+     // Bounded retry only; keep the ORIGINAL expected_revision even if its
+     // competing request succeeded. The server must decide 200 versus 409.
+     for(let offset=0;offset<rejected.length;offset+=4){
+      const part=rejected.slice(offset,offset+4);
+      writeStats.retried+=part.length;
+      await Promise.all(part.map(w=>attempt(w,true)));
      }
-     scaleRace.push({id:x.tasks[1].id,expected_conflict:1});
+    }
+    for(const g of groups){
+     const statuses=g.jobs.map(w=>w.finalStatus).sort();
+     assert.deepEqual(statuses,g.jobs.length===2?[200,409]:[200],'Exactly one original-revision write must commit');
+     writeStats.committed+=statuses.filter(s=>s===200).length;
+     writeStats.conflicts+=statuses.filter(s=>s===409).length;
+     const live=await ok('tasks/detail?id='+g.task.id,g.user);writeStats.verification_reads++;
+     assert.equal(live.state,'in_progress');assert.equal(live.rev,g.task.rev+1);
+     g.task.rev=live.rev;g.task.state=live.state;
+     if(g.jobs.length===2)scaleRace.push({id:g.task.id,expected_conflict:1});
     }
    }
+   assert.equal(scaleRace.length,12);assert.equal(writeStats.logical_writes,36);
+   assert.equal(writeStats.committed,24);assert.equal(writeStats.conflicts,12);
+   assert.equal(writeStats.parallel_reads,24);assert.equal(writeStats.verification_reads,48);
+   assert.equal(writeStats.retried,writeStats.queue_rejected);
+   assert.equal(writeStats.write_attempts,writeStats.logical_writes+writeStats.retried);
+   assert.equal(logicalMs.length,writeStats.logical_writes);
    // Cross-employee reads and writes remain forbidden with live sessions.
    for(let i=0;i<scaleRows.length;i++){
     const x=scaleRows[i],other=scaleRows[(i+1)%scaleRows.length];
     await deny('tasks/detail?id='+other.tasks[3].id,x.learner,404);
-    await deny('training/detail?id='+other.training,x.learner,404);
-    await deny('tasks/change',x.learner,403,{id:other.tasks[3].id,expected_revision:other.tasks[3].rev,command:'start',fields:{}});
+    await deny('training/detail?id='+other.training,x.learner,404);writeStats.scope_reads+=2;
+    await deny('tasks/change',x.learner,403,{id:other.tasks[3].id,expected_revision:other.tasks[3].rev,command:'start',fields:{}});writeStats.scope_writes++;
    }
-   console.log('LC95_CLEAN7_CONCURRENT_WRITE_CAS_SCOPE_OK',JSON.stringify({concurrent:20,races:scaleRace.length,committed:24,conflicts:12,parallel_reads:24,elapsed_ms:Math.round(performance.now()-startedRace)}));
+   const p95=xs=>Math.round(xs.sort((a,b)=>a-b)[Math.ceil(xs.length*.95)-1]);
+   scaleWriteSummary={...writeStats,races:scaleRace.length,http_requests:writeStats.write_attempts+writeStats.parallel_reads+writeStats.verification_reads+writeStats.scope_reads+writeStats.scope_writes,attempt_p95_ms:p95(attemptMs),logical_write_p95_ms:p95(logicalMs),elapsed_ms:Math.round(performance.now()-startedRace)};
+   console.log('LC95_CLEAN7_CONCURRENT_WRITE_CAS_SCOPE_OK',JSON.stringify(scaleWriteSummary));
   }
   const beforeMoney=await verifyMoneyYear();
   const periodQuery='matrix/periods?'+qs({unit_id:unit,month:months.at(-1)});
@@ -644,7 +715,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
   const restored={months:months.length,employees:people.length+3,shifts:shifts.length,bytes:bytes.length,sha256:backup.sha256,copy_reopen_verify_ms:Math.round(performance.now()-backupStarted)};
   console.log('LC95_CLEAN6D_NATIVE_YEAR_CHECKPOINT_REOPEN_OK',JSON.stringify(restored));
   if(largeYear){
-   const summary={...restored,working_accounts:staff.length+items.length+scaleRows.length,training:14+scaleRows.length,completed_training:12+scaleRows.filter(x=>x.practical).length,l1_audits:14+scaleRows.filter(x=>x.audit).length,tasks:26+scaleRows.length*5,monthly_matrices:items.length,read_requests:results.reduce((n,r)=>n+r.requests,0),same_revision_conflicts:scaleRace.length,results};
+   const summary={...restored,working_accounts:staff.length+items.length+scaleRows.length,training:14+scaleRows.length,completed_training:12+scaleRows.filter(x=>x.practical).length,l1_audits:14+scaleRows.filter(x=>x.audit).length,tasks:26+scaleRows.length*5,monthly_matrices:items.length,read_requests:results.reduce((n,r)=>n+r.requests,0),same_revision_conflicts:scaleRace.length,concurrent_writes:scaleWriteSummary,results};
    console.log('LC95_CLEAN7_SCALE_CHECKPOINT_AND_LOAD_OK',JSON.stringify(summary));
    if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,'## CLEAN-7 — native scale year\n\n```json\n'+JSON.stringify(summary,null,2)+'\n```\n');
   }
