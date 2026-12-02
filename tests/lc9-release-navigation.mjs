@@ -93,6 +93,9 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
      if(x.exactProfiles)assert.deepEqual(profiles,x.profiles);
      profiles.forEach(p=>covered.add(p));
      assert(!u.password_change_required);
+     assert.match(await page.locator('.header-meta .version').innerText(),/^LC9 · QA(?: · [a-f0-9]{7})?$/,'Native header must identify LC9 and retain QA status');
+     assert.equal(await page.locator('.lc81-notice').innerText(),'Испытательный контур. Используйте только учебные данные.');
+     assert.equal(await page.title(),'Центр TWI — испытательный контур');
      start=u.lc9_navigation.start;
      const nav=page.locator('#nav');
      keys=await nav.locator('[data-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.action));
@@ -104,6 +107,8 @@ export async function inspectReleaseNavigation({browser,origin,wait,checked,read
      assert.equal(new Set(keys).size,keys.length,'Duplicate menu destination');
      assert(start&&keys.includes(start),'Missing authorized landing destination');
      assert(!keys.includes('audit.history.read'),'Retired history route is visible');
+     assert(!u.workspace_actions.some(k=>/^(program\.|training\.enrollment\.|preparation\.|credential\.|appointment\.|internship\.|adaptation\.)/.test(k)),'Retired workspace action in native session');
+     assert(!u.permissions.some(k=>/^(program\.|training\.enrollment\.|preparation\.|credential\.|appointment\.|internship\.|adaptation\.)/.test(k)),'Retired program/credential permission in native session');
      intended+=keys.length;
      phase='landing:'+start;
      await screen(start,'landing');

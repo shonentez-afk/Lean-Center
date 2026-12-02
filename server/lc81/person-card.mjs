@@ -27,7 +27,7 @@ const sections=[
  ['task.read','action_item','subject_id','Мероприятия по развитию сотрудника'],
  ['audit.read','audit_session','mentor_id','Аудиты'],
  ['audit.read','audit_session','auditor_id','Проведённые аудиты'],
- ['self.read','mentor_self_evaluation','person_id','Самооценки наставника'],
+ ['self.read','mentor_self_evaluation','person_id','Самооценки инструктора'],
  ['calendar.read','schedule_event','owner_id','Плановые аудиты и оценки'],
  ['roi.read','economic_effect','owner_id','Карточки экономического эффекта']
 ];

@@ -2,6 +2,7 @@
 // are decided on the server. The opaque editor receives exactly one source.
 const context=(kind,command,operation_id,id=null,revision_id=null,origin_id=null,origin_revision=null)=>({kind,command,id,revision_id,operation_id,origin_id,origin_revision});
 const stateLabel={draft:'Черновик',review:'На согласовании',approved:'Согласован (прежний порядок)',effective:'Действует',superseded:'Заменён',withdrawn:'Выведен',final:'Завершено',archived:'Архив'};
+const frvPhaseLabel=phase=>({baseline:'До улучшения',improved:'После улучшения',unassigned:'Без группы'}[phase]||'Не указана');
 const max=30*1024*1024;
 export function createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh,render,discard,check,assistant,openLinked,twiReport,assignRollout,downloadForm,openApproval,openFamiliarization,beginRemark,canRemark,openWork}){
  let active=null;
@@ -153,7 +154,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   });
   const back=button('Вернуться в редактор',()=>{if(s.attempted)return;s.preview.hidden=true;s.preview.replaceChildren();if(s.frame)s.frame.hidden=false;s.note.textContent='Рабочая копия открыта';s.source=null;refresh()});
   back.disabled=!s.frame;
-  const status=el('p','Ожидается подтверждение. Исходный статус Stage43 не является согласованием.','muted');
+  const status=el('p','Ожидается подтверждение сохранения. Исходный статус файла не подтверждает согласование или завершение в каталоге.','muted');
   const summary=kind==='sop'?'Шагов: '+raw.constructor.steps.length+' · Фото: '+Object.keys(raw.photoAssets||{}).length:'Циклов: '+raw.cycles.length;
   s.preview.append(panel('Проверка исходного файла',el('p',summary),el('p',unbound?'Перед сохранением свяжите черновик с реальной операцией.':'Операция: '+s.open.operation.name),unbound&&!operations.length&&!units.length?el('p','Пока нет доступных операций. Попросите управляющего центром добавить операцию. Рабочая копия не сохраняется без связи.','muted'):el('span'),ctx.origin_id?el('p','Проект из подтверждённого исходного ФРВ. Связь сохранится с черновиком.','muted'):el('span'),status,f,back));
   refresh();
@@ -172,7 +173,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    try{showPreview(s,importText)}catch(e){clear();throw e}
    host.append(preview);return;
   }
-  const frame=el('iframe');s.frame=frame;frame.id='lc81-editor-frame';frame.title='Изолированный редактор Stage43';frame.setAttribute('sandbox','allow-scripts allow-modals');
+  const frame=el('iframe');s.frame=frame;frame.id='lc81-editor-frame';frame.title='Изолированный редактор '+(s.open.context.kind==='frv'?'ФРВ':'СОП');frame.setAttribute('sandbox','allow-scripts allow-modals');
   frame.referrerPolicy='no-referrer';frame.src='/editor/frame?session='+encodeURIComponent(session)+'&kind='+ctx.kind+(tab?'&tab='+tab:'');
   host.append(frame,preview);
   s.timeout=setTimeout(()=>{if(active===s&&!s.loaded){label.textContent='Редактор не подтвердил загрузку. Закройте его; каталог не изменён.';note(label.textContent,true)}},30000);refresh();
@@ -207,7 +208,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
  function importButton(ctxFn){
   const chooser=el('input');chooser.type='file';chooser.accept='.json,application/json';chooser.hidden=true;
   chooser.addEventListener('change',()=>{const file=chooser.files?.[0];if(!file)return;run(async()=>{if(file.size>max)throw Error('JSON до 30 МБ');await launch(ctxFn(),null,await file.text());chooser.value=''})});
-  const wrap=el('span');wrap.append(button('Импорт JSON Stage43',()=>{ctxFn();chooser.click()}),chooser);return wrap;
+  const wrap=el('span');wrap.append(button('Импорт JSON',()=>{ctxFn();chooser.click()}),chooser);return wrap;
  }
  function createPanel(kind,info){
   const n=panel(kind==='sop'?'Новый СОП':'Новое исследование ФРВ',el('p',kind==='sop'?'Проект сохраняется как черновик. Официальное согласование и ввод в действие — отдельно.':'Черновик виден автору и уполномоченным сотрудникам. После завершения итоговые замеры доступны предприятию. Не помещайте личные сведения в название и общие поля.','muted'));
@@ -252,7 +253,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    const {data}=await api('library/detail?action='+encodeURIComponent(action)+'&id='+encodeURIComponent(id));
    if(action==='sop.read_twi')out.append(el('p',data.status+' · заполнено '+data.filled),table(['Этап','Содержание'],data.fields.map(x=>[x.label,x.value])));
    else if(action==='sop.read_linked_frv')out.append(el('p','Расчёт по шагам СОП, не фактические замеры. Секунд: '+data.totals.seconds+' · некорректных шагов: '+data.invalid),table(['Шаг','Действие','Сек.','ВДЦ','М1','М2','Не распределено'],data.rows.map(x=>[x.position,x.action,x.seconds,x.vdc,x.m1,x.m2,x.unclassified])));
-   else out.append(el('p','Фактические замеры · полных до: '+data.baselineCount+' · после: '+data.improvedCount+' · незаполнено: '+data.missing),el('p',data.comparable?'Сопоставление подтверждено; разница '+data.delta+' с.':'Сопоставление до/после не подтверждено.'),table(['Цикл','Фаза','Сек.','Полный'],data.cycles.map(x=>[x.index,x.phase,x.seconds,x.complete?'Да':'Нет'])));
+   else out.append(el('p','Фактические замеры · полных до: '+data.baselineCount+' · после: '+data.improvedCount+' · незаполнено: '+data.missing),el('p',data.comparable?'Сопоставление подтверждено; разница '+data.delta+' с.':'Сопоставление до/после не подтверждено.'),table(['Цикл','Фаза','Сек.','Полный'],data.cycles.map(x=>[x.index,frvPhaseLabel(x.phase),x.seconds,x.complete?'Да':'Нет'])));
   });
   d.append(btn,out);return d;
  }
@@ -326,7 +327,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const sourceSnapshot=async()=>{
    if(!d.origin)return null;
    const o=await api('library/origin?id='+encodeURIComponent(id)),s=o.summary;
-   const n=panel('Сохранённый снимок исходного ФРВ',el('p',o.title+' · '+o.created_at.slice(0,10)),el('p',o.current?'Источник совпадает с текущими замерами.':'Исследование изменилось после создания этой редакции. Ниже — сохранённый исходный снимок, не новые замеры.','muted'),el('p','Фактические замеры на момент создания СОП · полных до: '+s.baselineCount+' · после: '+s.improvedCount+' · незаполнено: '+s.missing),table(['Цикл','Фаза','Сек.','Полный'],s.cycles.map(x=>[x.index,x.phase,x.seconds,x.complete?'Да':'Нет'])));
+   const n=panel('Сохранённый снимок исходного ФРВ',el('p',o.title+' · '+o.created_at.slice(0,10)),el('p',o.current?'Источник совпадает с текущими замерами.':'Исследование изменилось после создания этой редакции. Ниже — сохранённый исходный снимок, не новые замеры.','muted'),el('p','Фактические замеры на момент создания СОП · полных до: '+s.baselineCount+' · после: '+s.improvedCount+' · незаполнено: '+s.missing),table(['Цикл','Фаза','Сек.','Полный'],s.cycles.map(x=>[x.index,frvPhaseLabel(x.phase),x.seconds,x.complete?'Да':'Нет'])));
    n.append(detailButton({id:o.study_id},'frv.read_summary','Открыть текущие замеры исследования'));
    return n;
   };

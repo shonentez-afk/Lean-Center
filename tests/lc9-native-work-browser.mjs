@@ -445,12 +445,23 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   // Search must not silently return another record; a unique absent
   // query on the training tab gives the actual empty state, then restores.
   const tabs=card.locator(':scope > .lc81-card-tabs'),training=tabs.locator('button[data-tab="training"]');
+  const selfSection=d.sections.find(s=>s.action==='self.read');
+  assert(selfSection&&selfSection.title==='Самооценки инструктора');
+  await tabs.locator('button[data-tab="mentoring"]').click();await ready(page);
+  await card.getByRole('heading',{name:'Самооценки инструктора',exact:true}).waitFor();
+  assert.equal(await card.getByRole('heading',{name:'Самооценки наставника',exact:true}).count(),0);
   assert.equal(await training.count(),1,'Trainer must see the fixture training tab');
   await training.click();await ready(page);
   const search=card.locator('[name=person_records_search]');
   const body=tabs.locator('xpath=following-sibling::*[2]'),rows=body.locator('tbody tr');
   const before=await rows.count();
   assert(before>0,'Fixture training records must not be empty before search');
+  // Mobile card-style tables intentionally hide the desktop thead.
+  assert(await body.locator('thead th').filter({hasText:/^Инструктор$/}).count()>0);
+  assert.equal(await body.locator('thead th').filter({hasText:/^Инструктор \/ наставник$/}).count(),0);
+  const instructorCells=body.locator('td[data-label="Инструктор"]');
+  await instructorCells.first().waitFor({state:'visible'});
+  assert.equal(await body.locator('td[data-label="Инструктор / наставник"]').count(),0);
   await search.fill('LC9-QA-NO-SUCH-RECORD-999999');
   await body.getByText('Нет доступных записей',{exact:true}).first().waitFor();
   assert.equal(await rows.count(),0,'Absent query must not display unrelated records');
@@ -839,6 +850,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      const personal=await ownCard('Мои рабочие места','Рабочие назначения');
      const personRoot=content.getByRole('heading',{name:'Карточка сотрудника · '+personal.person.display_name,exact:true}).locator('xpath=..');
      await inspectCardTabs({page,root:personRoot,expected:personTabs(personal),bodyOffset:2,ready,evidenceDir,tag:'person-learner-'+width});
+     await personRoot.locator('button[data-tab="library"]').click();await ready(page);
+     const related=personal.sections.find(s=>s.action==='sop.read_history');
+     assert(related&&related.items.some(x=>x.state==='effective'));
+     const sopRecords=personRoot.getByRole('heading',{name:'Связанные редакции СОП',exact:true}).locator('xpath=..');
+     await sopRecords.waitFor();
+     const documentStates=await sopRecords.locator('td[data-label="Состояние"]').allTextContents();
+     assert.equal(documentStates.filter(x=>x==='Действует').length,related.items.filter(x=>x.state==='effective').length);
+     assert(!documentStates.includes('effective'));
+     console.log('LC95_RELEASE1B_NATIVE_PERSON_CARD_TERMINOLOGY_OK',width);
      const catalog=nav.locator('[data-action="sop.read_effective"]'),group=catalog.locator('xpath=ancestor::details');
      if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
      if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
@@ -1253,11 +1273,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert(info.can_prepare);assert(info.operations.some(o=>o.id===packet.context.operation_id));
    const root=content.getByRole('heading',{name:kind==='sop'?'Новый СОП':'Новое исследование ФРВ',exact:true}).locator('xpath=..');
    await root.waitFor();await field(root,'create_operation').selectOption(packet.context.operation_id);
+   await root.getByRole('button',{name:'Импорт JSON',exact:true}).waitFor();
    const [opened]=await Promise.all([wait(page,'library/open','POST'),root.locator('input[type=file]').setInputFiles({name:'lc9-synthetic-'+kind+'.json',mimeType:'application/json',buffer:Buffer.from(packet.text)})]);
    assert.deepEqual(opened.request().postDataJSON(),packet.context);
    const context=await checked(opened);assert.equal(context.expected_revision,packet.expected_revision);
    const host=page.locator('#lc81-library-host'),preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');
    await preview.waitFor();
+   assert((await preview.innerText()).includes('Исходный статус файла не подтверждает согласование или завершение в каталоге.'));
    await field(preview,'library_title').fill(packet.title);
    if(kind==='sop')await field(preview,'library_code').fill(packet.code);
    else await field(preview,'library_observed').fill(packet.observed_at);
@@ -1353,11 +1375,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   assert(item&&item.title===title&&item.state===state&&item.can_summary);
   const row=await valueRow('Название',title);return {item,row};
  }
+ async function checkFrvPhaseText(root,expected){
+  const labels={baseline:'До улучшения',improved:'После улучшения',unassigned:'Без группы'};
+  const cells=root.locator('td[data-label="Фаза"]');
+  await cells.first().waitFor({state:'visible'});
+  assert.deepEqual(await cells.allTextContents(),expected.cycles.map(c=>labels[c.phase]));
+ }
  async function checkFrvSummary(page,row,id,expected){
   const [detail]=await Promise.all([wait(page,'library/detail','GET',{action:'frv.read_summary',id}),row.getByRole('button',{name:'Замеры',exact:true}).click()]);
   const {data}=await checked(detail);assert.deepEqual(data,expected);
   await row.getByText(/Фактические замеры · полных до:/).waitFor();
   assert((await row.innerText()).includes('после: '+expected.improvedCount+' · незаполнено: '+expected.missing));
+  await checkFrvPhaseText(row,expected);
   return data;
  }
  async function finalizeAuthorFrv({login,password,study,title,summary}){
@@ -1412,6 +1441,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const [originResponse]=await Promise.all([wait(page,'library/origin','GET',{id:doc.revision_id}),root.locator('button[data-tab="frv"]').click()]);
    const source=await checked(originResponse);assert.equal(source.study_id,study.id);assert(source.current);assert.deepEqual(source.summary,summary);
    const sourcePanel=root.getByRole('heading',{name:'Сохранённый снимок исходного ФРВ',exact:true}).locator('xpath=..');await sourcePanel.waitFor();
+   await checkFrvPhaseText(sourcePanel,summary);
    await captureReleaseCard(page,sourcePanel,evidenceDir,'frv-to-sop-origin-390');
    console.log('LC95_RELEASE1B_FRV_TO_SOP_ORIGIN_BROWSER_OK',390);
    return doc;
