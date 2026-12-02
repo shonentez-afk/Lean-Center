@@ -139,7 +139,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const form=content.locator('form').filter({has:page.getByRole('button',{name:primary,exact:true})});
    if(kind==='practical'){
     await field(form,'assessed_on').fill(packet.practical.assessed_on);
-    for(const [i,x] of packet.practical.responses.entries())await field(form,'answer_'+i).selectOption(String(x.value));
+    for(const [i,x] of packet.practical.responses.entries()){
+     await field(form,'answer_'+i).selectOption(String(x.value));if(x.note)await field(form,'note_'+i).fill(x.note);
+    }
     await field(form,'conclusion').selectOption(packet.practical.conclusion);await field(form,'feedback').fill(packet.practical.feedback);
    }else if(kind==='audit'){
     await field(form,'session_id').selectOption(packet.audit.session_id);await field(form,'observed_on').fill(packet.audit.observed_on);
@@ -170,7 +172,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  }
  // RELEASE-1B: the completed facts must remain reachable through their
  // exact live source rows, not just exist in the database or menu.
- async function inspectRegisteredDashboardCards(page,{grantId,day,trainingId,practicalId,auditId}){
+ async function inspectRegisteredDashboardCards(page,{grantId,day,trainingId,practicalId,auditId,practicalPacket}){
   const content=page.locator('#content'),width=page.viewportSize().width;
   const cases=[
    {section:'training',type:'training',id:trainingId,endpoint:'training/detail',query:{id:trainingId},label:'Открыть обучение'},
@@ -199,10 +201,26 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert((await card.innerText()).includes('Квалификация: '+d.qualification.level));
     assert((await card.innerText()).includes(d.admission));
    }else if(x.type==='assessment'){
-    assert.equal(await tables.first().locator('tbody tr').count(),d.items.length);
-    assert(d.items.length>0);
-    assert((await card.innerText()).includes(d.assessed_on));
-    for(const z of d.items)assert((await card.innerText()).includes(z.skill));
+    assert.equal(d.kind,'practical');assert.equal(d.items.length,0,'Practical fact must not be a qualification item');
+    assert.equal(d.assignment_id,trainingId);assert.equal(d.conclusion,practicalPacket.conclusion);assert.equal(d.feedback,practicalPacket.feedback);
+    const p=d.practical;assert(p);assert.equal(p.method_id,practicalPacket.method_id);assert(Number.isInteger(p.version_no)&&p.version_no>0);
+    assert.equal(p.questions.length,11);
+    assert.deepEqual(p.questions.map(({criterion_id,value,note})=>({criterion_id,value,note})),practicalPacket.responses);
+    assert.equal(p.stats.total,11);assert.equal(p.stats.rated,11);assert.equal(p.stats.yes,practicalPacket.responses.filter(q=>q.value===1).length);
+    assert.equal(p.stats.fraction,p.stats.yes/11);
+    const checklist=card.locator('[data-lc9-practical-checklist="registered"]');await checklist.waitFor();
+    assert.deepEqual(await checklist.locator('thead th').allTextContents(),['№','Раздел','Критерий','Ответ','Комментарий']);
+    const rows=checklist.locator('tbody tr');assert.equal(await rows.count(),11);
+    for(const [i,q] of p.questions.entries()){
+     const cells=await rows.nth(i).locator('td').allTextContents();
+     assert.deepEqual(cells,[String(q.position),q.section,q.question,q.value===1?'Да':q.value===0?'Нет':'—',q.note]);
+    }
+    const shown=await card.innerText();assert(shown.includes(d.assessed_on));assert(shown.includes('Методика: v'+p.version_no));assert(shown.includes('Заключение: '+p.conclusion_label));assert(shown.includes(d.feedback));
+    assert(shown.includes('Результат '+(p.stats.fraction*100).toFixed(1)+'%'));
+    await captureReleaseCard(page,card,evidenceDir,'registered-practical-'+width);
+    const [linked]=await Promise.all([wait(page,'training/detail','GET',{id:trainingId}),card.getByRole('button',{name:'Открыть связанное обучение',exact:true}).click()]);
+    assert.equal((await checked(linked)).id,trainingId);
+    await card.getByRole('heading',{name:/Карточка обучения ·/}).waitFor();await ready(page);
    }else{
     assert.equal(d.questions.length,20);
     const rows=tables.first().locator('tbody tr');assert.equal(await rows.count(),20);
@@ -216,14 +234,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    }
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),x.section+' card overflow');
    assert.equal(await page.locator('#status.error:visible').count(),0);
-   await captureReleaseCard(page,card,evidenceDir,'registered-'+x.section+'-'+width);
+   if(x.type!=='assessment')await captureReleaseCard(page,card,evidenceDir,'registered-'+x.section+'-'+width);
    const [back]=await Promise.all([wait(page,'center/role-evidence','GET',scope),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
    assert((await checked(back)).items.some(v=>v.key===item.key));await ready(page);
    assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);await row.waitFor();
    const after=await checked(await page.request.get(origin+'/api/lc81/'+x.endpoint+'?'+new URLSearchParams(x.query)));
    assert.equal(after.id,d.id);
    // No revision or registered facts can be changed by opening and returning.
-   for(const key of ['rev','state','stages','facts','verification','qualification','admission','items','questions','stats'])if(Object.hasOwn(d,key))assert.deepEqual(after[key],d[key],x.section+' changed '+key);
+   for(const key of ['rev','state','stages','facts','verification','qualification','admission','items','questions','stats','practical'])if(Object.hasOwn(d,key))assert.deepEqual(after[key],d[key],x.section+' changed '+key);
    console.log('LC95_RELEASE1B_REGISTERED_CARD_RETURN_OK',width,x.section);
   }
  }
@@ -343,7 +361,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   assert.equal(same.person.id,personId);assert.equal(same.person.employee_code,p.employee_code);
   console.log('LC95_RELEASE1B_SCOPED_EMPLOYEE_CARD_OK',page.viewportSize().width);
  }
- async function inspectDashboard({login,password,grantId,instructorId,trainingId,revisionId,day,practicalId,auditId,personId}){
+ async function inspectDashboard({login,password,grantId,instructorId,trainingId,revisionId,day,practicalId,auditId,personId,practicalPacket}){
   for(const mobile of [false,true]){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
    page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -423,7 +441,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2);
     assert(!overflow,'Role dashboard overflows viewport '+page.viewportSize().width);
     console.log('LC95_CLEAN4C1_NATIVE_BROWSER_ROLE_DASHBOARD_OK',page.viewportSize().width,mobile?'instructor-training':'sop-revision');
-    await inspectRegisteredDashboardCards(page,{grantId,day,trainingId,practicalId,auditId});
+    await inspectRegisteredDashboardCards(page,{grantId,day,trainingId,practicalId,auditId,practicalPacket});
     await inspectStaffCard(page,personId);
     await inspectCatalogCard(page,revisionId,'trainer');
     assert.deepEqual(errors,[]);

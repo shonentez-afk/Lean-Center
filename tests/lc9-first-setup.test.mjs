@@ -561,7 +561,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   console.log('LC95_CLEAN4B2_NATIVE_ASSIGNED_INSTRUCTOR_PLAN_CALENDAR_SCOPE_OK');
   for(const u of [learner,reviewer,registrarLogin])assert.equal((await req('quality/planned-practical?id='+livePlan.id,u.cookie)).status,403);
   const earlyPractical=await ownPractical();assert(!earlyPractical.ready);assert.equal(earlyPractical.method.criteria.length,11);
-  const practicalPayload=o=>({request_id:randomUUID(),schedule_id:o.plan.id,expected_revision:o.plan.rev,assignment_rev:o.assignment.rev,practical:{assessed_on:saved.day,method_id:o.method.id,responses:o.method.criteria.map(q=>({criterion_id:q.id,value:1,note:''})),conclusion:'basic',feedback:'Фактические навыки подтверждены'}});
+  const practicalPayload=o=>({request_id:randomUUID(),schedule_id:o.plan.id,expected_revision:o.plan.rev,assignment_rev:o.assignment.rev,practical:{assessed_on:saved.day,method_id:o.method.id,responses:o.method.criteria.map((q,i)=>({criterion_id:q.id,value:1,note:i===0?'Фактическое наблюдение по первому критерию':''})),conclusion:'basic',feedback:'Фактические навыки подтверждены'}});
   assert.equal((await req('quality/planned-practical/submit',author.cookie,practicalPayload(earlyPractical))).status,422);
   assert.equal((await planDetail(author)).state,'planned');
   const liveStages=ji2Stages('classic',liveConfig);
@@ -593,6 +593,16 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const practicalReplay=await ok('quality/planned-practical/submit',author.cookie,acceptedPractice);assert(practicalReplay.duplicate);assert.equal(practicalReplay.practical_id,recordedPractical.practical_id);
   assert.equal((await req('quality/planned-practical/submit',author.cookie,{...acceptedPractice,practical:{...acceptedPractice.practical,feedback:'Изменённый повтор'}})).status,409);
   assert.equal((await planDetail(author)).fact.id,recordedPractical.practical_id);
+  const registeredPractice=await ok('assessment/detail?id='+recordedPractical.practical_id,reviewer.cookie);
+  assert.equal(registeredPractice.kind,'practical');assert.equal(registeredPractice.items.length,0);
+  assert.equal(registeredPractice.practical.method_id,acceptedPractice.practical.method_id);
+  assert.equal(registeredPractice.practical.questions.length,11);
+  assert.deepEqual(registeredPractice.practical.questions.map(({criterion_id,value,note})=>({criterion_id,value,note})),acceptedPractice.practical.responses);
+  assert.deepEqual(registeredPractice.practical.stats,{rated:11,yes:11,total:11,fraction:1});
+  assert.equal(registeredPractice.conclusion,acceptedPractice.practical.conclusion);
+  assert.equal(registeredPractice.feedback,acceptedPractice.practical.feedback);
+  assert.equal((await req('assessment/detail?id='+recordedPractical.practical_id,registrarLogin.cookie)).status,404);
+  console.log('LC95_RELEASE1B_PRACTICAL_PERSISTED_CHECKLIST_EXACT_METHOD_SCOPE_OK');
   for(const mode of ['plan','calendar']){const entries=await liveAgenda(mode);assert.equal(entries.length,1,'Completed assessment in '+mode);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
   const afterPractical=await liveDetail(learner);
   assert.equal(afterPractical.practical.id,recordedPractical.practical_id);assert.equal(afterPractical.qualification,null);assert.equal(afterPractical.admission,priorTraining.admission);
@@ -744,7 +754,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'training',status:'fact',person_id:registrarPerson.id}),reviewer.cookie)).status,404);
   assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'training',status:'fact'}),registrarLogin.cookie)).status,403);
   assert(!((await ok('session',learner.cookie)).user.workspace_actions.includes('center.read')));
-  if(nativeBrowser)await nativeBrowser.inspectDashboard({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,instructorId:instructor.person.id,trainingId:liveTraining.id,revisionId:nativeRevision,day:saved.day,practicalId:recordedPractical.practical_id,auditId:recordedAudit.audit_id,personId:traineePerson.id});
+  if(nativeBrowser)await nativeBrowser.inspectDashboard({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,instructorId:instructor.person.id,trainingId:liveTraining.id,revisionId:nativeRevision,day:saved.day,practicalId:recordedPractical.practical_id,auditId:recordedAudit.audit_id,personId:traineePerson.id,practicalPacket:acceptedPractice.practical});
   console.log('LC95_CLEAN4C1_NATIVE_ROLE_DASHBOARD_EXACT_FACTS_AND_DRILLDOWN_OK');
   // CLEAN-4C2A: actual separately approved leadership roles in the new
   // checkpoint. Production and commercial branches may even be nested in

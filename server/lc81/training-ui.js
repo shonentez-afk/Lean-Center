@@ -1179,7 +1179,17 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   setContent(host,panel('Оценка общего навыка',el('p','Фактическая оценка, не допуск к операции. Операционные навыки подтверждаются через обучение по СОП.'),person,skill,load,sub));
  }
  async function assessmentCard(host,id){
-  if(!discard())return;const d=await api('assessment/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel((assessmentKinds[d.kind]||d.kind)+' · '+(d.person||''),el('p',d.assessed_on+' · оценщик '+(d.evaluator||'—')),table(['Навык','Шкала','Уровень / состояние','Действует до','Основание'],d.items.map(x=>[x.skill,x.scale,x.level??competencyStates[x.observation_state],x.valid_until,x.evidence_note])),el('p',d.feedback||''));
+  if(!discard())return;const d=await api('assessment/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel((assessmentKinds[d.kind]||d.kind)+' · '+(d.person||''),el('p',d.assessed_on+' · оценщик '+(d.evaluator||'—')));
+  if(d.kind==='practical'){
+   const p=d.practical;
+   if(p?.questions.length){
+    const summary=el('p','Методика: v'+(p.version_no??'—')+' · Ответов '+p.stats.rated+' / '+p.stats.total+' · Да '+p.stats.yes+' · Нет '+(p.stats.rated-p.stats.yes)+' · Результат '+(p.stats.fraction===null?'нет полного факта':(p.stats.fraction*100).toFixed(1)+'%'));
+    const checklist=table(['№','Раздел','Критерий','Ответ','Комментарий'],p.questions.map(q=>[q.position,q.section,q.question,q.value===1?'Да':q.value===0?'Нет':'—',q.note]));
+    checklist.dataset.lc9PracticalChecklist='registered';
+    n.append(summary,checklist,el('p','Заключение: '+(p.conclusion_label||'Не зарегистрировано')),el('p','Практическая оценка не заменяет отдельное решение о квалификации и допуске.','muted'));
+   }else n.append(el('p','Сохранённые критерии практической оценки недоступны. Уровень квалификации не подставляется вместо ответов.','muted'));
+  }else n.append(table(['Навык','Шкала','Уровень / состояние','Действует до','Основание'],d.items.map(x=>[x.skill,x.scale,x.level??competencyStates[x.observation_state],x.valid_until,x.evidence_note])));
+  n.append(el('p',d.feedback||''));
   if(d.assignment_id)n.append(button('Открыть связанное обучение',()=>assignment(sub,d.assignment_id)),sub);appendExports(n,d);n.append(assistant({type:'assessment',id}));setContent(host,n);
  }
  function competencyPanel(page,items,user){

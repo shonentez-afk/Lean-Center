@@ -1,7 +1,8 @@
 // Scoped competency catalogue, profession profiles, coverage and factual
 // general-skill observations. No arbitrary cell editing or auto admission.
 import {one,rows,isId,uuid,foldKey,applyEvent} from '../../src/core/db.js';
-import {coverageData,latestQualification} from '../../src/modules/training/domain.js';
+import {coverageData,latestQualification,practicalResult,conclusions} from '../../src/modules/training/domain.js';
+import {assessmentAnswers} from '../../src/modules/training/assessment-review.js';
 import {columnChoices,LEVEL_TEXT} from '../../src/modules/training/matrix-view.js';
 import {skillResource,requirementResource,coverageResource,assessmentResource,personWorkResource,programResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
@@ -114,7 +115,16 @@ export function assessmentDetail(db,a,id){
  const r=isId(id)&&a.read('assessment.read',id)&&one(db,'SELECT * FROM assessment_session WHERE id=?',[id]);
  must(r&&allowed(a,'assessment.detail',id,assessmentResource(db,r,a.day)),404,'Оценка недоступна');
  const items=rows(db,'SELECT skill_id,scale_id,level,observation_state,valid_until,evidence_note FROM assessment_item WHERE session_id=?',[id]).map(x=>({...x,skill:skillLabel(db,x.skill_id),scale:one(db,'SELECT name FROM rating_scale WHERE id=?',[x.scale_id])?.name??''}));
- return {id,kind:r.assessment_kind,person:name(a,r.person_id),evaluator:name(a,r.evaluator_id),assessed_on:r.assessed_at.slice(0,10),feedback:r.feedback,conclusion:r.conclusion,items,assignment_id:r.assignment_id&&a.read('training.read',r.assignment_id)&&allowed(a,'training.detail',r.assignment_id,assessmentResource(db,r,a.day))?r.assignment_id:null};
+ // A practical checklist is an immutable observation in its own recorded
+ // method version, NOT the numerical qualification stored in assessment_item.
+ // Use the same authorized answer projection as the existing XLSX export.
+ let practical;
+ if(r.assessment_kind==='practical'){
+  const method=one(db,'SELECT version_no FROM checklist_version WHERE id=?',[r.method_id]);
+  const questions=assessmentAnswers(db,r,'practical').map(q=>({criterion_id:q.id,position:q.position,section:q.section_code,question:q.question,value:q.value,note:q.note}));
+  practical={method_id:r.method_id,version_no:method?.version_no??null,questions,stats:practicalResult(questions,questions.length),conclusion_label:conclusions[r.conclusion]??null};
+ }
+ return {id,kind:r.assessment_kind,person:name(a,r.person_id),evaluator:name(a,r.evaluator_id),assessed_on:r.assessed_at.slice(0,10),feedback:r.feedback,conclusion:r.conclusion,items,assignment_id:r.assignment_id&&a.read('training.read',r.assignment_id)&&allowed(a,'training.detail',r.assignment_id,assessmentResource(db,r,a.day))?r.assignment_id:null,...(practical?{practical}:{})};
 }
 export function competencyView(db,a,action,data){
  if(action==='skill.read')return {...data,category:one(db,'SELECT name FROM skill_category WHERE id=?',[data.category_id])?.name??'',operation:a.read('operation.read',data.operation_id)?.data.name??null};
