@@ -1,0 +1,53 @@
+name: LC9 - exact RELEASE-5B browser acceptance (no deployment)
+on:
+  push:
+    branches: [feature/lc9-twi-role-redesign]
+    paths:
+      - '.github/workflows/lc9-release5b-ui-exact.yml'
+      - '.github/qa/lc9-release5b-ui-exact.mjs'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-browser:
+    if: github.repository == 'shonentez-afk/Lean-Center'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify and install exact prior downloadable candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/lc9-exact-5b"
+          mkdir -m 700 "$work"
+          gh api repos/shonentez-afk/Lean-Center/actions/artifacts/15681109688/zip > "$work/candidate.zip"
+          echo "fef4f6e8324ec1d2e02e270a3af9af22a26519de00aa34cf90cd4de0276b65d8  $work/candidate.zip" | sha256sum --check
+          unzip -q "$work/candidate.zip" -d "$work"
+          (cd "$work" && sha256sum --check SHA256SUMS)
+          python3 "$work/lc9_release_archive.py" install "$work/LeanCenter-LC9-4f7a2279511544529f2efdd27ee5c9cbdf243dc3-linux-x64.zip" "$work/runtime" --commit "4f7a2279511544529f2efdd27ee5c9cbdf243dc3" --sha256 "6b64fc7b4a605dfa6c356d46e2530b626569f3a667a0cee402d8b1d271f79bd6"
+      - name: Prepare pinned QA browser dependencies (outside installed candidate)
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+          node --check .github/qa/lc9-release5b-ui-exact.mjs
+      - name: Actual role-based FRV and approval browser scenarios
+        env:
+          LC9_EXACT_RUNTIME: ${{ runner.temp }}/lc9-exact-5b/runtime
+          LC9_QA_EVIDENCE_DIR: ${{ runner.temp }}/lc9-5b-ui-evidence
+        run: node --test .github/qa/lc9-release5b-ui-exact.mjs
+      - name: Retain synthetic screenshots and result only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lc9-5b-exact-ui-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-5b-ui-evidence/
+          if-no-files-found: warn
+          retention-days: 7
