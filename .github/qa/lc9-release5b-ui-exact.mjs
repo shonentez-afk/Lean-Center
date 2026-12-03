@@ -179,8 +179,21 @@ try{
  await snapshot(historicalAfter,1,90,false);await snapshot(historicalAfter,2,60,true);await historicalAfter.ctx.close();
  phase='learner current edition';
  const l=await profile(learner,390);await l.go('sop.read_effective','Каталог действующих СОП предприятия');
- await l.content.getByRole('cell',{name:'v1',exact:true}).waitFor();assert.equal(await l.content.getByRole('cell',{name:'v2',exact:true}).count(),0);assert.equal(await l.btn('Создать редакцию из ФРВ').count(),0);
- await l.content.locator('tr').filter({has:l.p.getByRole('cell',{name:'QA-FRV-SOP',exact:true})}).getByRole('button',{name:'Открыть СОП',exact:true}).click();await l.content.getByText('Действующая редакция v1 подтверждена',{exact:true}).waitFor();
+ // Mobile CSS makes these semantic table roles presentation-only. Match
+ // the actual visible registry row, its labeled fields, and the protected
+ // current-card response rather than depending on accessibility table roles.
+ const mobileRow=l.content.locator('tr').filter({has:l.p.locator('td[data-label="Код"]').getByText('QA-FRV-SOP',{exact:true})});
+ await mobileRow.locator('td[data-label="Редакция"]').getByText('v1',{exact:true}).waitFor();
+ assert.equal(await mobileRow.count(),1);
+ assert.equal(await l.content.locator('td[data-label="Редакция"]').getByText('v2',{exact:true}).count(),0);
+ assert.equal(await l.btn('Создать редакцию из ФРВ').count(),0);
+ await record('learner-mobile-catalog-v1',l.p);
+ const current=l.response('library/current-card','GET',url=>url.searchParams.get('document_id')===first.id);
+ await mobileRow.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+ const confirmed=await current;assert.equal(confirmed.status(),200);
+ const learnerCard=await confirmed.json();assert.equal(learnerCard.revision.revision_id,first.revision_id);assert.equal(learnerCard.revision.version_no,1);
+ assert(!learnerCard.versions.some(x=>x.revision_id===second.revision_id));
+ await l.content.getByText('Действующая редакция v1 подтверждена',{exact:true}).waitFor();
  await record('learner-current-v1',l.p);await l.ctx.close();
  assert.deepEqual(errors,[],'browser page errors');
  console.log('LC95_RELEASE5B_EXACT_ARTIFACT_FRV_BROWSER_OK');return;

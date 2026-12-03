@@ -1,0 +1,68 @@
+name: LC9 - final annual materials and private archive QA (no deployment)
+on:
+  push:
+    branches: [feature/lc9-twi-role-redesign]
+    paths:
+      - '.github/qa/lc9-demo-materials.mjs'
+      - '.github/qa/lc9-demo-private-archive.py'
+      - '.github/workflows/lc9-demo-materials-qa.yml'
+permissions:
+  contents: read
+jobs:
+  annual-materials:
+    if: github.repository == 'shonentez-afk/Lean-Center'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Confirm unchanged product and v2 scenario
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db tools deploy package.json package-lock.json
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          node --check .github/qa/lc9-demo-materials.mjs
+          python3 -m py_compile .github/qa/lc9-demo-private-archive.py
+      - name: One private year, both independent checks, local archive roundtrip
+        run: |
+          set -euo pipefail
+          umask 077
+          temp="$(mktemp -d "$RUNNER_TEMP/lc9-materials-XXXXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          demo="$temp/lc9-demo-materials"
+          mkdir -m 700 "$RUNNER_TEMP/lc9-materials-evidence"
+          set +e
+          node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1
+          rc=$?
+          set -e
+          node tools/lc9-demo-readback.mjs "$demo"
+          test "$rc" -eq 0
+          set +e
+          node .github/qa/lc9-demo-approval-queues.mjs "$demo" "$demo/approval-qa-result.json"
+          approval_rc=$?
+          node .github/qa/lc9-demo-materials.mjs "$demo"
+          materials_rc=$?
+          set -e
+          for name in approval materials; do
+            if test -f "$demo/$name-qa-result.json"; then cp "$demo/$name-qa-result.json" "$RUNNER_TEMP/lc9-materials-evidence/"; fi
+          done
+          test "$approval_rc" -eq 0
+          test "$materials_rc" -eq 0
+          python3 .github/qa/lc9-demo-private-archive.py "$demo" "$temp/LC9-DEMO-PRIVATE.zip"
+          # The private archive, original DB, credentials and raw logs are
+          # removed by the trap; only sanitized evidence is retained.
+      - name: Retain sanitized evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lc9-demo-materials-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-materials-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 7
