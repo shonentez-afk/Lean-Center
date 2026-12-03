@@ -76,13 +76,25 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Exact source and protected browser tests
+      - name: Exact source and Chromium setup
+        id: browser_setup
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
           npx playwright install --with-deps chromium
-          node tests/lc83-sop-approval-browser.mjs
-          node tests/lc9-shift-access-browser.mjs
-          LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
-          git diff --exit-code -- package-lock.json
+      # Report every independent scenario even if another browser test fails.
+      # Failures still fail the job; no continue-on-error and no skipped checks.
+      - name: Full approval route and exact frozen sheet
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        run: node tests/lc83-sop-approval-browser.mjs
+      - name: Shift access and mobile personnel workflow
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        run: node tests/lc9-shift-access-browser.mjs
+      - name: Native first setup and browser acceptance
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        run: LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
+      - name: Verify unchanged dependency lock
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        run: git diff --exit-code -- package-lock.json

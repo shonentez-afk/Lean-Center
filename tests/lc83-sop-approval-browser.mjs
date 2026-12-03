@@ -64,6 +64,7 @@ try{
  assert.equal(x.detail('author',id).round.state,'review');await a.ctx.close();
  const outsider=await profile('observer');await outsider.go('sop.approvals');
  assert.equal(await outsider.button('Открыть согласование').count(),0);
+ assert.equal(await outsider.button('Открыть карточку утверждения').count(),0);
  const route=x.detail('author',id).round.id;
  const sheetUrl=url+'/sop/preview?'+new URLSearchParams({mode:'approval',id,round_id:route,side:'current'});
  // A hidden UI button is not a security check. Request the exact frozen
@@ -72,6 +73,27 @@ try{
  assert.equal(denied.status(),404,'Protected sheet must not disclose a foreign round');
  await outsider.ctx.close();
  console.log('LC9_APPROVAL_SHEET_FOREIGN_ROUND_DENIED');
+ // Keep distinct labels for directors and other approval roles, including
+ // reopening the same registered round after impact and publication.
+ async function openApproval(q,name){
+  const expected=x.detail('author',id);
+  assert.equal(expected.round.id,route);
+  const isDirector=name==='director',label=isDirector?'Открыть карточку утверждения':'Открыть согласование';
+  const row=q.content.locator('tr').filter({hasText:expected.title});
+  await row.waitFor({state:'visible'});
+  assert.equal(await row.count(),1,'Expected one row for the exact revision: '+name);
+  assert.equal(await row.getByRole('button',{name:isDirector?'Открыть согласование':'Открыть карточку утверждения',exact:true}).count(),0,'Incorrect role-specific control: '+name);
+  const [response]=await Promise.all([
+   q.p.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/lc81/sop-approval/detail'&&r.request().method()==='GET'&&u.searchParams.get('id')===id&&u.searchParams.get('round_id')===route}),
+   row.getByRole('button',{name:label,exact:true}).click()
+  ]);
+  assert.equal(response.status(),200,'Protected round detail: '+name);
+  const detail=await response.json();assert.equal(detail.round.id,route);
+  assert.equal(detail.version_no,expected.version_no);assert.equal(detail.title,expected.title);
+  await q.content.getByRole('heading',{name:(isDirector?'Утверждение СОП':'Согласование СОП')+' · '+expected.code+' · v'+expected.version_no,exact:true}).waitFor();
+  await q.ready();
+  console.log('LC9_APPROVAL_EXACT_ROLE_ROUND_OPEN_OK',name,detail.round.state);
+ }
  for(const name of ['safety','engineering','twi','director']){
   const q=await profile(name,name==='safety');
   if(name==='safety'){
@@ -89,7 +111,7 @@ try{
    await q.content.getByText('Изменено действие, уточнено содержание для проверки',{exact:true}).waitFor();
    assert.equal(x.detail('safety',id).round.decisions.length,0);
    console.log('LC835_LC821_BROWSER_PLAN_AND_INBOX_SAME_ROUND_OK');
-  }else{await q.go('sop.approvals');await q.button('Открыть согласование').click();}
+  }else{await q.go('sop.approvals');await openApproval(q,name);}
   await q.ready();
   // The transferred UI deliberately separates the protected, read-only
   // Stage43 sheet from the JSON comparison. Exercise both real controls
@@ -139,7 +161,7 @@ try{
   if(name==='director'){
    assert.equal(x.detail('author',id).round.state,'approved');assert(x.effective().includes(x.old));
    assert.equal(await q.button('Ввести в действие').count(),0);
-   const m=await profile('manager');await m.go('sop.approvals');await m.button('Открыть согласование').click();
+   const m=await profile('manager');await m.go('sop.approvals');await openApproval(m,'manager');
    // A has locator is relative to each candidate form. Do not include
    // #content in the inner selector; it is an ancestor, not a descendant.
    const impactForm=m.content.locator('form').filter({has:m.p.locator('select[name=impact_decision]')});
@@ -149,7 +171,7 @@ try{
    await m.content.getByText('Переобучение ·', {exact:false}).first().waitFor();await m.ready();
    assert.equal(x.detail('author',id).impact.record?.decision,'retrain');await m.ctx.close();
    await q.p.bringToFront();await q.ready();
-   await q.button('← Назад к списку').click();await q.button('Открыть согласование').click();
+   await q.button('← Назад к списку').click();await openApproval(q,'director');
    await q.button('Ввести в действие').waitFor();
    const scheduleForm=q.content.locator('form').filter({has:q.p.locator('input[name=publication_due_on]')});
    const tomorrow=new Date(Date.parse(x.day)+86400000).toISOString().slice(0,10);
@@ -171,7 +193,7 @@ try{
    assert.equal(x.detail('author',id).publication.record.state,'cancelled');
    await plan(x.day);
    assert.equal((await x.store.runDueSopPublications()).executed,1);
-   await q.button('← Назад к списку').click();await q.button('Открыть согласование').click();
+   await q.button('← Назад к списку').click();await openApproval(q,'director');
    await q.content.getByText('Введён в действие',{exact:true}).first().waitFor();await q.ready();
    assert.equal(x.detail('author',id).publication.record.state,'executed');
    console.log('LC83_BROWSER_SCHEDULE_CANCEL_EXECUTE_OK');
