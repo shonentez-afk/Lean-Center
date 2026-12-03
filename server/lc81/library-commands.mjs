@@ -22,18 +22,12 @@ export function resolveLibraryContext(db,input,{read,allows,permissions,readScop
  const {kind,command,id,revision_id,operation_id,origin_id,origin_revision}=input,creating=command==='create';
  must(isId(operation_id)&&read('operation.read',operation_id),403,'Операция недоступна');
  must(permissions.includes(libraryReadAction(kind)),403,'Нет доступа к библиотеке');
- must((origin_id===null&&origin_revision===null)||(kind==='sop'&&creating&&isId(origin_id)&&Number.isSafeInteger(origin_revision)&&origin_revision>0),400,'Неверная связь ФРВ');
+ must((origin_id===null&&origin_revision===null)||(kind==='sop'&&['create','revise'].includes(command)&&isId(origin_id)&&Number.isSafeInteger(origin_revision)&&origin_revision>0),400,'Неверная связь ФРВ');
  const operation=opName(db,operation_id);must(operation,403,'Операция недоступна');
  let row=null,rev=null,descriptor=null,origin=null,expected=0,title='',code='',observed_at='';
  if(creating){
   must(id===null&&revision_id===null&&readScope(kind,operation_id)&&allows(kind+'.create','operation.read',operation_id),403,'Нет права создавать документы для операции');
   title=operation.name;
-  if(origin_id!==null){
-   must(read('frv.read',origin_id)&&allows('sop.from_frv','frv.read',origin_id),403,'Исследование недоступно');
-   const study=one(db,'SELECT * FROM frv_study WHERE id=?',[origin_id]);
-   must(study&&study.state!=='archived'&&study.operation_id===operation_id&&study.rev===origin_revision,409,'Исследование изменилось или не соответствует операции');
-   origin={study_id:origin_id,source_sha256:sourceOf(study,'context_json').source.sha256,descriptor:sourceOf(study,'context_json')};
-  }
  }else if(kind==='sop'){
   must(isId(id)&&isId(revision_id)&&read('sop.read_history',revision_id),403,'Редакция недоступна');
   const action=command==='save'?'sop.edit_draft':'sop.revise';
@@ -49,6 +43,12 @@ export function resolveLibraryContext(db,input,{read,allows,permissions,readScop
   row=one(db,'SELECT * FROM frv_study WHERE id=?',[id]);
   must(row&&row.operation_id===operation_id&&row.state==='draft',409,'Изменяется только черновик ФРВ');
   descriptor=sourceOf(row,'context_json');expected=row.rev;title=row.title;observed_at=row.observed_at;
+ }
+ if(origin_id!==null){
+  must(read('frv.read',origin_id)&&allows('sop.from_frv','frv.read',origin_id),403,'Исследование недоступно');
+  const study=one(db,'SELECT * FROM frv_study WHERE id=?',[origin_id]);
+  must(study&&study.state!=='archived'&&study.operation_id===operation_id&&study.rev===origin_revision,409,'Исследование изменилось или не соответствует операции');
+  origin={study_id:origin_id,source_sha256:sourceOf(study,'context_json').source.sha256,descriptor:sourceOf(study,'context_json')};
  }
  const publicRevision=kind==='sop'&&command==='revise'&&!fullAllows('sop.revise','sop.read_history',revision_id);
  const publicOrigin=!!origin&&!fullAllows('sop.from_frv','frv.read',origin_id);
@@ -110,7 +110,7 @@ export function saveLibrary(db,request,ctx,inspected,{at,audit}){
  const ev={id:eventId,entity_type,entity_id,operation:command==='create'?'create':'update',expected_revision:ctx.expected,payload,occurred_at:at};
  apply(db,ev,audit,kind+(command==='save'?'.edit_draft':'.'+command));
  if(ctx.origin){
-  apply(db,{id:uuid(),entity_type:'document',entity_id,operation:'update',expected_revision:1,payload:{command:'origin',revision_id:eventId,study_id:ctx.origin.study_id,source_sha256:ctx.origin.source_sha256},occurred_at:at},audit,'sop.from_frv');
+  apply(db,{id:uuid(),entity_type:'document',entity_id,operation:'update',expected_revision:ctx.expected+1,payload:{command:'origin',revision_id:eventId,study_id:ctx.origin.study_id,source_sha256:ctx.origin.source_sha256},occurred_at:at},audit,'sop.from_frv');
  }
  const current=one(db,'SELECT rev FROM '+entity_type+' WHERE id=?',[entity_id]);
  return {id:entity_id,revision_id:kind==='sop'?(command==='save'?revision_id:eventId):null,rev:current.rev,state:'draft',source_sha256:inspected.source.sha256};

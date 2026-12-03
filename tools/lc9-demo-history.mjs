@@ -27,17 +27,19 @@ export async function replayHistory(c){
  }
  async function revision(r){
   const s=sops.get(r.sop),a=authors.get(r.sop),old=docs.get(s.key),study=plan.frvs.find(f=>f.sop===s.key),measured=study&&frvs.get(study.key),priorText=revisionTexts.get(s.key)??null;
-  const ctx={kind:'sop',command:old?'revise':'create',id:old?.id??null,revision_id:old?.revision_id??null,operation_id:getId(opIds,s.operation),origin_id:!old&&measured?measured.id:null,origin_revision:!old&&measured?measured.rev:null};
-  const opened=await ok('library/open',a.author,ctx);let generated=ctx.origin_id?opened.text:null;
-  // The current public API binds an FRV origin to the first created SOP only.
-  // For a later revision, use the actual fresh editor draft and preserve the
-  // measured step provenance; do not manufacture a new sop_frv_origin row.
-  if(old&&study?.remeasured_on&&study.remeasured_on<=c.day&&measured?.state==='final'&&r.key===s.key+'-R2'){
-   const preview=await ok('library/open',a.author,{...ctx,command:'create',id:null,revision_id:null,origin_id:measured.id,origin_revision:measured.rev});generated=preview.text;
-  }
+  const remeasured=!!old&&!!study?.remeasured_on&&study.remeasured_on<=c.day&&measured?.state==='final'&&r.key===s.key+'-R2';
+  // An explicit new origin is bound atomically to the new revision. Do not
+  // replace the previous revision's historical source or manufacture a row.
+  const bindOrigin=!!measured&&(!old||remeasured);
+  const ctx={kind:'sop',command:old?'revise':'create',id:old?.id??null,revision_id:old?.revision_id??null,operation_id:getId(opIds,s.operation),origin_id:bindOrigin?measured.id:null,origin_revision:bindOrigin?measured.rev:null};
+  const opened=await ok('library/open',a.author,ctx),generated=bindOrigin?opened.text:null;
   const text=composeSop(s,r,ops.get(s.operation),note,generated??priorText,!!generated),impact=impactDecision(priorText,text);
   const draft=await ok('library/save',a.author,{request_id:randomUUID(),context:ctx,expected_revision:opened.expected_revision,title:ops.get(s.operation).name,code:old?null:s.code,observed_at:null,text});docs.set(s.key,draft);revisions.set(r.key,draft);revisionTexts.set(s.key,text);
-  if(ctx.origin_id){const origin=await ok('library/origin?id='+draft.revision_id,a.trainer);assert.equal(origin.study_id,measured.id);assert.equal(origin.current,true);}
+  if(bindOrigin){
+   const origin=await ok('library/origin?id='+draft.revision_id,a.trainer);assert.equal(origin.study_id,measured.id);assert.equal(origin.current,true);
+   assert.equal(origin.summary.after,study.remeasured_on&&!remeasured?90:60);
+   if(remeasured){const historical=await ok('library/origin?id='+old.revision_id,a.trainer);assert.equal(historical.study_id,measured.id);assert.equal(historical.summary.after,90);assert.equal(historical.current,false);}
+  }
   await ok('library/passport',a.author,{id:draft.id,revision_id:draft.revision_id,expected_revision:draft.rev,print_format:'portrait',changed_on:c.day});
   const detail=u=>ok('sop-approval/detail?id='+draft.revision_id,u),initial=await detail(a.author),q=r.state==='effective'?null:approvals.get(r.sop),actors={safety:a.safety,engineering:a.engineering,twi:a.trainer,director:a.director,publish:a.publisher};
   for(const login of Object.values(actors))await ok('session',login);

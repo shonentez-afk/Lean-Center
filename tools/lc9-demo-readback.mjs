@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {pilotSql} from '../server/lc74-store.mjs';
 import {one} from '../src/core/primitives.js';
 import * as plan from './lc9-demo-plan.mjs';
+import {frvSummary} from '../src/modules/library/frv-summary.js';
 const root=process.argv[2];assert(root&&path.isAbsolute(root)&&/^lc9-demo-[a-zA-Z0-9_-]+$/.test(path.basename(root))&&await fs.realpath(root)===root,'Synthetic demo only');
 const report=JSON.parse(await fs.readFile(path.join(root,'INCOMPLETE.json'),'utf8'));
 assert.equal(report.scenario,plan.scenarioVersion);assert.equal(report.seed,plan.seed);
@@ -26,6 +27,20 @@ try{
  assert.deepEqual(actual,expected);
  console.log('LC95_RELEASE5B_FULL_YEAR_COUNTS_OK (generation only; independent acceptance still open)');
  assert.equal(report.historyWritten,true,'Full native replay did not finish');
+ // Every initial measured SOP and the explicit September revision must
+ // have real immutable origin rows; verify independently of writer receipts.
+ assert.equal(count('sop_frv_origin'),plan.frvs.length+plan.frvs.filter(f=>f.remeasured_on).length);
+ const measured=plan.frvs.find(f=>f.remeasured_on),sop=plan.sops.find(s=>s.key===measured.sop);
+ const originFor=version=>one(db,`SELECT o.study_id,o.source_sha256,r.id AS revision_id,f.context_json FROM document d
+  JOIN document_revision r ON r.document_id=d.id JOIN sop_frv_origin o ON o.revision_id=r.id
+  JOIN frv_study f ON f.id=o.study_id WHERE d.code=? AND r.version_no=? AND d.operation_id=f.operation_id`,[sop.code,version]);
+ const first=originFor(1),second=originFor(2);assert(first&&second);assert.equal(first.study_id,second.study_id);assert.notEqual(first.revision_id,second.revision_id);assert.notEqual(first.source_sha256,second.source_sha256);
+ const currentHash=JSON.parse(second.context_json).source.sha256;assert.equal(second.source_sha256,currentHash);assert.notEqual(first.source_sha256,currentHash);
+ for(const [row,seconds] of [[first,90],[second,60]]){
+  assert(/^[0-9a-f]{64}$/.test(row.source_sha256));const data=await fs.readFile(path.join(root,'data','documents',row.source_sha256+'.json'));
+  assert.equal(createHash('sha256').update(data).digest('hex'),row.source_sha256);assert.equal(frvSummary(JSON.parse(data.toString('utf8'))).after,seconds);
+ }
+ console.log('LC95_RELEASE5B_DEMO_FRV_ORIGINS_OK',JSON.stringify({origins:count('sop_frv_origin'),historical_seconds:90,current_seconds:60}));
  const self={reviewed:count('lc9_self_plan',"state='reviewed'"),submitted:count('lc9_self_plan',"state='submitted'")};assert.deepEqual(self,{reviewed:15,submitted:3});
  const money=state=>one(db,"SELECT count(*) n,coalesce(sum(gross_minor),0) gross,coalesce(sum(recurring_minor+investment_minor),0) cost,coalesce(sum(gross_minor-recurring_minor-investment_minor),0) net FROM economic_fact WHERE state=?",[state]);
  const confirmed=money('confirmed'),pending=money('draft');console.log('LC95_DEMO_SEMANTIC_SQLITE',JSON.stringify({self,confirmed,pending}));

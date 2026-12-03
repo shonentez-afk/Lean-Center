@@ -183,7 +183,7 @@ async function finalizeCandidate(){
   assert(restored.roleDashboardOptions(live.id,live.credential_revision).choices.some(ch=>ch.profile==='LC81_TWI_TWI_PORTAL_HEAD'));
  }finally{await restored.close();}
  report.checkpoint={sha256:copied.sha256,reopened:true};report.generationComplete=true;
- report.blocks.push({kind:'acceptance',reason:'Independent UI/export acceptance and exact new revision FRV origin binding remain open'});
+ report.blocks.push({kind:'acceptance',reason:'Independent UI/export acceptance and the manual FRV-to-new-revision editor path remain open'});
 }
 try{
  if(source){phase='restore-roster';await restoreRoster();}else{phase='setup';await setup();phase='roster';await roster();}

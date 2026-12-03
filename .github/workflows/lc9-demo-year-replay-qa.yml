@@ -33,7 +33,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
-          node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs
+          node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-frv-revise.test.mjs
           node --check tools/lc9-demo-readback.mjs
       - name: Native twelve-month synthetic replay and independent SQLite readback
         run: |
