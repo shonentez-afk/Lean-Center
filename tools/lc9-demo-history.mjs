@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {frvText,composeSop,impactDecision,timeline,plus} from './lc9-demo-timeline.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
+import {dashboardRoles,dashboardScope,instructorReadback,roiReadback} from './lc9-demo-verification.mjs';
 const idx=(xs,k='key')=>new Map(xs.map(p=>[p[k],p]));
 const config={followups:2,segments:[],realShow:null,realTry:null,hazardous:false};
 const qs=o=>new URLSearchParams(o).toString();
 export async function replayHistory(c){
- const {plan,report,setDay,label,ok,user,person,loginPerson,unitIds,placeIds,opIds,staff,grants,professionIds,positionIds,shiftIds,reporting,bootstrapHead,portal,access,grant,getId,personnelLink,note,say}=c;
+ const {plan,report,setDay,label,phaseTo,site,ok,user,person,loginPerson,unitIds,placeIds,opIds,staff,grants,professionIds,positionIds,shiftIds,reporting,bootstrapHead,portal,access,grant,getId,personnelLink,note,say}=c;
  const people=idx(plan.people.filter(p=>p.login),'login'),ops=idx(plan.operations),sops=idx(plan.sops),authors=idx(plan.sopAuthors,'sop'),auditPlan=idx(plan.auditPlan,'training'),practicalPlan=idx(plan.practicalPlan,'training'),approvals=idx(plan.approvalPlan,'sop');
  const docs=new Map(),revisions=new Map(),revisionTexts=new Map(),skills=new Map(),frvs=new Map(),auths=new Map(),trainings=new Map(),futureTrainings=new Map(),audits=new Map(),practicals=new Map(),tasks=new Map(),remarks=new Map(),selfs=new Map(),matrices=new Map(),effects=new Map(),transfers=new Map(),substitutions=new Map();
  const remember=(key,value)=>report.receipts[key]=value;
@@ -94,11 +95,46 @@ export async function replayHistory(c){
  for(const e of events){setDay(e.d);label(e.key);try{await e.fn();}finally{counts();}if(report.lastMonth!==c.day.slice(0,7)){report.lastMonth=c.day.slice(0,7);say('month',report.lastMonth);}}
  setDay(plan.calendar.slice);
  for(const p of plan.roi){label(p.key);const opts=await ok('roi/options',portal),available=opts.actions.filter(a=>a.unit_id===getId(unitIds,p.unit)),source=plan.tasks.find(t=>t.unit===p.unit&&(p.key!=='ROI-03'||t.state==='implemented')&&(!p.fact||t.state==='verified'&&t.created_on<'2026-11-01')&&available.some(x=>x.id===tasks.get(t.key)?.id));assert(source,'ROI requires available source '+p.key);const inputs={annualGross:p.plan?.gross??p.fact?.gross??1000,investment:p.plan?.cost??p.fact?.cost??0,annualCost:0},r=await ok('roi/create',portal,{study_id:null,action_id:getId(tasks,source.key),owner_id:loginPerson(plan.trainerOf(p.unit)).id,unit_id:getId(unitIds,p.unit),currency:'RUB',method:'direct',title:p.title,plan:inputs,plan_basis:note,review_due:'2026-12-20'});effects.set(p.key,r);if(p.fact){await ok('roi/measure',portal,{id:r.id,expected_revision:r.rev,inputs:{annualGross:p.fact.gross,investment:p.fact.cost,annualCost:0},evidence:note,action_ids:[getId(tasks,source.key)]});const v=await ok('roi/detail?id='+r.id,'demo.roi-register'),f=await ok('roi/change','demo.roi-register',{id:r.id,expected_revision:v.rev,command:'fact.create',fields:{period_from:'2026-11-01',period_to:'2026-11-30',gross_minor:p.fact.gross*100,recurring_minor:0,investment_minor:p.fact.cost*100,evidence:note}});if(p.fact.state==='confirmed'){const w=await ok('roi/detail?id='+r.id,'demo.roi-verify');await ok('roi/change','demo.roi-verify',{id:r.id,expected_revision:w.rev,command:'fact.confirm',fields:{fact_id:f.id,fact_rev:f.rev,note}});}}counts();}
- // Do not equate issued receipts with acceptance. Read actual role dashboards.
- for(const p of plan.people.filter(p=>p.login&&p.roles.some(r=>['unit_head','internal_trainer','production_head','production_director','commercial_director','director','twi_portal_head','chief_engineer','safety_head'].includes(r.key)))){label(p.login);const opts=await ok('center/role-options',p.login);report.roleChecks[p.login]=[];for(const choice of opts.choices){const view=await ok('center/role-view?'+qs({grant_id:choice.grant_id,unit_id:'',from:'2026-12-01',to:'2026-12-31'}),p.login);report.roleChecks[p.login].push({profile:choice.profile,sections:view.sections});}}
+ // Separate successful domain writes from readback. A failure below must
+ // never misrepresent a complete write phase as a completed acceptance.
  counts();
  for(const key of ['sops','revisions','frvs','assignments','audits','practicals','selfAssessments','tasks'])assert.equal(report.counts[key],plan.expectedCounts[key],key);
  for(const [key,n] of Object.entries({matrices:plan.matrixPeriods.length,roi:plan.roi.length,remarks:plan.remarkPlan.length,futureAssignments:plan.januaryPlans.length,transfers:plan.transfers.length,substitutions:plan.substitutions.length}))assert.equal(report.counts[key],n,key);
  report.historyWritten=true;
- report.blocks.push({kind:'acceptance',reason:'Independent role/UI readback, export, backup/restore, exact new revision FRV origin binding and temporary initial-head revocation remain open'});
+ phaseTo('role-readback');
+ report.verification={trainers:{},roi:null,accountsChecked:0,dashboardsChecked:0};
+ for(const p of plan.people.filter(p=>p.login)){
+  label(p.login);
+  const opts=await ok('center/role-options',p.login);assert.equal(opts.day,plan.calendar.slice,'Server as-of date');
+  const expected=p.roles.filter(r=>dashboardRoles.includes(r.key)).map(r=>'LC81_TWI_'+r.key.toUpperCase()+'|'+(r.area==='SITE'?site:getId(unitIds,r.area))).sort();
+  const actual=opts.choices.map(ch=>ch.profile+'|'+ch.unit_id).sort();
+  assert.deepEqual(actual,expected,'Unexpected dashboard choices for '+p.login);
+  report.verification.accountsChecked++;
+  report.roleChecks[p.login]=[];
+  for(const choice of opts.choices){
+   label(p.login+'|'+choice.profile);
+   const scope=dashboardScope(choice,opts.day),view=await ok('center/role-view?'+qs(scope),p.login);
+   assert.equal(view.day,opts.day);assert.equal(view.choice.grant_id,choice.grant_id);
+   report.roleChecks[p.login].push({profile:choice.profile,sections:view.sections,activity:view.activity??null});
+   report.verification.dashboardsChecked++;
+   if(choice.profile==='LC81_TWI_INTERNAL_TRAINER'){
+    const expected=plan.people.filter(x=>x.roles.some(r=>r.key==='instructor')&&plan.trainerOf(x.unit)===p.login).map(x=>({person_id:loginPerson(x.login).id,login:x.login,status:plan.expectedEngineering[x.login]??null}));
+    const evidence=await ok('center/role-evidence?'+qs({...scope,section:'instructors',status:''}),p.login);
+    // Record actual non-personal counts first for diagnostics even on mismatch.
+    const s=view.sections.find(x=>x.id==='instructors');
+    report.verification.trainers[p.login]={total:s?.total??null,statuses:Object.fromEntries((s?.statuses??[]).map(x=>[x.key,x.count]))};
+    report.verification.trainers[p.login]=instructorReadback(view,evidence,expected);
+   }
+  }
+ }
+ phaseTo('roi-readback');label('ROI-REPORT');
+ const money=await ok('center/view?'+qs({kind:'analytics.read',unit_id:'',from:plan.calendar.from,to:plan.calendar.slice}),portal);
+ const mine=await ok('roi/fact-queue?mode=mine&offset=0','demo.roi-register'),review=await ok('roi/fact-queue?mode=review&offset=0','demo.roi-verify');
+ report.verification.roi=roiReadback(money,mine,review,getId(effects,'ROI-02'));
+ const nonFinancial=await ok('center/view?'+qs({kind:'analytics.read',unit_id:'',from:plan.calendar.from,to:plan.calendar.slice}),'demo.director');
+ assert.equal(nonFinancial.currencies,null,'Money must not leak to director without finance scope');
+ await assert.rejects(ok('roi/fact-queue?mode=review&offset=0','demo.roi-register'),e=>e.status===403);
+ await assert.rejects(ok('roi/fact-queue?mode=mine&offset=0','demo.roi-verify'),e=>e.status===403);
+ report.roleReadbackComplete=true;
+
 }

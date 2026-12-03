@@ -33,7 +33,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
-          node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs
+          node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs
           node --check tools/lc9-demo-readback.mjs
       - name: Native twelve-month synthetic replay and independent SQLite readback
         run: |
@@ -42,7 +42,7 @@ jobs:
           temp="$(mktemp -d "$RUNNER_TEMP/lc9-qa-XXXXXXXX")"
           trap 'rm -rf -- "$temp"' EXIT
           demo="$temp/lc9-demo-ci"
-          # The generator deliberately returns 1 for an unaccepted candidate.
+          # Exit 0 means generated candidate only, never manual acceptance.
           # Never publish the raw log, database or credentials.
           set +e
           node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1
@@ -50,4 +50,5 @@ jobs:
           set -e
           echo "Replay exit: $rc (independent acceptance remains open)"
           node tools/lc9-demo-readback.mjs "$demo"
+          test "$rc" -eq 0
           git diff --exit-code -- package-lock.json

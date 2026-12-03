@@ -36,7 +36,7 @@ async function open(opts={}){store=await openSecureQA({dataDir,nativeOnly:true,.
 async function serve(){server=createSecureQAServer({store,origin,cloudAiEnabled:false,editorAiEnabled:false});await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port+'/api/lc81/';epoch++;}
 async function stop(){if(server){await new Promise(r=>{server.close(r);server.closeAllConnections?.()});server=null;}await store?.close();store=null;}
 async function request(route,u,body){assert(!interrupted,'Interrupted at command boundary');tick();return fetch(base+route,{headers:{origin,'x-lc81-request':'1','content-type':'application/json',...(u?.cookie?{cookie:u.cookie}:{})},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(120000)});}
-async function checked(r,route,login){if(r.status!==200){const data=await r.json().catch(()=>({}));const e=new Error(route+' '+(login??'')+' '+r.status+' '+String(data.error??'').slice(0,220));e.status=r.status;throw e;}return r.json();}
+async function checked(r,route,login){if(r.status!==200){const data=await r.json().catch(()=>({}));const e=new Error(route+' '+(login??'')+' '+r.status+' '+String(data.error??'').slice(0,220));e.status=r.status;e.route=route.split('?')[0];throw e;}return r.json();}
 async function authenticate(u){u.cookie=null;const r=await request('login',null,{login:u.login,password:u.password});u.user=(await checked(r,'login',u.login)).user;u.cookie=r.headers.get('set-cookie').split(';')[0];u.epoch=epoch;u.day=day;u.id=u.user.id;}
 async function login(u){await authenticate(u);if(u.user.password_change_required){const next=secret();await checked(await request('password/change',u,{current_password:u.password,new_password:next}),'password/change',u.login);u.password=next;await authenticate(u);}assert(!u.user.password_change_required,u.login);}
 async function ok(route,u,body){if(typeof u==='string')u=user(u);if(u&&(u.epoch!==epoch||u.day!==day))await login(u);return checked(await request(route,u,body),route,u?.login);}
@@ -156,8 +156,38 @@ async function checkpointRoster(){
  await fs.writeFile(path.join(snapshot,'private-logins.json'),JSON.stringify(accountSecrets(),null,2)+'\n',{mode:0o600,flag:'wx'});
  await open();await serve();
 }
+async function finalizeCandidate(){
+ // The broad initial unit-head grant is a fixture-only write authority.
+ // Resolve its exact grant through the live account, even after roster restore.
+ phase='owner-cleanup';operationLabel='demo.bootstrap-head';
+ const opts=await ok('center/role-options',bootstrapHead),choices=opts.choices;
+ assert.equal(choices.length,1);const choice=choices[0];
+ assert.equal(choice.profile,'LC81_TWI_UNIT_HEAD');assert.equal(choice.unit_id,getId(unitIds,'BASE'));
+ await stop();await open({ownerMaintenance:true});
+ const revoked=await store.lc9OwnerWorkRevoke({grant_id:choice.grant_id,reason:'DEMO: completed initial fixture responsibilities',confirmed:true});
+ assert.equal(revoked.id,choice.grant_id);assert.equal(revoked.state,'revoked');
+ await stop();await open();await serve();await login(bootstrapHead);
+ assert.deepEqual(bootstrapHead.user.permissions,[]);
+ assert.deepEqual((await ok('center/role-options',bootstrapHead)).choices,[]);
+ await assert.rejects(ok('center/role-view?'+new URLSearchParams({grant_id:choice.grant_id,unit_id:'',from:day.slice(0,7)+'-01',to:day}),bootstrapHead),e=>e.status===403);
+ report.ownerCleanupComplete=true;
+ // A private checkpoint, not a second stand. Verify reopen and exact SHA.
+ phase='checkpoint';operationLabel='FINAL-COPY';
+ await stop();await open();const backup=path.join(root,'backup');const copied=await store.copyCheckpoint(backup);await stop();
+ const bytes=await fs.readFile(path.join(backup,'secure.lc81'));assert.equal(createHash('sha256').update(bytes).digest('hex'),copied.sha256);
+ const restored=await openSecureQA({dataDir:backup,nativeOnly:true});
+ try{
+  const retired=restored.authenticate(bootstrapHead.login,bootstrapHead.password);assert(retired);assert.deepEqual(retired.permissions,[]);
+  assert.deepEqual(restored.roleDashboardOptions(retired.id,retired.credential_revision).choices,[]);
+  const live=restored.authenticate(portal.login,portal.password);assert(live&&!live.password_change_required);
+  assert(restored.roleDashboardOptions(live.id,live.credential_revision).choices.some(ch=>ch.profile==='LC81_TWI_TWI_PORTAL_HEAD'));
+ }finally{await restored.close();}
+ report.checkpoint={sha256:copied.sha256,reopened:true};report.generationComplete=true;
+ report.blocks.push({kind:'acceptance',reason:'Independent UI/export acceptance and exact new revision FRV origin binding remain open'});
+}
 try{
  if(source){phase='restore-roster';await restoreRoster();}else{phase='setup';await setup();phase='roster';await roster();}
- phase='roster-role-check';await verifyMasterRoster();phase='roster-checkpoint';await checkpointRoster();phase='timeline';await replayHistory({plan,report,setDay,get day(){return day},label:key=>operationLabel=key,ok,user,person,loginPerson,unitIds,placeIds,opIds,staff,grants,professionIds,positionIds,shiftIds,reporting,bootstrapHead,portal,access,grant,getId,personnelLink,note,say});
-}catch(e){report.blocks.push({phase,key:operationLabel,day,reason:String(e.message).slice(0,500)});console.error('LC9_DEMO_INCOMPLETE',phase,operationLabel,day,String(e.message).slice(0,500));}
-finally{await stop();mock.timers.reset();report.counts={...report.counts,people:staff.size,accounts:[...users.values()].filter(u=>u.id).length,workplaces:placeIds.size,operations:opIds.size};await writePrivate('private-logins.json',accountSecrets());await writePrivate('INCOMPLETE.json',report);process.exitCode=1;}
+ phase='roster-role-check';await verifyMasterRoster();phase='roster-checkpoint';await checkpointRoster();phase='timeline';await replayHistory({plan,report,setDay,get day(){return day},phaseTo:value=>phase=value,site,label:key=>operationLabel=key,ok,user,person,loginPerson,unitIds,placeIds,opIds,staff,grants,professionIds,positionIds,shiftIds,reporting,bootstrapHead,portal,access,grant,getId,personnelLink,note,say});
+ await finalizeCandidate();
+}catch(e){report.blocks.push({phase,key:operationLabel,day,route:e.route??null,httpStatus:e.status??null,code:e.code??null,reason:String(e.message).slice(0,500)});console.error('LC9_DEMO_INCOMPLETE',phase,operationLabel,day,String(e.message).slice(0,500));}
+finally{await stop();mock.timers.reset();report.counts={...report.counts,people:staff.size,accounts:[...users.values()].filter(u=>u.id).length,workplaces:placeIds.size,operations:opIds.size};await writePrivate('private-logins.json',accountSecrets());await writePrivate('INCOMPLETE.json',report);process.exitCode=report.generationComplete?0:1;}
