@@ -27,3 +27,44 @@ export function roiReadback(view,mine,review,registered){
  assert.equal(mine.items[0].id,review.items[0].id);
  return {confirmed_count:2,confirmed_net_minor:6500000,pending_count:1,pending_net_minor:4500000};
 }
+
+
+// Actual leadership evidence on the five named shifts. Join by domain IDs
+// returned by the writer; no identity/name guessing or browser-time filtering.
+export function shiftTrainingReadback(view,evidence,expected){
+ const section=view.sections.find(s=>s.id==='shift_training');
+ assert(section?.availability==='available','Shift training section restricted');
+ const rows=Object.values(expected).flatMap(x=>x.rows);
+ const byId=new Map(evidence.items.map(x=>[x.key,x]));
+ assert.equal(section.total,rows.length,'Shift training total');
+ assert.equal(evidence.total,rows.length,'Shift evidence total');
+ assert.equal(evidence.items.length,rows.length,'Shift evidence rows');
+ assert.equal(byId.size,rows.length,'Duplicate shift training evidence');
+ assert.equal(new Set(rows.map(x=>x.id)).size,rows.length,'Duplicate expected shift assignment');
+ for(const [key,group] of Object.entries(expected)){
+  for(const row of group.rows){
+   const actual=byId.get(row.id);
+   assert(actual,key+' expected assignment missing: '+row.key);
+   assert.equal(actual.source?.type,'training',row.key);
+   assert.equal(actual.source?.id,row.id,row.key);
+   assert.equal(actual.unit_id,group.unit_id,row.key+' unit');
+   assert.equal(actual.person_id,row.person_id,row.key+' learner');
+   assert.equal(actual.status,row.status,row.key+' status');
+  }
+ }
+ for(const k of ['fact','no_fact','overdue'])assert.equal(section.statuses.find(s=>s.key===k)?.count,rows.filter(x=>x.status===k).length,k+' shift total');
+ const activities=view.activity.filter(x=>x.cohort.kind==='shift');
+ assert.equal(activities.length,Object.keys(expected).length,'Unexpected number of shift activity cohorts');
+ const result={};
+ for(const [key,group] of Object.entries(expected)){
+  const a=activities.filter(x=>x.cohort.shift_id===group.shift_id&&x.cohort.unit_id===group.unit_id);
+  assert.equal(a.length,1,key+' activity cohort');
+  assert.equal(a[0].availability,'available',key+' activity restricted');
+  const statuses=Object.fromEntries(['overdue','no_fact','fact'].map(k=>[k,group.rows.filter(x=>x.status===k).length]));
+  for(const [k,n] of [['training_late',statuses.overdue],['actual_instructions',statuses.fact]]){
+   const m=a[0].metrics.find(x=>x.key===k);assert(m,key+' missing '+k);assert.equal(m.value,n,key+' '+k);assert.equal(m.records,n,key+' '+k+' record count');
+  }
+  result[key]={statuses,actual_instructions:statuses.fact,training_late:statuses.overdue};
+ }
+ return result;
+}

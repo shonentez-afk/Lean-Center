@@ -6,7 +6,7 @@ import path from 'node:path';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
-import {dashboardScope,instructorReadback,roiReadback} from '../tools/lc9-demo-verification.mjs';
+import {dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from '../tools/lc9-demo-verification.mjs';
 const secret=()=>randomBytes(24).toString('base64url'),origin='https://qa.invalid';
 test('Native as-of dashboard, initial head revoke and offline checkpoint reopen',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-demo-final-')),dataDir=path.join(root,'data'),backup=path.join(root,'backup');
@@ -43,4 +43,17 @@ test('Readback checks exact cohorts, independently confirmed money and pending q
  assert.equal(instructorReadback(view,{total:2,items},expected).total,2);assert.throws(()=>instructorReadback(view,{total:2,items:[items[0],items[0]]},expected));assert.throws(()=>instructorReadback(view,{total:2,items},[{...expected[0],status:'fact'},expected[1]]));
  const report={currencies:[{currency:'RUB',count:2,gross:14000000,recurring:0,investment:7500000,net:6500000}],draft_currencies:[{currency:'RUB',count:1,gross:7000000,recurring:0,investment:2500000,net:4500000}]},q={total:1,items:[{id:'x',effect_id:'r',net_minor:4500000}]};
  assert.equal(roiReadback(report,q,q,'r').confirmed_net_minor,6500000);assert.throws(()=>roiReadback({...report,currencies:[{...report.currencies[0],net:11000000}]},q,q,'r'));assert.throws(()=>roiReadback(report,q,{total:0,items:[]},'r'));
+});
+
+
+test('Shift contrast compares exact sources, scope, status, and contributions',()=>{
+ const expected={'SHOP-A':{unit_id:'u',shift_id:'a',rows:[{key:'T1',id:'1',person_id:'p1',status:'fact'}]},'SHOP-B':{unit_id:'u',shift_id:'b',rows:[{key:'T2',id:'2',person_id:'p2',status:'overdue'}]},'SHOP-C':{unit_id:'u',shift_id:'c',rows:[{key:'T3',id:'3',person_id:'p3',status:'no_fact'}]}};
+ const rows=Object.values(expected).flatMap(g=>g.rows.map(r=>({key:r.id,source:{type:'training',id:r.id},unit_id:g.unit_id,person_id:r.person_id,status:r.status})));
+ const evidence={total:rows.length,items:rows};
+ const view={sections:[{id:'shift_training',availability:'available',total:3,statuses:['overdue','no_fact','fact'].map(key=>({key,count:1}))}],activity:Object.values(expected).map(g=>({cohort:{kind:'shift',unit_id:g.unit_id,shift_id:g.shift_id},availability:'available',metrics:[['actual_instructions','fact'],['training_late','overdue']].map(([key,status])=>({key,value:g.rows.filter(x=>x.status===status).length,records:g.rows.filter(x=>x.status===status).length}))}))};
+ assert.equal(shiftTrainingReadback(view,evidence,expected)['SHOP-A'].actual_instructions,1);
+ for(const patch of [{status:'overdue'},{person_id:'other'},{unit_id:'other'},{source:{type:'training',id:'other'}}])assert.throws(()=>shiftTrainingReadback(view,{...evidence,items:[{...rows[0],...patch},...rows.slice(1)]},expected));
+ const wrong=structuredClone(view);wrong.activity[0].metrics[0].value=0;assert.throws(()=>shiftTrainingReadback(wrong,evidence,expected));
+ const restricted=structuredClone(view);restricted.activity[0].availability='restricted';assert.throws(()=>shiftTrainingReadback(restricted,evidence,expected));
+ assert.throws(()=>shiftTrainingReadback(view,{total:3,items:[rows[0],rows[0],rows[2]]},expected));
 });

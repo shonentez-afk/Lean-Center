@@ -25,6 +25,11 @@ try{
  for(const b of report.blocks??[])console.log('LC95_DEMO_BLOCK',JSON.stringify({phase:safe(b.phase),key:safe(b.key),day:safe(b.day),kind:safe(b.kind),route:typeof b.route==='string'&&/^[a-z0-9/-]{1,80}$/.test(b.route)?b.route:null,httpStatus:Number.isInteger(b.httpStatus)?b.httpStatus:null,code:safe(b.code)}));
  const e=plan.expectedCounts;const expected={people:e.people,accounts:plan.people.filter(p=>p.login).length,places:e.places,operations:e.operations,sops:e.sops,revisions:e.revisions,frvs:e.frvs,assignments:e.assignments,futureAssignments:plan.januaryPlans.length,audits:e.audits,practicals:e.practicals,selfAssessments:e.selfAssessments,tasks:e.tasks,matrices:plan.matrixPeriods.filter(x=>x.month<'2027-01').length,januaryDrafts:plan.matrixPeriods.filter(x=>x.month==='2027-01').length,roi:plan.roi.length};
  assert.deepEqual(actual,expected);
+ const cancelled=count('training_assignment',"assigned_on LIKE '2026-%' AND state='cancelled'"),completed=count('training_assignment',"assigned_on LIKE '2026-%' AND state='completed'");
+ assert.equal(cancelled,plan.trainingPlan.filter(t=>t.state==='cancelled').length);
+ assert.equal(completed,plan.trainingPlan.filter(t=>t.state==='completed').length);
+ assert.equal(one(db,"SELECT count(*) n FROM training_session s JOIN training_assignment t ON t.id=s.assignment_id WHERE t.assigned_on LIKE '2026-%' AND t.state='cancelled'").n,0,'Cancelled unstarted assignment unexpectedly has training facts');
+ console.log('LC95_RELEASE5B_DEMO_TRAINING_STATES_OK',JSON.stringify({cancelled,completed}));
  console.log('LC95_RELEASE5B_FULL_YEAR_COUNTS_OK (generation only; independent acceptance still open)');
  assert.equal(report.historyWritten,true,'Full native replay did not finish');
  // Every initial measured SOP and the explicit September revision must
@@ -45,9 +50,20 @@ try{
  const money=state=>one(db,"SELECT count(*) n,coalesce(sum(gross_minor),0) gross,coalesce(sum(recurring_minor+investment_minor),0) cost,coalesce(sum(gross_minor-recurring_minor-investment_minor),0) net FROM economic_fact WHERE state=?",[state]);
  const confirmed=money('confirmed'),pending=money('draft');console.log('LC95_DEMO_SEMANTIC_SQLITE',JSON.stringify({self,confirmed,pending}));
  assert.deepEqual(confirmed,{n:2,gross:14000000,cost:7500000,net:6500000});assert.deepEqual(pending,{n:1,gross:7000000,cost:2500000,net:4500000});
- const v=report.verification??{};console.log('LC95_DEMO_ROLE_READBACK',JSON.stringify({accountsChecked:Number.isInteger(v.accountsChecked)?v.accountsChecked:null,dashboardsChecked:Number.isInteger(v.dashboardsChecked)?v.dashboardsChecked:null,trainers:v.trainers??{},roi:v.roi??null}));
+ const v=report.verification??{};console.log('LC95_DEMO_ROLE_READBACK',JSON.stringify({accountsChecked:Number.isInteger(v.accountsChecked)?v.accountsChecked:null,dashboardsChecked:Number.isInteger(v.dashboardsChecked)?v.dashboardsChecked:null,trainers:v.trainers??{},shifts:v.shifts??{},roi:v.roi??null}));
  assert.equal(report.roleReadbackComplete,true,'Role and ROI readback did not finish');
  assert.equal(v.accountsChecked,expected.accounts);
+ assert.equal(v.dashboardsChecked,24);
+ const statusKeys=['overdue','no_fact','no_assignment','fact'];
+ for(const login of ['demo.trainer-engineering','demo.trainer-production','demo.trainer-commercial']){
+  const teachers=plan.people.filter(p=>p.roles.some(r=>r.key==='instructor')&&plan.trainerOf(p.unit)===login);
+  assert.deepEqual(v.trainers[login],{total:teachers.length,statuses:Object.fromEntries(statusKeys.map(k=>[k,teachers.filter(p=>plan.expectedInstructors[p.login]===k).length]))});
+ }
+ for(const [login,prefix] of [['demo.shop','SHOP-'],['demo.production','SHOP-'],['demo.commercial','WAREHOUSE-']]){
+  const expectedShifts=Object.fromEntries(Object.entries(plan.expectedShiftTraining).filter(([k])=>k.startsWith(prefix)).map(([k,states])=>[k,{statuses:Object.fromEntries(['overdue','no_fact','fact'].map(s=>[s,states[s].length])),actual_instructions:states.fact.length,training_late:states.overdue.length}]));
+  assert.deepEqual(v.shifts?.[login],expectedShifts,login+' shift contrast');
+ }
+ console.log('LC95_RELEASE5B_ALL_INSTRUCTORS_AND_FIVE_SHIFTS_OK');
  const retired=one(db,"SELECT count(*) n FROM lc81_grant g JOIN lc81_account a ON a.id=g.account_id JOIN business_role r ON r.id=g.role_id WHERE a.login='demo.bootstrap-head' AND r.code='LC81_TWI_UNIT_HEAD' AND g.state='revoked'").n;
  assert.equal(retired,1);assert.equal(one(db,"SELECT count(*) n FROM lc81_grant g JOIN lc81_account a ON a.id=g.account_id WHERE a.login='demo.bootstrap-head' AND g.state='active'").n,0);
  assert.equal(report.ownerCleanupComplete,true);assert.equal(report.generationComplete,true);

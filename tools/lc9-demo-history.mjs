@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {frvText,composeSop,impactDecision,timeline,plus} from './lc9-demo-timeline.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
-import {dashboardRoles,dashboardScope,instructorReadback,roiReadback} from './lc9-demo-verification.mjs';
+import {dashboardRoles,dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from './lc9-demo-verification.mjs';
 const idx=(xs,k='key')=>new Map(xs.map(p=>[p[k],p]));
 const config={followups:2,segments:[],realShow:null,realTry:null,hazardous:false};
 const qs=o=>new URLSearchParams(o).toString();
@@ -56,7 +56,7 @@ export async function replayHistory(c){
   const authority=await authFor(t),r=revisions.get(t.revision),options=await ok('training/options?operation_id='+getId(opIds,t.operation),t.trainer),scale=options.scales[0].id;
   const x=await ok('training/create',t.trainer,{operation_id:getId(opIds,t.operation),trainee_id:loginPerson(t.learner).id,authorization_id:authority,revision_id:r.revision_id,skill_id:getId(skills,t.operation),scale_id:scale,target_level:t.targetLevel,assigned_on:t.assigned_on,due_on:t.due_on,reason:note,variant:'classic',method_config:config,plan_reviewed:true,scenario:'development',...(t.retrainingSource?{retraining_source_id:getId(trainings,t.retrainingSource)}:{})});(future?futureTrainings:trainings).set(t.key,x);if(future){const d=await ok('training/detail?id='+x.id,t.trainer);assert.equal(d.state,'planned');remember(t.key,{id:x.id,assigned_on:t.assigned_on,due_on:t.due_on,state:d.state});return;}
   const detail=u=>ok('training/detail?id='+x.id,u),command=async(u,command,fields)=>ok('training/change',u,{id:x.id,expected_revision:(await detail(u)).rev,command,fields});
-  if(t.state==='cancelled'){await command(t.trainer,'cancel',{reason:note});return;}
+  if(t.state==='cancelled'){await command(t.trainer,'cancel',{reason:t.cancellationReason??note});assert.equal((await detail(t.trainer)).state,'cancelled');return;}
   if(t.state==='open')return;
   const p=people.get(t.responsible),shift=p.roles.find(r=>r.key==='shift_head');
   if(shift){const d=await detail(t.trainer),pr=await ok('training/plan-create',t.trainer,{title:'DEMO '+t.key,from:c.day,to:c.day,rows:[{id:x.id,rev:d.rev}]});await ok('lc9/shift-plan-approve',t.responsible,{grant_id:getId(grants,t.responsible+'|shift_head|'+shift.area+'|'+shift.shift),id:pr.id,note});await ok('training/plan-approve',t.head,{id:pr.id,kind:'head',note});}
@@ -104,7 +104,7 @@ export async function replayHistory(c){
  for(const [key,n] of Object.entries({matrices:plan.matrixPeriods.length,roi:plan.roi.length,remarks:plan.remarkPlan.length,futureAssignments:plan.januaryPlans.length,transfers:plan.transfers.length,substitutions:plan.substitutions.length}))assert.equal(report.counts[key],n,key);
  report.historyWritten=true;
  phaseTo('role-readback');
- report.verification={trainers:{},roi:null,accountsChecked:0,dashboardsChecked:0};
+ report.verification={trainers:{},shifts:{},roi:null,accountsChecked:0,dashboardsChecked:0};
  for(const p of plan.people.filter(p=>p.login)){
   label(p.login);
   const opts=await ok('center/role-options',p.login);assert.equal(opts.day,plan.calendar.slice,'Server as-of date');
@@ -120,12 +120,30 @@ export async function replayHistory(c){
    report.roleChecks[p.login].push({profile:choice.profile,sections:view.sections,activity:view.activity??null});
    report.verification.dashboardsChecked++;
    if(choice.profile==='LC81_TWI_INTERNAL_TRAINER'){
-    const expected=plan.people.filter(x=>x.roles.some(r=>r.key==='instructor')&&plan.trainerOf(x.unit)===p.login).map(x=>({person_id:loginPerson(x.login).id,login:x.login,status:plan.expectedEngineering[x.login]??null}));
+    const expected=plan.people.filter(x=>x.roles.some(r=>r.key==='instructor')&&plan.trainerOf(x.unit)===p.login).map(x=>({person_id:loginPerson(x.login).id,login:x.login,status:plan.expectedInstructors[x.login]}));
     const evidence=await ok('center/role-evidence?'+qs({...scope,section:'instructors',status:''}),p.login);
     // Record actual non-personal counts first for diagnostics even on mismatch.
     const s=view.sections.find(x=>x.id==='instructors');
     report.verification.trainers[p.login]={total:s?.total??null,statuses:Object.fromEntries((s?.statuses??[]).map(x=>[x.key,x.count]))};
     report.verification.trainers[p.login]=instructorReadback(view,evidence,expected);
+   }
+   if((p.login==='demo.shop'&&choice.profile==='LC81_TWI_PRODUCTION_HEAD')||(p.login==='demo.production'&&choice.profile==='LC81_TWI_PRODUCTION_DIRECTOR')||(p.login==='demo.commercial'&&choice.profile==='LC81_TWI_COMMERCIAL_DIRECTOR')){
+    const scopePrefix=p.login==='demo.commercial'?'WAREHOUSE-':'SHOP-';
+    const allPlans=idx([...plan.trainingPlan,...plan.januaryPlans]);
+    const expected=Object.fromEntries(Object.entries(plan.expectedShiftTraining).filter(([k])=>k.startsWith(scopePrefix)).map(([k,states])=>{
+     const unit=k.slice(0,k.lastIndexOf('-'));
+     return [k,{unit_id:getId(unitIds,unit),shift_id:getId(shiftIds,k),rows:Object.entries(states).flatMap(([status,keys])=>keys.map(key=>{
+      const t=allPlans.get(key);assert(t,key);
+      return {key,id:getId(t.notCountedInYear?futureTrainings:trainings,key),person_id:loginPerson(t.learner).id,status};
+     }))}];
+    }));
+    const firstPage=await ok('center/role-evidence?'+qs({...scope,section:'shift_training',status:'',offset:0}),p.login);
+    const evidence={...firstPage,items:[...firstPage.items]};
+    for(let offset=firstPage.items.length;offset<firstPage.total;){
+     const page=await ok('center/role-evidence?'+qs({...scope,section:'shift_training',status:'',offset}),p.login);
+     assert.equal(page.total,firstPage.total);assert(page.items.length>0,'Missing shift evidence page');evidence.items.push(...page.items);offset+=page.items.length;
+    }
+    report.verification.shifts[p.login]=shiftTrainingReadback(view,evidence,expected);
    }
   }
  }

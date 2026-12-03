@@ -51,11 +51,21 @@ test('SOP revisions, exact queue scenarios and coherent yearly history',()=>{
  assert(p.januaryPlans.every(x=>x.due_on>'2026-12-31'&&x.notCountedInYear));
 });
 test('Reference role filters and confirmed ROI are expectations, not database results',()=>{
- const result={};for(const login of Object.keys(p.expectedEngineering)){
-  const active=p.trainingPlan.filter(t=>t.instructor===login&&t.state!=='cancelled'&&(t.state!=='completed'||t.assigned_on.startsWith('2026-12')||t.due_on.startsWith('2026-12')));
-  result[login]=!active.length?'no_assignment':active.some(t=>t.state!=='completed'&&t.due_on<day)?'overdue':active.some(t=>['no_fact','open','overdue'].includes(t.state))?'no_fact':'fact';
+ const source=[...p.trainingPlan,...p.januaryPlans],status=t=>t.state==='cancelled'?null:t.state==='completed'?(t.assigned_on.startsWith('2026-12')||t.due_on.startsWith('2026-12')?'fact':null):t.due_on<day?'overdue':['intro','audit_only'].includes(t.state)?'fact':'no_fact';
+ const active=source.map(t=>({...t,status:status(t)})).filter(t=>t.status!==null);
+ const result={};for(const login of Object.keys(p.expectedInstructors)){
+  const rows=active.filter(t=>t.instructor===login);
+  result[login]=!rows.length?'no_assignment':rows.some(t=>t.status==='overdue')?'overdue':rows.some(t=>t.status==='no_fact')?'no_fact':'fact';
  }
- assert.deepEqual(result,p.expectedEngineering);
+ assert.deepEqual(result,p.expectedInstructors);
+ assert.deepEqual(Object.keys(p.expectedInstructors).sort(),teachers.map(x=>x.login).sort());
+ for(const [key,states] of Object.entries(p.expectedShiftTraining)){
+  const [unit,shift]=key.split('-'),actual=active.filter(t=>t.unit===unit&&logins.get(t.learner).shift===shift);
+  assert.deepEqual(Object.fromEntries(['fact','no_fact','overdue'].map(s=>[s,actual.filter(t=>t.status===s).map(t=>t.key).sort()])),Object.fromEntries(Object.entries(states).map(([s,keys])=>[s,[...keys].sort()])),key);
+ }
+ const withdrawn=p.trainingPlan.filter(t=>t.cancellationReason);
+ assert.equal(withdrawn.length,23);assert(withdrawn.every(t=>t.state==='cancelled'&&!p.auditPlan.some(a=>a.training===t.key)&&!p.practicalPlan.some(a=>a.training===t.key)));
+ assert.deepEqual(p.januaryPlans.map(t=>t.instructor),['demo.shop-03','demo.shop-04','demo.shop-02']);
  const confirmed=p.roi.filter(r=>r.fact?.state==='confirmed');assert.equal(confirmed.length,2);assert.equal(confirmed.reduce((n,r)=>n+r.fact.gross,0),140000);assert.equal(confirmed.reduce((n,r)=>n+r.fact.cost,0),75000);assert.equal(confirmed.reduce((n,r)=>n+r.fact.gross-r.fact.cost,0),65000);assert(confirmed.some(x=>x.fact.gross<x.fact.cost));assert(p.roi.some(x=>x.fact?.state==='registered'));assert(p.roi.some(x=>x.plan?.cost===0&&x.fact===null));
 });
 

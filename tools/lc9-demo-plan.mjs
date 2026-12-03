@@ -1,7 +1,7 @@
 // RELEASE-5B full-year fictional scenario input, not a database or seed bypass.
 // IDs below identify scenarios; actual domain IDs are returned by validated commands.
 // No passwords, credentials, real people or runtime effects in this module.
-export const scenarioVersion='LC9-DEMO-2026-v1';
+export const scenarioVersion='LC9-DEMO-2026-v2';
 export const seed=20261202;
 export const calendar=Object.freeze({from:'2026-01-01',slice:'2026-12-02',next:'2027-01',zone:'Asia/Novokuznetsk',grantEnd:'2027-12-31'});
 const unit=(key,parent,name,kind,branch,bucket,headcount=0,places=0,operations=0)=>({key,parent,code:'DEMO-'+key,name,kind,branch,bucket,headcount,places,operations});
@@ -116,6 +116,20 @@ export const sops=[...queue.map(([operation,revisions,final])=>({operation,revis
 export const frvs=units.filter(u=>u.operations).flatMap(u=>sops.filter(s=>s.unit===u.key&&s.final==='effective').slice(0,2)).map((s,i)=>({key:'FRV-'+number(i+1,3),operation:s.operation,sop:s.key,state:i===0?'remeasured':i===1?'draft':'final',measured_on:'2026-01-02',...(i===0?{remeasured_on:'2026-09-05'}:{})}));
 export const trainerOf=unit=>['MECH','ENERGY','ELECTRO'].includes(unit)?'demo.trainer-engineering':['SHOP','WASTE','INSUL'].includes(unit)?'demo.trainer-production':unit==='WAREHOUSE'?'demo.trainer-commercial':null;
 export const expectedEngineering=Object.freeze({'demo.mech-01':'overdue','demo.mech-02':'no_fact','demo.mech-03':'no_assignment','demo.mech-04':'fact','demo.mech-05':'fact','demo.energy-01':'fact','demo.energy-02':'no_fact','demo.electro-01':'overdue','demo.electro-02':'no_assignment'});
+// Deliberate as-of contrast. A fact is registered introductory training,
+// not qualification, a permit, or successful completion of the whole cycle.
+export const expectedProduction=Object.freeze({'demo.shop-01':'fact','demo.shop-02':'overdue','demo.shop-03':'no_fact','demo.shop-04':'overdue','demo.waste-01':'no_assignment','demo.insulation-01':'overdue'});
+export const expectedCommercial=Object.freeze({'demo.logistics-01':'fact','demo.logistics-02':'overdue'});
+export const expectedInstructors=Object.freeze({...expectedEngineering,...expectedProduction,...expectedCommercial});
+// Exact December source scenarios in each current shift. The shift heads'
+ // superiors must receive these real assignments, not fabricated KPI values.
+export const expectedShiftTraining=Object.freeze({
+ 'SHOP-A':{fact:['TWI-119'],no_fact:[],overdue:['TWI-026','TWI-074']},
+ 'SHOP-B':{fact:[],no_fact:['TWI-120','JAN-PLAN-003'],overdue:['TWI-008','TWI-016','TWI-024','TWI-048','TWI-056','TWI-064','TWI-088','TWI-096']},
+ 'SHOP-C':{fact:[],no_fact:['TWI-116','JAN-PLAN-001'],overdue:[]},
+ 'WAREHOUSE-A':{fact:['TWI-117'],no_fact:[],overdue:[]},
+ 'WAREHOUSE-B':{fact:[],no_fact:['TWI-118'],overdue:['TWI-006','TWI-038','TWI-046','TWI-054','TWI-078','TWI-086','TWI-094']}
+});
 export const months=Array.from({length:12},(_,i)=>'2026-'+number(i+1));
 export const matrixPeriods=units.filter(u=>u.operations).flatMap(u=>[...months,calendar.next].map(month=>({unit:u.key,month,state:month===calendar.next?'draft':month===months[11]?'current':'historical'})));
 export const roi=[
@@ -163,8 +177,13 @@ function add({on,state,teacher,teachersPool=teachers,operation=null,repeat=null,
  if(!selected)throw Error('No unused trainee/operation pair: '+on+' '+state+' '+(teacher?.login??''));
  const {p,s}=selected,revision=revisionOn(s,on);
  if(!revision)throw Error('SOP not yet effective for '+s.key+' '+on);
+ // Resolve only the synthetic unstarted historical plans for the contrast
+ // cohort. Leave all registered sessions, audits and assessments untouched.
+ const resolved=state==='open'&&['fact','no_fact','no_assignment'].includes(expectedInstructors[chosen.login]);
+ if(resolved)state='cancelled';
  const key='TWI-'+number(trainingPlan.length+1,3);
  const entry={key,month,assigned_on:on,due_on:due_on??dayPlus(on,state==='intro'||state==='no_fact'?18:10),state,unit:chosen.unit,operation:s.operation,sop:s.key,revision,instructor:chosen.login,learner:p.login,trainer:trainerOf(chosen.unit),responsible:responsible(p.unit,p.shift),head:approver(p.unit),targetLevel:p.login==='demo.head-learner'?3:2,...(repeat?{retrainingSource:repeat.key}:{})};
+ if(resolved)entry.cancellationReason='DEMO: unstarted assignment withdrawn after shift plan adjustment';
  trainingPlan.push(entry);return entry;
 }
 const nonEngineering=teachers.filter(p=>!engineering(p));
@@ -182,7 +201,7 @@ for(const [i,month] of months.entries()){
   for(const login of ['demo.mech-01','demo.electro-01'])add({on:'2026-11-25',state:'overdue',teacher:lookup.get(login),due_on:'2026-12-01',month});
  }else if(i===11){
   for(const [login,status] of Object.entries(expectedEngineering))if(['no_fact','fact'].includes(status))add({on,state:status==='fact'?'intro':'no_fact',teacher:lookup.get(login),due_on:status==='fact'?'2026-12-20':'2026-12-10'});
-  for(n=5;n<10;n++)add({on,state:n%2?'no_fact':'intro',teachersPool:nonEngineering});
+  for(const [login,state] of [['demo.shop-03','no_fact'],['demo.logistics-01','intro'],['demo.logistics-02','no_fact'],['demo.shop-01','intro'],['demo.shop-02','no_fact']])add({on,state,teacher:lookup.get(login)});
  }else{
   for(;n<10;n++)add({on,state:n%3===0?'cancelled':'open',teachersPool:nonEngineering});
  }
@@ -231,10 +250,10 @@ export const professions=units.filter(u=>u.operations).map(u=>({key:'PROF-'+u.ke
 export const positionPlan=people.map(p=>({person:p.key,profession:professions.find(x=>x.key==='PROF-'+p.unit)?.key??null,position:p.roles.length?p.roles[0].key:'employee'}));
 // Future work is entered on the December cut-off, never by advancing the clock.
 export const januaryPlans=Array.from({length:3},(_,i)=>{
- for(let j=0;j<nonEngineering.length;j++){
-  const t=nonEngineering[(seed+i+j)%nonEngineering.length],q=selection(t,calendar.slice);if(!q)continue;
+ {
+  const t=lookup.get(['demo.shop-03','demo.shop-04','demo.shop-02'][i]),q=selection(t,calendar.slice);
+  if(!q)throw Error('No unused January trainee/operation pair: '+t.login);
   const {p,s}=q,assigned_on='2027-01-'+number(8+i*3);
   return {key:'JAN-PLAN-'+number(i+1,3),unit:t.unit,learner:p.login,instructor:t.login,operation:s.operation,sop:s.key,revision:revisionOn(s,calendar.slice),trainer:trainerOf(t.unit),responsible:responsible(p.unit,p.shift),head:approver(p.unit),targetLevel:2,assigned_on,due_on:dayPlus(assigned_on,10),state:'planned',notCountedInYear:true};
  }
- throw Error('No unused January trainee/operation pair');
 });
