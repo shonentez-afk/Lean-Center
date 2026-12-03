@@ -63,7 +63,15 @@ try{
  await a.content.getByText('На согласовании',{exact:true}).first().waitFor();await a.ready();
  assert.equal(x.detail('author',id).round.state,'review');await a.ctx.close();
  const outsider=await profile('observer');await outsider.go('sop.approvals');
- assert.equal(await outsider.button('Открыть согласование').count(),0);await outsider.ctx.close();
+ assert.equal(await outsider.button('Открыть согласование').count(),0);
+ const route=x.detail('author',id).round.id;
+ const sheetUrl=url+'/sop/preview?'+new URLSearchParams({mode:'approval',id,round_id:route,side:'current'});
+ // A hidden UI button is not a security check. Request the exact frozen
+ // revision and round directly as a different, non-participating account.
+ const denied=await outsider.ctx.request.get(sheetUrl);
+ assert.equal(denied.status(),404,'Protected sheet must not disclose a foreign round');
+ await outsider.ctx.close();
+ console.log('LC9_APPROVAL_SHEET_FOREIGN_ROUND_DENIED');
  for(const name of ['safety','engineering','twi','director']){
   const q=await profile(name,name==='safety');
   if(name==='safety'){
@@ -83,19 +91,50 @@ try{
    console.log('LC835_LC821_BROWSER_PLAN_AND_INBOX_SAME_ROUND_OK');
   }else{await q.go('sop.approvals');await q.button('Открыть согласование').click();}
   await q.ready();
-  // Synchronize with the protected preview response (not just the title,
-  // which is already visible in the card). Keep the original UI assertions.
-  const response=q.p.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/sop-approval/preview'&&r.request().method()==='GET');
-  await q.button('Просмотреть зафиксированный СОП').click();
-  const preview=await response;assert.equal(preview.status(),200,'protected preview HTTP '+name);
+  // The transferred UI deliberately separates the protected, read-only
+  // Stage43 sheet from the JSON comparison. Exercise both real controls
+  // and both authenticated responses; do not rely on card title alone.
+  const expected=x.detail('author',id);
+  assert.equal(expected.round.id,route);
+  const [sheetResponse]=await Promise.all([
+   q.p.waitForResponse(r=>new URL(r.url()).pathname==='/sop/preview'&&r.request().method()==='GET'),
+   q.button('Предпросмотр СОП').click()
+  ]);
+  assert.equal(sheetResponse.status(),200,'protected sheet HTTP '+name);
+  assert.equal(sheetResponse.headers()['cache-control'],'no-store');
+  assert.match(sheetResponse.headers()['content-type'],/^text\/html/);
+  const sheetQuery=new URL(sheetResponse.url()).searchParams;
+  assert.equal(sheetQuery.get('mode'),'approval');assert.equal(sheetQuery.get('id'),id);
+  assert.equal(sheetQuery.get('round_id'),route);assert.equal(sheetQuery.get('side'),'current');
+  const frame=q.content.locator('iframe.lcux-sop-frame');
+  await frame.waitFor({state:'visible'});assert.equal(await frame.count(),1);
+  assert.equal(await frame.getAttribute('sandbox'),'allow-scripts');
+  assert.equal(await frame.getAttribute('referrerpolicy'),'no-referrer');
+  const sheet=q.content.frameLocator('iframe.lcux-sop-frame');
+  await sheet.locator('#previewContainer .sop-table').waitFor({state:'visible'});
+  const header=await sheet.locator('header.bar').textContent();
+  assert(header.includes(expected.title)&&header.includes('Редакция '+expected.version_no),'Frozen sheet identity '+name);
+  await loadedImage(sheet.locator('.sop-visual img').first());
+  // A read-only sheet must not start constructor, AI or editable controls.
+  assert.equal(await sheet.locator('input,textarea,select,[contenteditable=true]').count(),0);
+  console.log('LC9_APPROVAL_NATIVE_SHEET_RENDERED_OK '+name);
+  const [preview]=await Promise.all([
+   q.p.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/sop-approval/preview'&&r.request().method()==='GET'),
+   q.button('Что изменилось в редакции').click()
+  ]);
+  assert.equal(preview.status(),200,'protected comparison HTTP '+name);
+  const query=new URL(preview.url()).searchParams;assert.equal(query.get('id'),id);assert.equal(query.get('round_id'),route);
   const rendered=await preview.json();assert(rendered.comparison,'previous binding missing for '+name);
+  assert.equal(rendered.binding.revision_id,id);assert.equal(rendered.comparison.new_version,expected.version_no);
+  assert.equal(rendered.comparison.old_version,expected.previous_version);
+  assert((await sheet.locator('.sop-action').first().textContent()).includes(rendered.steps[0].action),'Sheet content differs from frozen comparison');
   console.log('LC9_APPROVAL_PREVIEW_RESPONSE_OK '+name+' v'+rendered.comparison.old_version+'→v'+rendered.comparison.new_version);
   await q.content.getByText('Браузерная редакция LC83',{exact:true}).first().waitFor();
   await q.content.getByRole('heading',{name:'Сравнение с предыдущей действующей редакцией',exact:true}).waitFor();
   await q.button('Показать прежнее фото шага 1').click();
   await loadedImage(q.content.locator('img[alt="Прежнее фото шага 1"]'));
-  await q.button('Показать фото').first().click();
-  await loadedImage(q.content.locator('img[alt="Фото шага 1"]').first());
+  await q.button('Показать новое фото шага 1').click();
+  await loadedImage(q.content.locator('img[alt="Новое фото шага 1"]'));
   await q.button(name==='director'?'Утвердить СОП':'Согласовать СОП').click();await q.ready();
   if(name==='director'){
    assert.equal(x.detail('author',id).round.state,'approved');assert(x.effective().includes(x.old));

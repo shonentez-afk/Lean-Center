@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: lc9-my-plan-transfer-qa
+  # Do not cancel a distinct SHA's private year when a QA-only fix is pushed.
+  group: lc9-my-plan-transfer-qa-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   protected-regression:
@@ -30,6 +31,8 @@ jobs:
           find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
+      - name: Install Chromium for remark tests with protected browser checks
+        run: npx playwright install --with-deps chromium
       - name: Native rights, tasks, approvals, remarks, calendar and forms
         run: |
           set -euo pipefail
