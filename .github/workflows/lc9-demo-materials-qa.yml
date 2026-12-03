@@ -4,6 +4,7 @@ on:
     branches: [feature/lc9-twi-role-redesign]
     paths:
       - '.github/qa/lc9-demo-materials.mjs'
+      - 'tests/lc9-demo-matrix-materials*.mjs'
       - '.github/qa/lc9-demo-private-archive.py'
       - '.github/workflows/lc9-demo-materials-qa.yml'
 permissions:
@@ -30,6 +31,7 @@ jobs:
           node tools/build_folder.mjs --cloud
           node --check .github/qa/lc9-demo-materials.mjs
           python3 -m py_compile .github/qa/lc9-demo-private-archive.py
+          node --test tests/lc9-demo-matrix-materials.test.mjs tests/lc9-transfer.test.mjs
       - name: One private year, both independent checks, local archive roundtrip
         run: |
           set -euo pipefail

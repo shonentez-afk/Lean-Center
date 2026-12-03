@@ -57,7 +57,7 @@ cd "$work/qa"
 for f in tools/lc9-demo-*.mjs .github/qa/lc9-demo-*.mjs; do node --check "$f"; done
 # In check mode use the non-mutating plan/timeline tests. The verify test has
 # a private temporary native HTTP fixture and deletes it itself.
-node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-verification.test.mjs
+node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-demo-matrix-materials.test.mjs
 echo LC95_KIT_PREFLIGHT_OK
 if [ "$mode" = check ]; then exit 0; fi
 demo="$work/lc9-demo-2026-v2"

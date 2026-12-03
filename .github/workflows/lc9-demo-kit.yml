@@ -35,7 +35,7 @@ jobs:
           cp .github/qa/lc9-demo-kit/run.sh "$kit/run.sh"
           cp .github/qa/lc9-demo-kit/README_RU.md "$kit/README_RU.md"
           cp tools/lc9-demo-{plan,timeline,history,replay,readback,verification}.mjs "$kit/harness/tools/"
-          cp tests/lc9-demo-{plan,timeline,verification}.test.mjs "$kit/harness/tests/"
+          cp tests/lc9-demo-{plan,timeline,verification,matrix-materials}.test.mjs tests/lc9-demo-matrix-materials-check.mjs tests/lc9-matrix-export-check.mjs "$kit/harness/tests/"
           cp .github/qa/lc9-demo-{approval-queues,materials}.mjs .github/qa/lc9-demo-private-archive.py "$kit/harness/.github/qa/"
           printf '{"runtime":"a23778cf6f8888430289735d51ad513250d27b53","qa_source":"%s","scenario":"LC9-DEMO-2026-v2","contains_data":false}\n' "$GITHUB_SHA" > "$kit/PROVENANCE.json"
           (cd "$kit" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
@@ -66,7 +66,7 @@ jobs:
                       z.write(p,n)
           with zipfile.ZipFile(out) as z:
               assert z.testzip() is None
-              assert len(z.namelist())==17, z.namelist()
+              assert len(z.namelist())==20, z.namelist()
           print("LC95_CODE_ONLY_KIT_OK",hashlib.sha256(out.read_bytes()).hexdigest())
           PY
       - name: Publish only reproducible generator code
