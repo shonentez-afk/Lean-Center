@@ -84,6 +84,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   const section=block.locator('xpath=ancestor::details[1]');
   if(await section.count()&&!await section.evaluate(e=>e.open))await section.locator('summary').click();
  };
+ // Select an exact server-projected personal plan item and its action.
+ async function selectPlanItem(content,item,tab='Поручения'){
+  const plan=content.locator('.lcux-plan');await plan.waitFor({state:'visible'});
+  const tabButton=plan.locator('.lcux-tabs').getByRole('button',{name:new RegExp('^'+tab+' · [0-9]+$')});
+  await tabButton.click();assert.equal(await tabButton.getAttribute('aria-pressed'),'true');
+  const row=plan.locator('.lcux-queue .lcux-row[data-key="'+item.key+'"]');
+  await row.waitFor({state:'visible'});assert.equal(await row.count(),1,'One exact plan key '+item.key);
+  assert.equal(await row.locator('strong').innerText(),item.title);
+  await row.locator('button.lcux-row-info').click();
+  const summary=plan.locator('.lcux-detail .lcux-summary');
+  await summary.getByRole('heading',{name:item.title,exact:true}).waitFor();
+  assert.equal(await plan.locator('.lcux-queue .lcux-row[data-selected="1"]').getAttribute('data-key'),item.key);
+  return summary;
+ }
  async function run({kind,login,password,id,day,packet},mode,mobile){
   const spec=specs[kind],ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -100,24 +114,42 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(item.length,1,kind+' '+mode);assert.deepEqual(item[0].route,{type:'schedule',id});assert(item[0].pending);assert.equal(item[0].type,spec.label);
    const content=page.locator('#content');
    await content.getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();await ready(page);
-   const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Вид"] > span').filter({hasText:new RegExp('^'+spec.label+'$')})});
-   await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1,kind+' rendered row in '+mode);
-   const refresh=wait(page,'calendar/view','GET',{mode}),detail=wait(page,'calendar/detail','GET',{id}),options=kind==='self'?wait(page,spec.options,'GET',{id}):null;
-   await row.getByRole('button',{name:'Открыть событие',exact:true}).click();
-   const fresh=await checked(await refresh);assert(fresh.items.some(x=>x.key==='schedule:'+id&&x.route?.id===id));
-   const d=await checked(await detail);assert.equal(d.id,id);
-   await content.locator('[data-lc9-linked-record]').waitFor();
-   if(kind==='practical'&&!mobile){
-    await ready(page);const back=wait(page,'calendar/view','GET',{mode});
-    await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
-    const again=wait(page,'calendar/detail','GET',{id});await row.getByRole('button',{name:'Открыть событие',exact:true}).click();assert.equal((await checked(await again)).id,id);
+   let opened;
+   if(mode==='plan'){
+    const selected=item[0],primary=kind==='audit'?'plan-audit':kind==='practical'?'plan-practical':null;
+    const direct=primary!==null&&selected.primary_action===primary;
+    if(selected.primary_action)assert.equal(selected.primary_action,primary);
+    const label=direct?(kind==='audit'?'Заполнить аудит':'Заполнить оценку'):'Открыть событие';
+    const open=async summary=>{
+     const action=summary.locator('button.lcux-open');assert.equal(await action.innerText(),label);
+     const refresh=wait(page,'calendar/view','GET',{mode,from:view.from,to:view.to}),detail=wait(page,'calendar/detail','GET',{id}),options=direct||kind==='self'?wait(page,spec.options,'GET',{id}):null;
+     await action.click();
+     const f=await checked(await refresh),d=await checked(await detail);assert(f.items.some(x=>x.key===selected.key&&x.route?.id===id&&x.pending));assert.equal(d.id,id);
+     await content.locator('.lcux-full-record .lcux-record').waitFor({state:'visible'});
+     if(options)return checked(await options);
+     const response=wait(page,spec.options,'GET',{id});await content.getByRole('button',{name:spec.trigger,exact:true}).click();return checked(await response);
+    };
+    opened=await open(await selectPlanItem(content,selected));
+    if(kind==='practical'&&!mobile){
+     await content.getByRole('button',{name:'← Назад к поручению',exact:true}).click();
+     const preview=content.locator('.lcux-summary');await preview.getByRole('heading',{name:selected.title,exact:true}).waitFor();
+     opened=await open(preview);
+    }
+    console.log('LC9_NATIVE_MYPLAN_TWO_PANEL_SOURCE_AND_FORM_OK',kind,page.viewportSize().width);
+   }else{
+    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Вид"] > span').filter({hasText:new RegExp('^'+spec.label+'$')})});
+    await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1,kind+' rendered row in '+mode);
+    const refresh=wait(page,'calendar/view','GET',{mode}),detail=wait(page,'calendar/detail','GET',{id}),options=kind==='self'?wait(page,spec.options,'GET',{id}):null;
+    await row.getByRole('button',{name:'Открыть событие',exact:true}).click();
+    const fresh=await checked(await refresh);assert(fresh.items.some(x=>x.key==='schedule:'+id&&x.route?.id===id));
+    const d=await checked(await detail);assert.equal(d.id,id);
+    await content.locator('[data-lc9-linked-record]').waitFor();
+    if(kind==='self')opened=await checked(await options);
+    else{
+     const w=wait(page,spec.options,'GET',{id});await content.getByRole('button',{name:spec.trigger,exact:true}).click();opened=await checked(await w);
+    }
    }
    console.log('LC95_CLEAN4D2D2_NATIVE_CALENDAR_SOURCE_RECHECK_OK',kind,mode,page.viewportSize().width);
-   let opened;
-   if(kind==='self')opened=await checked(await options);
-   else{
-    const w=wait(page,spec.options,'GET',{id});await content.getByRole('button',{name:spec.trigger,exact:true}).click();opened=await checked(await w);
-   }
    assert.equal(kind==='self'?opened.id:opened.plan.id,id);
    await content.getByRole('heading',{name:spec.heading,exact:true}).waitFor();
    const count=kind==='practical'?11:kind==='audit'?20:16;
@@ -805,7 +837,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      const opened=wait(page,'calendar/view','GET',{mode});await nav.click();const view=await checked(await opened);
      assert.equal(view.items.filter(x=>x.route?.type==='task'&&x.route.id===id).length,1);
      await content.getByRole('heading',{name:mode==='plan'?'Мой план работы':'Календарь · '+day.slice(0,7),exact:true}).waitFor();
-     const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();assert.equal(await row.count(),1);
+     if(mode==='plan'){
+      const item=view.items.find(x=>x.route?.type==='task'&&x.route.id===id);
+      assert.equal(item.title,title);const summary=await selectPlanItem(content,item);
+      const [fresh,detail]=await Promise.all([wait(page,'calendar/view','GET',{mode,from:view.from,to:view.to}),wait(page,'tasks/detail','GET',{id}),summary.getByRole('button',{name:'Открыть задачу',exact:true}).click()]);
+      assert((await checked(fresh)).items.some(x=>x.key===item.key&&x.route.id===id));
+      const d=await checked(detail);assert.equal(d.id,id);assert.equal(d.title,title);
+      const card=content.locator('.lcux-record').getByRole('heading',{name:title,exact:true}).locator('xpath=..');
+      await card.waitFor();const t=await card.innerText();assert(t.includes(d.state_label)&&t.includes(d.due_on));
+      await content.getByRole('button',{name:'← Назад к поручению',exact:true}).click();
+      await content.locator('.lcux-summary').getByRole('heading',{name:title,exact:true}).waitFor();
+      console.log('LC9_MYPLAN_OWN_TASK_EXACT_SOURCE_OK',page.viewportSize().width);
+     }else{
+      const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();assert.equal(await row.count(),1);
+     }
      if(mode==='calendar'){
       const date=new Date(day+'T00:00:00Z');date.setUTCDate(date.getUTCDate()-((date.getUTCDay()+6)%7));
       const from=date.toISOString().slice(0,10);date.setUTCDate(date.getUTCDate()+6);const to=date.toISOString().slice(0,10);
@@ -868,16 +913,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const content=page.locator('#content');
     const period=key=>{
      const d=new Date(person.day+'T00:00:00Z'),y=d.getUTCFullYear(),m=d.getUTCMonth();
+     if(key==='upcoming')return {from:person.day,to:new Date(d.getTime()+30*86400000).toISOString().slice(0,10)};
      const start=key==='year'?0:key==='quarter'?Math.floor(m/3)*3:m,span=key==='year'?12:key==='quarter'?3:1;
      return {from:new Date(Date.UTC(y,start,1)).toISOString().slice(0,10),to:new Date(Date.UTC(y,start+span,0)).toISOString().slice(0,10)};
     };
     const assertPeriod=key=>{const p=period(key);return Promise.all([field(content,'from').evaluate(e=>e.value).then(v=>assert.equal(v,p.from)),field(content,'to').evaluate(e=>e.value).then(v=>assert.equal(v,p.to))])};
-    await assertPeriod('month');
-    for(const [key,label] of [['quarter','Квартал'],['year','Год'],['month','Месяц']]){
+    await assertPeriod('upcoming');
+    for(const [key,label] of [['quarter','Квартал'],['year','Год'],['month','Месяц'],['upcoming','Ближайшие 30 дней']]){
      const [response]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',...period(key)}),content.getByRole('button',{name:label,exact:true}).click()]);
-     await checked(response);await assertPeriod(key);
+     const d=await checked(response);assert.equal(d.mode,'plan');assert.equal(d.from,period(key).from);assert.equal(d.to,period(key).to);await assertPeriod(key);
     }
     await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();
+    console.log('LC9_MYPLAN_DEFAULT_30_DAYS_AND_FULL_PERIODS_OK',width,person.learner?'learner':'instructor');
     console.log('LC95_CLEAN6F_NATIVE_PERSONAL_FULL_PERIODS_OK',width,person.learner?'learner':'instructor');
     if(person.learner){
      for(const a of ['sop.constructor','sop.read_history','frv.read','instruction.view'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),0,a);
@@ -1766,9 +1813,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  async function openSignerPlan(page,content,view,id,roundId,stage='rework'){
   const items=view.items.filter(x=>x.route?.id===id&&x.route?.round_id===roundId&&x.route?.stage===stage&&x.pending);
   assert.equal(items.length,1);
-  const row=content.locator('tbody tr').filter({has:page.getByText(items[0].title,{exact:true})});
-  await row.waitFor();assert.equal(await row.count(),1);
-  const [response]=await Promise.all([wait(page,'sop-approval/detail','GET',{id,round_id:roundId}),row.getByRole('button',{name:'Открыть согласование',exact:true}).click()]);
+  const item=items[0],tab=stage==='rework'?'Поручения':stage==='director'||stage==='publish'&&view.can_see_director_approval?'Утверждение СОП':'Согласования';
+  const label=stage==='rework'?'Доработать СОП':stage==='publish'?'Открыть ввод в действие':stage==='director'?'Утвердить СОП':'Открыть согласование';
+  const summary=await selectPlanItem(content,item,tab);
+  const [fresh,response]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',from:view.from,to:view.to}),wait(page,'sop-approval/detail','GET',{id,round_id:roundId}),summary.getByRole('button',{name:label,exact:true}).click()]);
+  assert((await checked(fresh)).items.some(x=>x.key===item.key&&x.route.id===id&&x.route.round_id===roundId&&x.route.stage===stage&&x.pending));
   const detail=await checked(response);assert.equal(detail.round.id,roundId);
   await content.getByRole('heading',{name:'Что изменилось и зачем',exact:true}).waitFor();return detail;
  }
