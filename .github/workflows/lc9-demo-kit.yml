@@ -1,0 +1,78 @@
+name: LC9 - standalone private demo generator kit (code only)
+on:
+  push:
+    branches: [feature/lc9-twi-role-redesign]
+    paths:
+      - '.github/qa/lc9-demo-kit/**'
+      - '.github/workflows/lc9-demo-kit.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  kit:
+    if: github.repository == 'shonentez-afk/Lean-Center'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Assemble exact code-only kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db tools deploy package.json package-lock.json
+          kit="$RUNNER_TEMP/lc9-demo-kit"
+          mkdir -m 700 -p "$kit/harness/tools" "$kit/harness/tests" "$kit/harness/.github/qa"
+          gh api repos/shonentez-afk/Lean-Center/actions/artifacts/15685756340/zip > "$kit/candidate.zip"
+          echo "4f3a0466d7c3fe23a2edead3c19ebd68af300e9c802ab5a69a54c18739bab70f  $kit/candidate.zip" | sha256sum --check
+          cp .github/qa/lc9-demo-kit/run.sh "$kit/run.sh"
+          cp .github/qa/lc9-demo-kit/README_RU.md "$kit/README_RU.md"
+          cp tools/lc9-demo-{plan,timeline,history,replay,readback,verification}.mjs "$kit/harness/tools/"
+          cp tests/lc9-demo-{plan,timeline,verification}.test.mjs "$kit/harness/tests/"
+          cp .github/qa/lc9-demo-{approval-queues,materials}.mjs .github/qa/lc9-demo-private-archive.py "$kit/harness/.github/qa/"
+          printf '{"runtime":"a23778cf6f8888430289735d51ad513250d27b53","qa_source":"%s","scenario":"LC9-DEMO-2026-v2","contains_data":false}\n' "$GITHUB_SHA" > "$kit/PROVENANCE.json"
+          (cd "$kit" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Preflight the assembled kit without full-year generation
+        run: |
+          set -euo pipefail
+          umask 077
+          testdir="$(mktemp -d "$RUNNER_TEMP/lc9-kit-check-XXXXXXXX")"
+          trap 'rm -rf -- "$testdir"' EXIT
+          bash "$RUNNER_TEMP/lc9-demo-kit/run.sh" check "$testdir/check-01"
+          test ! -e "$testdir/check-01/lc9-demo-2026-v2"
+          test ! -e "$testdir/check-01/LC9-DEMO-PRIVATE.zip"
+      - name: Seal exact code-only ZIP
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/lc9-kit-delivery"
+          python3 - <<'PY'
+          import hashlib,os,pathlib,zipfile
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          src=root/"lc9-demo-kit"
+          out=root/"lc9-kit-delivery"/"LC9-DEMO-V2-GENERATOR.zip"
+          with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(src.rglob("*")):
+                  if p.is_file():
+                      n=p.relative_to(src).as_posix()
+                      assert not p.is_symlink() and "private-logins" not in n and "secure.lc81" not in n
+                      z.write(p,n)
+          with zipfile.ZipFile(out) as z:
+              assert z.testzip() is None
+              assert len(z.namelist())==17, z.namelist()
+          print("LC95_CODE_ONLY_KIT_OK",hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - name: Publish only reproducible generator code
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LC9-DEMO-V2-GENERATOR-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-kit-delivery/LC9-DEMO-V2-GENERATOR.zip
+          if-no-files-found: error
+          retention-days: 14
