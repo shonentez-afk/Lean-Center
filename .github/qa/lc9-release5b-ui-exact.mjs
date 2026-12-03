@@ -22,10 +22,11 @@ const evidence=path.resolve(process.env.LC9_QA_EVIDENCE_DIR||'');
 assert(process.env.LC9_QA_EVIDENCE_DIR);
 await fs.mkdir(evidence,{recursive:true});
 const expectedSha='4f7a2279511544529f2efdd27ee5c9cbdf243dc3';
+const scope=process.env.LC9_EXACT_UI_SCOPE;assert(['frv','approval'].includes(scope));
 test('Exact installed RELEASE-5B FRV and approval browser', {timeout: 360000},async()=>{
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-frv-revise-')),dataDir=path.join(root,'data'),note='Synthetic FRV revision QA; not for work';
 const secret=()=>randomBytes(24).toString('base64url'),account=login=>({login,password:secret()}),owner=account('qa.setup'),head=account('qa.head'),access=account('qa.access'),ref=account('qa.ref');
-let store,server,base,day,origin,proxy,browser;const results=[],errors=[];let phase='fixture';
+let store,server,base,day,origin,proxy,browser;const results=[],errors=[];let phase='fixture';let diagnosticPage=null;
 async function open(opts={}){store=await openSecureQA({dataDir,nativeOnly:true,...opts})}
 async function serve(){
  if(!proxy){
@@ -100,7 +101,7 @@ try{
  const record=async(name,p)=>{assert.equal(await p.locator('#status.error:visible').count(),0,name+' visible error');await p.screenshot({path:path.join(evidence,name+'.png'),animations:'disabled'});results.push({name,width:p.viewportSize().width,result:'PASS'});console.log('LC95_RELEASE5B_BROWSER_PASS '+name);};
  async function profile(u,width=1440){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),p=await ctx.newPage();p.setDefaultTimeout(20000);
-  p.on('pageerror',e=>errors.push(e.name));p.on('dialog',d=>d.dismiss());await p.goto(origin);
+  diagnosticPage=p;p.on('pageerror',e=>errors.push(e.name));p.on('dialog',d=>d.dismiss());await p.goto(origin);
   await p.locator('#login input[name=login]').fill(u.login);await p.locator('#login input[name=password]').fill(u.password);await p.getByRole('button',{name:'Войти',exact:true}).click();
   await p.locator('#workspace').waitFor();
   const content=p.locator('#content'),btn=name=>content.getByRole('button',{name,exact:true});
@@ -113,10 +114,20 @@ try{
  const rowFor=(q,v)=>q.content.locator('tr').filter({has:q.p.getByRole('cell',{name:'QA-FRV-SOP',exact:true})}).filter({has:q.p.getByRole('cell',{name:'v'+v,exact:true})});
  async function snapshot(q,v,seconds,current){
   await q.go('sop.read_history',historyHeading);
+  const opening=q.response('library/card','GET');
   await rowFor(q,v).getByRole('button',{name:'Карточка СОП',exact:true}).click();
+  const response=await opening;assert.equal(response.status(),200);
+  const cardData=await response.json();assert.equal(cardData.revision.version_no,v);
+  assert(cardData.origin,'Historical source must be readable by the scoped internal trainer');
+  assert.equal(cardData.origin.current,current);
   const card=q.content.locator('section.panel').filter({has:q.p.getByRole('heading',{name:'Карточка СОП · QA-FRV-SOP · v'+v,exact:true})}).last();
   await card.getByRole('heading',{name:'Карточка СОП · QA-FRV-SOP · v'+v,exact:true}).waitFor();
+  await card.locator('button[data-tab=frv]').waitFor();
+  if(cardData.revision.state==='effective')await q.content.getByText('Действующая редакция v'+v+' подтверждена',{exact:true}).waitFor();
+  const pending=q.response('library/origin','GET',url=>url.searchParams.get('id')===cardData.revision.revision_id);
   await card.locator('button[data-tab=frv]').click();
+  const originResponse=await pending;assert.equal(originResponse.status(),200);
+  const originData=await originResponse.json();assert.equal(originData.summary.after,seconds);assert.equal(originData.current,current);
   const snap=card.locator('section.panel').filter({has:q.p.getByRole('heading',{name:'Сохранённый снимок исходного ФРВ',exact:true})}).last();
   await snap.getByRole('heading',{name:'Сохранённый снимок исходного ФРВ',exact:true}).waitFor();
   const improved=snap.locator('tr').filter({has:q.p.getByRole('cell',{name:'После улучшения',exact:true})});
@@ -124,9 +135,17 @@ try{
   await snap.getByText(current?'Источник совпадает с текущими замерами.':'Исследование изменилось после создания этой редакции. Ниже — сохранённый исходный снимок, не новые замеры.',{exact:true}).waitFor();
   await record('frv-v'+v+'-'+seconds+'-'+q.p.viewportSize().width,q.p);
  }
- phase='FRV choice and actual editor save';
+ let second;
+ if(scope==='frv'){
+ phase='FRV visibility by role and actual editor save';
+ // The shared final-study floor does not grant historical source access.
+ // Author has revise rights; internal trainer has full scoped FRV history.
+ const authorCard=await ok('library/card?id='+first.revision_id,teacher);
+ assert.equal(authorCard.origin,null);assert.equal(authorCard.revision.can_revise,true);
+ const trainerCard=await ok('library/card?id='+first.revision_id,trainer);
+ assert(trainerCard.origin&&!trainerCard.origin.current);
+ const historical=await profile(trainer);await snapshot(historical,1,90,false);await historical.ctx.close();
  const a=await profile(teacher);
- await snapshot(a,1,90,false);
  await a.go('sop.read_history',historyHeading);
  const row=rowFor(a,1),choose=row.getByRole('button',{name:'Создать редакцию из ФРВ',exact:true});
  await choose.click();
@@ -137,6 +156,7 @@ try{
  await record('frv-catalog-choice',a.p);
  await choose.click();await row.getByRole('button',{name:'Карточка СОП',exact:true}).click();
  const card=a.content.locator('section.panel').filter({has:a.p.getByRole('heading',{name:'Карточка СОП · QA-FRV-SOP · v1',exact:true})}).last();
+ await a.content.getByText('Действующая редакция v1 подтверждена',{exact:true}).waitFor();
  await card.locator('button[data-tab=passport]').click();
  await card.getByRole('button',{name:'Создать редакцию из ФРВ',exact:true}).click();
  const pick=card.locator('select[name=revision_frv]'),openProject=card.getByRole('button',{name:'Открыть проект из ФРВ',exact:true});
@@ -152,21 +172,28 @@ try{
  const saveResponse=a.response('library/save','POST');await a.p.locator('#lc81-library-host').getByRole('button',{name:'Создать новую редакцию',exact:true}).click();
  const saved=await saveResponse;assert.equal(saved.status(),200);
  const sent=saved.request().postDataJSON();assert.equal(sent.context.origin_id,f.id);assert.equal(sent.context.origin_revision,finalized.rev);assert.equal(sent.context.revision_id,first.revision_id);
- let second=await saved.json();assert.equal(second.id,first.id);assert.notEqual(second.revision_id,first.revision_id);
+ second=await saved.json();assert.equal(second.id,first.id);assert.notEqual(second.revision_id,first.revision_id);
  await a.p.locator('#lc81-library-host').waitFor({state:'detached'});
- await snapshot(a,1,90,false);await snapshot(a,2,60,true);
  await a.ctx.close();
+ const historicalAfter=await profile(trainer);
+ await snapshot(historicalAfter,1,90,false);await snapshot(historicalAfter,2,60,true);await historicalAfter.ctx.close();
  phase='learner current edition';
  const l=await profile(learner,390);await l.go('sop.read_effective','Каталог действующих СОП предприятия');
  await l.content.getByRole('cell',{name:'v1',exact:true}).waitFor();assert.equal(await l.content.getByRole('cell',{name:'v2',exact:true}).count(),0);assert.equal(await l.btn('Создать редакцию из ФРВ').count(),0);
  await l.content.locator('tr').filter({has:l.p.getByRole('cell',{name:'QA-FRV-SOP',exact:true})}).getByRole('button',{name:'Открыть СОП',exact:true}).click();await l.content.getByText('Действующая редакция v1 подтверждена',{exact:true}).waitFor();
  await record('learner-current-v1',l.p);await l.ctx.close();
+ assert.deepEqual(errors,[],'browser page errors');
+ console.log('LC95_RELEASE5B_EXACT_ARTIFACT_FRV_BROWSER_OK');return;
+ }
+ // Independent approval fixture: a native API-created second revision.
+ // Failure of the separate FRV UI test cannot hide approval results.
+ phase='approval fixture';
+ const ctx=context('sop','revise',first.id,first.revision_id,f.id,finalized.rev),opened=await ok('library/open',teacher,ctx);
+ second=await save(ctx,compose(opened.text,2),'QA new SOP revision',null,null);
  // Fixture completion for route acceptance: the browser-created revision is
  // deliberately incomplete; add required photo and TWI via the native API.
  // The UI's FRV-derived save above is never replaced with an API create.
- const draftCtx=context('sop','save',second.id,second.revision_id);
- const draft=await ok('library/open',teacher,draftCtx);
- second=await save(draftCtx,compose(draft.text,2),'QA new SOP revision',null,null);
+ // The approval fixture already contains the required photo and TWI.
  await ok('library/passport',teacher,{id:second.id,revision_id:second.revision_id,expected_revision:second.rev,print_format:'portrait',changed_on:day});
  const participants=Object.entries(actors).map(([stage,u])=>({stage,account_id:u.user.id,due_on:day}));
  async function submit(mode){
@@ -218,8 +245,15 @@ try{
  for(const old of [round1,round2]){const d=await ok('sop-approval/detail?id='+second.revision_id+'&round_id='+old.id,safety);assert.equal(d.round.id,old.id);assert.equal(d.round.state,'returned');assert.deepEqual(d.can_decide,[])}
  assert.deepEqual(errors,[],'browser page errors');
  console.log('LC95_RELEASE5B_EXACT_ARTIFACT_BROWSER_OK');
+}catch(error){
+ // Screenshots only after login and only in the working UI; no secrets,
+ // cookies, response dumps or full traces.
+ if(diagnosticPage&&!diagnosticPage.isClosed()&&await diagnosticPage.locator('#workspace').isVisible().catch(()=>false)&&!await diagnosticPage.locator('#login:visible').count().catch(()=>1)){
+  await diagnosticPage.screenshot({path:path.join(evidence,'failure.png'),animations:'disabled'}).catch(()=>{});
+ }
+ throw error;
 }finally{
- await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify({sourceCommit:expectedSha,phase,results,pageErrors:errors},null,2));
+ await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify({sourceCommit:expectedSha,scope,phase,results,pageErrors:errors},null,2));
  await browser?.close();await stop();if(proxy)await new Promise(r=>{proxy.close(r);proxy.closeAllConnections?.()});await fs.rm(root,{recursive:true,force:true});
 }
 });

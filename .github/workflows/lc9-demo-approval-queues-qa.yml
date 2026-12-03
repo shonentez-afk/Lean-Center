@@ -1,0 +1,58 @@
+name: LC9 - independent full-year approval queues (synthetic only)
+on:
+  push:
+    branches: [feature/lc9-twi-role-redesign]
+    paths:
+      - '.github/qa/lc9-demo-approval-queues.mjs'
+      - '.github/workflows/lc9-demo-approval-queues-qa.yml'
+permissions:
+  contents: read
+jobs:
+  eight-queues:
+    if: github.repository == 'shonentez-afk/Lean-Center'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Confirm unchanged v2 scenario and product, prepare exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db tools deploy package.json package-lock.json
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          node --check .github/qa/lc9-demo-approval-queues.mjs
+      - name: Generate and verify private synthetic checkpoint and eight queues
+        run: |
+          set -euo pipefail
+          umask 077
+          temp="$(mktemp -d "$RUNNER_TEMP/lc9-queues-XXXXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          demo="$temp/lc9-demo-queues"
+          mkdir -m 700 "$RUNNER_TEMP/lc9-queues-evidence"
+          set +e
+          node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1
+          rc=$?
+          set -e
+          node tools/lc9-demo-readback.mjs "$demo"
+          test "$rc" -eq 0
+          set +e
+          node .github/qa/lc9-demo-approval-queues.mjs "$demo" "$demo/approval-qa-result.json"
+          rc=$?
+          set -e
+          if test -f "$demo/approval-qa-result.json"; then cp "$demo/approval-qa-result.json" "$RUNNER_TEMP/lc9-queues-evidence/result.json"; fi
+          test "$rc" -eq 0
+      - name: Retain sanitized result only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lc9-demo-eight-queues-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-queues-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -12,6 +12,10 @@ jobs:
   exact-browser:
     if: github.repository == 'shonentez-afk/Lean-Center'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [frv, approval]
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -40,6 +44,7 @@ jobs:
           node --check .github/qa/lc9-release5b-ui-exact.mjs
       - name: Actual role-based FRV and approval browser scenarios
         env:
+          LC9_EXACT_UI_SCOPE: ${{ matrix.scope }}
           LC9_EXACT_RUNTIME: ${{ runner.temp }}/lc9-exact-5b/runtime
           LC9_QA_EVIDENCE_DIR: ${{ runner.temp }}/lc9-5b-ui-evidence
         run: node --test .github/qa/lc9-release5b-ui-exact.mjs
@@ -47,7 +52,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: lc9-5b-exact-ui-${{ github.sha }}
+          name: lc9-5b-exact-ui-${{ matrix.scope }}-${{ github.sha }}
           path: ${{ runner.temp }}/lc9-5b-ui-evidence/
           if-no-files-found: warn
           retention-days: 7
