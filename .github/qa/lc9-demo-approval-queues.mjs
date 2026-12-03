@@ -12,7 +12,7 @@ const root=process.argv[2],out=process.argv[3];
 assert(root&&path.isAbsolute(root)&&/^lc9-demo-[a-zA-Z0-9_-]+$/.test(path.basename(root))&&await fs.realpath(root)===root);
 assert(out&&path.isAbsolute(out)&&path.dirname(out)===root);
 const report=JSON.parse(await fs.readFile(path.join(root,'INCOMPLETE.json'),'utf8'));
-assert.equal(report.scenario,plan.scenarioVersion);assert.equal(report.seed,plan.seed);assert.equal(plan.scenarioVersion,'LC9-DEMO-2026-v2');
+assert.equal(report.scenario,plan.scenarioVersion);assert.equal(report.seed,plan.seed);assert.equal(plan.scenarioVersion,'LC9-DEMO-2026-v3');
 assert(report.generationComplete&&report.roleReadbackComplete&&report.ownerCleanupComplete&&report.checkpoint?.reopened);
 const sha=async file=>createHash('sha256').update(await fs.readFile(file)).digest('hex');
 const original=path.join(root,'data','secure.lc81'),backup=path.join(root,'backup'),backupFile=path.join(backup,'secure.lc81'),copy=path.join(root,'approval-qa-copy');

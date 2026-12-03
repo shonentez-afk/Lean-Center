@@ -60,7 +60,7 @@ for f in tools/lc9-demo-*.mjs .github/qa/lc9-demo-*.mjs; do node --check "$f"; d
 node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-demo-matrix-materials.test.mjs
 echo LC95_KIT_PREFLIGHT_OK
 if [ "$mode" = check ]; then exit 0; fi
-demo="$work/lc9-demo-2026-v2"
+demo="$work/lc9-demo-2026-v3"
 # Keep raw diagnostics and generated credentials private. Never publish them.
 if ! node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$work/replay-private.log" 2>&1; then
   echo 'Generation did not complete; private diagnostics retained. No accepted archive.' >&2

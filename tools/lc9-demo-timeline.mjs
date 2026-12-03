@@ -24,6 +24,26 @@ export function composeSop(s,rev,op,note,editorText=null,measured=false){
  return JSON.stringify({...p,integrity:{algorithm:'SHA-256',sha256:sha(JSON.stringify(p))}});
 }
 export function impactDecision(priorText,nextText){return priorText?sameWorkContent(JSON.parse(priorText),JSON.parse(nextText))?'editorial':'retrain':'initial';}
+// Close exactly the historical month on its last local business day.
+// No clock rewind and no guessing a closed snapshot from an active sheet.
+export function matrixMonthEnd(month){
+ assert(/^2026-(0[1-9]|1[0-2])$/.test(month),'Invalid synthetic history month');
+ const d=new Date(month+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);return d.toISOString().slice(0,10);
+}
+export async function closeDemoMatrix({ok,actor,unit,period,month,on,note}){
+ assert.equal(on,matrixMonthEnd(month));assert.equal(period.state,'active');assert(period.matrix_id);
+ const route='matrix/detail?id='+period.matrix_id,v=await ok(route,actor);
+ assert.equal(v.id,period.matrix_id);assert.equal(v.unit_id,unit);assert.equal(v.monthly,month);assert.equal(v.state,'active');assert.equal(v.target_on,on);assert(v.can_retire);
+ const r=await ok('matrix/retire',actor,{id:v.id,expected_revision:v.rev,reason:note+'; month-end closure '+month});
+ assert.equal(r.id,v.id);assert.equal(r.state,'retired');assert.equal(r.rev,v.rev+1);
+ const archived=await ok(route,actor);
+ assert.equal(archived.state,'retired');assert.equal(archived.snapshot?.state,'frozen');assert.equal(archived.snapshot.closed_on,on);assert.equal(archived.day,on);
+ assert.deepEqual(archived.roster,v.roster);assert.deepEqual(archived.columns.map(c=>[c.skill_id,c.document_id,c.title]),v.columns.map(c=>[c.skill_id,c.document_id,c.title]));
+ // Fact visibility can be redacted, but closure must not rewrite score cells.
+ const levels=x=>x.cells.map(row=>row.map(c=>[c.base,c.actual,c.target,c.target_level,c.need,c.applicability??null]));
+ assert.deepEqual(levels(archived),levels(v));assert.deepEqual(archived.totals,v.totals);
+ return {...period,state:'closed',closed_on:on};
+}
 export function timeline(plan,handlers){
  const events=[],seen=new Set();
  const add=(day,priority,key,run)=>{assert(/^\d{4}-\d{2}-\d{2}$/.test(day)&&day>=plan.calendar.from&&day<=plan.calendar.slice,'Event outside replay: '+key);assert(!seen.has(key),'Duplicate event: '+key);seen.add(key);events.push({d:day,priority,key,fn:run});};
@@ -35,7 +55,11 @@ export function timeline(plan,handlers){
  for(const t of plan.tasks)add(t.created_on,5,t.key,()=>handlers.task(t));
  for(const t of plan.transfers)add(t.effective_on,0,t.key,()=>handlers.transfer(t));
  for(const s of plan.substitutions)add(s.from,0,s.key,()=>handlers.substitute(s));
- for(const m of plan.matrixPeriods){const d=m.month===plan.calendar.next||m.month===plan.calendar.slice.slice(0,7)?plan.calendar.slice:plus(m.month+'-01',24);add(d,8,m.unit+'|'+m.month,()=>handlers.matrix(m));}
+ for(const m of plan.matrixPeriods){
+  const d=m.month===plan.calendar.next||m.month===plan.calendar.slice.slice(0,7)?plan.calendar.slice:plus(m.month+'-01',24);
+  add(d,8,m.unit+'|'+m.month,()=>handlers.matrix(m));
+  if(m.month<plan.calendar.slice.slice(0,7))add(matrixMonthEnd(m.month),10,'CLOSE-MATRIX|'+m.unit+'|'+m.month,()=>handlers.closeMatrix(m));
+ }
  const chain=plan.controlChain,repeat=plan.auditPlan.find(a=>a.key===chain.positiveAudit);assert(repeat);add(repeat.observed_on,7,'VERIFY-'+chain.action,()=>handlers.verifyRepeat(chain));
  for(const t of plan.januaryPlans)add(plan.calendar.slice,9,t.key,()=>handlers.futureTraining(t));
  return events.sort((a,b)=>a.d.localeCompare(b.d)||a.priority-b.priority||a.key.localeCompare(b.key));

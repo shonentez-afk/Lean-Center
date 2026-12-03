@@ -73,9 +73,12 @@ test('Full scenario chronology and three distinct future assignments',()=>{
  const first=p.frvs.find(f=>f.remeasured_on);assert(first);assert.equal(first.measured_on,'2026-01-02');assert.equal(first.remeasured_on,'2026-09-05');
  const pairs=new Set(p.trainingPlan.map(x=>x.learner+'|'+x.operation));assert.equal(p.januaryPlans.length,3);
  for(const x of p.januaryPlans){const pair=x.learner+'|'+x.operation;assert(!pairs.has(pair));pairs.add(pair);assert(x.assigned_on.startsWith('2027-01'));assert(x.due_on>=x.assigned_on);assert.equal(revs.get(x.revision).state,'effective');assert(revs.get(x.revision).created_on<=day);}
- const handlers=Object.fromEntries(['frv','remeasure','revision','training','remark','self','task','transfer','substitute','matrix','verifyRepeat','futureTraining'].map(k=>[k,()=>{}]));
+ const handlers=Object.fromEntries(['frv','remeasure','revision','training','remark','self','task','transfer','substitute','matrix','closeMatrix','verifyRepeat','futureTraining'].map(k=>[k,()=>{}]));
  const events=timeline(p,handlers),keys=events.map(x=>x.key);
  assert.equal(new Set(keys).size,keys.length);assert(events.every(e=>e.d<=day));
+ const closed=events.filter(e=>e.key.startsWith('CLOSE-MATRIX|'));assert.equal(closed.length,77);
+ for(const e of closed){const [,unit,month]=e.key.split('|');const first=events.find(x=>x.key===unit+'|'+month);assert(first&&first.d<e.d);assert.equal(e.d.slice(0,7),month);assert.equal(new Date(Date.parse(e.d+'T00:00:00Z')+86400000).getUTCDate(),1);}
+ for(const x of p.transfers.filter(t=>t.fromUnit!==t.toUnit))assert(closed.find(e=>e.key==='CLOSE-MATRIX|'+x.fromUnit+'|2026-07').d<x.effective_on);
  assert(keys.indexOf(first.key)<keys.indexOf(first.sop+'-R1'));assert(keys.indexOf(first.key+'-REMEASURE')<keys.indexOf(first.sop+'-R2'));
  for(const x of [...p.transfers,...p.substitutions,...p.januaryPlans])assert(keys.includes(x.key));
 });

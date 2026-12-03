@@ -4,7 +4,8 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pilotSql} from '../server/lc74-store.mjs';
-import {one} from '../src/core/primitives.js';
+import {one,rows} from '../src/core/primitives.js';
+import {closedMatrixSnapshot} from '../src/modules/training/matrix-view.js';
 import * as plan from './lc9-demo-plan.mjs';
 import {frvSummary} from '../src/modules/library/frv-summary.js';
 const root=process.argv[2];assert(root&&path.isAbsolute(root)&&/^lc9-demo-[a-zA-Z0-9_-]+$/.test(path.basename(root))&&await fs.realpath(root)===root,'Synthetic demo only');
@@ -32,6 +33,22 @@ try{
  console.log('LC95_RELEASE5B_DEMO_TRAINING_STATES_OK',JSON.stringify({cancelled,completed}));
  console.log('LC95_RELEASE5B_FULL_YEAR_COUNTS_OK (generation only; independent acceptance still open)');
  assert.equal(report.historyWritten,true,'Full native replay did not finish');
+ const monthly=rows(db,'SELECT p.month,m.id,m.state,m.target_on,m.roster_json,m.columns_json FROM lc9_matrix_period p JOIN competency_matrix m ON m.id=p.matrix_id WHERE p.month LIKE ? ORDER BY p.month,p.unit_id',['2026-%']);
+ assert.equal(monthly.length,84);let frozen=0,active=0;
+ for(const m of monthly){
+  const snap=closedMatrixSnapshot(db,m.id);
+  if(m.month==='2026-12'){assert.equal(m.state,'active');assert.equal(snap,null);active++;continue}
+  assert.equal(m.state,'retired');assert(snap,'Missing immutable month-end snapshot');
+  assert.equal(snap.matrix_id,m.id);assert.equal(snap.closed_on,m.target_on);
+  const roster=JSON.parse(m.roster_json),columns=JSON.parse(m.columns_json);
+  assert.deepEqual(snap.roster.map(x=>x.person_id),roster.map(x=>x.person_id));
+  assert.deepEqual(snap.columns.map(x=>x.skill_id),columns.map(x=>x.skill_id));
+  assert.equal(snap.cells.length,roster.length*columns.length);
+  assert.equal(new Set(snap.cells.map(x=>x[0])).size,snap.cells.length);
+  frozen++;
+ }
+ assert.equal(frozen,77);assert.equal(active,7);assert.equal(report.counts.closedMatrices,frozen);assert.equal(report.counts.currentMatrices,active);
+ console.log('LC95_RELEASE5B_MONTH_END_MATRIX_SNAPSHOTS_OK',JSON.stringify({closed:frozen,active,drafts:actual.januaryDrafts}));
  // Every initial measured SOP and the explicit September revision must
  // have real immutable origin rows; verify independently of writer receipts.
  assert.equal(count('sop_frv_origin'),plan.frvs.length+plan.frvs.filter(f=>f.remeasured_on).length);

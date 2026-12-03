@@ -1,7 +1,7 @@
 // Calendar replay for lc9-demo-replay. Uses only receipts from the native API.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {frvText,composeSop,impactDecision,timeline,plus} from './lc9-demo-timeline.mjs';
+import {frvText,composeSop,impactDecision,timeline,plus,closeDemoMatrix} from './lc9-demo-timeline.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
 import {dashboardRoles,dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from './lc9-demo-verification.mjs';
 const idx=(xs,k='key')=>new Map(xs.map(p=>[p[k],p]));
@@ -12,7 +12,7 @@ export async function replayHistory(c){
  const people=idx(plan.people.filter(p=>p.login),'login'),ops=idx(plan.operations),sops=idx(plan.sops),authors=idx(plan.sopAuthors,'sop'),auditPlan=idx(plan.auditPlan,'training'),practicalPlan=idx(plan.practicalPlan,'training'),approvals=idx(plan.approvalPlan,'sop');
  const docs=new Map(),revisions=new Map(),revisionTexts=new Map(),skills=new Map(),frvs=new Map(),auths=new Map(),trainings=new Map(),futureTrainings=new Map(),audits=new Map(),practicals=new Map(),tasks=new Map(),remarks=new Map(),selfs=new Map(),matrices=new Map(),effects=new Map(),transfers=new Map(),substitutions=new Map();
  const remember=(key,value)=>report.receipts[key]=value;
- const counts=()=>Object.assign(report.counts,{sops:docs.size,revisions:revisions.size,frvs:frvs.size,assignments:trainings.size,audits:audits.size,practicals:practicals.size,selfAssessments:selfs.size,tasks:tasks.size,matrices:matrices.size,roi:effects.size,remarks:remarks.size,futureAssignments:futureTrainings.size,transfers:transfers.size,substitutions:substitutions.size});
+ const counts=()=>Object.assign(report.counts,{sops:docs.size,revisions:revisions.size,frvs:frvs.size,assignments:trainings.size,audits:audits.size,practicals:practicals.size,selfAssessments:selfs.size,tasks:tasks.size,matrices:matrices.size,closedMatrices:[...matrices.values()].filter(x=>x.state==='closed').length,currentMatrices:[...matrices.values()].filter(x=>x.state==='active').length,roi:effects.size,remarks:remarks.size,futureAssignments:futureTrainings.size,transfers:transfers.size,substitutions:substitutions.size});
  async function save(actor,ctx,text,title,code,observed_at){const o=await ok('library/open',actor,ctx);return ok('library/save',actor,{request_id:randomUUID(),context:ctx,expected_revision:o.expected_revision,title,code,observed_at,text});}
  async function frv(f){
   const a=authors.get(f.sop),ctx={kind:'frv',command:'create',id:null,revision_id:null,operation_id:getId(opIds,f.operation),origin_id:null,origin_revision:null},after=f.remeasured_on?90:60,v=await save(a.author,ctx,frvText(f,note,after),'DEMO '+f.key,null,c.day);
@@ -75,6 +75,11 @@ export async function replayHistory(c){
   if(['verified','implemented'].includes(t.state)){x=await ok('tasks/implement',t.owner,{id:x.id,expected_revision:x.rev,result:note});if(t.state==='verified'&&!t.repeatEvidence)x=await ok('tasks/change',t.creator,{id:x.id,expected_revision:x.rev,command:'verify',fields:{outcome:'effective',evidence:note,audit_id:null,assessment_id:null}});}tasks.set(t.key,x);
  }
  async function matrix(m){const actor=plan.trainerOf(m.unit),id=getId(unitIds,m.unit),query='matrix/periods?'+qs({unit_id:id,month:m.month}),options=await ok('training/options?operation_id='+getId(opIds,plan.operations.find(x=>x.unit===m.unit).key),actor),scale=options.scales[0].id,p=await ok('matrix/period/prepare',actor,{unit_id:id,month:m.month,scale_id:scale}),v=await ok(query,actor),keys=v.draft.choices.filter(q=>[...skills.values()].some(s=>s.id===q.skill_id)).map(q=>q.key),sel=await ok('matrix/period/selection',actor,{unit_id:id,month:m.month,expected_revision:p.rev,keys,reason:note});if(m.state==='draft'){matrices.set(m.unit+'|'+m.month,{state:'draft',rev:sel.rev});return;}const q=await ok(query,actor),r=await ok('matrix/period/confirm',actor,{unit_id:id,month:m.month,expected_revision:sel.rev,token:q.draft.token});matrices.set(m.unit+'|'+m.month,r);}
+ async function closeMatrix(m){
+  const key=m.unit+'|'+m.month,previous=matrices.get(key);assert(previous,key);
+  const closed=await closeDemoMatrix({ok,actor:plan.trainerOf(m.unit),unit:getId(unitIds,m.unit),period:previous,month:m.month,on:c.day,note});
+  matrices.set(key,closed);
+ }
  async function transfer(t){
   const p=person(t.person),before=await ok('employment/detail?id='+p.employment_id,bootstrapHead),prof=plan.professions.find(x=>x.key==='PROF-'+t.toUnit),pos=plan.positionPlan.find(x=>x.person===t.person),w=plan.workplaces.find(x=>x.unit===t.toUnit);
   assert.equal(before.unit_id,getId(unitIds,t.fromUnit));const e=await ok('employment/transfer',bootstrapHead,{id:p.employment_id,expected_revision:before.rev,unit_id:getId(unitIds,t.toUnit),profession_id:prof?getId(professionIds,prof.key):null,position_id:getId(positionIds,pos.position),shift_id:t.toShift?getId(shiftIds,t.toUnit+'-'+t.toShift):null,valid_from:c.day,mode:t.toShift?'shift':'day_5_2',workplace_ids:w?[getId(placeIds,w.key)]:[],reason:note});
@@ -93,7 +98,7 @@ export async function replayHistory(c){
   substitutions.set(s.key,link);remember(s.key,{id:link.id,grant_id:g.grant_id,valid_from:s.from,valid_to:s.to});
  }
  async function verifyRepeat(chain){const t=plan.tasks.find(x=>x.key===chain.action),x=tasks.get(t.key);assert(x);const v=await ok('tasks/change',t.creator,{id:x.id,expected_revision:x.rev,command:'verify',fields:{outcome:'effective',evidence:note,audit_id:getId(audits,chain.positiveAudit),assessment_id:null}});tasks.set(t.key,v);}
- const events=timeline(plan,{frv,remeasure,revision,training,remark,self,task,transfer,substitute,matrix,verifyRepeat,futureTraining:t=>training(t,true)});
+ const events=timeline(plan,{frv,remeasure,revision,training,remark,self,task,transfer,substitute,matrix,closeMatrix,verifyRepeat,futureTraining:t=>training(t,true)});
  for(const e of events){setDay(e.d);label(e.key);try{await e.fn();}finally{counts();}if(report.lastMonth!==c.day.slice(0,7)){report.lastMonth=c.day.slice(0,7);say('month',report.lastMonth);}}
  setDay(plan.calendar.slice);
  for(const p of plan.roi){label(p.key);const opts=await ok('roi/options',portal),available=opts.actions.filter(a=>a.unit_id===getId(unitIds,p.unit)),source=plan.tasks.find(t=>t.unit===p.unit&&(p.key!=='ROI-03'||t.state==='implemented')&&(!p.fact||t.state==='verified'&&t.created_on<'2026-11-01')&&available.some(x=>x.id===tasks.get(t.key)?.id));assert(source,'ROI requires available source '+p.key);const inputs={annualGross:p.plan?.gross??p.fact?.gross??1000,investment:p.plan?.cost??p.fact?.cost??0,annualCost:0},r=await ok('roi/create',portal,{study_id:null,action_id:getId(tasks,source.key),owner_id:loginPerson(plan.trainerOf(p.unit)).id,unit_id:getId(unitIds,p.unit),currency:'RUB',method:'direct',title:p.title,plan:inputs,plan_basis:note,review_due:'2026-12-20'});effects.set(p.key,r);if(p.fact){await ok('roi/measure',portal,{id:r.id,expected_revision:r.rev,inputs:{annualGross:p.fact.gross,investment:p.fact.cost,annualCost:0},evidence:note,action_ids:[getId(tasks,source.key)]});const v=await ok('roi/detail?id='+r.id,'demo.roi-register'),f=await ok('roi/change','demo.roi-register',{id:r.id,expected_revision:v.rev,command:'fact.create',fields:{period_from:'2026-11-01',period_to:'2026-11-30',gross_minor:p.fact.gross*100,recurring_minor:0,investment_minor:p.fact.cost*100,evidence:note}});if(p.fact.state==='confirmed'){const w=await ok('roi/detail?id='+r.id,'demo.roi-verify');await ok('roi/change','demo.roi-verify',{id:r.id,expected_revision:w.rev,command:'fact.confirm',fields:{fact_id:f.id,fact_rev:f.rev,note}});}}counts();}
@@ -102,6 +107,7 @@ export async function replayHistory(c){
  counts();
  for(const key of ['sops','revisions','frvs','assignments','audits','practicals','selfAssessments','tasks'])assert.equal(report.counts[key],plan.expectedCounts[key],key);
  for(const [key,n] of Object.entries({matrices:plan.matrixPeriods.length,roi:plan.roi.length,remarks:plan.remarkPlan.length,futureAssignments:plan.januaryPlans.length,transfers:plan.transfers.length,substitutions:plan.substitutions.length}))assert.equal(report.counts[key],n,key);
+ assert.equal(report.counts.closedMatrices,77,'Historical monthly sheets must be frozen at month end');assert.equal(report.counts.currentMatrices,7,'Current monthly sheets remain active');
  report.historyWritten=true;
  phaseTo('role-readback');
  report.verification={trainers:{},shifts:{},roi:null,accountsChecked:0,dashboardsChecked:0};

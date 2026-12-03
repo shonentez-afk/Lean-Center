@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 20
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -27,7 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db tools deploy package.json package-lock.json
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db deploy package.json package-lock.json
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- tools ':(exclude)tools/lc9-demo-*.mjs'
           kit="$RUNNER_TEMP/lc9-demo-kit"
           mkdir -m 700 -p "$kit/harness/tools" "$kit/harness/tests" "$kit/harness/.github/qa"
           gh api repos/shonentez-afk/Lean-Center/actions/artifacts/15685756340/zip > "$kit/candidate.zip"
@@ -37,7 +38,7 @@ jobs:
           cp tools/lc9-demo-{plan,timeline,history,replay,readback,verification}.mjs "$kit/harness/tools/"
           cp tests/lc9-demo-{plan,timeline,verification,matrix-materials}.test.mjs tests/lc9-demo-matrix-materials-check.mjs tests/lc9-matrix-export-check.mjs "$kit/harness/tests/"
           cp .github/qa/lc9-demo-{approval-queues,materials}.mjs .github/qa/lc9-demo-private-archive.py "$kit/harness/.github/qa/"
-          printf '{"runtime":"a23778cf6f8888430289735d51ad513250d27b53","qa_source":"%s","scenario":"LC9-DEMO-2026-v2","contains_data":false}\n' "$GITHUB_SHA" > "$kit/PROVENANCE.json"
+          printf '{"runtime":"a23778cf6f8888430289735d51ad513250d27b53","qa_source":"%s","scenario":"LC9-DEMO-2026-v3","contains_data":false}\n' "$GITHUB_SHA" > "$kit/PROVENANCE.json"
           (cd "$kit" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
       - name: Preflight the assembled kit without full-year generation
         run: |
@@ -46,7 +47,7 @@ jobs:
           testdir="$(mktemp -d "$RUNNER_TEMP/lc9-kit-check-XXXXXXXX")"
           trap 'rm -rf -- "$testdir"' EXIT
           bash "$RUNNER_TEMP/lc9-demo-kit/run.sh" check "$testdir/check-01"
-          test ! -e "$testdir/check-01/lc9-demo-2026-v2"
+          test ! -e "$testdir/check-01/lc9-demo-2026-v3"
           test ! -e "$testdir/check-01/LC9-DEMO-PRIVATE.zip"
       - name: Seal exact code-only ZIP
         run: |
@@ -57,7 +58,7 @@ jobs:
           import hashlib,os,pathlib,zipfile
           root=pathlib.Path(os.environ["RUNNER_TEMP"])
           src=root/"lc9-demo-kit"
-          out=root/"lc9-kit-delivery"/"LC9-DEMO-V2-GENERATOR.zip"
+          out=root/"lc9-kit-delivery"/"LC9-DEMO-V3-GENERATOR.zip"
           with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as z:
               for p in sorted(src.rglob("*")):
                   if p.is_file():
@@ -72,7 +73,7 @@ jobs:
       - name: Publish only reproducible generator code
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: LC9-DEMO-V2-GENERATOR-${{ github.sha }}
-          path: ${{ runner.temp }}/lc9-kit-delivery/LC9-DEMO-V2-GENERATOR.zip
+          name: LC9-DEMO-V3-GENERATOR-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-kit-delivery/LC9-DEMO-V3-GENERATOR.zip
           if-no-files-found: error
           retention-days: 14

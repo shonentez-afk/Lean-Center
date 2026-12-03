@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a STOPPED, validated synthetic LC9 v2 checkpoint locally only.
+"""Package a STOPPED, validated synthetic LC9 v3 checkpoint locally only.
 No network, no deploy, no overwrite, no execution of code in data."""
 import argparse
 import hashlib
@@ -47,7 +47,7 @@ def write_archive(root, output):
     # integrity gate. stdout contains only sanitized counts.
     subprocess.run(["node", str(repo / "tools/lc9-demo-readback.mjs"), str(root)], cwd=repo, check=True)
     report = json.loads((root / "INCOMPLETE.json").read_text(encoding="utf-8"))
-    need(report["scenario"] == "LC9-DEMO-2026-v2" and report["seed"] == 20261202, "Wrong synthetic scenario")
+    need(report["scenario"] == "LC9-DEMO-2026-v3" and report["seed"] == 20261202, "Wrong synthetic scenario")
     need(all(report.get(k) is True for k in ("generationComplete", "historyWritten", "roleReadbackComplete", "ownerCleanupComplete")), "Incomplete generation")
     checkpoint = root / "backup"
     files = safe_tree(checkpoint)

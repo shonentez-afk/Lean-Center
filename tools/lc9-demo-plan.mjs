@@ -1,7 +1,7 @@
 // RELEASE-5B full-year fictional scenario input, not a database or seed bypass.
 // IDs below identify scenarios; actual domain IDs are returned by validated commands.
 // No passwords, credentials, real people or runtime effects in this module.
-export const scenarioVersion='LC9-DEMO-2026-v2';
+export const scenarioVersion='LC9-DEMO-2026-v3';
 export const seed=20261202;
 export const calendar=Object.freeze({from:'2026-01-01',slice:'2026-12-02',next:'2027-01',zone:'Asia/Novokuznetsk',grantEnd:'2027-12-31'});
 const unit=(key,parent,name,kind,branch,bucket,headcount=0,places=0,operations=0)=>({key,parent,code:'DEMO-'+key,name,kind,branch,bucket,headcount,places,operations});

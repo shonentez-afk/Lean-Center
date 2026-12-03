@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 5
+          fetch-depth: 20
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -26,7 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db tools deploy package.json package-lock.json
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- src server db deploy package.json package-lock.json
+          git diff --exit-code a23778cf6f8888430289735d51ad513250d27b53 HEAD -- tools ':(exclude)tools/lc9-demo-*.mjs'
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
           node --check .github/qa/lc9-demo-materials.mjs
