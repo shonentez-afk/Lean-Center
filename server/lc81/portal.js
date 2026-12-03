@@ -873,6 +873,7 @@ async function openLinkedRecord(host,r,focus=null){
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);
  if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id,r.type==='roi'&&r.fact_id?{fact_id:r.fact_id}:r.type==='schedule'?focus:null);
  if(r.type==='sop'&&focus?.documentView)return mountSopSheet(host,{mode:'library',id:r.id},{el,button});
+ if(r.type==='sop'&&r.review_cycle)return libraryUI.card(host,r.id,'passport',[],false,null,false,r.review_cycle);
  if(r.type==='sop')return libraryUI.card(host,r.id);
  if(r.type==='sop_snapshot')return libraryUI.card(host,r.id,'steps',[],false,null,true);
  if(r.type==='training_sop')return trainingUI.sop(host,r.id);

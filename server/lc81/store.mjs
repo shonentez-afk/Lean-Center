@@ -70,7 +70,7 @@ import {directoryPeople} from '../../src/modules/master-data/people-directory.js
 import {photoDescriptor,extractPhoto} from './sop-photo.mjs';
 import {notificationsEnabled,notificationFeed,resolveNotification,readNotification,readAllNotifications,checkNotificationIntegrity} from './notifications.mjs';
 import {domainEventWatermark,captureDomainNotices,checkDomainNoticeIntegrity} from './domain-notices.mjs';
-import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity} from './sop-review-owner.mjs';
+import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity,changeSopReviewCycle,linkSopReviewDraft} from './sop-review-owner.mjs';
 import {pushDevices,registerPushDevice,revokePushDevice,queuePushTest,setPushPolicy,pushAdminStatus,pushNeedsRecovery,recoverPush,stalePushDevices,retireStalePushDevices,discoverPush,enqueuePush,pushReady,claimPush,recheckPush,releaseChangedPush,finishPush,checkPushIntegrity} from './web-push.mjs';
 import {sendWebPush} from './web-push-transport.mjs';
 import {sendSmtp} from './email-transport.mjs';
@@ -315,6 +315,9 @@ function approvalAccess(db,a,d){
 // grant calendar.read, training.read, or access to anyone else's plan.
 function sopPersonalPlanAvailable(db,approval,access){
  if(!approval.personId)return false;
+ // A live specialised leadership/shift grant permits only the personal shell.
+ // It does not imply any generic task, training or calendar entitlement.
+ if(isCleanLc9(db)&&access.permissions.some(k=>['lc9.shift.read','lc9.leadership.read'].includes(k)))return true;
  if(access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','sop.approval.director','sop.approval.publish'].includes(k))||hasOwnFamiliarization(db,approval))return true;
  if(ownSopReviewAvailable(db,approval)||ownMatrixPlanAvailable(db,access))return true;
  return !!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc83_sop_round'")&&rows(db,'SELECT DISTINCT revision_id FROM lc83_sop_round WHERE submitted_account_id=?',[approval.accountId]).some(x=>approval.siteRead(x.revision_id)&&(approval.legacySubmittedAccess||approval.coordinate(x.revision_id)||approval.history(x.revision_id)));
@@ -1496,6 +1499,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const current=resolveCtx(db,actor,revision,request.context);
     must(contextStamp(current)===contextStamp(ctx),409,'Документ изменился при сохранении');
     const result=saveLibrary(db,request,current,inspected,{at:at(),audit:(action,target)=>audit(db,actor,action,target)});
+    if(current.input.kind==='sop'&&current.input.command==='revise')linkSopReviewDraft(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),current.input.revision_id,result.revision_id);
     addReceipt(db,actor,request.request_id,digest,result,at());return result;
    },candidate=>replay?undefined:persistSource(candidate,inspected.source,request.text));
   },
@@ -1800,6 +1804,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     return {day:d,revision:rev,versions,measured,review_owner:sopReviewOwnerInfo(db,access,v,approval,id),can_familiarization:!!familiarization?.registered,origin:origin?publicFrvOrigin(origin):null,evaluations:sopEvaluationsForRevision(db,access,id),can_evaluation:access.permissions.includes('sop.evaluation.read')&&!!history,can_effectiveness:canEffect,can_rollout:canReadRollout(db,access,id),can_preview_draft:!!history&&rev.state==='draft'&&approval.coordinate(id),can_public:!!effective&&v.allows('sop.read_public','sop.read_effective',id),can_steps:!!v.read('sop.read_steps',id),can_twi:!!pub?.can_twi,can_linked_frv:!!pub?.can_linked_frv};
    });
   },
+  changeSopReviewCycle(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision),d=day(db);return changeSopReviewCycle(db,trainingAccess(db,a,d),libraryAccess(db,a,d),approvalAccess(db,a,d),f)})},
   assignSopReviewOwner(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision),d=day(db);return assignSopReviewOwner(db,trainingAccess(db,a,d),libraryAccess(db,a,d),f)})},
   rolloutDetail(actor,revision,id){return read(db=>rolloutDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
   async saveRollout(actor,revision,f){

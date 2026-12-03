@@ -1,0 +1,85 @@
+name: LC9 - scoped My Plan transfer QA (no deployment)
+on:
+  push:
+    branches: [feature/lc9-my-plan-transfer]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lc9-my-plan-transfer-qa
+  cancel-in-progress: true
+jobs:
+  protected-regression:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Scope and exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code 5451d2c41b108bf30afd448bca8c26a47d7661c8 HEAD -- db baselines deploy package.json package-lock.json amvera.yml
+          git diff --name-only 5451d2c41b108bf30afd448bca8c26a47d7661c8 HEAD
+          find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+      - name: Native rights, tasks, approvals, remarks, calendar and forms
+        run: |
+          set -euo pipefail
+          node --test tests/lc81-read-policy.test.mjs tests/lc81-secure-qa.test.mjs tests/lc9-task-handoff.test.mjs tests/lc9-shift-access.test.mjs tests/lc9-shift-workspace.test.mjs tests/lc9-transfer.test.mjs
+          node --test tests/lc83-sop-approval.test.mjs tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-frv-revise.test.mjs
+          node --test tests/lc9-print-layout.test.mjs tests/lc9-server-package.test.mjs
+          git diff --exit-code -- package-lock.json
+  annual-private:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Private generated year and independent acceptance
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          umask 077
+          temp="$(mktemp -d "$RUNNER_TEMP/lc9-myplan-XXXXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          demo="$temp/lc9-demo-ci"
+          node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1
+          node tools/lc9-demo-readback.mjs "$demo"
+          node tests/lc9-myplan-annual-check.mjs "$demo"
+          git diff --exit-code -- package-lock.json
+  browser-regression:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact source and protected browser tests
+        run: |
+          set -euo pipefail
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          npx playwright install --with-deps chromium
+          node tests/lc83-sop-approval-browser.mjs
+          node tests/lc9-shift-access-browser.mjs
+          LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
+          git diff --exit-code -- package-lock.json

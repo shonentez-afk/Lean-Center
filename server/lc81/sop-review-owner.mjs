@@ -3,6 +3,7 @@ import {projectSopReviewRows,projectSopReviewRow} from '../../src/modules/librar
 // LC8.2 D2: one responsibility record per SOP document, shared by the
 // existing calendar, card, inbox and transport. No new task registry.
 import {one,rows,isId,uuid} from '../../src/core/db.js';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {PilotError} from '../lc74-store.mjs';
 import {personWorkResource} from './read-policy.mjs';
 const table='lc825_sop_review_owner';
@@ -39,6 +40,75 @@ export function sopReviewOwner(db,r,day){
  const person=published?.submitted_person_id??r.author_id??null,employment=localReviewEmployment(db,person,day);
  return {rev:0,person_id:employment?person:null,employment_id:employment,origin:employment?(published?'organizer':'recorded_author'):'unassigned',note:null};
 }
+// A review is an operational cycle of one exact effective revision. The
+// default cycle is deterministic; a new explicit cycle gets a new identity.
+// Closing without changes never alters the signed passport or invents a date.
+const cycleKey=id=>'lc9.sop.review:'+id;
+const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+const noteOk=s=>typeof s==='string'&&s.trim().length>0&&s.length<=500;
+const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+function reviewLog(db,id){const x=one(db,'SELECT value FROM lc81_meta WHERE key=?',[cycleKey(id)]);return x?JSON.parse(x.value):[];}
+export function sopReviewCycle(db,r){
+ if(!r)return null;
+ const events=reviewLog(db,r.id);
+ return events.at(-1)??{id:r.id,rev:0,state:'open',due_on:r.review_due,manual:false,reason:null,started_at:null,closed_on:null,closed_at:null,decision:null,draft_id:null,notice_stage:null};
+}
+function appendCycle(db,r,a,owner,patch,command){
+ const events=reviewLog(db,r.id),prior=sopReviewCycle(db,r),next={...prior,...patch,rev:prior.rev+1,command,at:a.at,actor_account_id:a.accountId,actor_person_id:a.personId,owner_id:owner.person_id,owner_employment_id:owner.employment_id,owner_rev:owner.rev};
+ events.push(next);
+ db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[cycleKey(r.id),JSON.stringify(events)]);
+ a.audit('sop.review.'+command,r.id);return {id:next.id,rev:next.rev,state:next.state,due_on:next.due_on};
+}
+const activeDraft=(db,r)=>one(db,"SELECT id,state,version_no FROM document_revision WHERE document_id=? AND state IN('draft','review','approved')",[r.document_id]);
+const near=(cycle,day)=>cycle.manual||cycle.state==='in_progress'||!!cycle.due_on&&cycle.due_on<=plus(day,30);
+export function sopReviewNoticeStage(cycle,owner){return cycle.notice_stage??owner.employment_id;}
+export function sopReviewNoticeEvidence(db,j,r){
+ // A historical notice token is evidence, not current authority. The
+ // employment and actor are pinned when an explicit cycle is written.
+ return reviewLog(db,r.id).some(e=>e.notice_stage===j.stage&&e.due_on===j.basis&&e.owner_id===j.person_id&&isId(e.owner_employment_id)&&one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[e.owner_employment_id,j.person_id]));
+}
+function reviewCycleView(db,a,library,approval,r,owner,manage){
+ if(!isCleanLc9(db))return null;
+ const c=sopReviewCycle(db,r),mine=!!approval.personId&&owner.person_id===approval.personId&&approval.effective(r.id),draft=activeDraft(db,r);
+ if(!mine&&!manage)return null;
+ const visibleDraft=draft&&(library.read('sop.read_history',draft.id)||library.read('sop.read_effective',draft.id));
+ return {id:c.id,rev:c.rev,state:c.state,due_on:c.due_on,manual:c.manual,reason:c.reason,started_at:c.started_at,closed_on:c.closed_on,decision:c.decision,
+  can_take:mine&&c.state==='open'&&near(c,a.day),can_close:mine&&c.state==='in_progress'&&!draft,can_schedule:manage,
+  can_revise:mine&&c.state==='in_progress'&&!draft&&library.allows('sop.revise','sop.read_history',r.id),
+  draft:visibleDraft?{id:draft.id,state:draft.state,version_no:draft.version_no,can_edit:library.allows('sop.edit_draft','sop.read_history',draft.id)&&draft.state==='draft'}:null,
+  revision_in_progress:!!draft};
+}
+export function changeSopReviewCycle(db,a,library,approval,f){
+ must(isCleanLc9(db),404,'Цикл пересмотра недоступен');
+ const common=['revision_id','cycle_id','expected_revision','expected_owner_revision','command','fields'];
+ must(exact(f,common)&&isId(f.revision_id)&&isId(f.cycle_id)&&Number.isSafeInteger(f.expected_revision)&&Number.isSafeInteger(f.expected_owner_revision)&&['take','close','schedule'].includes(f.command),400,'Неверная команда пересмотра');
+ const r=currentSopReviewRow(db,f.revision_id);must(r&&approval.personId&&approval.effective(r.id),404,'Пересмотр недоступен');
+ let owner=sopReviewOwner(db,r,a.day);const c=sopReviewCycle(db,r),manage=canManage(db,a,library,r);
+ const mine=owner.person_id===approval.personId&&!!owner.person_id;
+ must(f.command==='schedule'?manage:mine,403,'Нет полномочий на этот цикл пересмотра');
+ must(c.id===f.cycle_id&&c.rev===f.expected_revision&&owner.rev===f.expected_owner_revision,409,'Цикл или ответственный изменился');
+ if(f.command==='take'){
+  must(exact(f.fields,[]),400,'Неверные поля');must(c.state==='open'&&near(c,a.day),409,'Пересмотр ещё не открыт или уже принят');
+  return appendCycle(db,r,a,owner,{state:'in_progress',started_at:a.at},'take');
+ }
+ if(f.command==='close'){
+  must(exact(f.fields,['note'])&&noteOk(f.fields.note),400,'Укажите обоснование решения');
+  must(c.state==='in_progress'&&!activeDraft(db,r),409,'Сначала завершите открытый черновик или маршрут');
+  return appendCycle(db,r,a,owner,{state:'closed',closed_on:a.day,closed_at:a.at,decision:f.fields.note.trim()},'close');
+ }
+ must(exact(f.fields,['person_id','due_on','note'])&&isId(f.fields.person_id)&&date(f.fields.due_on)&&f.fields.due_on>=a.day&&noteOk(f.fields.note),400,'Укажите ответственного, срок и основание');
+ must(choice(db,a,r,f.fields.person_id),403,'Сотрудник выходит за область полномочий');
+ if(owner.person_id!==f.fields.person_id){assignSopReviewOwner(db,a,library,{revision_id:r.id,expected_revision:owner.rev,person_id:f.fields.person_id,note:f.fields.note},false);owner=sopReviewOwner(db,r,a.day);}
+ const fresh=c.state==='closed',patch={id:fresh?uuid():c.id,state:fresh?'open':c.state,manual:true,due_on:f.fields.due_on,reason:f.fields.note.trim(),notice_stage:uuid(),...(fresh?{started_at:null,closed_on:null,closed_at:null,decision:null,draft_id:null}:{})};
+ return appendCycle(db,r,a,owner,patch,'schedule');
+}
+export function linkSopReviewDraft(db,a,revision,draft){
+ if(!isCleanLc9(db)||!a.personId)return;
+ const r=currentSopReviewRow(db,revision),c=sopReviewCycle(db,r);if(!r||c.state!=='in_progress')return;
+ const d=activeDraft(db,r);must(d?.id===draft,409,'Черновик пересмотра изменился');
+ if(c.draft_id===draft)return;
+ appendCycle(db,r,a,sopReviewOwner(db,r,a.day),{draft_id:draft},'draft');
+}
 const unitResource=r=>({data:{},self:null,units:[r.unit_id],assigned:[]});
 function canManage(db,a,library,r){
  return !!a.personId&&!!library.fullAllows('sop.revise','sop.read_history',r.id)&&!!a.scope('calendar.plan',r.id,unitResource(r));
@@ -53,9 +123,9 @@ export function sopReviewOwnerInfo(db,a,library,approval,id){
  const r=currentSopReviewRow(db,id);if(!r)return null;
  const owner=sopReviewOwner(db,r,a.day),manage=canManage(db,a,library,r),mine=owner.person_id===approval.personId&&!!owner.person_id;
  const opts=manage?rows(db,'SELECT id FROM person WHERE archived=0 ORDER BY display_name,id').flatMap(p=>{const c=choice(db,a,r,p.id);return c?[{id:c.id,name:c.name}]:[]}):[];
- return {rev:owner.rev,assigned:!!owner.person_id,origin:owner.origin,person_id:manage||mine?owner.person_id:null,name:mine?approval.name:manage?visibleName(a,owner.person_id):null,can_assign:manage,choices:opts,due_on:r.review_due,approval_on:r.approval_on,review_basis:r.review_basis,passport_due_on:r.passport_review_due,overdue:!!r.review_due&&r.review_due<a.day,note:manage?owner.note:null};
+ return {rev:owner.rev,assigned:!!owner.person_id,origin:owner.origin,person_id:manage||mine?owner.person_id:null,name:mine?approval.name:manage?visibleName(a,owner.person_id):null,can_assign:manage,choices:opts,due_on:r.review_due,approval_on:r.approval_on,review_basis:r.review_basis,passport_due_on:r.passport_review_due,overdue:sopReviewCycle(db,r).state!=='closed'&&!!sopReviewCycle(db,r).due_on&&sopReviewCycle(db,r).due_on<a.day,note:manage?owner.note:null,cycle:reviewCycleView(db,a,library,approval,r,owner,manage)};
 }
-export function assignSopReviewOwner(db,a,library,f){
+export function assignSopReviewOwner(db,a,library,f,updateCycle=true){
  must(exact(f,['revision_id','expected_revision','person_id','note'])&&isId(f.revision_id)&&isId(f.person_id)&&Number.isSafeInteger(f.expected_revision)&&f.expected_revision>=0&&typeof f.note==='string'&&f.note.trim().length>0&&f.note.length<=500,400,'Укажите сотрудника и основание назначения');
  const r=currentSopReviewRow(db,f.revision_id);
  must(r&&canManage(db,a,library,r),403,'Назначение ответственного за актуализацию недоступно');
@@ -63,12 +133,14 @@ export function assignSopReviewOwner(db,a,library,f){
  const c=choice(db,a,r,f.person_id);must(c,403,'Сотрудник выходит за область полномочий');
  const id=uuid();db.run(schema);
  db.run('INSERT INTO lc825_sop_review_owner VALUES(?,?,?,?,?,?,?,?,?)',[id,r.document_id,old.rev+1,r.id,c.id,c.employment_id,a.accountId,a.at,f.note.trim()]);
- a.audit('sop.review_owner.assign',id);return {rev:old.rev+1,person_id:c.id};
+ a.audit('sop.review_owner.assign',id);
+ const cycle=sopReviewCycle(db,r);if(updateCycle&&cycle.rev&&cycle.state!=='closed')appendCycle(db,r,a,{rev:old.rev+1,person_id:c.id,employment_id:c.employment_id},{notice_stage:uuid()},'owner_changed');
+ return {rev:old.rev+1,person_id:c.id};
 }
 export function ownSopReviewAvailable(db,approval){
  return !!approval.personId&&currentSopReviewRows(db).some(r=>sopReviewOwner(db,r,approval.day).person_id===approval.personId&&approval.effective(r.id));
 }
-export function sopReviewCalendar(db,a,approval,q,personal){
+function legacyReviewCalendar(db,a,approval,q,personal){
  return currentSopReviewRows(db).flatMap(r=>{
   if(!r.review_due||r.review_due>q.to||r.review_due<q.from&&!(q.mode==='plan'&&r.review_due<a.day))return [];
   const owner=sopReviewOwner(db,r,a.day);
@@ -79,10 +151,27 @@ export function sopReviewCalendar(db,a,approval,q,personal){
   return [{key:'sop:'+r.id,date:r.review_due,type:'Актуализация СОП',title,owner:owner.person_id===approval.personId?approval.name:visibleName(a,owner.person_id),state:owner.person_id?'Действует · требуется пересмотр':'Не назначен ответственный',pending:true,overdue:r.review_due<a.day,route:{type:'sop',id:r.id}}];
  });
 }
+export function sopReviewCalendar(db,a,approval,q,personal){
+ if(!isCleanLc9(db))return legacyReviewCalendar(db,a,approval,q,personal);
+ return currentSopReviewRows(db).flatMap(r=>{
+  const owner=sopReviewOwner(db,r,a.day),c=sopReviewCycle(db,r),closed=c.state==='closed',on=closed?c.closed_on:c.due_on;
+  if(!on||on>q.to||on<q.from&&!(q.mode==='plan'&&!closed&&on<a.day))return [];
+  if(q.person_id&&owner.person_id!==q.person_id)return [];
+  if(personal){if(!approval.personId||owner.person_id!==approval.personId||!approval.effective(r.id))return [];if(q.mode==='plan'&&!closed&&!near(c,a.day))return []}
+  else{
+   const mine=q.mode==='calendar'&&approval.personId&&owner.person_id===approval.personId&&approval.effective(r.id),person=mine&&personWorkResource(db,[owner.person_id],a.day);
+   const ownCalendar=person&&a.scope('calendar.read',owner.person_id,{...person,self:owner.person_id,assigned:[owner.person_id]});
+   if(!ownCalendar&&(!a.read('sop.read_history',r.id)||!a.scope('calendar.read',r.id,unitResource(r))))return [];
+  }
+  const v=a.read('sop.read_history',r.id),title=v?.data.title??approval.reviewTitle?.(r.id)??r.code;
+  return [{key:'sop:'+c.id,date:on,due_on:c.due_on,type:'Актуализация СОП',title:r.code+' · '+title,owner:owner.person_id===approval.personId?approval.name:visibleName(a,owner.person_id),state:closed?'Пересмотр завершён без новой редакции':c.state==='in_progress'?'Пересмотр в работе':owner.person_id?'Требуется пересмотр':'Не назначен ответственный',pending:!closed,overdue:!closed&&on<a.day,primary_action:'sop-review',route:{type:'sop',id:r.id,review_cycle:c.id},sop_ref:{label:'Действующая редакция v'+r.version_no,route:{type:'sop',id:r.id}}}];
+ });
+}
 export function sopReviewStatus(db,day,accessFor){
  const status={total:0,overdue:0,unassigned:0,without_account:0};
  for(const r of currentSopReviewRows(db)){
-  status.total++;if(r.review_due&&r.review_due<day)status.overdue++;
+  const c=sopReviewCycle(db,r);if(c.state==='closed')continue;
+  status.total++;if(c.due_on&&c.due_on<day)status.overdue++;
   const o=sopReviewOwner(db,r,day);
   if(!o.person_id){status.unassigned++;continue}
   const a=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND state='active' AND bootstrap=0",[o.person_id]);
@@ -91,6 +180,19 @@ export function sopReviewStatus(db,day,accessFor){
  return status;
 }
 export function checkSopReviewOwnerIntegrity(db){
+ // Existing checkpoints have no cycle keys. Inspect the append-only cycle
+ // sequence and all identity links before accepting a new checkpoint.
+ for(const row of rows(db,"SELECT key,value FROM lc81_meta WHERE key LIKE 'lc9.sop.review:%'")){
+  const id=row.key.slice('lc9.sop.review:'.length),r=isId(id)&&one(db,'SELECT id,document_id FROM document_revision WHERE id=?',[id]),events=JSON.parse(row.value);
+  must(r&&Array.isArray(events)&&events.length>0,503,'Повреждён цикл пересмотра');
+  for(const [i,e] of events.entries()){
+   const actor=isId(e.actor_account_id)&&one(db,'SELECT person_id FROM lc81_account WHERE id=?',[e.actor_account_id]);
+   must(e.rev===i+1&&isId(e.id)&&['open','in_progress','closed'].includes(e.state)&&['take','close','schedule','owner_changed','draft'].includes(e.command)&&actor?.person_id===e.actor_person_id&&Number.isFinite(Date.parse(e.at))&&(e.due_on===null||date(e.due_on))&&(e.notice_stage===null||isId(e.notice_stage)),503,'Повреждена история пересмотра');
+   if(e.owner_id)must(isId(e.owner_id)&&isId(e.owner_employment_id)&&one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[e.owner_employment_id,e.owner_id]),503,'Повреждён ответственный цикла');
+   if(e.state==='closed')must(date(e.closed_on)&&noteOk(e.decision)&&Number.isFinite(Date.parse(e.closed_at)),503,'Повреждено решение пересмотра');
+   if(e.draft_id)must(one(db,'SELECT id FROM document_revision WHERE id=? AND document_id=?',[e.draft_id,r.document_id]),503,'Повреждена связь черновика');
+  }
+ }
  if(!exists(db,table))return;
  for(const r of rows(db,'SELECT o.*,v.document_id actual_document,e.person_id employment_person,a.person_id actor_person FROM lc825_sop_review_owner o JOIN document_revision v ON v.id=o.revision_id JOIN person_assignment e ON e.id=o.employment_id JOIN lc81_account a ON a.id=o.actor_account_id')){
   must(isId(r.id)&&r.actual_document===r.document_id&&r.employment_person===r.person_id&&r.actor_person&&Number.isSafeInteger(r.rev)&&r.rev>=1&&typeof r.note==='string'&&r.note.trim()&&r.note.length<=500&&Number.isFinite(Date.parse(r.changed_at)),503,'Повреждено назначение ответственного за СОП');

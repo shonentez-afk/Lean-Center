@@ -190,7 +190,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  async function personalPlan(){
   const root=el('section',undefined,'lcux-plan panel'),toolbar=el('div',undefined,'lcux-toolbar'),tabs=el('div',undefined,'lcux-tabs'),layout=el('div',undefined,'lcux-columns'),queue=el('section',undefined,'lcux-queue'),detail=el('section',undefined,'lcux-detail');
   root.append(el('h2','Мой план работы'),toolbar,tabs,layout);layout.append(queue,detail);
-  let period=planBounds(today(),'month'),selected='tasks',filter='open',generation=0,selection=null,data=null;
+  const upcoming=day=>({from:day,to:plus(day,30)});
+  let period=upcoming(today()),selected='tasks',filter='open',generation=0,selection=null,data=null;
   const dateText=v=>v?v.split('-').reverse().join('.'):'Без срока',narrow=()=>matchMedia('(max-width:760px)').matches;
   const read=()=>api(query('calendar/view',{mode:'plan',...period}));
   const from=date('from','С даты',period.from),to=date('to','По дату',period.to);
@@ -211,7 +212,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(kind==='schedule'&&row.primary_action==='plan-practical')return ['Заполнить оценку','plan-practical'];
    if(kind==='sop_approval')return [row.route.stage==='director'?'Утвердить СОП':row.route.stage==='rework'?'Доработать СОП':row.route.stage==='publish'?'Открыть ввод в действие':'Открыть согласование',null];
    if(kind==='task')return [row.state==='implemented'?'Открыть результат':'Открыть задачу',null];
-   if(kind==='sop_review')return ['Пересмотреть СОП',null];
+   if(row.primary_action==='sop-review'||kind==='sop_review')return ['Пересмотреть СОП',null];
    return [typeLabels[kind]||'Открыть дело',null];
   }
   function groups(d){
@@ -225,8 +226,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     });
     result.push({id,title,items});
    }
-   const approvals=d.items.filter(x=>x.route?.type==='sop_approval'),director=r=>r.route.stage==='director'||d.can_see_director_approval&&r.route.stage==='publish';
-   result.push({id:'tasks',title:'Поручения',items:d.items.filter(x=>x.route?.type!=='sop_approval'&&(x.route?.type!=='training'||!known.has(x.route.id)))});
+   const approvals=d.items.filter(x=>x.route?.type==='sop_approval'&&x.route.stage!=='rework'),director=r=>r.route.stage==='director'||d.can_see_director_approval&&r.route.stage==='publish';
+   result.push({id:'tasks',title:'Поручения',items:d.items.filter(x=>(x.route?.type!=='sop_approval'||x.route.stage==='rework')&&(x.route?.type!=='training'||!known.has(x.route.id)))});
    if(d.can_see_approvals||approvals.some(x=>!director(x)))result.push({id:'approvals',title:'Согласования',items:approvals.filter(x=>!director(x))});
    if(d.can_see_director_approval||approvals.some(director))result.push({id:'director-approval',title:'Утверждение СОП',items:approvals.filter(director)});
    return result;
@@ -275,9 +276,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   }
   async function refresh(){if(!discard())return;const g=++generation;const next=await read();if(g!==generation)return;data=next;draw();}
   const f=pick('filter','Показать',[['open','Открытые'],['late','Просроченные'],['history','Завершённые'],['all','Все']],filter);f.querySelector('select').addEventListener('change',()=>{if(discard()){filter=f.querySelector('select').value;draw()}else f.querySelector('select').value=filter});
-  const setPeriod=key=>async()=>{if(!discard())return;period=planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
-  toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
-  data=await read();const correct=planBounds(data.day,'month');if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
+  const setPeriod=key=>async()=>{if(!discard())return;period=key==='upcoming'?upcoming(data?.day||today()):planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
+  toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Ближайшие 30 дней',setPeriod('upcoming')),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
+  data=await read();const correct=upcoming(data.day);if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
   if(data.can_plan)toolbar.append(button('Назначить аудит',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'audit')}}),button('Назначить оценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'practical')}}));
   if(data.can_self_plans)toolbar.append(button('Самооценки TWI',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfPlansPanel(detail)}}));
   if(data.can_self_assign)toolbar.append(button('Назначить самооценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfAssign(detail)}}));

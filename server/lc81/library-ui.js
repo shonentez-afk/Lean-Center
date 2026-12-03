@@ -328,10 +328,11 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   if(d.versions.length)n.append(panel('История состава',table(['Версия','Создан','Причина','Принят','Выгрузка'],d.versions.map(x=>[x.version,x.created_on,x.reason,x.accepted_on??'—',x.can_export&&downloadForm?button('XLSX v'+x.version,()=>downloadForm('rollout_report',id,null,x.version)):'—']))));
   n.append(editor,nested);host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
  }
- async function card(host,id,initial='steps',trail=[],currentDocument=false,place=null,exactReference=false){
+ async function card(host,id,initial='steps',trail=[],currentDocument=false,place=null,exactReference=false,reviewCycle=null){
   if(!discard())return;
   const d=await api((currentDocument?'library/current-card?document_id=':'library/card?id=')+encodeURIComponent(id)+(currentDocument&&place?'&workplace_id='+encodeURIComponent(place.id):'')),r=d.revision;
   if(currentDocument)id=r.revision_id;
+  if(reviewCycle&&d.review_owner?.cycle?.id!==reviewCycle)throw Error('Цикл пересмотра изменился или недоступен');
   const n=panel('Карточка СОП · '+r.code+' · v'+r.version_no,el('h3',r.title),el('p',(r.approval?.status||stateLabel[r.state]||r.state)+' · '+(r.effective_at?'Введён: '+r.effective_at.slice(0,10):'Редакция '+r.version_no),'muted'));
   if(exactReference)n.append(el('p','Эта редакция открыта для сравнения. Версия не переключается автоматически.','lcux-reference-note'));
   if(r.state!=='effective')n.append(el('p','Эта редакция не действует. Не используйте её как рабочую инструкцию.','lc81-notice'));
@@ -377,6 +378,20 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
     content.append(table(['Реквизит','Значение'],fields),el('p','Согласование и ввод в действие выполняются по отдельному маршруту LC8.3. Прежний исторический статус не является новым утверждением.','muted'),editActions(r,'sop'));
     if(review){
      content.append(el('p','Актуализация: один календарный год от окончательного согласования действующей редакции. Исторический паспорт без даты согласования отмечен отдельно. Прочтение уведомления или создание черновика не закрывает действующий срок.','muted'));
+     const c=review.cycle;
+     if(c){
+      const p=panel('Пересмотр СОП',el('p',c.state==='closed'?'Изменения не нужны · решение зарегистрировано':c.state==='in_progress'?'Принято в работу':'Ожидает пересмотра'),el('p','Срок цикла: '+(c.due_on||'Не определён')),c.reason?el('p','Основание: '+c.reason):el('span'),c.decision?el('p','Решение: '+c.decision+' · '+c.closed_on+'; следующий срок не установлен'):el('span'));
+      const command=async(command,fields,f=null)=>{await api('library/review-cycle',{revision_id:id,cycle_id:c.id,expected_revision:c.rev,expected_owner_revision:review.rev,command,fields});f?.lcResetForm?.();note('Цикл пересмотра обновлён');await reopenCard('passport')};
+      p.append(button('Действующая редакция',()=>{if(!discard())return;const sheet=el('div');host.replaceChildren(button('← К пересмотру',()=>reopenCard('passport')),sheet);mountSopSheet(sheet,{mode:'library',id},{el,button});}));
+      if(c.can_take)p.append(button('Взять в работу',()=>command('take',{}),'primary'));
+      if(c.can_revise)p.append(button('Начать новую редакцию',()=>launch(context('sop','revise',r.operation_id,r.document_id,id)),'primary'));
+      if(c.draft?.can_edit)p.append(button('Открыть черновик',()=>launch(context('sop','save',r.operation_id,r.document_id,c.draft.id))));
+      else if(c.revision_in_progress)p.append(el('p','Редакция в работе. Ответственность за срок не даёт права редактировать чужой черновик.','muted'));
+      if(c.can_close)p.append(form([input('review_decision','Почему изменения не нужны')],'Изменения не нужны',f=>command('close',{note:value(f,'review_decision')},f)));
+      if(c.can_schedule){const person=select('cycle_person','Ответственный',[['','Выберите сотрудника'],...review.choices.map(p=>[p.id,p.name])]),due=input('cycle_due','Срок пересмотра','date');person.querySelector('select').value=review.person_id||'';due.querySelector('input').value=c.due_on>=d.day?c.due_on:d.day;
+       p.append(form([person,due,input('cycle_reason','Основание внепланового пересмотра')],c.state==='closed'?'Назначить внеплановый пересмотр':'Назначить / уточнить пересмотр',f=>command('schedule',{person_id:value(f,'cycle_person'),due_on:value(f,'cycle_due'),note:value(f,'cycle_reason')},f)));}
+      content.append(p);
+     }
      if(review.can_assign){const owner=select('review_person','Ответственный за актуализацию',[['','Выберите сотрудника'],...review.choices.map(p=>[p.id,p.name])]);owner.querySelector('select').value=review.person_id||'';
       content.append(panel('Назначение ответственного за актуализацию',form([owner,input('review_note','Основание назначения')],'Сохранить ответственного',async f=>{await api('library/review-owner',{revision_id:id,expected_revision:review.rev,person_id:value(f,'review_person'),note:value(f,'review_note')});f.lcResetForm?.();note('Ответственный сохранён');await reopenCard('passport')})));
      }

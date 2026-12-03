@@ -6,7 +6,7 @@ import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
 import {admissionStatus,isCurrentStandard,externalAuthorizationBasis,externalInstructorEligible} from '../../src/modules/training/domain.js';
-import {currentSopReviewRows,currentSopReviewRow,sopReviewOwner,localReviewEmployment} from './sop-review-owner.mjs';
+import {currentSopReviewRows,currentSopReviewRow,sopReviewOwner,localReviewEmployment,sopReviewCycle,sopReviewNoticeStage,sopReviewNoticeEvidence} from './sop-review-owner.mjs';
 import {matrixReminderTargets,matrixReminderView,matrixReminderEvidence} from './matrix-cycle.mjs';
 
 export const EXTRA_CATEGORIES=['sop_review','audit','task','credential','admission','matrix'];
@@ -42,7 +42,7 @@ export function extraReminderTargets(db,clock,horizons){
   const employment=stage??localReviewEmployment(db,person,clock.day);if(!employment)return;
   const a=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND state='active' AND bootstrap=0",[person]);if(a)out.push({kind,target_id:id,person_id:person,account_id:a.id,basis,stage:employment});
  };
- if(horizons.sop_review)for(const r of currentSopReviewRows(db)){const owner=sopReviewOwner(db,r,clock.day);if(owner.person_id)add('sop_review_due',r.id,owner.person_id,r.review_due,owner.employment_id)}
+ if(horizons.sop_review)for(const r of currentSopReviewRows(db)){const owner=sopReviewOwner(db,r,clock.day),c=sopReviewCycle(db,r);if(owner.person_id&&c.state!=='closed')add('sop_review_due',r.id,owner.person_id,c.due_on,sopReviewNoticeStage(c,owner))}
  if(horizons.audit)for(const r of rows(db,"SELECT * FROM schedule_event WHERE state IN('planned','done') AND due_on<=?",[horizons.audit]))if(usablePlan(db,r))add('schedule_due',r.id,r.owner_id,r.due_on);
  if(horizons.task)for(const r of actionRows(db))if(r.due_on<=horizons.task&&pendingTask(db,r))add('task_due',r.id,r.owner_id,r.due_on);
  if(horizons.credential){
@@ -53,14 +53,14 @@ export function extraReminderTargets(db,clock,horizons){
 }
 export function extraReminderView(db,a,j){
  if(isRetiredExtraReminderKind(j.kind))return null; // historical evidence only
- if(!a?.personId||j.person_id!==a.personId||j.account_id!==a.accountId||a.employmentFor(a.personId)!==j.stage)return null;
+ if(!a?.personId||j.person_id!==a.personId||j.account_id!==a.accountId||j.kind!=='sop_review_due'&&a.employmentFor(a.personId)!==j.stage)return null;
  const kind=j.kind,category=EXTRA_KIND_CATEGORY[kind],overdue=j.basis<a.day;
  if(kind==='matrix_period_due')return matrixReminderView(db,a.impactActor(a.accountId),j);
  const make=(what,title,reason,route,state=null)=>({label:(overdue?'Просрочено: ':'Приближается срок: ')+what,title,reason,due_on:j.basis,pending:true,overdue,state:state??(overdue?'Срок истёк':'Ожидает'),category,deliverable:true,route});
  if(kind==='sop_review_due'){
-  const r=currentSopReviewRow(db,j.target_id),owner=sopReviewOwner(db,r,a.day);
-  if(!r||!a.effective(r.id)||r.review_due!==j.basis||owner.person_id!==a.personId||owner.employment_id!==j.stage)return null;
-  return make('актуализация СОП',a.reviewTitle?.(r.id)??r.code,'Вы ответственный за актуализацию действующей редакции'+(r.review_basis==='legacy_passport'?' · срок из старого паспорта, дата согласования не подтверждена':''),{type:'sop',id:r.id},overdue?'Пересмотр просрочен; СОП продолжает действовать':'Требуется пересмотр');
+  const r=currentSopReviewRow(db,j.target_id),owner=sopReviewOwner(db,r,a.day),c=sopReviewCycle(db,r);
+  if(!r||!a.effective(r.id)||c.state==='closed'||c.due_on!==j.basis||owner.person_id!==a.personId||owner.employment_id!==a.employmentFor(a.personId)||sopReviewNoticeStage(c,owner)!==j.stage)return null;
+  return make('актуализация СОП',a.reviewTitle?.(r.id)??r.code,'Вы ответственный за актуализацию действующей редакции'+(r.review_basis==='legacy_passport'?' · срок из старого паспорта, дата согласования не подтверждена':''),{type:'sop',id:r.id,...(isCleanLc9(db)?{review_cycle:c.id}:{})},overdue?'Пересмотр просрочен; СОП продолжает действовать':'Требуется пересмотр');
  }
  const source=LIVE_EXTRA_SOURCES[kind],r=source&&find(db,source,j.target_id);
  if(!r||ownerOf(kind,r)!==a.personId||dateOf(kind,r)!==j.basis)return null;
@@ -89,7 +89,9 @@ export function extraReminderView(db,a,j){
 // deadline, replacement or employment status. Old records stay auditable.
 export function extraReminderEvidence(db,j,r){
  if(isRetiredExtraReminderKind(j.kind)&&isCleanLc9(db))return false;
- if(!isId(j.stage)||!date(j.basis)||!r||!one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[j.stage,j.person_id]))return false;
+ if(!isId(j.stage)||!date(j.basis)||!r)return false;
+ if(j.kind==='sop_review_due'&&sopReviewNoticeEvidence(db,j,r))return true;
+ if(!one(db,'SELECT id FROM person_assignment WHERE id=? AND person_id=?',[j.stage,j.person_id]))return false;
  if(j.kind==='matrix_period_due')return matrixReminderEvidence(db,j,r);
  if(j.kind==='sop_review_due'){
   // Revision responsibility can be changed explicitly without altering old
