@@ -692,7 +692,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const auditOpen=await openAudit();assert.equal(auditOpen.plan.id,liveAuditPlan.id);assert.equal(auditOpen.assignment.id,liveTraining.id);assert.equal(auditOpen.method.criteria.length,20);
   assert.equal(auditOpen.assignment.rev,completedNative.rev);
   const observedSession=auditOpen.assignment.sessions.find(x=>x.stage_code==='try4');assert(observedSession);
-  const auditAnswers=auditOpen.method.criteria.map((q,i)=>({criterion_id:q.id,value:i===0?0:i===1?'not_observed':i===2?'not_applicable':1,note:i===0?'Уточнить ключевой момент':i===1?'Не наблюдался на выбранном этапе':i===2?'Не применим в наблюдаемой операции':''}));
+  // Native LC9 observation requires all twenty binary marks, without asking
+  // the instructor questions. Retain the note from an existing draft; do
+  // not simulate editing a hidden legacy field in the new browser form.
+  assert.equal(auditOpen.lc9,true);
+  const auditAnswers=auditOpen.method.criteria.map((q,i)=>({criterion_id:q.id,value:i===0?0:1,note:i===0?'Уточнить ключевой момент':''}));
   const auditDraft={schedule_id:liveAuditPlan.id,expected_revision:auditOpen.plan.rev,workplace_id:null,expected_draft_revision:auditOpen.draft_revision,audit:{assignment_id:liveTraining.id,assignment_rev:auditOpen.assignment.rev,method_id:auditOpen.method.id,session_id:observedSession.id,observed_on:saved.day,responses:auditAnswers.map((x,i)=>i===0?x:{...x,value:null,note:''}),feedback:'Наблюдение по факту TWI'}};
   const savedAuditDraft=await ok('quality/planned-audit/draft',auditOwner.cookie,auditDraft);
   assert.equal(savedAuditDraft.state,'draft');
@@ -702,6 +706,19 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,incompleteAudit)).status,422);
   assert.equal((await auditPlanDetail(auditOwner)).state,'planned');
   const finalAuditPacket={...incompleteAudit,request_id:randomUUID(),audit:{...auditDraft.audit,responses:auditAnswers}};
+  // Explicit negative controls: old exception answers are not legal new
+  // LC9 observations. Neither an invalid draft nor submission may mutate
+  // the existing plan or accepted partial draft.
+  for(const value of ['not_observed','not_applicable']){
+   const responses=auditAnswers.map((r,i)=>i===1?{...r,value,note:'Историческое исключение'}:r);
+   const invalid={...finalAuditPacket,request_id:randomUUID(),audit:{...finalAuditPacket.audit,responses}};
+   const {request_id,...invalidDraft}=invalid;
+   assert.equal((await req('quality/planned-audit/draft',auditOwner.cookie,invalidDraft)).status,422);
+   assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,invalid)).status,422);
+  }
+  const retained=await openAudit();assert.equal(retained.draft_revision,savedAuditDraft.rev);assert.deepEqual(retained.draft.audit,auditDraft.audit);
+  assert.equal((await auditPlanDetail(auditOwner)).state,'planned');
+  console.log('LC9_NATIVE_L1_BINARY_MARKS_AND_LEGACY_EXCEPTION_DENIAL_OK');
   for(const u of [author,registrarLogin,learner])assert.equal((await req('quality/planned-audit/submit',u.cookie,finalAuditPacket)).status,403);
   const browserAudit=nativeBrowser?await nativeBrowser.submit({kind:'audit',login:trainer.account.login||'ordinary-twi-1',password:trainer.account.issued_password,id:liveAuditPlan.id,day:saved.day,packet:finalAuditPacket}):null;
   const acceptedAuditPacket=browserAudit?.packet||finalAuditPacket;
@@ -714,8 +731,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const mode of ['plan','calendar']){const entries=await auditAgenda(mode);assert.equal(entries.length,1);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
   const audited=await ok('quality/detail?kind=audit&id='+recordedAudit.audit_id,auditOwner.cookie);
   assert.equal(audited.method_label,'Аудит первого уровня');
-  assert.equal(audited.questions.length,20);assert.equal(audited.stats.expected,20);assert.equal(audited.stats.recorded,20);assert.equal(audited.stats.observed,18);assert.equal(audited.stats.yes,17);assert.equal(audited.stats.no,1);assert.equal(audited.stats.not_observed,1);assert.equal(audited.stats.not_applicable,1);
-  assert(Math.abs(audited.stats.pct-100*17/18)<1e-8);
+  assert.equal(audited.questions.length,20);assert.equal(audited.stats.expected,20);assert.equal(audited.stats.recorded,20);assert.equal(audited.stats.observed,20);assert.equal(audited.stats.yes,19);assert.equal(audited.stats.no,1);assert.equal(audited.stats.not_observed,0);assert.equal(audited.stats.not_applicable,0);
+  assert.equal(audited.stats.pct,95);assert.equal(audited.summary,acceptedAuditPacket.audit.feedback);
+  assert.equal(audited.questions[0].note,auditAnswers[0].note);
+  assert(audited.questions[0].recommendation.trim());
+  assert(audited.questions.slice(1).every(q=>q.recommendation===''));
   const annualPath='quality/annual?year='+saved.day.slice(0,4)+'&unit_id='+saved.unit_id+'&person_id='+instructor.person.id;
   // The explicitly closed period includes its last civil day. The fact of
   // instruction and the observed L1 both belong to that same eligible day.

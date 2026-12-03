@@ -157,7 +157,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(await content.locator(selector).count(),count);
    if(kind==='practical')assert.equal(await content.locator('[name="level"],[name="decision"],[name="valid_until"]').count(),0);
    if(kind==='audit'){
+    assert.equal(opened.lc9,true);
     assert.equal(opened.draft_revision,packet.expected_draft_revision);
+    const questions=content.locator(selector);
+    for(const block of await questions.all()){
+     assert.deepEqual(await block.locator('input[type="radio"]').evaluateAll(ns=>ns.map(n=>n.value)),['1','0']);
+     assert.equal(await block.locator('input[type="hidden"][name^="note_"]').count(),1);
+     assert.equal(await block.locator('[name^="note_"]:visible').count(),0);
+    }
+    assert.equal(await content.getByRole('button',{name:'Исключение',exact:true}).count(),0);
+    assert.equal(await content.locator('textarea[name="feedback"]:visible').count(),0);
+    assert((await content.innerText()).includes('не задавайте вопросов и не подсказывайте'));
     assert(opened.assignment.sessions.every(s=>typeof s.stage_label==='string'&&s.stage_label.length>0&&s.stage_label!==s.stage_code));
     const option=content.locator('select[name=session_id] option').filter({hasText:/\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}/});
     assert.equal(await option.count(),opened.assignment.sessions.length);
@@ -174,7 +184,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await captureReleaseCard(page,formRoot,evidenceDir,'form-'+kind+'-'+page.viewportSize().width);
    }
    if(!mobile){assert.deepEqual(errors,[]);return null}
-   const primary=kind==='practical'?'Записать оценку и завершить назначение':kind==='audit'?'Проверить и завершить':'Проверить и отправить';
+   const primary=kind==='practical'?'Записать оценку и завершить назначение':kind==='audit'?'Проверить наблюдения':'Проверить и отправить';
    const form=content.locator('form').filter({has:page.getByRole('button',{name:primary,exact:true})});
    if(kind==='practical'){
     await field(form,'assessed_on').fill(packet.practical.assessed_on);
@@ -183,18 +193,43 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     }
     await field(form,'conclusion').selectOption(packet.practical.conclusion);await field(form,'feedback').fill(packet.practical.feedback);
    }else if(kind==='audit'){
+    assert.equal(await form.count(),1);
     await field(form,'session_id').selectOption(packet.audit.session_id);await field(form,'observed_on').fill(packet.audit.observed_on);
+    // The existing draft is incomplete. Native review must refuse to
+    // register an unobserved criterion rather than invent a binary mark.
+    await form.getByRole('button',{name:primary,exact:true}).click();
+    await content.getByText('Проверьте этап и дату. Остались без отметки критерии:',{exact:false}).waitFor();
+    assert.equal(await content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).count(),0);
+    assert.equal(await field(form,'feedback').isVisible(),false);
     for(const [i,x] of packet.audit.responses.entries()){
+     assert([0,1].includes(x.value));
      const block=content.locator(selector).nth(i);await openSection(block);
-     if(typeof x.value==='string'){const toggle=block.getByRole('button',{name:'Исключение',exact:true});if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click()}
      await block.locator('input[type="radio"][name="answer_'+i+'"][value="'+x.value+'"]').check();
-     if(x.note)await field(block,'note_'+i).fill(x.note);
+     const legacyNote=field(block,'note_'+i);assert.equal(await legacyNote.getAttribute('type'),'hidden');
+     assert.equal(await legacyNote.inputValue(),x.note,'Retain old note without exposing its edit control');
     }
-    await field(form,'feedback').fill(packet.audit.feedback);
+    await form.getByRole('button',{name:primary,exact:true}).click();
+    const review=content.locator('[data-lc9-audit-review="1"]');
+    await review.getByRole('heading',{name:'Рекомендации по развитию инструктора',exact:true}).waitFor();
+    const deviations=packet.audit.responses.flatMap((r,i)=>r.value===0?[i]:[]);
+    assert.equal(await review.locator('.audit-recommendations li').count(),deviations.length);
+    for(const [j,i] of deviations.entries()){
+     const item=review.locator('.audit-recommendations li').nth(j),q=opened.method.criteria[i];
+     assert((await item.innerText()).includes(q.question));
+     assert.equal(await item.locator('p').innerText(),q.recommendation);
+    }
+    const feedback=field(form,'feedback');await feedback.waitFor({state:'visible'});
+    assert.equal(await feedback.evaluate(e=>e.tagName),'TEXTAREA');
+    await review.getByRole('button',{name:'Заменить вывод автотекстом',exact:true}).click();
+    assert((await feedback.inputValue()).includes('Критерий 1: '+opened.method.criteria[0].recommendation));
+    await feedback.fill(packet.audit.feedback);
+    console.log('LC9_NATIVE_L1_OBSERVATION_RECOMMENDATIONS_AND_EDITABLE_CONCLUSION_OK',page.viewportSize().width);
     // Reproduce the important edge case: all form fields are already saved.
     const draftResponse=wait(page,'quality/planned-audit/draft','POST');
     await form.getByRole('button',{name:'Сохранить черновик',exact:true}).click();
-    const fullDraft=await checked(await draftResponse);await ready(page);
+    const draftReply=await draftResponse;
+    assert.deepEqual(draftReply.request().postDataJSON().audit,packet.audit);
+    const fullDraft=await checked(draftReply);await ready(page);
     assert.equal(fullDraft.rev,packet.expected_draft_revision+1);
     assert.equal(await form.evaluate(f=>f.lcIsDirty()),false);
    }else{
@@ -361,10 +396,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const criterionRow=card.locator(':scope > .lc81-rows tbody tr').filter({has:page.locator('td[data-label="№"]').filter({has:page.getByText(String(criterion.position),{exact:true})})});
    assert.equal(await criterionRow.count(),1);
    assert.equal((await criterionRow.locator('td[data-label="Критерий"]').textContent()),criterion.question);
-   const [options]=await Promise.all([wait(page,'tasks/options','POST'),criterionRow.getByRole('button',{name:'Создать мероприятие',exact:true}).click()]);
+   assert.equal(audit.method_label,'Аудит первого уровня');
+   assert.equal(await criterionRow.locator('td[data-label="Отметка наблюдения"]').textContent(),'Не выполнено');
+   assert.equal(await criterionRow.locator('td[data-label="Рекомендация тренеру"]').textContent(),criterion.recommendation);
+   const [options]=await Promise.all([wait(page,'tasks/options','POST'),criterionRow.getByRole('button',{name:'Назначить действие по развитию',exact:true}).click()]);
    assert.deepEqual(options.request().postDataJSON(),packet.source);
    const choices=await checked(options);assert(choices.owners.some(x=>x.id===packet.owner_id));assert(choices.kinds.some(x=>x[0]===packet.kind));
    const editor=card.getByRole('heading',{name:'Новое мероприятие',exact:true}).locator('xpath=..');await editor.waitFor();
+   assert.equal(await field(editor,'title').inputValue(),('Улучшить проведение обучения по критерию: '+criterion.question).slice(0,500));
+   assert.equal(await field(editor,'kind').inputValue(),'development');
    for(const name of ['title','due_on'])await field(editor,name).fill(packet[name]);
    for(const name of ['owner_id','kind','priority'])await field(editor,name).selectOption(packet[name]);
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
