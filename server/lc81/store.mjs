@@ -1419,6 +1419,22 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     resolveCtx(db,actor,revision,input);return true;
    });
   },
+  revisionFrvOptions(actor,revision,id){return read(db=>{
+   const a=checkedAccount(db,actor,revision),v=libraryAccess(db,a,day(db));
+   must(isId(id)&&v.read('sop.read_history',id),403,'Редакция недоступна');
+   const row=one(db,"SELECT d.id,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.kind='sop' AND d.archived=0",[id]);
+   must(row,403,'Редакция недоступна');
+   resolveLibraryContext(db,{kind:'sop',command:'revise',id:row.id,revision_id:id,operation_id:row.operation_id,origin_id:null,origin_revision:null},v);
+   // List only authorized studies of this operation; opening/saving still
+   // validates the exact selected source, revision and permissions.
+   const items=rows(db,"SELECT id FROM frv_study WHERE operation_id=? AND state<>'archived' ORDER BY observed_at DESC,id",[row.operation_id]).flatMap(f=>{
+    const x=v.read('frv.read',f.id);
+    if(!x||!v.allows('sop.from_frv','frv.read',f.id))return [];
+    const {id,rev,title,observed_at,state}=x.data;
+    return [{id,rev,title,observed_at,state}];
+   });
+   return {revision_id:id,document_id:row.id,operation_id:row.operation_id,items};
+  })},
   async openLibrary(actor,revision,input){
    if(unboundLibraryContext(input))return read(db=>{
     const a=checkedAccount(db,actor,revision),d=day(db),options=libraryOptions(db,a,input.kind,d);

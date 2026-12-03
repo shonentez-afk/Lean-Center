@@ -44,15 +44,37 @@ try{
  const first=await save(initialCtx,compose(initialOpen.text,1),'QA SOP','QA-FRV-SOP',null);
  const actors={safety,engineering:engineer,twi:trainer,director,publish:director};
  const detail=(s,u=teacher)=>ok('sop-approval/detail?id='+s.revision_id,u);
+ async function queue(s,round,stage){
+  const match=x=>x.route?.type==='sop_approval'&&x.route.id===s.revision_id&&x.route.round_id===round;
+  for(const u of [safety,engineer,trainer,director]){
+   const expected=stage&&actors[stage]===u?[stage]:[];
+   const actions=(await ok('notifications?filter=actions&limit=50',u)).items.filter(match);
+   assert.deepEqual(actions.map(x=>x.route.stage),expected,u.login+' notification queue');
+   const personal=(await ok('calendar/view?mode=plan&from='+day+'&to='+day,u)).items.filter(match);
+   assert.deepEqual(personal.map(x=>x.route.stage),expected,u.login+' personal plan');
+   if(expected.length){
+    const n=actions[0];assert.equal(n.pending,true);
+    const read=await ok('notifications/read',u,{id:n.id});assert.deepEqual(read.route,n.route);
+    assert(read.read_at);await expect(404,'notifications/resolve?id='+n.id,learner);
+    const pending=(await ok('notifications?filter=actions&limit=50',u)).items.filter(match);
+    assert.deepEqual(pending.map(x=>x.id),[n.id]);assert(pending[0].read_at);
+   }
+  }
+ }
  async function publish(s,impact){
   await ok('library/passport',teacher,{id:s.id,revision_id:s.revision_id,expected_revision:s.rev,print_format:'portrait',changed_on:day});const d=await detail(s);
   await ok('sop-approval/submit',teacher,{revision_id:s.revision_id,expected_revision:d.document_rev,mode:'sequential',participants:Object.entries(actors).map(([stage,u])=>({stage,account_id:u.user.id,due_on:day})),note});
-  for(const stage of ['safety','engineering','twi','director']){const d=await detail(s);await ok('sop-approval/change',actors[stage],{revision_id:s.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command:'approve',stage,note});}
-  const v=await detail(s,trainer);await ok('sop-approval/impact',trainer,{revision_id:s.revision_id,round_id:v.round.id,expected_revision:v.document_rev,expected_round_revision:v.round.rev,expected_impact_revision:0,decision:impact,reason:note});const dv=await detail(s);await ok('sop-approval/change',director,{revision_id:s.revision_id,round_id:dv.round.id,expected_revision:dv.document_rev,expected_round_revision:dv.round.rev,command:'publish',stage:'publish',note});assert.equal((await detail(s)).document_state,'effective');
+  for(const stage of ['safety','engineering','twi','director']){const d=await detail(s);if(impact==='retrain')await queue(s,d.round.id,stage);await ok('sop-approval/change',actors[stage],{revision_id:s.revision_id,round_id:d.round.id,expected_revision:d.document_rev,expected_round_revision:d.round.rev,command:'approve',stage,note});}
+  const v=await detail(s,trainer);await ok('sop-approval/impact',trainer,{revision_id:s.revision_id,round_id:v.round.id,expected_revision:v.document_rev,expected_round_revision:v.round.rev,expected_impact_revision:0,decision:impact,reason:note});const dv=await detail(s);if(impact==='retrain')await queue(s,dv.round.id,'publish');await ok('sop-approval/change',director,{revision_id:s.revision_id,round_id:dv.round.id,expected_revision:dv.document_rev,expected_round_revision:dv.round.rev,command:'publish',stage:'publish',note});assert.equal((await detail(s)).document_state,'effective');if(impact==='retrain')await queue(s,dv.round.id,null);
  }
  await publish(first,'initial');
  const origin=s=>ok('library/origin?id='+s.revision_id,trainer),checkOrigin=async(s,after,current)=>{const v=await origin(s);assert.equal(v.study_id,f.id);assert.equal(v.summary.after,after);assert.equal(v.current,current);};
  await checkOrigin(first,90,true);
+ const choicesRoute='library/revision-frv-options?id='+first.revision_id;
+ const choices=()=>ok(choicesRoute,teacher);
+ assert.deepEqual(await choices(),{revision_id:first.revision_id,document_id:first.id,operation_id:op.id,items:[{id:f.id,rev:f.rev,title:'QA FRV',observed_at:day,state:'draft'}]});
+ await expect(403,choicesRoute,learner);await expect(403,choicesRoute,access);
+ await expect(403,'library/revision-frv-options?id='+randomUUID(),teacher);
  const stale=context('sop','revise',first.id,first.revision_id,f.id,f.rev),before=await ok('library/open',teacher,stale);
  const edited=await save(context('frv','save',f.id),frvText(60),'QA FRV',null,day);assert.notEqual(edited.source_sha256,f.source_sha256);
  await checkOrigin(first,90,false);
@@ -63,10 +85,13 @@ try{
  await expect(409,'library/open',teacher,{...current,origin_id:unrelated.id,origin_revision:unrelated.rev});
  await expect(403,'library/open',learner,current);await expect(403,'library/open',access,current);
  const finalized=await ok('library/finalize',teacher,{id:f.id,expected_revision:edited.rev,note});current.origin_revision=finalized.rev;
+ assert.deepEqual((await choices()).items,[{id:f.id,rev:finalized.rev,title:'QA FRV',observed_at:day,state:'final'}]);
  const opened=await ok('library/open',teacher,current);assert.equal(JSON.parse(opened.text).constructor.steps[0].frvSource.observedTimeSec,60);
  const packet={request_id:randomUUID(),context:current,expected_revision:opened.expected_revision,title:'QA new SOP revision',code:null,observed_at:null,text:compose(opened.text,2)};
  await expect(409,'library/save',teacher,{...packet,request_id:randomUUID(),expected_revision:packet.expected_revision-1});
  const second=await ok('library/save',teacher,packet);assert.equal(second.id,first.id);assert.notEqual(second.revision_id,first.revision_id);assert.equal(second.rev,opened.expected_revision+2);
+ await expect(409,choicesRoute,teacher);
+ await expect(403,'library/revision-frv-options?id='+second.revision_id,teacher);
  const retry=await ok('library/save',teacher,packet);assert.equal(retry.duplicate,true);assert.equal(retry.revision_id,second.revision_id);assert.equal(retry.rev,second.rev);
  await expect(409,'library/open',teacher,current);
  await expect(400,'library/open',teacher,{...current,command:'save',revision_id:second.revision_id});
@@ -74,6 +99,9 @@ try{
  const card=()=>ok('library/current-card?document_id='+first.id,learner);assert.equal((await card()).revision.revision_id,first.revision_id);
  await publish(second,'retrain');assert.equal((await card()).revision.revision_id,second.revision_id);await checkOrigin(first,90,false);await checkOrigin(second,60,true);
  await stop();await open();await serve();for(const u of [teacher,trainer,learner])await login(u);assert.equal((await card()).revision.revision_id,second.revision_id);await checkOrigin(first,90,false);await checkOrigin(second,60,true);
+ assert.deepEqual((await ok('library/revision-frv-options?id='+second.revision_id,teacher)).items,[{id:f.id,rev:finalized.rev,title:'QA FRV',observed_at:day,state:'final'}]);
  console.log('LC95_RELEASE5B_FRV_REVISE_EXACT_ORIGIN_OK');
+ console.log('LC95_RELEASE5B_FRV_REVISION_CHOICES_OK');
+ console.log('LC95_RELEASE5B_APPROVAL_PLAN_NOTICE_ROUTE_OK');
 }finally{await stop();await fs.rm(root,{recursive:true,force:true});}
 });

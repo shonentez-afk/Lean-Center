@@ -437,6 +437,9 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{const f=await body(req);reply(res,200,p.endsWith('-save')?await store.saveRollout(a.id,a.credential_revision,f):await store.acceptRollout(a.id,a.credential_revision,f));return}finally{libraryBusy--}
    }
+   if(req.method==='GET'&&p==='/api/lc81/library/revision-frv-options'){
+    reply(res,200,store.revisionFrvOptions(a.id,a.credential_revision,url.searchParams.get('id')));return
+   }
    if(req.method==='GET'&&p==='/api/lc81/library/origin'){
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{reply(res,200,await store.libraryOrigin(a.id,a.credential_revision,url.searchParams.get('id')));return}finally{libraryBusy--}

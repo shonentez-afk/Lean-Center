@@ -1,6 +1,6 @@
 # RELEASE-5B — воспроизведение полной синтетической демобазы (кандидат)
 
-**Подтверждённый технический SHA:** `e76a90d89dc6b54efca82b915763e16f88e64461`. [Общий CI](https://github.com/shonentez-afk/Lean-Center/actions/runs/47016894844) и [полный replay](https://github.com/shonentez-afk/Lean-Center/actions/runs/47016894808) SUCCESS, в журнале присутствует LC95_RELEASE5B_GENERATED_CANDIDATE_OK. Все количественные показатели, 110 входов, 24 дашборда, выборка ГИ 2/2/2/3, ROI 65000/45000 и восстановление подтверждены. Производство и коммерция на срезе все overdue; качественная сверка и ручная приёмка ещё открыты. Временная CI-база удалена, воспроизвести локально. Не разворачивать на VPS.
+**Подтверждённый технический SHA:** `578d7e9813d3e6c76691eb0f07b6f48607a5bdf1`. [Общий CI](https://github.com/shonentez-afk/Lean-Center/actions/runs/47021408826) и [полный replay](https://github.com/shonentez-afk/Lean-Center/actions/runs/47021407646) SUCCESS. 11/11 предварительных тестов, LC95_RELEASE5B_GENERATED_CANDIDATE_OK и LC95_RELEASE5B_DEMO_FRV_ORIGINS_OK (15 связей, исторический 90 с, текущий 60 с). 110 входов, 24 дашборда, выборка ГИ 2/2/2/3, ROI 65000/45000 и восстановление подтверждены. Производство и коммерция все overdue. Временная CI-база удалена; локальное воспроизведение, без VPS. Ручная приёмка открыта.
 
 ## Безопасная рабочая область
 
@@ -11,7 +11,7 @@
 ```bash
 node deploy/cloudcore/pin-source.mjs
 node tools/build_folder.mjs --cloud
-node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs
+node --test tests/lc9-demo-plan.test.mjs tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-frv-revise.test.mjs
 ```
 
 Команда ниже создаёт **новый** каталог с явно выбранным абсолютным путём. Родитель должен существовать, быть каноническим, а целевая папка — отсутствовать. Не задавать путь к рабочим данным. Например:
@@ -33,7 +33,7 @@ node tools/lc9-demo-readback.mjs "$parent/lc9-demo-2026-check"
 - backup/ — проверенная локальная резервная копия (только при завершении); не второй стенд.
 - lc9-demo-roster-checkpoint/ — внутренний кадровый снимок до истории, не отдельный стенд.
 
-Код 0 генератора и маркер LC95_RELEASE5B_GENERATED_CANDIDATE_OK независимого readback необходимы для передачи кандидата. Они не закрывают RELEASE-5A/5B. GitHub CI проверяет те же этапы в отдельном временном каталоге, который удаляется; не публикует БД или пароли. Полный интеграционный результат e76a90d подтверждён; последующие изменения требуют нового CI.
+Код 0 генератора и маркер LC95_RELEASE5B_GENERATED_CANDIDATE_OK независимого readback необходимы для передачи кандидата. Они не закрывают RELEASE-5A/5B. GitHub CI проверяет те же этапы в отдельном временном каталоге, который удаляется; не публикует БД или пароли. Полный интеграционный результат 578d7e9 подтверждён; последующие изменения требуют нового CI.
 
 ## Контрольные входы (пароли только в локальном private-logins.json)
 

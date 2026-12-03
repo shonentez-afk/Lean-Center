@@ -218,6 +218,27 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   const make=()=>context(kind,'create',op.querySelector('select').value||null);
   const row=el('div',undefined,'row');row.append(button('Открыть конструктор',()=>launch(make()),'primary'),importButton(make));n.append(op,row);return n;
  }
+ function frvRevisionAction(r){
+  const root=el('div'),out=el('div');
+  const load=button('Создать редакцию из ФРВ',async()=>{
+   if(out.childElementCount){out.replaceChildren();return}
+   load.disabled=true;
+   try{
+    const q=await api('library/revision-frv-options?id='+encodeURIComponent(r.revision_id));
+    if(q.revision_id!==r.revision_id||q.document_id!==r.document_id||q.operation_id!==r.operation_id)throw Error('Карточка СОП изменилась. Обновите каталог.');
+    if(!q.items.length){out.append(el('p','Нет доступных исследований ФРВ по этой операции.','muted'));return}
+    const chooser=select('revision_frv','Исследование ФРВ той же операции',[['','— Выберите исследование —'],...q.items.map(f=>[f.id,f.title+' · '+f.observed_at+' · '+(stateLabel[f.state]||f.state)+' · рев. '+f.rev])]);
+    const control=chooser.querySelector('select');
+    const start=button('Открыть проект из ФРВ',async()=>{
+     const f=q.items.find(x=>x.id===control.value);if(!f)throw Error('Выберите исследование ФРВ');
+     await launch(context('sop','revise',r.operation_id,r.document_id,r.revision_id,f.id,f.rev));
+    },'primary');
+    start.disabled=true;control.addEventListener('change',()=>{start.disabled=!q.items.some(f=>f.id===control.value)});
+    out.append(el('p','Новый проект будет сформирован по выбранным замерам. Прежние шаги и фото автоматически не переносятся. Действующая редакция не изменится до отдельного согласования и ввода в действие.','muted'),chooser,start);
+   }finally{load.disabled=false}
+  });
+  root.append(load,out);return root;
+ }
  function editActions(r,kind){
   const row=el('div',undefined,'row');
   if(kind==='sop'){
@@ -226,6 +247,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
     const ctx=()=>context('sop',r.can_edit?'save':'revise',r.operation_id,r.document_id,r.revision_id);
     row.append(button(r.can_edit?'Открыть редактор':'Создать редакцию',()=>launch(ctx()),'primary'),importButton(ctx));
     row.append(button('План TWI',()=>launch(ctx(),'twi')),button('ФРВ по СОП',()=>launch(ctx(),'frv')));
+    if(r.can_revise)row.append(frvRevisionAction(r));
    }
    if(r.can_passport){
     const d=el('details');d.append(el('summary','Паспорт СОП'));
