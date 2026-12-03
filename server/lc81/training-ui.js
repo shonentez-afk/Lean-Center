@@ -1221,12 +1221,39 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!d.owners.length&&!attempt){setContent(host,panel('Мероприятие',el('p','Нет доступных исполнителей')));return}
   const status=el('p','Мероприятие ещё не зарегистрировано.','muted');status.setAttribute('role','status');
   const controls=[fill(input('title','Что необходимо выполнить'),suggestion?suggestion.slice(0,500):source?d.label.slice(0,500):''),pick('owner_id','Ответственный',opts(d.owners)),pick('kind','Вид',d.kinds,suggestion?'development':''),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)];
+  const reviewControls=el('details'),reviewer=optional('reviewer_id','Проверяющий результата',[]),deadline=input('review_due_on','Срок проверки (необязательно)','date',false),instruction=input('review_instruction','Суть задачи','text',false),reviewStatus=el('p','Выберите исполнителя, затем проверяющего.','muted');
+  const ownerSelect=controls[1].querySelector('select'),reviewSelect=reviewer.querySelector('select');reviewSelect.disabled=true;
+  reviewControls.append(el('summary','Назначить отдельную приёмку результата'),el('p','Приёмка результата не заменяет проверку эффективности мероприятия.','muted'),reviewer,deadline,instruction,reviewStatus);
+  let request=0;
+  async function loadReviewers(){
+   const i=++request,owner_id=ownerSelect.value,previous=reviewSelect.value;
+   reviewSelect.disabled=true;reviewSelect.replaceChildren(new Option('— Не выбрано —',''));
+   if(!owner_id){reviewStatus.textContent='Выберите исполнителя.';return}
+   reviewStatus.textContent='Проверяю полномочия…';
+   try{
+    const options=await api('tasks/options',{source,owner_id});if(i!==request||attempt)return;
+    for(const x of options.reviewers||[])reviewSelect.append(new Option(x.name,x.id));
+    if((options.reviewers||[]).some(x=>x.id===previous))reviewSelect.value=previous;
+    reviewSelect.disabled=false;reviewStatus.textContent=(options.reviewers||[]).length?'Выберите проверяющего.':'Нет доступных проверяющих с действующими полномочиями.';
+   }catch(e){if(i===request)reviewStatus.textContent=e.message||'Не удалось проверить полномочия';}
+  }
+  if(d.can_result_review){
+   reviewControls.addEventListener('toggle',()=>{if(reviewControls.open&&!attempt)loadReviewers()});
+   ownerSelect.addEventListener('change',()=>{if(!attempt){request++;reviewSelect.replaceChildren(new Option('— Не выбрано —',''));reviewSelect.disabled=true;if(reviewControls.open)loadReviewers()}});
+   reviewSelect.addEventListener('change',()=>{instruction.querySelector('input').required=!!reviewSelect.value});
+  }
   const restoreFields=f=>{for(const k of ['title','owner_id','kind','priority','due_on']){
    const n=f.elements.namedItem(k);if(n.tagName==='SELECT'&&![...n.options].some(o=>o.value===attempt[k]))n.append(new Option('Ранее выбранное значение (проверяется сервером)',attempt[k]));n.value=attempt[k];
-  }};
+  }if(attempt.result_review){const q=attempt.result_review;reviewControls.open=true;reviewSelect.append(new Option('Ранее выбранный проверяющий',q.reviewer_id));reviewSelect.value=q.reviewer_id;deadline.querySelector('input').value=q.review_due_on||'';instruction.querySelector('input').value=q.instruction;}}
   const lock=(f,locked)=>{for(const n of f.querySelectorAll('input,select,textarea'))n.disabled=locked;f.querySelector('button.primary').textContent=locked?'Проверить, сохранилось ли':'Создать мероприятие'};
-  const f=form([...controls,status],'Создать мероприятие',async f=>{
-   if(!attempt){attempt={request_id:crypto.randomUUID(),source,title:value(f,'title'),owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),kind:value(f,'kind'),priority:value(f,'priority')}}
+  const f=form([...controls,...(d.can_result_review?[reviewControls]:[]),status],'Создать мероприятие',async f=>{
+   if(!attempt){
+    const reviewer_id=d.can_result_review?reviewSelect.value:'';
+    if(d.can_result_review&&reviewControls.open&&reviewSelect.disabled)throw Error('Сначала дождитесь проверки полномочий');
+    if(d.can_result_review&&reviewControls.open&&!reviewer_id&&(value(f,'review_instruction').trim()||value(f,'review_due_on')))throw Error('Выберите проверяющего результата');
+    if(reviewer_id&&!value(f,'review_instruction').trim())throw Error('Укажите суть задачи');
+    attempt={request_id:crypto.randomUUID(),source,title:value(f,'title'),owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),kind:value(f,'kind'),priority:value(f,'priority'),...(reviewer_id?{result_review:{reviewer_id,review_due_on:value(f,'review_due_on')||null,instruction:value(f,'review_instruction').trim()}}:{})};
+   }
    const persisted=await recovery.save('task',key,attempt);
    lock(f,true);status.textContent='Проверяется регистрация мероприятия…'+(persisted?'':' Не закрывайте вкладку: сохранение попытки на устройстве недоступно.');
    let result;
@@ -1241,7 +1268,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   });
   const abandon=button('Отказаться от попытки',async()=>{
    if(!attempt||!confirm('Сначала проверьте список мероприятий. Отказ от попытки не удаляет ранее созданное мероприятие. Разрешить создание отдельной новой записи?'))return;
-   recovery.remove('task',key);attempt=null;lock(f,false);status.textContent='Можно создать отдельное мероприятие.';abandon.hidden=true;
+   recovery.remove('task',key);attempt=null;lock(f,false);if(d.can_result_review){reviewSelect.disabled=true;if(reviewControls.open)loadReviewers()}status.textContent='Можно создать отдельное мероприятие.';abandon.hidden=true;
   });
   if(attempt){restoreFields(f);lock(f,true);status.textContent='Есть незавершённая попытка из этой сессии. Проверьте, сохранилось ли мероприятие.'}
   else abandon.hidden=true;
@@ -1249,11 +1276,25 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   f.addEventListener('submit',()=>{abandon.hidden=false});
   setContent(host,panel('Новое мероприятие',el('p','Источник: '+d.label),f,abandon));
  }
- async function taskCard(host,id){
+ async function taskCard(host,id,focus=null){
   if(!discard())return;const d=await api('tasks/detail?id='+encodeURIComponent(id)),sub=el('div'),n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+d.due_on),el('p','Ответственный: '+(d.owner||'—')+' · сотрудник: '+(d.subject||'—')),el('p','Источник: '+d.source));
   if(d.remark_id)n.append(button('Открыть исходное замечание',()=>openLinked(sub,{type:'remark',id:d.remark_id})));
   if(d.source_link)n.append(button(d.source_link.type==='audit'?'Открыть исходный аудит':'Открыть исходную оценку СОП',()=>openLinked(sub,d.source_link)));
-  const command=(c,get)=>async f=>{await api('tasks/change',{id:d.id,expected_revision:d.rev,command:c,fields:get(f)});note('Изменения подтверждены');await render()};
+  const q=d.result_review;
+  const after=async f=>{f?.lcResetForm?.();note('Изменения подтверждены');if(q&&focus?.onSaved)await focus.onSaved();else await render()};
+  const command=(c,get)=>async f=>{await api('tasks/change',{id:d.id,expected_revision:d.rev,command:c,fields:get(f)});await after(f)};
+  if(q){
+   const b=panel('Суть задачи',el('p',q.instruction),el('p','Проверяющий: '+(q.reviewer||'Недоступно')),el('p','Срок проверки: '+(q.review_due_on||'Не назначен')),el('p','Приёмка: '+q.label));
+   if(q.decision)b.append(el('p','Решение: '+q.decision));
+   if(!q.reviewer_live&&!['accepted','cancelled'].includes(q.state))b.append(el('p','Проверяющий утратил действующие полномочия. Требуется переназначение.'));
+   n.append(b);
+   if(q.can_decide)n.append(button('Принять результат',command('review_accept',()=>({note:''})),'primary'),groups('Вернуть на доработку',[input('note','Что необходимо исправить')],'Вернуть на доработку',command('review_return',f=>({note:value(f,'note')}))));
+   if(q.can_assign&&q.choices.length){const rd=input('review_due_on','Срок проверки (необязательно)','date',false);rd.querySelector('input').value=q.review_due_on||'';
+    n.append(groups('Переназначить проверяющего',[pick('reviewer_id','Проверяющий',opts(q.choices)),rd,input('note','Основание')],'Сохранить назначение',command('review_assign',f=>({reviewer_id:value(f,'reviewer_id'),review_due_on:value(f,'review_due_on')||null,note:value(f,'note')}))));
+   }
+   const labels={assign:'Назначение',start:'Взято в работу',handoff:'Передано исполнителю',implement:'Передан результат',review_return:'Возвращено',review_accept:'Принято',review_assign:'Проверяющий изменён',cancel:'Отменено',verify:'Требуется повторная работа'};
+   n.append(panel('История приёмки результата',table(['Дата','Действие','Проверяющий','Результат / основание'],q.history.map(h=>[h.at,labels[h.command]||h.command,h.reviewer||'—',h.note||'—']))));
+  }
   if(d.result)n.append(el('p','Результат: '+d.result));
   if(d.followup)n.append(el('p',d.followup));
   if(d.followup_link){const l=d.followup_link;n.append(button('Открыть связанное обучение / план',()=>l.type==='assignment'?assignment(sub,l.id):developmentCard(sub,l.id)))}
@@ -1264,7 +1305,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    await command('handoff',f=>({owner_id:value(f,'owner_id'),reason:value(f,'reason')}))(f);
   }));
   if(d.cap.start)n.append(button('Взять в работу',command('start',()=>({}))));
-  if(d.cap.implement)n.append(groups('Выполнить своё мероприятие',[input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:d.id,expected_revision:d.rev,result:value(f,'result')});note('Факт выполнения подтверждён');await render()}));
+  if(d.cap.implement)n.append(groups(q?'Передача результата':'Выполнить своё мероприятие',[input('result',q?'Что выполнено':'Фактический результат')],q?'Передать на проверку':'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:d.id,expected_revision:d.rev,result:value(f,'result')});if(q)await after(f);else{note('Факт выполнения подтверждён');await render()}}));
   if(d.cap.verify)n.append(groups('Независимая проверка эффекта',[pick('outcome','Результат проверки',[['effective','Эффект подтверждён'],['ineffective','Неэффективно'],['insufficient','Недостаточно данных']]),pick('audit_id','Последующий аудит',opts(d.evidence.audits,'label'),'',false),pick('assessment_id','Последующая практическая оценка',opts(d.evidence.practical,'label'),'',false),pick('sop_evaluation_id','Повторная корпоративная оценка СОП',opts((d.evidence.sop||[]).filter(x=>x.kind==='sop_evaluation'),'label'),'',false),pick('weighted_event_id','Повторный взвешенный чек-лист',opts((d.evidence.sop||[]).filter(x=>x.kind==='weighted_sop'),'label'),'',false),input('evidence','Обоснование и подтверждение')],'Зарегистрировать проверку',command('verify',f=>({outcome:value(f,'outcome'),audit_id:value(f,'audit_id')||null,assessment_id:value(f,'assessment_id')||null,sop_evaluation_id:value(f,'sop_evaluation_id')||null,weighted_event_id:value(f,'weighted_event_id')||null,evidence:value(f,'evidence')}))));
   if(d.cap.cancel)n.append(groups('Отменить мероприятие',[input('reason','Основание')],'Отменить',command('cancel',f=>({reason:value(f,'reason')}))));
   if(d.verification.length){
@@ -1312,7 +1353,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   else if(page==='audit.read')n.append(table(['Инструктор','Операция','Дата','Состояние','Действия'],items.map(r=>[r.mentor_name,r.operation_name,r.observed_at,r.state==='void'?'Аннулирован':r.historical?'Исторический':'Зарегистрирован',r.can_history?button('Исторический аудит',()=>openLinked(host,{type:'rc1_history',id:r.id})):r.can_detail?button('Открыть аудит',()=>qualityCard(host,'audit',r.id)):'—'])));
   else if(page==='self.read')n.append(table(['Сотрудник','Дата','Действия'],items.map(r=>[r.person_name,r.evaluated_on,r.can_detail?button('Открыть самооценку',()=>qualityCard(host,'self',r.id)):'—'])));
   else if(page==='bank.read')n.append(table(['Профессия','Версия','Дата','Действия'],items.map(r=>[r.profession,r.version_no,r.reviewed_on,r.can_detail?button('Открыть банк',()=>bankCard(host,r.id)):'—'])));
-  else n.append(table(['Мероприятие','Вид','Исполнитель','Срок','Состояние','Действия'],items.map(r=>[r.title,taskKinds[r.kind],r.owner,r.due_on,taskStates[r.state]||r.state,r.can_detail?button('Открыть мероприятие',()=>taskCard(host,r.id)):r.can_implement?button('Выполнить',()=>setContent(host,panel(r.title,form([input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:r.id,expected_revision:r.rev,result:value(f,'result')});note('Выполнение подтверждено');await render()})))):'—'])));
+  else n.append(table(['Мероприятие','Вид','Исполнитель','Срок','Состояние','Действия'],items.map(r=>[r.title,taskKinds[r.kind],r.owner,r.due_on,r.result_review_label||taskStates[r.state]||r.state,r.can_detail?button('Открыть мероприятие',()=>taskCard(host,r.id)):r.can_implement?button('Выполнить',()=>setContent(host,panel(r.title,form([input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:r.id,expected_revision:r.rev,result:value(f,'result')});note('Выполнение подтверждено');await render()})))):'—'])));
   n.append(host);return n;
  }
  const competencyStates={rated:'Подтверждённый уровень',not_observed:'Не наблюдалось',not_applicable:'Неприменимо'};
@@ -1402,7 +1443,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function openRecord(host,type,id,focus=null){
   if(type==='matrix_period'){const d=await api('matrix/period?id='+encodeURIComponent(id));return matrixPeriodsPanel(host,d.unit_id,d.month)}
-  const fn={training:(h,i)=>assignment(h,i,focus?.action||'overview',null,focus),assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:taskCard,development:developmentCard,bank:bankCard,person:card,matrix}[type];
+  const fn={training:(h,i)=>assignment(h,i,focus?.action||'overview',null,focus),assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:(h,i)=>taskCard(h,i,focus),development:developmentCard,bank:bankCard,person:card,matrix}[type];
   if(type==='authorization'){
    if(!discard())return;const r=await api('resources?action='+type+'.read&id='+encodeURIComponent(id));
    return setContent(host,mentor(type,[r.data],null));

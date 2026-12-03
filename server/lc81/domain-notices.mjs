@@ -5,7 +5,9 @@ import {PilotError} from '../lc74-store.mjs';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {recordAccess} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
-import {taskOwnerAtEvent} from '../../src/modules/training/task-ownership.js';
+import {taskOwnerAtEvent,taskResultReview} from '../../src/modules/training/task-ownership.js';
+import {taskReviewCanDecide} from './quality-commands.mjs';
+import {taskResource} from './read-policy.mjs';
 import {lessonSchedule,observationProgress} from '../../src/modules/training/training-facts.js';
 import {pendingParticipation} from '../../src/modules/training/instruction-records.js';
 import {selfPlan} from '../../src/modules/training/self-plan.js';
@@ -59,7 +61,9 @@ const evidence=(db,e,recipient=null,lookup=find)=>{
   const r=lookup(db,t,e.entity_id);if(!r)return null;
   const owner=taskOwnerAtEvent(db,r,e,p);
   if(create||update&&p.command==='handoff')return {kind:'task_assigned',family:'task',target:r,person:owner};
-  if(update&&p.command==='verify')return {kind:'task_result',family:'task',target:r,person:owner};
+  if(update&&p.command==='implement'&&isId(p.result_reviewer_id))return {kind:'task_result',family:'task',target:r,person:p.result_reviewer_id};
+  if(update&&p.command==='review_assign')return {kind:'task_result',family:'task',target:r,person:recipient===owner?owner:p.reviewer_id,extra_person:owner};
+  if(update&&['verify','review_return','review_accept'].includes(p.command))return {kind:'task_result',family:'task',target:r,person:owner};
   if(update&&p.command==='cancel')return {kind:'task_cancelled',family:'task',target:r,person:owner};
  }
  return null;
@@ -147,12 +151,24 @@ export function domainNoticeView(db,a,n){
  }else if(n.family==='task'){
   // History remains valid, but a former recipient must not keep an active
   // task or a deliverable notification after the explicit handoff.
-  if(r.owner_id!==a.personId)return null;
   category='task';const full=actionRows(db,r.id)[0];if(!full)return null;
+  const review=taskResultReview(db,r.id);
+  if(r.owner_id!==a.personId){
+   if(!review||!['implement','review_assign'].includes(p.command)||review.event_id!==e.id||!taskReviewCanDecide(db,t,full,taskResource(db,full,a.day),review))return null;
+   const due=review.review_due_on;
+   return {label:'Проверьте результат задачи',title:r.title,reason:'Вы назначены проверяющим результата',due_on:due,pending:true,overdue:!!due&&due<a.day,state:'Ожидает вашего решения',category,deliverable:true,route:{type:'task',id:r.id}};
+  }
   const s=actionStatus(db,full);
   label=n.kind==='task_assigned'?(p.command==='handoff'?'Передано мероприятие':'Назначено мероприятие'):n.kind==='task_cancelled'?'Мероприятие отменено':p.outcome==='ineffective'?'Мероприятие требует доработки':'Зарегистрирована проверка мероприятия';
   title=r.title;reason='Вы назначены исполнителем';due=r.due_on;state=ACTION_STATES[s]||s;
   pending=latest&&n.kind!=='task_cancelled'&&['open','in_progress','ineffective'].includes(s);
+  if(review){
+   if(p.command==='review_return'){label='Результат возвращён на доработку';reason='Проверяющий вернул результат';}
+   if(p.command==='review_accept'){label='Результат принят';reason='Назначенный проверяющий принял результат';pending=false;}
+   if(p.command==='review_assign'){label='Назначен проверяющий результата';reason='Проверяющий изменён';}
+   if(review.state==='submitted'){state='Ждёт проверки результата';pending=false;}
+   if(review.state==='accepted'&&s!=='verified'){state='Результат принят';pending=false;}
+  }
  }else return null;
  // An account created after the event sees only a still-live obligation,
  // not earlier historical results. Existing recipients keep authorized

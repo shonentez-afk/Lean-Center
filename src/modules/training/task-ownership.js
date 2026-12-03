@@ -43,3 +43,34 @@ export function taskOwnershipIntegrity(db){
  }
  return true;
 }
+
+// Explicit result acceptance is a projection of the native task journal.
+// A task without result_review retains the legacy effectiveness workflow.
+export function taskReviewEmployment(db,id,on){
+ if(!isId(id)||!one(db,'SELECT id FROM person WHERE id=? AND archived=0',[id]))return null;
+ const matches=rows(db,"SELECT id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[id,on,on]);
+ return matches.length===1?matches[0].id:null;
+}
+export function reviewedTaskIds(db){
+ return rows(db,"SELECT DISTINCT entity_id id FROM change_event WHERE entity_type='action_item' AND operation='create' AND json_type(payload_json,'$.result_review')='object'").map(x=>x.id);
+}
+export function taskResultReview(db,id){
+ if(!isId(id))return null;
+ const first=one(db,"SELECT id,occurred_at,payload_json FROM change_event WHERE entity_type='action_item' AND entity_id=? AND operation='create' AND json_type(payload_json,'$.result_review')='object' LIMIT 1",[id]);
+ if(!first)return null;
+ const initial=JSON.parse(first.payload_json);
+ const v={...initial.result_review,state:'open',event_id:first.id,day:economicEventDay({occurred_at:first.occurred_at,payload:initial}),owner_id:initial.owner_id,submitted_at:null,result:null,decision:null,history:[{command:'assign',at:first.occurred_at,actor_id:null,reviewer_id:initial.result_review.reviewer_id,note:initial.result_review.instruction,revision:1}]};
+ for(const e of rows(db,"SELECT id,expected_revision,occurred_at,payload_json FROM change_event WHERE entity_type='action_item' AND entity_id=? AND operation='update' ORDER BY expected_revision,id",[id])){
+  const p=JSON.parse(e.payload_json),day=economicEventDay({occurred_at:e.occurred_at,payload:p});
+  if(p.command==='review_assign')Object.assign(v,{reviewer_id:p.reviewer_id,reviewer_employment_id:p.reviewer_employment_id,review_due_on:p.review_due_on,event_id:e.id});
+  else if(p.command==='start')Object.assign(v,{state:'in_progress',event_id:e.id,day,decision:null});
+  else if(p.command==='handoff')Object.assign(v,{owner_id:p.owner_id,event_id:e.id});
+  else if(p.command==='implement')Object.assign(v,{state:'submitted',event_id:e.id,day,submitted_at:e.occurred_at,result:p.result,decision:null});
+  else if(p.command==='review_accept'||p.command==='review_return')Object.assign(v,{state:p.command==='review_accept'?'accepted':'returned',event_id:e.id,day,decision:p.note});
+  else if(p.command==='cancel')Object.assign(v,{state:'cancelled',event_id:e.id,day,decision:p.reason});
+  else if(p.command==='verify'&&p.outcome==='ineffective')Object.assign(v,{state:'effect_rework',event_id:e.id,day,decision:null});
+  else continue;
+  v.history.push({command:p.command,at:e.occurred_at,actor_id:p.actor_id??p.reviewer_id??null,reviewer_id:v.reviewer_id,note:p.note??p.result??p.reason??null,revision:e.expected_revision+1});
+ }
+ return v;
+}

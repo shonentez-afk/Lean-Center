@@ -19,7 +19,8 @@ import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modul
 import {annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
 import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
 import {isCurrentStandard,practicalMethods} from '../../src/modules/training/domain.js';
-import {qualityOptions} from './quality-commands.mjs';
+import {qualityOptions,taskReviewCanDecide,taskReviewReviewerAuthorized} from './quality-commands.mjs';
+import {taskResultReview,reviewedTaskIds} from '../../src/modules/training/task-ownership.js';
 import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
 import {draftCurrencyTotals} from '../../src/modules/effect/reporting.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
@@ -252,13 +253,33 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   }
   if(includeOverdue){const ack=one(db,'SELECT count(*) n,max(substr(s.held_at,1,10)) day FROM training_session s WHERE s.assignment_id=? AND '+pendingParticipationPredicate,[t.id]);if(ack.n)addRecord('training',t.id,ack.day,()=>title()+' · '+ack.n+' фактов',t.trainee_id,[t.trainee_id,t.mentor_id],'awaiting_participation',true,'participation:'+t.id,{type:'Подтверждение участия TWI',no_deadline:true});}
  }
+ const managedIds=new Set(isCleanLc9(db)?reviewedTaskIds(db):[]);
  for(const t of actionRows(db,null,{ownerId:wanted,dueThrough:to,dueFrom:includeOverdue?null:from})){
-  if(personal&&t.owner_id!==self||person_id&&t.owner_id!==person_id)continue;
+  if(managedIds.has(t.id)||personal&&t.owner_id!==self||person_id&&t.owner_id!==person_id)continue;
   const s=actionStatus(db,t);if(s==='cancelled')continue;
   const rev=personal?(t.document_revision_id||t.standard_revision_id||actionSourceOf(db,t)?.revision_id):null;
   const entry=rev&&(a.read('sop.read_history',rev)||a.read('sop.read_effective',rev))?.data;
   const sop_ref=entry?{label:entry.code+' · '+entry.title+' · редакция '+entry.version_no,route:{type:'sop',id:rev}}:null;
   addRecord('task',t.id,t.due_on,t.title,t.owner_id,[t.owner_id],s,['open','in_progress','implemented','ineffective'].includes(s),null,sop_ref?{sop_ref}:{});
+ }
+ // One native task, distinct personal views; no extra schedule or task.
+ for(const id of managedIds){
+  const t=actionRows(db,id)[0],q=taskResultReview(db,id);
+  if(!t||!q||t.state==='cancelled')continue;
+  const r=taskResource(db,t,a.day),mine=personal&&self===q.reviewer_id,owner=personal&&self===t.owner_id;
+  if(personal&&!mine&&!owner||person_id&&![t.owner_id,q.reviewer_id].includes(person_id))continue;
+  if(mine&&(!['submitted','accepted'].includes(q.state)||!taskReviewReviewerAuthorized(db,a,t,r,q)))continue;
+  const checking=q.state==='submitted'&&(mine||!personal&&person_id!==t.owner_id);
+  const reviewLive=checking&&taskReviewCanDecide(db,a,t,r,q);
+  const status=actionStatus(db,t),accepted=q.state==='accepted'&&status!=='ineffective',waiting=q.state==='submitted'&&!checking;
+  const state=checking?'task_review_due':waiting?'task_review_wait':accepted?'task_result_accepted':q.state==='returned'?'task_result_returned':status;
+  const when=accepted?q.day:checking?q.review_due_on||q.day:waiting?q.day:t.due_on;
+  const responsible=checking?q.reviewer_id:t.owner_id;
+  const rev=personal?(t.document_revision_id||t.standard_revision_id||actionSourceOf(db,t)?.revision_id):null;
+  const entry=rev&&(a.read('sop.read_history',rev)||a.read('sop.read_effective',rev))?.data;
+  const sop_ref=entry?{label:entry.code+' · '+entry.title+' · редакция '+entry.version_no,route:{type:'sop',id:rev}}:null;
+  const extra={state_label:checking?'Проверить результат':waiting?'Ждёт проверки':accepted?'Результат принят':q.state==='returned'?'Возвращено на доработку':null,primary_action:checking&&reviewLive?'task-review':null,no_deadline:waiting||checking&&!q.review_due_on,due_on:checking?q.review_due_on:waiting?null:t.due_on,...(sop_ref?{sop_ref}:{})};
+  addRecord('task',id,when,t.title,responsible,personal?[self]:[t.owner_id,q.reviewer_id],state,!accepted,null,extra);
  }
  for(const g of rows(db,"SELECT g.*,p.person_id FROM development_goal g JOIN development_plan p ON p.id=g.plan_id WHERE p.state<>'cancelled' AND g.state<>'cancelled' AND "+[...dateWhere('g.due_on'),...(wanted?['p.person_id=?']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted]:[])]))addRecord('development',g.plan_id,g.due_on,g.title,g.person_id,[g.person_id],g.state,g.state==='open','goal:'+g.id);
  // Annual milestones are derived from the original corporate rules.

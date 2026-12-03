@@ -9,7 +9,7 @@ function sameEvidenceRoute(a,b){
 export function createCenterUI({api,run,button,returnFromSheet=button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel,nativeLinks=()=>false,roiDetailedReport=null}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
- const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
+ const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован',task_review_due:'Проверить результат',task_review_wait:'Ждёт проверки результата',task_result_accepted:'Результат принят',task_result_returned:'Возвращено на доработку'};
  const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка'};
  const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',operation:'Открыть операцию',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
  const fill=(f,v)=>{f.querySelector('input,select').value=v??'';return f};
@@ -211,7 +211,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(kind==='schedule'&&row.primary_action==='plan-audit')return ['Заполнить аудит','plan-audit'];
    if(kind==='schedule'&&row.primary_action==='plan-practical')return ['Заполнить оценку','plan-practical'];
    if(kind==='sop_approval')return [row.route.stage==='director'?'Утвердить СОП':row.route.stage==='rework'?'Доработать СОП':row.route.stage==='publish'?'Открыть ввод в действие':'Открыть согласование',null];
-   if(kind==='task')return [row.state==='implemented'?'Открыть результат':'Открыть задачу',null];
+   if(kind==='task')return [row.primary_action==='task-review'?'Проверить результат':['implemented','task_review_wait'].includes(row.state)?'Открыть результат':'Открыть задачу',null];
    if(row.primary_action==='sop-review'||kind==='sop_review')return ['Пересмотреть СОП',null];
    return [typeLabels[kind]||'Открыть дело',null];
   }
@@ -256,9 +256,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const body=el('section',undefined,'lcux-summary'),facts=el('dl',undefined,'lcux-card-facts');
    const field=(k,v)=>{if(v===null||v===undefined||v==='')return;const n=el('div');n.append(el('dt',k),el('dd',v));facts.append(n)};
    body.append(el('div',row.type,'lcux-kind'),el('h2',row.title));const flag=el('span',row.overdue?'Просрочено':row.pending?'В плане':'История','lcux-card-badge');if(row.overdue)flag.dataset.late='1';body.append(flag);
-   field('Ответственный',row.owner);field('Обучаемый',row.participant);field('Инструктор',row.instructor);field('Рабочее место',row.workplace);field('Срок',dateText(row.due_on||row.date));
+   field('Ответственный',row.owner);field('Обучаемый',row.participant);field('Инструктор',row.instructor);field('Рабочее место',row.workplace);field('Срок',row.no_deadline?'Не назначен':dateText(row.due_on||row.date));
    if(row.source){field('Занятие',row.lesson?dateText(row.lesson)+(row.lesson_time?' в '+row.lesson_time:''):'Дата не назначена');field('Проведено',row.held_on?dateText(row.held_on):null);field('Обучение завершено',row.completion_on?dateText(row.completion_on):null);}
-   field('Редакция / раунд',row.approval_context);field('Состояние',state[row.state]||row.state);body.append(facts);
+   field('Редакция / раунд',row.approval_context);field('Состояние',row.state_label||state[row.state]||row.state);body.append(facts);
    for(const k of ['sop_ref','previous_ref'])if(row[k]?.route)body.append(button(row[k].label,()=>openRecord(row,origin,k),'lcux-doc-link'));
    if(row.actions?.length){const list=el('ul');for(const a of row.actions)list.append(el('li',a.label));body.append(list);}
    if(row.route)body.append(button(actionFor(row)[0],()=>openRecord(row,origin),'primary lcux-open'));

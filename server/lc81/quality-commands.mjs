@@ -15,7 +15,7 @@ import {ACTION_VERIFY_DATE_BASIS} from '../../src/modules/training/action-calend
 import {auditResource,selfResource,developmentResource,practicalResource,taskResource,trainingAssignmentResource,personWorkResource,programResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
-import {taskOwnershipEvents,previousTaskOwner} from '../../src/modules/training/task-ownership.js';
+import {taskOwnershipEvents,previousTaskOwner,taskReviewEmployment,taskResultReview} from '../../src/modules/training/task-ownership.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -203,15 +203,51 @@ function taskCreateResource(db,a,s,owner){
  const r=personWorkResource(db,[owner,...(s.subject_id?[s.subject_id]:[])],a.day);
  return s.resource?join(r,s.resource):r;
 }
+// Acceptance is not verification of effectiveness. Both use the current
+// scoped task rights; an assignment is never a grant.
+const reviewLabels={open:'Назначено',in_progress:'В работе',submitted:'Ждёт проверки результата',returned:'Возвращено на доработку',accepted:'Результат принят',effect_rework:'Эффект не подтверждён',cancelled:'Отменено'};
+function reviewResource(r,owner){return r?{...r,self:owner,assigned:[owner]}:null}
+export function taskReviewReviewerAuthorized(db,a,t,r,q=taskResultReview(db,t?.id),prospective=false){
+ if(!a?.personId||!q||!t||a.personId!==q.reviewer_id||a.personId===t.owner_id||taskReviewEmployment(db,a.personId,a.day)!==q.reviewer_employment_id||!prospective&&previousTaskOwner(db,t.id,a.personId))return false;
+ const own=personWorkResource(db,[a.personId],a.day);
+ return !!own&&!!r&&(prospective||!!a.read('task.read',t.id))&&['task.read','task.detail','task.verify'].every(k=>allowed(a,k,t.id,r))&&allowed(a,'plan.read',a.personId,{...own,self:a.personId,assigned:[a.personId]});
+}
+export function taskReviewCanDecide(db,a,t,r,q=taskResultReview(db,t?.id)){
+ return q?.state==='submitted'&&taskReviewReviewerAuthorized(db,a,t,r,q);
+}
+function choiceFor(db,a,t,r,person,prospective=false){
+ if(!isCleanLc9(db)||!isId(person)||person===t.owner_id||!who(a,person)||!prospective&&previousTaskOwner(db,t.id,person))return null;
+ const employment=taskReviewEmployment(db,person,a.day),other=a.personAccess?.(person),joint=join(r,personWorkResource(db,[person],a.day));
+ if(!employment||!other||!joint||!allowed(a,'task.create',t.id,joint)||!allowed(a,'task.read',t.id,joint))return null;
+ const q={reviewer_id:person,reviewer_employment_id:employment};
+ return taskReviewReviewerAuthorized(db,other,t,r,q,prospective)?q:null;
+}
+function reviewerChoices(db,a,t,r,prospective=false){
+ return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>choiceFor(db,a,t,r,p.id,prospective));
+}
+function managedRecipientAllowed(a,person,id,r){
+ const other=a.personAccess?.(person);
+ return !!other&&a.taskRecipientAllowed(person,id,r)&&allowed(other,'task.start',id,r);
+}
+export function taskReviewSubmitFields(db,a,t,r){
+ const q=taskResultReview(db,t.id);if(!q)return {};
+ must(['in_progress','returned','effect_rework'].includes(q.state),409,'Сначала примите поручение в работу');
+ must(taskReviewReviewerAuthorized(db,a.personAccess?.(q.reviewer_id),t,r,q),409,'Проверяющий утратил полномочия; требуется переназначение');
+ return {actor_id:a.personId,result_reviewer_id:q.reviewer_id,result_reviewer_employment_id:q.reviewer_employment_id};
+}
 export function taskOptions(db,a,source){
  must(a.personId&&a.permissions.includes('task.create')&&a.permissions.includes('task.read'),403,'Создание задач недоступно');
- const s=sourceFor(db,a,source);
+ const extended=exact(source,['source','owner_id']),selected=extended?source.owner_id:null;
+ const s=sourceFor(db,a,extended?source.source:source);
  const owners=rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>who(a,p.id)&&allowed(a,'task.create',p.id,taskCreateResource(db,a,s,p.id))&&allowed(a,'task.read',p.id,taskCreateResource(db,a,s,p.id)));
- return {day:a.day,owners,label:s.label,kinds:s.kinds.map(k=>[k,ACTION_KINDS[k]])};
+ if(extended)must(isId(selected)&&owners.some(o=>o.id===selected),403,'Исполнитель недоступен');
+ const r=selected?reviewResource(taskCreateResource(db,a,s,selected),selected):null;
+ const reviewers=selected&&r&&managedRecipientAllowed(a,selected,selected,r)?reviewerChoices(db,a,{id:selected,owner_id:selected},r,true):[];
+ return {day:a.day,owners,label:s.label,kinds:s.kinds.map(k=>[k,ACTION_KINDS[k]]),can_result_review:isCleanLc9(db),...(extended?{reviewers}:{})};
 }
 export function createTask(db,a,f){
- const fields=['source','title','owner_id','due_on','kind','priority'],hasId=!!f&&Object.hasOwn(f,'request_id');
- must(a.personId&&exact(f,hasId?[...fields,'request_id']:fields)&&(!hasId||isId(f.request_id))&&txt(f.title,500)&&isId(f.owner_id)&&date(f.due_on)&&Object.hasOwn(ACTION_KINDS,f.kind)&&['normal','major','critical'].includes(f.priority),400,'Неверная задача');
+ const fields=['source','title','owner_id','due_on','kind','priority'],hasId=!!f&&Object.hasOwn(f,'request_id'),managed=!!f&&Object.hasOwn(f,'result_review');
+ must(a.personId&&exact(f,[...fields,...(hasId?['request_id']:[]),...(managed?['result_review']:[])])&&(!hasId||isId(f.request_id))&&txt(f.title,500)&&isId(f.owner_id)&&date(f.due_on)&&Object.hasOwn(ACTION_KINDS,f.kind)&&['normal','major','critical'].includes(f.priority),400,'Неверная задача');
  // Stable operation receipt, committed in the same transaction as the native
  // event. The hash is domain-separated; identical titles are NOT duplicates.
  const digest=hasId?createHash('sha256').update(canonical({operation:'task.create',request:f})).digest('hex'):null;
@@ -226,7 +262,17 @@ export function createTask(db,a,f){
  must(f.due_on>=a.day,400,'Срок мероприятия уже прошёл');
  const s=sourceFor(db,a,f.source),r=taskCreateResource(db,a,s,f.owner_id);
  must(s.kinds.includes(f.kind)&&who(a,f.owner_id)&&allowed(a,'task.create',f.owner_id,r)&&allowed(a,'task.read',f.owner_id,r),403,'Задача выходит за область полномочий');
- const result=emit(db,a,'action_item',uuid(),'create',0,{response_id:s.response_id,title:f.title,owner_id:f.owner_id,subject_id:s.subject_id,due_on:f.due_on,kind:f.kind,priority:f.priority,...(s.link?{source_link:s.link}:{})},'task.create');
+ let review=null;
+ if(managed){
+  const q=f.result_review;
+  must(isCleanLc9(db)&&hasId&&exact(q,['reviewer_id','review_due_on','instruction'])&&isId(q.reviewer_id)&&txt(q.instruction)&&(q.review_due_on===null||date(q.review_due_on)&&q.review_due_on>=a.day),400,'Укажите проверяющего, содержание задачи и допустимый срок проверки');
+  const scope=reviewResource(r,f.owner_id);
+  must(scope&&managedRecipientAllowed(a,f.owner_id,f.owner_id,scope),403,'Исполнитель не имеет необходимых действующих прав');
+  const pin=choiceFor(db,a,{id:f.owner_id,owner_id:f.owner_id},scope,q.reviewer_id,true);
+  must(pin,403,'Проверяющий недоступен или не имеет полномочий');
+  review={...pin,review_due_on:q.review_due_on,instruction:q.instruction.trim()};
+ }
+ const result=emit(db,a,'action_item',uuid(),'create',0,{response_id:s.response_id,title:f.title,owner_id:f.owner_id,subject_id:s.subject_id,due_on:f.due_on,kind:f.kind,priority:f.priority,...(s.link?{source_link:s.link}:{}),...(review?{result_review:review,business_offset_minutes:a.offsetMinutes}:{})},'task.create');
  if(hasId)addReceipt(db,a.accountId,f.request_id,digest,result,a.at);
  return result;
 }
@@ -271,6 +317,8 @@ function handoffResource(db,a,t,r,person){
  // Check the prospective owner, not the old assigned participant. Keep
  // the full source and unit boundary for the independent handoff grant.
  if(isCleanLc9(db))next.assigned=[person];
+ const review=taskResultReview(db,t.id);
+ if(review&&(person===review.reviewer_id||!managedRecipientAllowed(a,person,t.id,next)||!taskReviewReviewerAuthorized(db,a.personAccess?.(review.reviewer_id),{...t,owner_id:person},next,review)))return null;
  // The new owner must already be able to read and complete their own task
  // and see it in the personal plan. Assignment is not permission issuance.
  return a.handoffAllowed(t.id,next)&&a.taskRecipientAllowed(person,t.id,next)?next:null;
@@ -285,24 +333,41 @@ export function taskDetail(db,a,id){
  const status=actionStatus(db,t),open=['open','in_progress','ineffective'].includes(status),cap=k=>!!a.personId&&allowed(a,k,id,r);
  const follow=t.followup_assignment_id||t.followup_plan_id||null;
  const link=t.followup_assignment_id&&a.read('training.read',follow)&&allowed(a,'training.detail',follow,trainingAssignmentResource(db,follow,a.day))?{type:'assignment',id:follow}:t.followup_plan_id&&a.read('development.read',follow)&&allowed(a,'development.detail',follow,developmentResource(db,find(db,'development_plan',follow),a.day))?{type:'plan',id:follow}:null;
- const canVerify=cap('task.verify')&&a.personId!==t.owner_id&&!previousTaskOwner(db,id,a.personId)&&status==='implemented';
+ const review=taskResultReview(db,id),reviewerLive=review?taskReviewReviewerAuthorized(db,a.personAccess?.(review.reviewer_id),t,r,review):false;
+ const canVerify=(!review||review.state==='accepted')&&cap('task.verify')&&a.personId!==t.owner_id&&!previousTaskOwner(db,id,a.personId)&&status==='implemented';
  const handoff=handoffOptions(db,a,t,r,open);
+ const canAssignReview=!!review&&!['accepted','cancelled'].includes(review.state)&&a.personId!==t.owner_id&&cap('task.create')&&cap('task.detail');
+ const participantName=person=>person?name(a,person)??([t.owner_id,review?.reviewer_id].includes(person)?one(db,'SELECT display_name FROM person WHERE id=?',[person])?.display_name:null):null;
+ const result_review=review?{state:review.state,label:reviewLabels[review.state],reviewer:participantName(review.reviewer_id),review_due_on:review.review_due_on,instruction:review.instruction,decision:review.decision,reviewer_live:reviewerLive,can_decide:taskReviewCanDecide(db,a,t,r,review),can_assign:canAssignReview,choices:canAssignReview?reviewerChoices(db,a,t,r):[],history:review.history.map(h=>({command:h.command,at:h.at,actor:participantName(h.actor_id),reviewer:participantName(h.reviewer_id),note:h.note,revision:h.revision}))}:null;
  const ownership=a.personId&&a.handoffAllowed(id,r)?taskOwnershipEvents(db,id).map(h=>({at:h.at,previous:name(a,h.previous_owner_id),owner:name(a,h.owner_id),actor:name(a,h.actor_id),reason:h.reason})):[];
  const native=isCleanLc9(db);
  const source_link=native?(visibleAuditRoute(db,a,t.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',t.source_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',t.source_weighted_event_id)):null;
  const verification=native?rows(db,'SELECT checked_at,outcome,evidence_note,audit_id,sop_evaluation_id,weighted_event_id FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]).map(v=>({checked_at:v.checked_at,outcome:v.outcome,evidence_note:v.evidence_note,evidence_link:visibleAuditRoute(db,a,v.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',v.sop_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',v.weighted_event_id)})):rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]);
 
- return {id,rev:t.rev,title:t.title,owner:name(a,t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
-  cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!['trainee_training','instructor_training'].includes(t.kind)||!!t.followup_assignment_id),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
+ return {id,rev:t.rev,title:t.title,owner:name(a,t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:status==='verified'?ACTION_STATES[status]:result_review?.label||ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
+  cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!review||reviewerLive&&['in_progress','returned','effect_rework'].includes(review.state))&&(!['trainee_training','instructor_training'].includes(t.kind)||!!t.followup_assignment_id),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
   handoff,ownership,
   candidates:cap('task.link')&&open?linkedCandidates(db,a,t,r):{type:null,items:[]},evidence:canVerify?taskEvidence(db,a,t,r):{audits:[],practical:[]},
-  verification,...(native?{source_link}:{})};
+  verification,...(result_review?{result_review}:{}),...(native?{source_link}:{})};
 }
 export function changeTask(db,a,f){
- must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify','handoff'].includes(f.command),400,'Неверная команда задачи');
- const t=actionRows(db,f.id)[0],r=taskResource(db,t,a.day),action='task.'+f.command;
+ must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify','handoff','review_assign','review_accept','review_return'].includes(f.command),400,'Неверная команда задачи');
+ const t=actionRows(db,f.id)[0],r=taskResource(db,t,a.day),review=taskResultReview(db,f.id),action='task.'+(['review_accept','review_return'].includes(f.command)?'verify':f.command==='review_assign'?'create':f.command);
  must(t&&a.read('task.read',t.id)&&allowed(a,action,t.id,r),403,'Задача недоступна');
  must(t.rev===f.expected_revision,409,'Задача изменилась');
+ if(['review_accept','review_return'].includes(f.command)){
+  must(review&&taskReviewCanDecide(db,a,t,r,review),403,'Решение доступно только назначенному действующему проверяющему');
+  must(exact(f.fields,['note'])&&string(f.fields.note)&&(f.command==='review_accept'||txt(f.fields.note)),400,'Укажите основание возврата');
+  return emit(db,a,'action_item',t.id,'update',t.rev,{command:f.command,reviewer_id:a.personId,reviewer_employment_id:review.reviewer_employment_id,note:f.fields.note.trim(),business_offset_minutes:a.offsetMinutes},'task.verify');
+ }
+ if(f.command==='review_assign'){
+  must(review&&a.personId!==t.owner_id&&allowed(a,'task.detail',t.id,r),403,'Нет полномочий переназначения');
+  must(!['accepted','cancelled'].includes(review.state),409,'Приёмка закрыта');
+  must(exact(f.fields,['reviewer_id','review_due_on','note'])&&isId(f.fields.reviewer_id)&&txt(f.fields.note)&&(f.fields.review_due_on===null||date(f.fields.review_due_on)&&f.fields.review_due_on>=a.day),400,'Укажите проверяющего, срок и основание');
+  const pin=choiceFor(db,a,t,r,f.fields.reviewer_id);must(pin,403,'Проверяющий недоступен');
+  return emit(db,a,'action_item',t.id,'update',t.rev,{command:f.command,actor_id:a.personId,...pin,review_due_on:f.fields.review_due_on,note:f.fields.note.trim(),business_offset_minutes:a.offsetMinutes},'task.create');
+ }
+ if(f.command==='verify'&&review)must(review.state==='accepted',409,'Сначала примите результат задачи');
  let p;
  if(f.command==='handoff'){
   must(exact(f.fields,['owner_id','reason'])&&isId(f.fields.owner_id)&&txt(f.fields.reason,500),400,'Укажите нового исполнителя и основание передачи');
@@ -328,7 +393,8 @@ export function qualityView(db,a,action,data){
  if(action==='task.read'){
   const t=find(db,'action_item',data.id),r=taskResource(db,t,a.day);
   const full=actionRows(db,t.id)[0];
-  return {...data,state:full?actionStatus(db,full):data.state,kind:t.kind,owner:name(a,t.owner_id),subject:name(a,t.subject_id),can_detail:allowed(a,'task.detail',data.id,r)};
+  const can_detail=allowed(a,'task.detail',data.id,r),review=can_detail?taskResultReview(db,t.id):null,status=full?actionStatus(db,full):data.state;
+  return {...data,state:status,kind:t.kind,owner:name(a,t.owner_id),subject:name(a,t.subject_id),can_detail,...(review?{result_review_state:review.state,result_review_label:status==='verified'?ACTION_STATES[status]:reviewLabels[review.state]}:{})};
  }
  if(action==='audit.read'){const t=find(db,'audit_session',data.id);return {...data,mentor_name:name(a,t.mentor_id),operation_name:a.read('operation.read',t.operation_id)?.data.name??null,historical:!!isHistoricalRC1(db,t.id),can_history:historyAllowed(db,a,t.id),can_detail:!isHistoricalRC1(db,t.id)&&allowed(a,'audit.detail',t.id,auditResource(db,t,a.day))}}
  const s=find(db,'mentor_self_evaluation',data.id);return {...data,person_name:s.person_name,can_detail:allowed(a,'self.detail',s.id,selfResource(db,s,a.day))};

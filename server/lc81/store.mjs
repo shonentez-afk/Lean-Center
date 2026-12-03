@@ -43,7 +43,7 @@ import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from '.
 import {siteClock,normalizeZone,SITE_ZONE_KEY} from './site-clock.mjs';
 import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole,endEmployment} from './admin-commands.mjs';
 import {passwordChangeRequired,requirePasswordChange,checkTemporaryPasswordIntegrity} from './lc9-temporary-password.mjs';
-import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,canConductAssignedPractical,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant} from './read-policy.mjs';
+import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,canConductAssignedPractical,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant,taskResource} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS,LC9_PERMISSIONS,LC9_MANAGER_PERMISSIONS} from './access-contract.mjs';
 import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
@@ -61,7 +61,7 @@ import {mentorOptions,changeMentor,mentorView} from './mentor-commands.mjs';
 import {instructorAnnualView,changeInstructorStatus,checkInstructorStatusIntegrity,annualWorkbook} from './lc9-annual-status.mjs';
 import {mentorWorkspace} from './mentor-workspace.mjs';
 import {developmentOptions,createDevelopment,developmentDetail,changeDevelopment,developmentFromMatrix,bankOptions,bankDetail,saveBank,developmentView} from './development-commands.mjs';
-import {installMentorMethod,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView} from './quality-commands.mjs';
+import {installMentorMethod,voidAudit,qualityDetail,taskOptions,createTask,taskDetail,changeTask,qualityView,taskReviewSubmitFields} from './quality-commands.mjs';
 import {plannedAuditList,plannedAuditOptions,savePlannedAuditDraft,submitPlannedAudit} from './lc9-audit-workflow.mjs';
 import {selfPlanOptions,createSelfPlan,listSelfPlans,selfPlanDetail,saveSelfDraft,submitSelfPlan,reviewSelf,setSelfReviewer,selfPlanVisibility} from './lc9-self-workflow.mjs';
 import {requestDigest,getReceipt,addReceipt} from './library-receipts.mjs';
@@ -1999,8 +1999,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     must(row?.rev===input.expected_revision,409,'Запись изменилась; обновите данные');
     must(row.kind!=='trainee_training'||row.followup_assignment_id,422,'Сначала свяжите мероприятие с повторным обучением');
     must(row.kind!=='instructor_training'||row.followup_assignment_id,422,'Сначала свяжите мероприятие с новым назначением TWI инструктора');
+    const reviewFields=taskReviewSubmitFields(db,trainingAccess(db,a,d),row,taskResource(db,row,d));
     const eventId=uuid();
-    try{applyEvent(db,{id:eventId,entity_type:'action_item',entity_id:input.id,operation:'update',expected_revision:row.rev,payload:{command:'implement',result:input.result.trim(),business_offset_minutes:clock.offset_minutes},occurred_at:clock.at})}catch{throw new PilotError(422,'Выполнение не прошло существующие проверки мероприятия')}
+    try{applyEvent(db,{id:eventId,entity_type:'action_item',entity_id:input.id,operation:'update',expected_revision:row.rev,payload:{command:'implement',result:input.result.trim(),business_offset_minutes:clock.offset_minutes,...reviewFields},occurred_at:clock.at})}catch{throw new PilotError(422,'Выполнение не прошло существующие проверки мероприятия')}
     audit(db,actor,'task.implement_own',eventId);
     return one(db,'SELECT id,state,rev FROM action_item WHERE id=?',[input.id]);
    });
