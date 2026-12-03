@@ -69,3 +69,20 @@ test('Full scenario chronology and three distinct future assignments',()=>{
  assert(keys.indexOf(first.key)<keys.indexOf(first.sop+'-R1'));assert(keys.indexOf(first.key+'-REMEASURE')<keys.indexOf(first.sop+'-R2'));
  for(const x of [...p.transfers,...p.substitutions,...p.januaryPlans])assert(keys.includes(x.key));
 });
+
+// The replay submits each self evaluation on due_on and reviews immediately
+// only when state is reviewed. Mirror the native one-open-plan constraint
+// in the scenario test; do not bypass or alter the actual server guard.
+test('Self-assessment chronology never assigns a second open plan',()=>{
+ const pending=new Map(),ordered=[...p.selfPlan].sort((a,b)=>a.due_on.localeCompare(b.due_on)||a.key.localeCompare(b.key));
+ for(const s of ordered){
+  assert(['submitted','reviewed'].includes(s.state),s.key);
+  assert(!pending.has(s.instructor),s.key+' overlaps '+pending.get(s.instructor));
+  if(s.state==='submitted')pending.set(s.instructor,s.key);
+ }
+ const first=p.selfPlan.find(s=>s.key==='SELF-001'),second=p.selfPlan.find(s=>s.key==='SELF-018');
+ assert.equal(first.instructor,second.instructor);assert(first.due_on<second.due_on);
+ assert.equal(first.state,'reviewed');assert.equal(second.state,'reviewed');
+ assert.equal(ordered.length,18);
+ assert.deepEqual([...pending.values()].sort(),['SELF-006','SELF-011','SELF-016']);
+});
