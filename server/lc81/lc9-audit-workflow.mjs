@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {one,rows,isId,canonical} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
-import {qualityOptions,createAudit} from './quality-commands.mjs';
+import {trainerAuditTip,qualityOptions,createAudit} from './quality-commands.mjs';
 import {calendarDetail,changeSchedule} from './center-commands.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
 import {RC1_CRITERIA} from '../../src/modules/training/builtin-forms.js';
@@ -38,7 +38,7 @@ export function plannedAuditOptions(db,a,id){
  const o=qualityOptions(db,a,'audit',{assignmentId:s.source_id}),base=o.assignments.find(t=>t.id===s.source_id)??null,m=o.methods.length===1?o.methods[0]:null;
  let assignment=base;
  if(a.lc9&&base){const t=one(db,'SELECT * FROM training_assignment WHERE id=?',[base.id]),labels=new Map(progressFor(db,t).stages.map(v=>[v.code,v.label]));assignment={...base,sessions:base.sessions.map(v=>({...v,stage_label:labels.get(v.stage_code)??'Фактический этап инструктажа'}))}}
- const method=m?{...m,criteria:m.criteria.map((q,i)=>({...q,recommendation:RC1_CRITERIA[i]?.recommendation??''}))}:null;
+ const method=m?{...m,criteria:m.criteria.map((q,i)=>({...q,recommendation:a.lc9?trainerAuditTip(q.position,q.question):RC1_CRITERIA[i]?.recommendation??''}))}:null;
  const old=lookup(db,id),draft=old&&old.person_id===a.personId&&old.schedule_rev===s.rev&&old.assignment_rev===assignment?.rev&&old.method_id===method?.id?{rev:old.rev,audit:JSON.parse(old.payload_json),updated_at:old.updated_at}:null;
  return {day:a.day,lc9:!!a.lc9,plan:{id:s.id,rev:s.rev,date:s.due_on,title:d.title,owner:d.owner},method,assignment,draft,draft_revision:old?.rev??0,stale_draft:!!old&&!draft};
 }
@@ -51,7 +51,7 @@ function validated(db,a,f,submit){
  must(t&&m&&exact(x,auditKeys)&&x.assignment_id===t.id&&x.assignment_rev===t.rev&&x.method_id===m.id,409,'Исходный инструктаж или методика изменились');
  must((x.session_id===null&&!submit||t.sessions.some(s=>s.id===x.session_id))&&(x.observed_on===null&&!submit||date(x.observed_on)&&x.observed_on<=a.day)&&text(x.feedback,2000)&&(!submit||x.feedback.trim())&&Array.isArray(x.responses)&&x.responses.length===m.criteria.length,422,'Заполните дату, фактическое наблюдение и обратную связь');
  if(x.session_id&&x.observed_on)must(t.sessions.find(s=>s.id===x.session_id).held_at.slice(0,10)<=x.observed_on,422,'Наблюдение не может предшествовать фактическому этапу');
- for(const [i,r] of x.responses.entries())must(exact(r,['criterion_id','value','note'])&&r.criterion_id===m.criteria[i].id&&[null,0,1,'not_observed','not_applicable'].includes(r.value)&&text(r.note,2000)&&(!submit||r.value!==null&&(r.value===1||r.note.trim())),422,'Проверьте ответ и основание вопроса '+(i+1));
+ for(const [i,r] of x.responses.entries())must(exact(r,['criterion_id','value','note'])&&r.criterion_id===m.criteria[i].id&&(a.lc9?[null,0,1]:[null,0,1,'not_observed','not_applicable']).includes(r.value)&&text(r.note,2000)&&(!submit||r.value!==null&&(a.lc9||r.value===1||r.note.trim())),422,a.lc9?'Проверьте отметку и пояснение по критерию '+(i+1):'Проверьте ответ и основание вопроса '+(i+1));
  return {o,x};
 }
 export function savePlannedAuditDraft(db,a,f){

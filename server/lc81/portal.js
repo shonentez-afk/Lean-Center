@@ -1,3 +1,4 @@
+import {mountSopSheet} from './sop-sheet-ui.js';
 import {renderPushDevices,leavePushDevice,reconcilePushDevice} from './push-ui.js';
 // Protected workspace: reuse accepted navigation, registry controls, corporate
 // CSS and unsaved-form guard. Never load SQL.js or a snapshot in the browser.
@@ -31,10 +32,12 @@ let noticeCounterFetch=null,noticeCounterAt=0;
 const recovery=createPrivateRecovery();
 const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта','admin.remark-routing':'Ответственные за замечания'});
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
+const directorSopView=()=>!!user?.permissions?.includes('sop.approval.director')&&!['safety','engineering','twi'].some(k=>user.permissions.includes('sop.approval.'+k));
 const titleFor=key=>{
  if(user?.lc9){
   if(user.lc9_navigation?.learner_only&&key==='person.read_basic')return 'Мои компетенции и рабочие места';
   if(user.lc9_navigation&&key==='remarks.read')return 'Замечания по СОП';
+  if(key==='sop.approvals'&&directorSopView())return 'Утверждение СОП';
   if(key==='audit.read')return 'Аудит первого уровня';
   if(key==='authorization.read')return 'Полномочия инструкторов';
   if(key==='mentoring.view')return (activeWorkspace?scopedWorkspace()?.profile==='LC81_TWI_INTERNAL_TRAINER':user.role_dashboards?.some(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER'))?'Мои инструкторы':'Инструкторы подразделений';
@@ -702,7 +705,7 @@ function resourcePanel(items){
  }
  return content;
 }
-const approvalUI=createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved)});
+const approvalUI=createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,directorView:directorSopView,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved)});
 async function openFamiliarization(host,filter){if(discard())host.replaceChildren(await approvalUI.familiarizationPanel(filter))}
 function remarksSection(host){
  if(host!==$('content')||!user)return;
@@ -829,14 +832,26 @@ async function importPanel(){
 assistantUI=createAssistantUI({api,button,panel,table,el,input,select,note,openLinked,permitted:()=>!!user?.permissions.includes('assistant.read')});
 finalUI=createFinalUI({api,button,panel,table,el,input,select,note,discard,openLinked});
 trainingUI=createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),personCalendar:(mode,id)=>centerUI.calendar(mode,id),twiReport:context=>finalUI.twiReport(context),openFamiliarization,recovery});
-centerUI=createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),selfPlanEditor:(host,id,back)=>trainingUI.selfPlanEditor(host,id,back),selfAssign:(host,person)=>trainingUI.selfAssign(host,person),selfPlansPanel:(host,person)=>trainingUI.selfPlansPanel(host,person),nativeLinks:()=>!!user?.lc9_navigation,roiDetailedReport:shared=>finalUI.analytics(shared,'effect'),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
+// Focus can return from the read-only iframe during the permission check.
+ // Queue only its Back button; the same session and still-mounted view are required.
+function returnFromSheet(text,fn,cls){
+ const b=el('button',text,cls);b.type='button';
+ b.addEventListener('click',async()=>{
+  const generation=authGeneration,account=user?.id;
+  if(accessCheck)await accessCheck;
+  if(!account||generation!==authGeneration||account!==user?.id||!b.isConnected)return;
+  void run(fn);
+ });
+ return b;
+}
+centerUI=createCenterUI({api,run,button,returnFromSheet,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,plannedAuditEditor:(host,context)=>trainingUI.plannedAuditEditor(host,context),selfPlanEditor:(host,id,back)=>trainingUI.selfPlanEditor(host,id,back),selfAssign:(host,person)=>trainingUI.selfAssign(host,person),selfPlansPanel:(host,person)=>trainingUI.selfPlansPanel(host,person),nativeLinks:()=>!!user?.lc9_navigation,roiDetailedReport:shared=>finalUI.analytics(shared,'effect'),assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),goMetric:async(id,scope,fallback)=>{
  if(!user?.workspace_actions.includes('metrics.read'))return fallback();
  if(!discard())return;centerUI.focusMetric(id,scope);page='metrics.read';await render();
 }});
-async function openLinked(host,r){
+async function openLinked(host,r,focus=null){
  if(!discard())return false;
  const before=[...host.childNodes],generation=authGeneration;
- leaveApproved++;try{await openLinkedRecord(host,r);const live=host.querySelector('[data-lc833-state]');return generation===authGeneration&&host.isConnected&&(!live||live.dataset.lc833State==='current')&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
+ leaveApproved++;try{await openLinkedRecord(host,r,focus);const live=host.querySelector('[data-lc833-state]');return generation===authGeneration&&host.isConnected&&(!live||live.dataset.lc833State==='current')&&(before.length!==host.childNodes.length||before.some((n,i)=>n!==host.childNodes[i]))}finally{leaveApproved--}
 }
 // A personal notice is not a row of the previously selected role dashboard.
  // Keep its account-wide origin explicit; return through a fresh session read.
@@ -851,20 +866,24 @@ async function openNoticeRoute(r){
  })));
  return true;
 }
-async function openLinkedRecord(host,r){
+async function openLinkedRecord(host,r,focus=null){
  if(r.type==='annual_l1')return trainingUI.annualPanel(host,{year:r.year||'',person_id:r.id,unit_id:r.unit_id||''});
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);
  if(r.type==='frv_report')return finalUI.frvDetail(host,r.id);
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);
- if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id,r.type==='roi'&&r.fact_id?{fact_id:r.fact_id}:null);
+ if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id,r.type==='roi'&&r.fact_id?{fact_id:r.fact_id}:r.type==='schedule'?focus:null);
+ if(r.type==='sop'&&focus?.documentView)return mountSopSheet(host,{mode:'library',id:r.id},{el,button});
  if(r.type==='sop')return libraryUI.card(host,r.id);
+ if(r.type==='sop_snapshot')return libraryUI.card(host,r.id,'steps',[],false,null,true);
+ if(r.type==='training_sop')return trainingUI.sop(host,r.id);
+ if(r.type==='approval_source')return approvalUI.sourceCard(host,r.id,r.round_id,r.side);
  if(r.type==='operation'){
   const {data}=await api('resources?action=operation.read&id='+encodeURIComponent(r.id));
   const n=panel('Операция · '+data.code,el('h3',data.name),el('p','Исходная запись операции · критичность: '+data.criticality));
   host.replaceChildren(n);host.scrollIntoView({block:'nearest'});return;
  }
  if(r.type==='remark')return remarksUI.detail(host,r.id);
- if(r.type==='sop_approval')return approvalUI.detail(host,r.id,r.round_id,null,false);
+ if(r.type==='sop_approval')return approvalUI.detail(host,r.id,r.round_id,null,false,focus);
  if(r.type==='familiarization')return openFamiliarization(host,{kind:'visible',revision_id:r.id,...(r.person_id?{person_id:r.person_id}:{})});
  if(r.type==='frv'){
   const action='frv.read',result=await api('resources?action='+encodeURIComponent(action));
@@ -876,7 +895,7 @@ async function openLinkedRecord(host,r){
   const action=user.permissions.includes('person.read_directory')?'person.read_directory':'person.read_basic',result=await api('resources?action='+encodeURIComponent(action)),person=result.items.find(x=>x.id===r.id);
   if(!person)throw Error('Сотрудник недоступен');host.replaceChildren(panel('Сотрудник',el('p',person.display_name)));return;
  }
- return trainingUI.openRecord(host,r.type,r.id);
+ return trainingUI.openRecord(host,r.type,r.id,focus);
 }
 const assistantSections=Object.freeze({
  'person.read_basic':['person'],'person.read_directory':['person'],'mentoring.view':['person'],'training.read':['training'],'instruction.view':['training'],'journal.view':['training'],'retraining.view':['training'],'matrix.read':['matrix'],'audit.read':['audit'],'self.read':['self'],'assessment.read':['assessment'],'development.read':['development'],'task.read':['task'],'sop.read_effective':['sop'],'sop.read_history':['sop'],'sop.read_steps':['sop'],'sop.read_twi':['sop'],'sop.read_linked_frv':['sop'],'sop.constructor':['sop'],'frv.read':['frv'],'sop.evaluation.read':['sop_evaluation','weighted_sop'],'roi.read':['roi'],'plan.read':['training','task','development'],'calendar.read':['training','audit','self','assessment']

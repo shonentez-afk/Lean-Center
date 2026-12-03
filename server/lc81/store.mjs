@@ -21,7 +21,7 @@ import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
 import {pilotSql,atomicReplace,PilotError,PILOT_DOCUMENT_LIMIT} from '../lc74-store.mjs';
-import {createDb,openDb,verifyDb,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,readSnapshot,MAX_DB} from '../../src/core/db.js';
+import {createDb,openDb,verifyDb,canonical,applyEvent,one,rows,uuid,tx,bytesOf,meta,isId,readSnapshot,MAX_DB} from '../../src/core/db.js';
 import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
@@ -94,7 +94,7 @@ import {assertImport,historyOptions,historyList,historyDetail,historyArchive,loa
 import {subjectOptions,subjectReport,subjectWorkbook,frvReportDetail} from './subject-reports.mjs';
 import {assistantOptions,assistantContext,assistantRequest,assistantRecords} from './assistant-commands.mjs';
 import {formsCatalog,prepareForm,serializeForm,canExportForm,matrixSliceToken} from './form-commands.mjs';
-import {refsForDb,checkContent,MAX_CONTENT,verifyDomainEvents,frvOriginSnapshot,inspectSource} from '../../src/modules/library/domain.js';
+import {refsForDb,checkContent,MAX_CONTENT,verifyDomainEvents,frvOriginSnapshot,inspectSource,validateRef} from '../../src/modules/library/domain.js';
 export const ADMIN_ROLE='8c810000-0000-4000-8000-000000000001',MANAGER_ROLE='8c810000-0000-4000-8000-000000000002';
 const SITE='8c810000-0000-4000-8000-000000000003';
 const MAGIC=Buffer.from('LC81QA1\n'),MAX=24*1024*1024;
@@ -1271,7 +1271,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    }else result=calendarWorkspace(db,access,{...query,person_id:id});
    const extra=familiarizationCalendar(db,approval,access,{...query,person_id:id},personal),decisions=personal?approvalPlanItems(db,approval,{...query,person_id:id}):[];
    const reviews=sopReviewCalendar(db,access,approval,{...query,person_id:id},personal),matrices=matrixPlanItems(db,access,{...query,person_id:id},personal);
-   return {...result,...selfPlanVisibility(db,access,id),items:[...result.items,...extra,...decisions,...reviews,...matrices].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
+   return {...result,...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
@@ -1685,6 +1685,59 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const same=old?compareApprovalSnapshots(ctx.old,old,ctx.b,next).same_work_content:false;
    return mutate(db=>saveApprovalImpact(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),f,ctx,same));
   },
+  async readSopSheet(actor,revision,id,{mode,workplaceId=null,material='sop'}){
+   must(isId(id)&&['library','training'].includes(mode),404,'Предпросмотр недоступен');
+   const context=db=>{
+    const account=checkedAccount(db,actor,revision),d=day(db),v=libraryAccess(db,account,d),access=trainingAccess(db,account,d);
+    let revisionId=id,assigned=null;
+    if(mode==='training'){
+     if(workplaceId!==null)requireWorkplaceWork(db,workplaceAccess(db,account,d),access,workplaceId,'training',id);
+     assigned=trainingSop(db,access,id);
+     if(material==='twi'){const t=trainingDetail(db,access,id);must(t.cap.stage&&t.approved,404,'План TWI занятия недоступен');}
+     if(material==='twi-learner')must(access.personId&&one(db,'SELECT trainee_id FROM training_assignment WHERE id=?',[id])?.trainee_id===access.personId,404,'Занятие недоступно');
+     revisionId=one(db,'SELECT sop_revision_id FROM training_assignment WHERE id=?',[id])?.sop_revision_id;
+    }else if(workplaceId!==null){
+     const x=v.read('sop.read_effective',id);must(x?.data.document_id,404,'СОП рабочего места недоступен');
+     requireWorkplaceDocument(db,workplaceAccess(db,account,d),workplaceId,x.data.document_id);
+     must(currentSopRevision(db,v,x.data.document_id).revision_id===id,409,'Откройте актуальный СОП рабочего места');
+    }
+    const step=v.read('sop.read_steps',revisionId),current=v.read('sop.read_effective',revisionId),history=v.read('sop.read_history',revisionId);
+    const pub=!!current&&v.allows('sop.read_public','sop.read_effective',revisionId);
+    must(assigned||step||pub||history||current,404,'Предпросмотр СОП недоступен');
+    const r=one(db,"SELECT r.id,r.version_no,r.state,r.payload_json,d.code FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.kind='sop'",[revisionId]);
+    must(r,404,'Редакция СОП недоступна');
+    const payload=JSON.parse(r.payload_json);
+    const label={code:r.code,title:(assigned?.title||current?.data.title||history?.data.title||step?.data.title||'СОП'),version_no:r.version_no};
+    return {revisionId,label,state:r.state,source:validateRef(payload.source),projection:payload.projection,pub,steps:!!(assigned||step),photos:!!step&&photoAllowed(db,account,revisionId,d)};
+   };
+   const x=read(context),snapshot=await checkedLibrarySource(x,readFile);
+   return read(db=>{
+    const now=context(db);must(canonical(now)===canonical(x),409,'Редакция или права изменились');
+    if(material==='twi')return {...x.label,...projectLibraryDetail('sop.read_twi',snapshot.raw)};
+    if(material==='twi-learner'){
+     const twi=projectLibraryDetail('sop.read_twi',snapshot.raw);
+     const field=key=>twi.fields.find(f=>f.section==='prepare'&&f.key===key)?.value||'';
+     return {...x.label,purpose:field('purpose'),preparation:field('prep'),outdated:twi.outdated};
+    }
+    const meta=x.pub?projectLibraryDetail('sop.read_public',snapshot.raw).meta:{operation:x.label.title};
+    const c=snapshot.raw.constructor;
+    return {label:x.label,notice:x.state==='effective'?'Действующая редакция на момент открытия · только просмотр':'Редакция для просмотра, не для выполнения работы',
+     raw:{constructor:{meta,steps:x.steps?c.steps:[],safetyIconIds:x.pub?c.safetyIconIds:[],responsibles:[],agreedList:[]},photoAssets:x.photos?snapshot.raw.photoAssets:{}}};
+   });
+  },
+  async approvalSheet(actor,revision,id,roundId,side){
+   must(['current','previous'].includes(side)&&(isId(roundId)||side==='current'&&roundId===null),404,'Предпросмотр недоступен');
+   const context=db=>{
+    const a=approvalAccess(db,checkedAccount(db,actor,revision),day(db)),ctx=approvalPreviewContext(db,a,id,roundId);
+    const b=side==='previous'?ctx.previous:ctx.binding;
+    must(b&&(side!=='previous'||a.history(b.revision_id)||a.effective(b.revision_id)),404,'Редакция недоступна для просмотра');
+    return {sha:ctx.sha,round_id:ctx.round_id,b};
+   };
+   const x=read(context),doc=await inspectApprovalSource(x.b,readFile);
+   return read(db=>{const now=context(db);must(now.sha===x.sha&&now.round_id===x.round_id&&now.b.revision_id===x.b.revision_id,409,'Редакция изменилась');
+    return {raw:doc.raw,label:{code:x.b.code,title:x.b.title,version_no:x.b.version_no}};
+   });
+  },
   async approvalMaterial(actor,revision,id,roundId=null,position=null,side='current'){
    must(['current','previous'].includes(side)&&!(position===null&&side==='previous'),400,'Некорректная сторона сравнения');
    const context=db=>approvalPreviewContext(db,approvalAccess(db,checkedAccount(db,actor,revision),day(db)),id,roundId);
@@ -1744,7 +1797,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const rev=history?projectView(db,a,'sop.read_history',history.data,d):(pub||entry.data);
     const origin=readableFrvOrigin(db,v,id),approval=approvalAccess(db,a,d);
     const familiarization=approval.personId?familiarizationList(db,approval,{kind:'visible',revision_id:id},false):null;
-    return {day:d,revision:rev,versions,measured,review_owner:sopReviewOwnerInfo(db,access,v,approval,id),can_familiarization:!!familiarization?.registered,origin:origin?publicFrvOrigin(origin):null,evaluations:sopEvaluationsForRevision(db,access,id),can_evaluation:access.permissions.includes('sop.evaluation.read')&&!!history,can_effectiveness:canEffect,can_rollout:canReadRollout(db,access,id),can_public:!!effective&&v.allows('sop.read_public','sop.read_effective',id),can_steps:!!v.read('sop.read_steps',id),can_twi:!!pub?.can_twi,can_linked_frv:!!pub?.can_linked_frv};
+    return {day:d,revision:rev,versions,measured,review_owner:sopReviewOwnerInfo(db,access,v,approval,id),can_familiarization:!!familiarization?.registered,origin:origin?publicFrvOrigin(origin):null,evaluations:sopEvaluationsForRevision(db,access,id),can_evaluation:access.permissions.includes('sop.evaluation.read')&&!!history,can_effectiveness:canEffect,can_rollout:canReadRollout(db,access,id),can_preview_draft:!!history&&rev.state==='draft'&&approval.coordinate(id),can_public:!!effective&&v.allows('sop.read_public','sop.read_effective',id),can_steps:!!v.read('sop.read_steps',id),can_twi:!!pub?.can_twi,can_linked_frv:!!pub?.can_linked_frv};
    });
   },
   assignSopReviewOwner(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision),d=day(db);return assignSopReviewOwner(db,trainingAccess(db,a,d),libraryAccess(db,a,d),f)})},

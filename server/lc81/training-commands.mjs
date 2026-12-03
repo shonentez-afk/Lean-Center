@@ -421,7 +421,7 @@ function submitInstructionDraft(db,a,f){
  must(d.facts.length&&Object.values(d.summary).every(v=>required(v)),422,'Выберите фактические этапы и заполните итог');
  const facts=d.facts.map((v,i)=>{
   const stage=pr.stages.find(s=>s.code===v.stage_code),result=instructionOutcomeResult(stage,v.observation);
-  must(result&&v.held_at&&v.duration_minutes&&required(v.notes),422,'Заполните результат, фактическое время, длительность и примечание этапа '+(stage?.label??v.stage_code));
+  must(result&&(v.held_at&&v.duration_minutes||isCleanLc9(db)&&date(v.held_at)&&v.duration_minutes===null)&&required(v.notes),422,'Заполните фактическую дату, результат и примечание этапа '+(stage?.label??v.stage_code));
   return {stage_code:v.stage_code,held_at:v.held_at,duration_minutes:v.duration_minutes,result,notes:v.notes,witness_id:v.witness_id,mentor_ack:true,trainee_ack:false,protocol:{observation:v.observation,step_position:v.step_position,next_action:v.next_action,summary:i===d.facts.length-1?d.summary:null}};
  });
  const result=recordInstructionProtocol(db,a,{id:t.id,expected_revision:t.rev,facts});
@@ -515,12 +515,27 @@ export function changeTraining(db,input,access,{practicalPlanId=null}={}){
  const result=one(db,'SELECT id,rev,state FROM training_assignment WHERE id=?',[a.id]);
  return {...result,event_entity_id:id};
 }
+// Same authorization used by the assignment card; expose only action hints
+// for the already visible personal-plan row, not detailed records.
+export function planTrainingSop(db,access,a,standard=currentStandard(db,a.sop_revision_id)){
+ if(!standard||a.state==='cancelled'||standard.state!=='effective'||standard.archived||
+    standard.source?.sha256!==a.source_sha256||!access.read('training.read',a.id)||!allowed(db,access,a,'training.read_sop'))return null;
+ return {label:standard.code+' · '+standard.title+' · редакция '+standard.version_no,route:{type:'training_sop',id:a.id}};
+}
+export function planTrainingActions(db,access,a,pr,standard,participation){
+ const day=access.day,person=access.personId;
+ return {
+  confirm_participation:!!person&&person===a.trainee_id&&participation.pending.length>0&&allowed(db,access,a,'training.confirm_participation'),
+  schedule_lesson:!!person&&person!==a.trainee_id&&!!a.approval_json&&['planned','in_progress'].includes(a.state)&&!pr.intro&&a.due_on>=day&&standard?.state==='effective'&&allowed(db,access,a,'training.reschedule'),
+  instruction:!!person&&person===a.mentor_id&&person!==a.trainee_id&&approved(a)&&a.state!=='cancelled'&&pr.stages.some(x=>!pr.done.has(x.code))&&allowed(db,access,a,'training.stage')
+ };
+}
 export function trainingDetail(db,access,id){
  const a=visible(db,access,id);
  must(allowed(db,access,a,'training.detail'),404,'Карточка обучения недоступна');
  const pr=progressFor(db,a),cap=Object.fromEntries(Object.entries(kinds).map(([cmd,action])=>[cmd,!!access.personId&&access.personId!==a.trainee_id&&(cmd!=='stage'||access.personId===a.mentor_id)&&allowed(db,access,a,action)]));
  const plan=livePlan(db,a,access),participation=participationFor(db,a.id),standard=currentStandard(db,a.sop_revision_id),canSop=allowed(db,access,a,'training.read_sop')&&a.state!=='cancelled'&&standard?.state==='effective';
- cap.confirm_participation=access.personId===a.trainee_id&&participation.pending.length>0&&allowed(db,access,a,'training.confirm_participation');
+ cap.confirm_participation=planTrainingActions(db,access,a,pr,standard,participation).confirm_participation;
  const supportEditable=access.personId===a.mentor_id&&!!pr.supportOn&&!!a.approval_json&&a.state!=='cancelled'&&standard?.state==='effective';
  cap.schedule_observation=cap.schedule_observation&&supportEditable;
  cap.add_observation=cap.add_observation&&supportEditable&&additionalObservationStages(db,a.id).length<MAX_ADDITIONAL_OBSERVATIONS;
@@ -542,7 +557,7 @@ export function trainingDetail(db,access,id){
  const admission=admissionStatus(db,a.trainee_id,a.operation_id,access.day);
  const methods=cap.practical&&method?[{id:method.id,criteria:practicalCriteria(db,method.id).map(x=>({id:x.id,question:x.question,section:x.section_code}))}]:[];
  const witnesses=cap.stage?directoryPeople(db,access.day).filter(p=>allowedPerson(db,access,p.id)&&allowed(db,access,a,'training.stage',[p.id])).map(p=>({id:p.id,name:p.display_name})):[];
- return {id:a.id,rev:a.rev,state:a.state,retraining_source:origin?link(origin):null,retraining_children:children.flatMap(v=>{const x=link(v.id);return x?[{...x,state:v.state}]:[]}),repeat_context:repeatContext,lesson:lessonSchedule(db,a),lesson_history:lessonScheduleHistory(db,a.id),instruction_held:pr.intro,support:{started_on:pr.supportOn,deadline:pr.followupDue,required:pr.followupRequired,done:pr.followup},observations:observationProgress(db,a,access.day,pr),observation_history:observationHistory(db,a.id),scenario:scenarioFor(db,a.id),scenario_label:TWI_SCENARIOS[scenarioFor(db,a.id)]??null,plan_pending:!!plan,safety_required:a.method_variant==='hazardous'||!!JSON.parse(a.method_config_json||'null')?.hazardous,trainee:label(db,a.trainee_id),mentor:label(db,a.mentor_id),assigned_on:a.assigned_on,due_on:a.due_on,operation:one(db,'SELECT name FROM operation WHERE id=?',[a.operation_id])?.name,method_variant:a.method_variant,method_version:a.method_version,approved:approved(a),pending_approvals:decisions,standard:standard?{code:standard.code,title:standard.title,version_no:standard.version_no,current:standard.state==='effective'}:null,workplace:one(db,'SELECT w.name FROM operation o JOIN workplace w ON w.id=o.workplace_id WHERE o.id=?',[a.operation_id])?.name??null,can_sop:canSop,steps:canSop&&cap.stage?rows(db,'SELECT position,action_text FROM document_step WHERE revision_id=? ORDER BY position',[a.sop_revision_id]):[],draft:draftView(db,access,a),participation:{pending:participation.pending,total:participation.total,confirmed:participation.confirmed},stages:pr.stages.map(s=>({code:s.code,label:s.label,phase:s.phase,additional:!!s.additional,outcomes:instructionOutcomes(s),done:pr.done.has(s.code)})),next:pr.next?.code??null,completed:pr.completed,complete:pr.complete,
+ return {id:a.id,rev:a.rev,date_only_protocol:isCleanLc9(db),state:a.state,retraining_source:origin?link(origin):null,retraining_children:children.flatMap(v=>{const x=link(v.id);return x?[{...x,state:v.state}]:[]}),repeat_context:repeatContext,lesson:lessonSchedule(db,a),lesson_history:lessonScheduleHistory(db,a.id),instruction_held:pr.intro,support:{started_on:pr.supportOn,deadline:pr.followupDue,required:pr.followupRequired,done:pr.followup},observations:observationProgress(db,a,access.day,pr),observation_history:observationHistory(db,a.id),scenario:scenarioFor(db,a.id),scenario_label:TWI_SCENARIOS[scenarioFor(db,a.id)]??null,plan_pending:!!plan,safety_required:a.method_variant==='hazardous'||!!JSON.parse(a.method_config_json||'null')?.hazardous,trainee:label(db,a.trainee_id),mentor:label(db,a.mentor_id),assigned_on:a.assigned_on,due_on:a.due_on,operation:one(db,'SELECT name FROM operation WHERE id=?',[a.operation_id])?.name,method_variant:a.method_variant,method_version:a.method_version,approved:approved(a),pending_approvals:decisions,standard:standard?{code:standard.code,title:standard.title,version_no:standard.version_no,current:standard.state==='effective'}:null,workplace:one(db,'SELECT w.name FROM operation o JOIN workplace w ON w.id=o.workplace_id WHERE o.id=?',[a.operation_id])?.name??null,can_sop:canSop,steps:canSop&&cap.stage?rows(db,'SELECT position,action_text FROM document_step WHERE revision_id=? ORDER BY position',[a.sop_revision_id]):[],draft:draftView(db,access,a),participation:{pending:participation.pending,total:participation.total,confirmed:participation.confirmed},stages:pr.stages.map(s=>({code:s.code,label:s.label,phase:s.phase,additional:!!s.additional,outcomes:instructionOutcomes(s),done:pr.done.has(s.code)})),next:pr.next?.code??null,completed:pr.completed,complete:pr.complete,
  facts:pr.facts.map(f=>({id:f.id,stage_code:f.stage_code,held_at:f.held_at,duration_minutes:f.duration_minutes,result:f.result,outcome:instructionOutcomeLabel(f),notes:f.notes,protocol:instructionMeta(f),trainee_confirmed:participation.confirmedIds.has(f.id),confirmed_at:participation.confirmedAt.get(f.id)??null})),
  verification,rapid_control:rapid?{samples:JSON.parse(rapid.samples_json),note:rapid.note}:null,standard_seconds:one(db,'SELECT sum(duration_seconds) n FROM document_step WHERE revision_id=?',[a.sop_revision_id])?.n??null,practical:practical?{id:practical.id,conclusion:practical.conclusion,can_task:!!access.personId&&allowed(db,access,a,'task.create'),negative:JSON.parse(practical.responses_json||'[]').filter(x=>x.value===0).map(x=>({id:x.criterion_id,question:one(db,'SELECT question FROM checklist_criterion WHERE id=?',[x.criterion_id])?.question??''}))}:null,qualification:item||null,admission:!admission.record||admission.record.assignment_id===a.id?admission.status:'По этому назначению нет текущего решения',cap,methods,witnesses,conclusions,levels:rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[a.scale_id]),day:access.day};
 }

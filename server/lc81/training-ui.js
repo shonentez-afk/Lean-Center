@@ -1,11 +1,42 @@
+import {mountSopSheet} from './sop-sheet-ui.js';
 // Protected forms and corporate fact tables. All authority, status, scores and
 // actor identities are determined by the server.
+// The detailed list remains the source. Keep the saved conclusion within the form limit.
+function auditDevelopmentConclusion(deviations,total){
+ const n=deviations.length;
+ if(!n)return 'Выполнены все '+total+' критериев. Дополнительная отработка не требуется.';
+ const lead='Выполнено '+(total-n)+' из '+total+' критериев. План развития инструктора:';
+ const actions=deviations.map(([i,,advice])=>'Критерий '+i+': '+advice);
+ const base=[lead];let length=lead.length;
+ for(const action of actions){if(length+action.length+1>1780)break;base.push(action);length+=action.length+1}
+ if(base.length-1<actions.length)base.push('Остальные рекомендации ('+(actions.length-base.length+1)+') перечислены в итогах наблюдения.');
+ return base.join('\n');
+}
 export function createTrainingUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,downloadForm,assistant,personCalendar,twiReport,openFamiliarization,recovery}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=()=>el('p','Нет доступных записей','muted');
  const exportLabels={training_plan:'План / факт XLSX',journal:'Журнал инструктажа XLSX',matrix:'Матрица XLSX',practical:'Чек-лист практики XLSX',bank:'Банк вопросов XLSX',audit:'Выписка аудита XLSX',self:'Самооценка XLSX'};
  function appendExports(n,d){if(d.forms?.length){const row=el('div',undefined,'row');for(const kind of d.forms)row.append(button(exportLabels[kind]||'Скачать документ',()=>downloadForm(kind,d.id)));n.append(row)}}
  const state={planned:'Запланировано',in_progress:'В работе',completed:'Завершено',cancelled:'Отменено',active:'Действует',retired:'Архив',pass:'Пройдено',fail:'Не пройдено'};
+ const twentyFourHour=value=>{
+  const v=value.trim();if(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v))return v;
+  if(/^(?:[01]\d|2[0-3])[0-5]\d$/.test(v))return v.slice(0,2)+':'+v.slice(2);
+  return null;
+ };
+ function stageDateTime(name,stamp=''){
+  const group=el('div',undefined,'lc9-stage-date-time'),date=input(name+'_date','Фактическая дата','date',false),time=input(name+'_clock','Фактическое время (24 ч)','text',false);
+  const a=date.querySelector('input'),b=time.querySelector('input');
+  a.value=stamp?.slice(0,10)||'';b.value=stamp?.slice(11,16)||'';b.placeholder='ЧЧ:ММ';b.inputMode='numeric';b.maxLength=5;b.autocomplete='off';
+  b.addEventListener('blur',()=>{const v=twentyFourHour(b.value);if(v&&v!==b.value){b.value=v;b.dispatchEvent(new Event('input',{bubbles:true}));}});
+  group.append(date,time);return group;
+ }
+ function stageDateTimeValue(form,name){
+  const day=value(form,name+'_date'),text=value(form,name+'_clock').trim();
+  if(!day&&!text)return '';
+  const time=twentyFourHour(text);
+  if(!day||!time)throw Error('Укажите фактические дату и время в 24-часовом формате: например, 15:30.');
+  return day+'T'+time;
+ }
  const dt=(name,label,day)=>{const x=input(name,label,'date');x.querySelector('input').value=day||'';return x};
  const optional=(name,label,items)=>{const x=select(name,label,[['','— Не выбрано —'],...items]);x.querySelector('select').required=false;return x};
  const number=(name,label,min,max,def='')=>{const x=input(name,label,'number'),n=x.querySelector('input');n.min=min;n.max=max;n.step=1;n.value=def;return x};
@@ -60,22 +91,85 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   },'primary');
   setContent(host,panel(retrain?(repeatSame?'Повторное обучение по той же редакции СОП':'Повторное обучение по новой редакции СОП'):rollout?'Инструктаж исполнителя при внедрении СОП':matrix?'Назначение по требованию матрицы':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
  }
- async function assignment(host,id,focus='overview',place=null){
+ const constructorTwiLayout=[["1. Подготовить работника",["Цель обучения","Что работник уже знает / умеет","Что подготовить до начала","Как поставить задачу и заинтересовать"]],["2. Представить работу",["Показ работы целиком","Разбор каждого Important Step","Проверка понимания"]],["3. Пробное выполнение",["Самостоятельное выполнение","Объяснение при выполнении","Что проверяет инструктор","Как исправлять ошибки"]],["4. Сопровождение",["К кому обращаться за помощью","Что контролировать после обучения","Какие признаки наблюдать","Как понять, что работник освоил работу"]]];
+ function assignedTwiForm(node,material){
+  const sections=['prepare','present','tryOut','followUp'];
+  if(!material.exists){node.append(el('p','В этой редакции СОП план TWI не заполнен. Откройте СОП или уточните план у ответственного.','lc81-notice'));return;}
+  if(material.outdated||material.status==='Требует проверки')node.append(el('p','План TWI: '+material.status.toLowerCase()+'. Сверьте его с этой редакцией СОП.','lc81-notice'));
+  for(const [i,[heading,labels]] of constructorTwiLayout.entries()){
+   const wrap=el('section',undefined,'lc9-twi-part'),grid=el('dl',undefined,'lc9-twi-grid');
+   const fields=material.fields.filter(f=>f.section===sections[i]);
+   for(const [j,label] of labels.entries()){const cell=el('div');cell.append(el('dt',label),el('dd',fields[j]?.value.trim()?fields[j].value:'Не заполнено в СОП'));grid.append(cell);}
+   wrap.append(el('h3',heading),grid);node.append(wrap);
+  }
+ }
+ async function assignment(host,id,focus='overview',place=null,plan=null){
   if(!discard())return;
+  const conducting=focus==='instruction'&&!place;let lessonProtocol=null;
   const d=await api('training/detail?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):'')),n=panel('Карточка обучения · '+d.trainee,
    el('p',d.operation+' · '+d.mentor+' · '+(state[d.state]||d.state)+' · '+d.method_version),
    el('p','Срок обучения: '+d.due_on+' · '+d.completed+'/'+d.stages.length+' этапов · '+(d.approved?'Согласовано':'Требуется согласование')),
    el('p',d.lesson?'Плановая дата занятия: '+d.lesson.date+(d.lesson.time?' · '+d.lesson.time:' · время не назначено')+(d.lesson.current?'':' · требуется пересмотр СОП'):d.instruction_held?'Инструктаж проведён; плановая дата не зарегистрирована':'Дата занятия не назначена'),
    table(['Этап','Состояние'],d.stages.map(s=>[s.label,s.done?'Выполнено':s.code===d.next?'Следующий':'Ожидается'])),
    el('p',(d.standard?d.standard.code+' · редакция '+d.standard.version_no:'Редакция назначения')+' · '+(d.workplace||'Рабочее место не указано')),
-   table(['Фактический этап','Дата','Мин.','Наблюдение','Примечание / следующий шаг','Участие'],d.facts.map(f=>[d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code,f.held_at,f.duration_minutes,f.outcome||state[f.result]||f.result,[f.notes,...(f.protocol?.step_position?['Шаг СОП '+f.protocol.step_position]:[]),...(f.protocol?.next_action?[f.protocol.next_action]:[]),...(f.protocol?.summary?['Итог: '+Object.values(f.protocol.summary).join(' · ')]:[])].join(' · '),f.trainee_confirmed?'Подтверждено'+(f.confirmed_at?' · '+f.confirmed_at.slice(0,10):''):'Ожидает подтверждения'])),
+   table(['Фактический этап','Дата','Мин.','Наблюдение','Примечание / следующий шаг','Участие'],d.facts.map(f=>[d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code,f.held_at,f.duration_minutes??'—',f.outcome||state[f.result]||f.result,[f.notes,...(f.protocol?.step_position?['Шаг СОП '+f.protocol.step_position]:[]),...(f.protocol?.next_action?[f.protocol.next_action]:[]),...(f.protocol?.summary?['Итог: '+Object.values(f.protocol.summary).join(' · ')]:[])].join(' · '),f.trainee_confirmed?'Подтверждено'+(f.confirmed_at?' · '+f.confirmed_at.slice(0,10):''):'Ожидает подтверждения'])),
    table(['Проверка (по применимости)','Результат','Дата','Основание'],d.verification.map(v=>[v.kind==='safety'?'Безопасность':'Теория',v.current===false?'Требуется пересмотр':state[v.result]||'Нет',v.day,v.source?'Учтён исходный протокол'+(v.source_day?' от '+v.source_day:''):'Отдельная проверка'])),
    el('p','Практика: '+(d.practical?d.conclusions[d.practical.conclusion]:'Нет оценки')+' · Квалификация: '+(d.qualification?.level??'Нет уровня')+' · '+d.admission));
+  if(focus==='plan-learner'&&!place){
+   const lesson=panel(d.operation,el('p','Моё занятие','lc9-lesson-operation')),content=el('div'),sheet=el('div'),facts=el('dl',undefined,'lc9-twi-grid');sheet.hidden=true;
+   const civil=day=>day?.split('-').reverse().join('.')||'—';
+   const field=(k,v)=>{const cell=el('div');cell.append(el('dt',k),el('dd',v));facts.append(cell);};
+   field('Занятие по плану',d.lesson?.date?civil(d.lesson.date)+(d.lesson.time?' в '+d.lesson.time:''):'Дата не назначена');
+   field('Крайний срок',civil(d.due_on));field('Рабочее место',d.workplace||'Не указано');field('Инструктор',d.mentor||'Не назначен');content.append(facts);
+   const goals=el('section',undefined,'lc9-twi-part'),goalBody=el('div');
+   goals.append(el('h3','Чему научусь'),goalBody);content.append(goals);
+   const doc=el('section',undefined,'lc9-twi-part');doc.append(el('h3','СОП занятия'));
+   if(d.standard){
+    doc.append(el('p',d.standard.code+' · '+d.standard.title+' · редакция '+d.standard.version_no));
+    if(d.can_sop){
+     const preview=button('Посмотреть СОП',()=>{
+      content.hidden=true;sheet.hidden=false;
+      const back=button('← Назад к занятию',()=>{sheet.replaceChildren();sheet.hidden=true;content.hidden=false;preview.focus();preview.scrollIntoView({block:'nearest'});});
+      const docHost=el('div');mountSopSheet(docHost,{mode:'training',id},{el,button});sheet.replaceChildren(back,docHost);back.focus();
+     });doc.append(preview);
+    }else doc.append(el('p','Эта редакция пока недоступна для просмотра.','muted'));
+   }else doc.append(el('p','Редакция СОП не указана.','muted'));
+   content.append(doc);
+   const pending=d.facts.filter(f=>d.participation?.pending.includes(f.id));
+   if(d.cap.confirm_participation&&pending.length){
+    const dates=new Map();
+    for(const f of pending){const key=f.held_at.slice(0,10),stage=d.stages.find(s=>s.code===f.stage_code)?.label;if(!dates.has(key))dates.set(key,{date:key,ids:[],stages:new Set()});const group=dates.get(key);group.ids.push(f.id);if(stage)group.stages.add(stage);}
+    const days=[...dates.values()],confirm=el('section',undefined,'lc9-twi-part lc9-confirm-lesson');
+    confirm.append(el('h3','Подтверждение факта обучения'),el('p','Инструктор записал проведённые этапы. Подтверди только то занятие, в котором участвовал(а). Это не оценка навыка и не допуск.','muted'));
+    confirm.append(form(days.flatMap((day,i)=>[el('p',civil(day.date)+(day.stages.size?' · '+[...day.stages].join('; '):'')),check('confirm_lesson_'+i,'Я участвовал(а) в занятии '+civil(day.date))]),'Подтвердить факт обучения',async f=>{
+     const fact_ids=days.flatMap((day,i)=>checked(f,'confirm_lesson_'+i)?day.ids:[]);
+     if(!fact_ids.length)throw Error('Отметьте занятие, в котором участвовали');
+     await api('training/change',{id:d.id,expected_revision:d.rev,command:'confirm_participation',fields:{fact_ids,note:''}});
+     f.lcResetForm?.();note('Факт обучения подтверждён');
+     if(plan?.onSaved)await plan.onSaved();else await assignment(host,id,focus,null,plan);
+    }));confirm.querySelector('form button[type=submit], form button.primary')?.classList.add('lc9-confirm-action');content.append(confirm);
+   }else if(d.participation?.confirmed>0){
+    content.append(el('p','Факт обучения подтверждён.','muted'));
+   }
+   lesson.append(content,sheet);setContent(host,lesson);
+   if(d.can_sop){
+    goalBody.textContent='Открываю цель из плана TWI…';
+    const load=()=>api('training/lesson-goal?id='+encodeURIComponent(id)).then(t=>{
+     if(!goalBody.isConnected)return;goalBody.replaceChildren();
+     if(t.outdated){goalBody.append(el('p','План TWI требует актуализации. Уточните цель у инструктора.','muted'));return}
+     if(t.purpose.trim())goalBody.append(el('p',t.purpose,'lc9-learner-goal'));
+     if(t.preparation.trim())goalBody.append(el('h4','Что подготовить'),el('p',t.preparation,'lc9-learner-goal'));
+     if(!goalBody.children.length)goalBody.append(el('p','Цель и подготовка не указаны в плане.','muted'));
+    }).catch(()=>{if(goalBody.isConnected)goalBody.replaceChildren(el('p','Не удалось открыть цель занятия.','muted'),button('Повторить',load));});
+    void load();
+   }else goalBody.textContent='Цель пока недоступна. Уточните её у инструктора.';
+   return;
+  }
   if(place){
    const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая. Требуется штатное решение о переобучении, QR ничего не заменяет.'),'lc81-notice'));
    if(w.can_sop)n.append(button('СОП назначения',()=>sop(host,id,place)));
   }
-  if(!place&&d.can_sop)n.append(button('Открыть СОП',()=>sop(host,id)));
+  if(!place&&d.can_sop&&!conducting)n.append(button('Открыть СОП',()=>sop(host,id)));
   if(d.participation?.pending.length)n.append(el('p','Участие: '+d.participation.confirmed+' из '+d.participation.total+' фактов подтверждено самим обучаемым. Ожидание не отменяет факт занятия.','lc81-notice'));
   if(d.scenario_label)n.append(el('p','Основание: '+d.scenario_label));
   if(d.retraining_source)n.append(button('Исходное обучение',()=>assignment(host,d.retraining_source.id)));
@@ -83,7 +177,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.repeat_context&&!place)n.append(button('Назначить повторное обучение',()=>assignmentEditor(host,null,d.repeat_context,null,null,()=>assignment(host,id)),'primary'));
   if(d.plan_pending)n.append(el('p','Назначение входит в общий план. Согласование — в плане производственного обучения.','muted'));
   const writePath=path=>path+(place?'?workplace_id='+encodeURIComponent(place.id):'');
-  const afterSave=async(f,message)=>{if(place)f.lcResetForm?.();note(message);if(place)await place.back();else await render()};
+  const afterSave=async(f,message)=>{if(place||plan?.onSaved)f.lcResetForm?.();note(message);if(place)await place.back();else if(plan?.onSaved)await plan.onSaved();else await render()};
   const command=(cmd,fields)=>async f=>{await api(writePath('training/change'),{id:d.id,expected_revision:d.rev,command:cmd,fields:fields(f)});await afterSave(f,'Действие подтверждено сервером')};
   const cap=d.cap,open=['planned','in_progress'].includes(d.state),valid=d.state!=='cancelled'&&(!place||d.workplace_work.current);
   if(cap.confirm_participation){const pending=d.facts.filter(f=>d.participation.pending.includes(f.id));n.append(groups('Подтвердить своё участие', [el('p','Отметьте только те зарегистрированные факты, в которых вы участвовали. Это подтверждение участия, не оценка навыка и не допуск.','muted'),...pending.map((f,i)=>check('fact_'+i,(d.stages.find(s=>s.code===f.stage_code)?.label||f.stage_code)+' · '+f.held_at+' · '+f.outcome)),input('note','Комментарий (необязательно)','text',false)],'Подтвердить моё участие',command('confirm_participation',f=>({fact_ids:pending.filter((x,i)=>checked(f,'fact_'+i)).map(x=>x.id),note:value(f,'note')}))))}
@@ -137,35 +231,35 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     const field=(name,label,type='text',v='')=>{const x=input(name,label,type,false);x.querySelector('input').value=v??'';return x};
     const choice=(name,label,opts,v='')=>{const x=select(name,label,[['','— Не отмечено —'],...opts]);x.querySelector('select').required=false;x.querySelector('select').value=v??'';return x};
     const steps=(name,v=null)=>choice(name,'Шаг СОП при затруднении',d.steps.map(s=>[String(s.position),s.position+' · '+s.action_text]),v===null?'':String(v));
-    const prior=d.draft?.facts||[],pending=[...new Map([...d.stages.filter(s=>!s.done).slice(0,16),...prior.map(v=>d.stages.find(s=>s.code===v.stage_code)).filter(Boolean)].map(s=>[s.code,s])).values()];
+    const dateOnly=d.date_only_protocol,prior=d.draft?.facts||[],pending=[...new Map([...d.stages.filter(s=>!s.done).slice(0,16),...prior.map(v=>d.stages.find(s=>s.code===v.stage_code)).filter(Boolean)].map(s=>[s.code,s])).values()];
     if(pending.length){
      let draftRev=d.draft?.rev??0;
      const blocks=[],summary=d.draft?.summary||{worked:'',repeat:'',next:''};
      for(const [i,s] of pending.entries()){
       const v=prior.find(x=>x.stage_code===s.code),b=el('details');b.open=i===0||!!v;
-      b.append(el('summary',s.label),check('include_'+i,'Записать этот фактический этап',!!v),field('time_'+i,'Фактические дата и время','datetime-local',v?.held_at),field('minutes_'+i,'Длительность, мин.','number',v?.duration_minutes),choice('result_'+i,'Наблюдение',s.outcomes,v?.observation),field('note_'+i,'Что произошло','text',v?.notes),choice('witness_'+i,'Демонстратор (при необходимости)',opts(d.witnesses),v?.witness_id),steps('step_'+i,v?.step_position??null),field('next_'+i,'Что отработать / следующий шаг','text',v?.next_action));
+      b.append(el('summary',s.label),check('include_'+i,'Записать этот фактический этап',!!v),...(dateOnly?[field('time_'+i,'Фактическая дата','date',v?.held_at?.slice(0,10))]:[stageDateTime('time_'+i,v?.held_at),field('minutes_'+i,'Длительность, мин.','number',v?.duration_minutes)]),choice('result_'+i,'Наблюдение',s.outcomes,v?.observation),field('note_'+i,'Что произошло','text',v?.notes),choice('witness_'+i,'Демонстратор (при необходимости)',opts(d.witnesses),v?.witness_id),steps('step_'+i,v?.step_position??null),field('next_'+i,'Что отработать / следующий шаг','text',v?.next_action));
       blocks.push(b);
       b.addEventListener('toggle',()=>{if(b.open&&window.matchMedia('(max-width: 700px)').matches)for(const other of blocks)if(other!==b)other.open=false});
      }
      const progress=el('p','Выбрано этапов: 0','muted');
-     const collect=f=>({id:d.id,expected_revision:d.rev,expected_draft_revision:draftRev,facts:pending.flatMap((s,i)=>checked(f,'include_'+i)?[{stage_code:s.code,held_at:value(f,'time_'+i),duration_minutes:value(f,'minutes_'+i)===''?null:Number(value(f,'minutes_'+i)),observation:value(f,'result_'+i),notes:value(f,'note_'+i),witness_id:value(f,'witness_'+i)||null,step_position:value(f,'step_'+i)===''?null:Number(value(f,'step_'+i)),next_action:value(f,'next_'+i)}]:[]),summary:{worked:value(f,'worked'),repeat:value(f,'repeat'),next:value(f,'next')}});
+     const collect=f=>({id:d.id,expected_revision:d.rev,expected_draft_revision:draftRev,facts:pending.flatMap((s,i)=>checked(f,'include_'+i)?[{stage_code:s.code,held_at:dateOnly?value(f,'time_'+i):stageDateTimeValue(f,'time_'+i),duration_minutes:dateOnly||value(f,'minutes_'+i)===''?null:Number(value(f,'minutes_'+i)),observation:value(f,'result_'+i),notes:value(f,'note_'+i),witness_id:value(f,'witness_'+i)||null,step_position:value(f,'step_'+i)===''?null:Number(value(f,'step_'+i)),next_action:value(f,'next_'+i)}]:[]),summary:{worked:value(f,'worked'),repeat:value(f,'repeat'),next:value(f,'next')}});
      const save=async f=>{const r=await api(writePath('training/protocol-draft'),collect(f));draftRev=r.rev;f.lcResetForm?.();return r};
      const protocol=el('details');protocol.append(el('summary','Протокол обучения по СОП'),el('p',d.draft?.stale?'Сохранённый черновик устарел. Сверьте факты с актуальной карточкой и сохраните заново.':d.draft?'Черновик сохранён на сервере · '+d.draft.updated_at:'Черновик можно сохранить без завершения. Неотмеченные этапы не считаются выполненными или неуспешными.','muted'));
      const f=form([progress,...blocks,field('worked','Что получилось','text',summary.worked),field('repeat','Что повторить','text',summary.repeat),field('next','Что дальше','text',summary.next),check('mentor_ack','Я, назначенный инструктор, подтверждаю записываемые факты')],'Проверить и записать',async f=>{
       const data=collect(f);
       if(!data.facts.length)throw Error('Выберите фактические этапы');
-      for(const row of data.facts){const i=pending.findIndex(s=>s.code===row.stage_code);if(!row.held_at||!row.duration_minutes||!row.observation||!row.notes.trim()||(['with_help','needs_help'].includes(row.observation)&&row.step_position===null)||(!['ready','independent','assigned','conforms'].includes(row.observation)&&!row.next_action.trim())){blocks[i].open=true;blocks[i].scrollIntoView({block:'nearest'});throw Error('Заполните обязательные поля: '+pending[i].label)}}
+      for(const row of data.facts){const i=pending.findIndex(s=>s.code===row.stage_code);if(!row.held_at||!dateOnly&&!row.duration_minutes||!row.observation||!row.notes.trim()||(['with_help','needs_help'].includes(row.observation)&&row.step_position===null)||(!['ready','independent','assigned','conforms'].includes(row.observation)&&!row.next_action.trim())){blocks[i].open=true;blocks[i].scrollIntoView({block:'nearest'});throw Error('Заполните обязательные поля: '+pending[i].label)}}
       if(!Object.values(data.summary).every(x=>x.trim())||!checked(f,'mentor_ack'))throw Error('Заполните итог и подтвердите факты от своего имени');
       const r=await save(f);await api(writePath('training/protocol'),{id:d.id,expected_revision:d.rev,draft_revision:r.rev});await afterSave(f,'Протокол записан; обучаемому направлено отдельное подтверждение');
      });
      f.insertBefore(button('Сохранить черновик',async()=>{await save(f);note('Черновик сохранён на сервере; факты не зарегистрированы')}),f.lastElementChild);
      const update=()=>{progress.textContent='Выбрано этапов: '+pending.filter((s,i)=>checked(f,'include_'+i)).length+' из '+pending.length};
-     f.addEventListener('change',update);update();protocol.append(f);protocol.open=focus==='instruction'||!!d.draft;n.append(protocol);
+     f.addEventListener('change',update);update();protocol.append(f);protocol.open=focus==='instruction'||!!d.draft;n.append(protocol);lessonProtocol=protocol;
     }
     const stages=d.stages.filter(s=>s.additional?!s.done:s.done||s.code===d.next),stage=select('stage_code','Фактический этап',stages.map(s=>[s.code,s.label]));if(d.next&&stages.some(s=>s.code===d.next))stage.querySelector('select').value=d.next;
     const outcome=choice('observation','Наблюдение',[]),draw=()=>{const v=stages.find(s=>s.code===stage.querySelector('select').value);outcome.querySelector('select').replaceChildren(...[['','— Не отмечено —'],...(v?.outcomes||[])].map(([id,label])=>{const o=el('option',label);o.value=id;return o}))};
     stage.querySelector('select').addEventListener('change',draw);draw();
-    (pending.length?secondary:n).append(groups('Дополнительная попытка / отдельный факт',[stage,input('held_at','Фактические дата и время','datetime-local'),number('duration','Минуты',1,1440),outcome,input('notes','Что произошло'),optional('witness_id','Демонстратор (если требуется)',opts(d.witnesses)),steps('step_position'),input('next_action','Следующий шаг','text',false),check('mentor_ack','Я подтверждаю факт как инструктор')],'Записать факт инструктажа',command('stage',f=>{const observation=value(f,'observation');if(!observation)throw Error('Выберите наблюдение');return {stage_code:value(f,'stage_code'),held_at:value(f,'held_at'),duration_minutes:Number(value(f,'duration')),result:['ready','independent','assigned','conforms'].includes(observation)?'completed':'incomplete',notes:value(f,'notes'),witness_id:value(f,'witness_id')||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:false,protocol:{observation,step_position:value(f,'step_position')?Number(value(f,'step_position')):null,next_action:value(f,'next_action'),summary:null}}})));
+    (pending.length?secondary:n).append(groups('Дополнительная попытка / отдельный факт',[stage,...(dateOnly?[dt('held_at','Фактическая дата')]:[stageDateTime('held_at'),number('duration','Минуты',1,1440)]),outcome,input('notes','Что произошло'),optional('witness_id','Демонстратор (если требуется)',opts(d.witnesses)),steps('step_position'),input('next_action','Следующий шаг','text',false),check('mentor_ack','Я подтверждаю факт как инструктор')],'Записать факт инструктажа',command('stage',f=>{const observation=value(f,'observation');if(!observation)throw Error('Выберите наблюдение');return {stage_code:value(f,'stage_code'),held_at:dateOnly?value(f,'held_at'):stageDateTimeValue(f,'held_at'),duration_minutes:dateOnly?null:Number(value(f,'duration')),result:['ready','independent','assigned','conforms'].includes(observation)?'completed':'incomplete',notes:value(f,'notes'),witness_id:value(f,'witness_id')||null,mentor_ack:checked(f,'mentor_ack'),trainee_ack:false,protocol:{observation,step_position:value(f,'step_position')?Number(value(f,'step_position')):null,next_action:value(f,'next_action'),summary:null}}})));
    }
    if(cap.verify)n.append(groups(d.safety_required?'Проверка знаний — безопасность обязательна перед практикой':'Дополнительная проверка знаний',[select('kind','Вид проверки',[['safety','Безопасность'],['theory','Теория']]),dt('evaluated_on','Фактическая дата',d.day),select('result','Результат',[['pass','Пройдено'],['fail','Не пройдено']]),input('evidence','Подтверждающий документ / факт'),input('feedback','Обратная связь')],'Записать проверку',command('verify',f=>({kind:value(f,'kind'),evaluated_on:value(f,'evaluated_on'),result:value(f,'result'),evidence:value(f,'evidence'),feedback:value(f,'feedback')}))));
    if(cap.practical&&cap.qualify&&d.methods.length){
@@ -194,12 +288,47 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(related);
   }
   if(focus==='instruction'&&!n.querySelector('details[open]'))for(const detail of n.querySelectorAll('details'))if(detail.querySelector('summary')?.textContent==='Регистрация инструктажа')detail.open=true;
-   appendExports(n,d);n.append(assistant({type:'training',id}));setContent(host,n);
+   let direct=null;
+   if(focus==='plan-participation'||focus==='plan-lesson-date'||focus==='instruction'){
+    direct=[...n.querySelectorAll('details')].find(x=>{
+     const title=x.querySelector(':scope > summary')?.textContent;
+     return focus==='plan-participation'?title==='Подтвердить своё участие':focus==='plan-lesson-date'?title==='Назначить дату занятия':title==='Протокол обучения по СОП';
+    });
+    if(direct)direct.open=true;
+   }
+   appendExports(n,d);n.append(assistant({type:'training',id}));
+   if(conducting){
+    const lesson=panel('Провести занятие',el('p',d.operation,'lc9-lesson-operation'));
+    const facts=el('dl',undefined,'lc9-twi-grid'),current=d.stages.find(s=>s.code===d.next);
+    for(const [k,v] of [['Обучаемый',d.trainee],['Инструктор',d.mentor],['Рабочее место',d.workplace||'Не указано'],['Занятие по плану',d.lesson?[d.lesson.date,d.lesson.time].filter(Boolean).join(' · '):'Дата не назначена'],['Крайний срок',d.due_on],['Следующий этап',current?.label||'Нет открытого этапа']]){
+     const cell=el('div');cell.append(el('dt',k),el('dd',v));facts.append(cell);
+    }
+    const show=el('div'),sheet=el('div');sheet.hidden=true;show.append(facts);
+    if(d.can_sop){
+     const preview=button('Открыть СОП: '+d.standard.code+' · редакция '+d.standard.version_no,()=>{
+      show.hidden=true;sheet.hidden=false;
+      const back=button('← Назад к занятию',()=>{sheet.replaceChildren();sheet.hidden=true;show.hidden=false;preview.focus();preview.scrollIntoView({block:'nearest'});});
+      const doc=el('div');mountSopSheet(doc,{mode:'training',id},{el,button});sheet.replaceChildren(back,doc);back.focus();
+     });show.append(preview);
+    }
+    const twi=el('details',undefined,'lc9-assigned-twi');twi.open=true;twi.append(el('summary','План TWI из СОП назначения'));show.append(twi);
+    if(d.can_sop&&d.approved&&d.cap.stage){
+     const status=el('div','Загрузка плана TWI…');twi.append(status);
+     const reload=()=>api('training/twi?id='+encodeURIComponent(id)).then(m=>{if(status.isConnected){status.replaceChildren();assignedTwiForm(status,m)}}).catch(()=>{if(status.isConnected)status.replaceChildren(el('p','Не удалось открыть план TWI. Общая памятка не подставляется.','lc81-notice'),button('Повторить загрузку',reload));});
+     lesson.append(show,sheet);setContent(host,lesson);void reload();
+    }else{twi.append(el('p','План недоступен: проверьте назначение и редакцию СОП.','lc81-notice'));lesson.append(show,sheet);setContent(host,lesson);}
+    if(lessonProtocol)show.append(lessonProtocol);
+    else show.append(el('p','Регистрация этапа сейчас недоступна.','lc81-notice'));
+    const context=el('details');context.append(el('summary','История и другие действия по назначению'),n);show.append(context);return;
+   }
+   setContent(host,n);
+   if(direct&&host.isConnected){direct.querySelector('summary')?.focus({preventScroll:true});direct.scrollIntoView({block:'start'})}
  }
  async function sop(host,id,place=null){
   if(!discard())return;
-  const d=await api('training/sop?id='+encodeURIComponent(id)+(place?'&workplace_id='+encodeURIComponent(place.id):''));
-  setContent(host,panel(d.code+' · '+d.title+' · v'+d.version_no,...(place?[button('← Назначение TWI',()=>assignment(host,id,'instruction',place)),button('← Рабочее место',place.back)]:[]),table(['Шаг','Действие','Ключевые моменты','Причина','Сек.'],d.steps.map(s=>[s.position,s.action_text,s.key_points.join(' · '),s.reason_text,s.duration_seconds]))));
+  const n=el('div'),sheet=el('div');
+  if(place)n.append(button('← Назначение TWI',()=>assignment(host,id,'instruction',place)),button('← Рабочее место',place.back));
+  mountSopSheet(sheet,{mode:'training',id,workplace_id:place?.id},{el,button});n.append(sheet);setContent(host,n);
  }
  async function monthlyNeedsPanel(host,id,page=0){
   if(!discard())return;
@@ -904,38 +1033,46 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(!discard())return;
   const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',()=>{if(d.lc9&&n.querySelector('[data-lc9-audit-pending="1"]')&&!discard())return;return context.back()}),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
   if(!d.method||!d.assignment){n.append(el('p','Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа. План остаётся открытым.','lc81-notice'));setContent(host,n);return}
-  const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,d.lc9?(s.stage_label||'Фактический этап инструктажа')+' · '+s.held_at.replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})$/,'$3.$2.$1, $4'):s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),feedback=fill(input('feedback','Обратная связь по результатам'),prior?.feedback||''),responses=[];
-  const names={1:'Да',0:'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[];
+  const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,d.lc9?(s.stage_label||'Фактический этап инструктажа')+' · '+s.held_at.replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})$/,'$3.$2.$1, $4'):s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),responses=[];
+  const feedback=d.lc9?el('label','Общий вывод тренера','field'):fill(input('feedback','Обратная связь по результатам'),prior?.feedback||'');
+  const feedbackText=d.lc9?el('textarea'):feedback.querySelector('input');let autoConclusion=null;
+  if(d.lc9){feedbackText.name='feedback';feedbackText.rows=5;feedbackText.maxLength=2000;feedbackText.required=true;feedbackText.value=prior?.feedback||'';feedback.append(feedbackText);}
+  const names={1:d.lc9?'Выполнено':'Да',0:d.lc9?'Не выполнено':'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[],reviewActions=el('div'),legacyExclusions=prior?.responses?.some(r=>['not_observed','not_applicable'].includes(r?.value));
+  const reviewShell=el('section');reviewShell.dataset.lc9AuditReview='1';
+  if(d.lc9){feedback.hidden=true;feedback.classList.add('audit-conclusion-field');reviewShell.append(review,feedback,reviewActions);}
   for(const [i,q] of m.criteria.entries()){
    if(!groups.has(q.section)){const det=el('details');det.open=groups.size===0;det.append(el('summary',q.section));groups.set(q.section,det);sections.push(det)}
    const block=el('fieldset'),legend=el('legend',q.position+'. '+q.question);block.dataset.lc95AuditQuestion=String(i+1);block.append(legend);
-   // All four values still belong to ONE native radio group. Exclusions
-   // are a secondary action, never a second independent answer or a zero.
-   const options=el('div',undefined,'row'),exceptions=el('div'),choices=el('div',undefined,'row');
-   const previous=prior?.responses?.[i]?.value??null,excluded=v=>v==='not_observed'||v==='not_applicable';
-   exceptions.dataset.lc95AuditExclusions='1';exceptions.id='lc95-exclusions-'+d.plan.id+'-'+i;
+   const options=el('div',undefined,'row'),previous=prior?.responses?.[i]?.value??null,excluded=v=>v==='not_observed'||v==='not_applicable';
    const radio=(k,label)=>{
     const l=el('label'),r=el('input');r.type='radio';r.name='answer_'+i;r.value=k;r.checked=previous!==null&&String(previous)===k;l.style.padding='10px';l.append(r,el('span',label));return l;
    };
-   options.append(radio('1','Да'),radio('0','Нет'));
-   const toggle=el('button','Исключение');toggle.type='button';toggle.setAttribute('aria-controls',exceptions.id);options.append(toggle);
-   choices.append(radio('not_observed','Не наблюдалось'),radio('not_applicable','Не применимо'));exceptions.append(choices);
-   const show=open=>{exceptions.hidden=!open;toggle.setAttribute('aria-expanded',String(open))};
-   show(excluded(previous));
-   toggle.addEventListener('click',()=>{show(exceptions.hidden);if(!exceptions.hidden)choices.querySelector('input:checked')?.focus()});
-   const comment=fill(input('note_'+i,'Комментарий (необязательно)','text',false),prior?.responses?.[i]?.note||''),recommend=el('p',q.recommendation||'Уточните отклонение и следующий шаг.','muted');
-   const commentTitle=comment.firstChild;
-   const sync=r=>{
-    const isException=excluded(r.value);
-    commentTitle.textContent=isException?'Причина исключения (обязательно)':r.value===0?'Замечание (обязательно)':'Комментарий (необязательно)';
-    comment.querySelector('input').required=r.value!==null&&r.value!==1;
-    recommend.hidden=r.value!==0;
-    if(isException&&String(r.value)!==String(previousValue))show(true);
-    else if(!isException&&r.value!==null&&r.value!==previousValue)show(false);
-    previousValue=r.value;
-   };
-   let previousValue=previous;
-   block.append(options,exceptions,comment,recommend);groups.get(q.section).append(block);responses.push({block,sync});
+   options.append(radio('1',names[1]),radio('0',names[0]));block.append(options);
+   let syncLegacy=()=>{};
+   if(!d.lc9){
+    const exceptions=el('div'),choices=el('div',undefined,'row'),toggle=el('button','Исключение');
+    exceptions.dataset.lc95AuditExclusions='1';exceptions.id='lc95-exclusions-'+d.plan.id+'-'+i;
+    toggle.type='button';toggle.setAttribute('aria-controls',exceptions.id);options.append(toggle);
+    choices.append(radio('not_observed',names.not_observed),radio('not_applicable',names.not_applicable));exceptions.append(choices);block.append(exceptions);
+    const show=open=>{exceptions.hidden=!open;toggle.setAttribute('aria-expanded',String(open))};
+    let previousValue=previous;show(excluded(previous));
+    toggle.addEventListener('click',()=>{show(exceptions.hidden);if(!exceptions.hidden)choices.querySelector('input:checked')?.focus()});
+    const tip=el('p',q.recommendation||'Уточните отклонение и следующий шаг.','muted');block.append(tip);
+    syncLegacy=r=>{tip.hidden=r.value!==0;if(excluded(r.value)&&r.value!==previousValue)show(true);else if(!excluded(r.value)&&r.value!==null&&r.value!==previousValue)show(false);previousValue=r.value};
+   }
+   const previousNote=prior?.responses?.[i]?.note||'';
+   let sync=syncLegacy;
+   if(d.lc9){
+    // Retain a note already present in an older draft, but do not require or show per-criterion inputs.
+    const preserved=el('input');preserved.type='hidden';preserved.name='note_'+i;preserved.value=previousNote;block.append(preserved);
+   }else{
+    const comment=fill(input('note_'+i,'Комментарий (необязательно)','text',false),previousNote),commentTitle=comment.firstChild;
+    sync=r=>{
+     commentTitle.textContent=excluded(r.value)?'Причина исключения (обязательно)':r.value===0?'Замечание (обязательно)':'Комментарий (необязательно)';
+     comment.querySelector('input').required=r.value!==null&&r.value!==1;syncLegacy(r);
+    };block.append(comment);
+   }
+   groups.get(q.section).append(block);responses.push({block,sync});
   }
   for(const det of sections)det.addEventListener('toggle',()=>{if(det.open&&window.matchMedia('(max-width: 700px)').matches)for(const other of sections)if(other!==det)other.open=false});
   let rev=d.draft_revision,requestId=crypto.randomUUID(),lastReview=null,pending=null,uncertainAttempts=0,locked=[];
@@ -945,7 +1082,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   // and receipt key) before sending. No automatic retry or second result.
   const unlock=()=>{for(const [control,disabled] of locked)control.disabled=disabled;locked=[];pending=null;uncertainAttempts=0;delete f.dataset.lc9AuditPending};
   const submitAudit=async packet=>{
-   if(!d.lc9){await api('quality/planned-audit/submit',packet);f.lcResetForm?.();note('Аудит принят сервером, план завершён');await context.back();return}
+   if(!d.lc9){await api('quality/planned-audit/submit',packet);f.lcResetForm?.();note('Аудит принят сервером, план завершён');await (context.onSaved||context.back)();return}
    const retry=!!pending;
    if(!retry){
     pending=structuredClone(packet);f.dataset.lc9AuditPending='1';
@@ -959,33 +1096,49 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    }catch(e){
     if(e.name==='AbortError'||e.status===401||(!retry&&e.status&&e.status<500)){unlock();throw e}
     uncertainAttempts++;
-    const message='Не удалось подтвердить результат отправки. Возможно, аудит уже сохранён на сервере. Ответы сохранены в открытой форме; повтор отправит тот же запрос без создания второго аудита.';
+    const message='Не удалось подтвердить результат отправки. Возможно, аудит уже сохранён на сервере. Отметки сохранены в открытой форме; повтор отправит тот же запрос без создания второго аудита.';
     const status=el('div',undefined,'lc81-notice');status.dataset.lc9AuditUncertain=String(uncertainAttempts);status.setAttribute('role','status');status.append(el('p',message));
     if(e.status&&e.status<500)status.append(el('p','Сервер отклонил повтор: '+e.message+'. Не создавайте новую запись, пока не проверите исходный план.'));
     status.append(button('Повторить отправку',()=>submitAudit(pending),'primary'));review.replaceChildren(status);
     note('Результат регистрации аудита не подтверждён. Повторите отправку в этой форме.',true);status.scrollIntoView({block:'nearest'});return;
    }
-   unlock();f.lcResetForm?.();note(result.duplicate?'Аудит уже сохранён, повторная запись не создана':'Аудит принят сервером, план завершён');await context.back();
+   unlock();f.lcResetForm?.();note(result.duplicate?'Аудит уже сохранён, повторная запись не создана':'Аудит принят сервером, план завершён');await (context.onSaved||context.back)();
   };
-  const f=form([el('p',a.label),session,observed,progress,...sections,feedback,review],'Проверить и завершить',async f=>{
+  const reviewStamp=x=>JSON.stringify(d.lc9?{...x,feedback:undefined}:x);
+  const reviewFeedbackStatus=el('p',undefined,'lc81-notice');reviewFeedbackStatus.setAttribute('role','status');reviewFeedbackStatus.hidden=true;
+  const f=form([el('p',a.label),...(d.lc9?[el('p','Наблюдайте за занятием молча: не задавайте вопросов и не подсказывайте. Если критерий не удалось проверить, оставьте его без отметки, сохраните черновик и дополните наблюдение. Инструктору эта форма не отправляется.','lc81-notice'),...(legacyExclusions?[el('p','В старом черновике были исключения: они остались без оценки. Проверьте эти критерии, прежде чем завершить аудит.','lc81-notice')]:[])]:[]),session,observed,progress,...sections,...(d.lc9?[reviewShell]:[feedback,review])],d.lc9?'Проверить наблюдения':'Проверить и завершить',async f=>{
    if(pending)return;
-   const x=audit(f),missing=x.responses.flatMap((r,i)=>r.value===null||r.value!==1&&!r.note.trim()?[i]:[]);
-   review.replaceChildren();
-   if(!x.session_id||!x.observed_on||!x.feedback.trim()||missing.length){
-    review.append(el('p','Проверьте фактический этап, дату, обратную связь и неотвеченные вопросы / основания: '+missing.map(i=>i+1).join(', '),'lc81-notice'));
-    for(const i of missing)review.append(button('К вопросу '+(i+1),()=>{const block=responses[i].block;block.closest('details').open=true;block.scrollIntoView({block:'center'});const checked=block.querySelector('input[type=radio]:checked');if(checked&&checked.value!=='1')block.querySelector('input[name^=note_]').focus();else block.querySelector('input[type=radio]').focus()}));
+   const x=audit(f),missing=x.responses.flatMap((r,i)=>r.value===null||!d.lc9&&r.value!==1&&!r.note.trim()?[i]:[]);
+   review.replaceChildren();reviewActions.replaceChildren();reviewShell.classList.remove('audit-review-card');reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';
+   if(!x.session_id||!x.observed_on||(!d.lc9&&!x.feedback.trim())||missing.length){
+    review.append(el('p',(d.lc9?'Проверьте этап и дату. Остались без отметки критерии: ':'Проверьте фактический этап, дату, обратную связь и неотвеченные вопросы / основания: ')+missing.map(i=>i+1).join(', '),'lc81-notice'));
+    for(const i of missing)review.append(button((d.lc9?'К критерию ':'К вопросу ')+(i+1),()=>{const block=responses[i].block;block.closest('details').open=true;block.scrollIntoView({block:'center'});const checked=block.querySelector('input[type=radio]:checked');if(!d.lc9&&checked&&checked.value!=='1')block.querySelector('input[name^=note_]').focus();else block.querySelector('input[type=radio]').focus()}));
     review.scrollIntoView({block:'nearest'});return;
    }
-   lastReview=JSON.stringify(x);
-   review.append(panel('Проверка перед регистрацией',el('p','Да: '+x.responses.filter(r=>r.value===1).length+' · Нет: '+x.responses.filter(r=>r.value===0).length+' · Не наблюдалось: '+x.responses.filter(r=>r.value==='not_observed').length+' · Не применимо: '+x.responses.filter(r=>r.value==='not_applicable').length),table(['№','Ответ','Замечание / основание'],x.responses.map((r,i)=>[i+1,names[r.value],r.note])),el('p','После подтверждения сервер сохранит аудит и завершит именно этот план. Факт компетенции и допуск не изменятся.'),button('Подтвердить регистрацию',async()=>{
-    if(lastReview!==JSON.stringify(audit(f)))throw Error('Ответы изменились. Повторите проверку.');
+   lastReview=reviewStamp(x);
+   const deviations=x.responses.flatMap((r,i)=>r.value===0?[[i+1,m.criteria[i].question,m.criteria[i].recommendation]]:[]),count=x.responses.filter(r=>r.value===1).length;
+   if(d.lc9){
+    const guidance=deviations.length?el('ul',undefined,'audit-recommendations'):el('p','Невыполненных критериев нет. Дополнительные рекомендации по этому наблюдению не требуются.');
+    for(const [i,criterion,advice] of deviations){const item=el('li');item.append(el('strong',i+'. '+criterion),el('p',advice));guidance.append(item);}
+    reviewShell.classList.add('audit-review-card');
+    review.append(el('h3','Рекомендации по развитию инструктора'),el('p','Выполнено: '+count+' из '+m.criteria.length+' · Не выполнено: '+deviations.length),guidance);
+    const suggested=auditDevelopmentConclusion(deviations,m.criteria.length),setSuggested=()=>{
+     autoConclusion=suggested;feedbackText.value=suggested;feedbackText.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    if(!feedbackText.value.trim()||feedbackText.value===autoConclusion)setSuggested();
+    feedback.hidden=false;
+    if(feedbackText.value!==suggested)reviewActions.append(button('Заменить вывод автотекстом',setSuggested));
+   }else review.append(panel('Проверка перед регистрацией',el('p',names[1]+': '+count+' · '+names[0]+': '+deviations.length+' · Не наблюдалось: '+x.responses.filter(r=>r.value==='not_observed').length+' · Не применимо: '+x.responses.filter(r=>r.value==='not_applicable').length),table(['№','Ответ','Замечание / основание'],x.responses.map((r,i)=>[i+1,names[r.value],r.note]))));
+   (d.lc9?reviewActions:review).append(el('p','После подтверждения сервер сохранит аудит и завершит именно этот план. Факт компетенции и допуск не изменятся.'),...(d.lc9?[reviewFeedbackStatus]:[]),button('Подтвердить регистрацию',async()=>{
+    if(lastReview!==reviewStamp(audit(f)))throw Error((d.lc9?'Отметки изменились.':'Ответы изменились.')+' Повторите проверку.');
+    if(d.lc9&&!value(f,'feedback').trim()){reviewFeedbackStatus.hidden=false;reviewFeedbackStatus.textContent='Запишите вывод тренера и дальнейшие действия.';feedbackText.focus();return}
     await submitAudit(envelope(f,{request_id:requestId}));
-   },'primary')));review.scrollIntoView({block:'nearest'});
+   },'primary'));review.scrollIntoView({block:'nearest'});
   });
   f.noValidate=true;
   if(d.lc9){const fieldChanges=f.lcIsDirty;f.lcIsDirty=()=>!!pending||fieldChanges()}
   const update=()=>{const x=audit(f),answered=x.responses.filter(r=>r.value!==null).length,observed=x.responses.filter(r=>r.value===1||r.value===0),yes=observed.filter(r=>r.value===1).length;progress.textContent='Заполнено '+answered+' из '+m.criteria.length+' · Наблюдалось '+observed.length+' · Балл '+(observed.length?(100*yes/observed.length).toFixed(1)+'%':'не определён');x.responses.forEach((r,i)=>responses[i].sync(r))};
-  f.addEventListener('input',()=>{if(pending)return;lastReview=null;requestId=crypto.randomUUID();review.replaceChildren();update()});
+  f.addEventListener('input',e=>{if(pending)return;requestId=crypto.randomUUID();if(d.lc9&&e.target.name==='feedback'){reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';return}lastReview=null;review.replaceChildren();reviewActions.replaceChildren();if(d.lc9){feedback.hidden=true;reviewShell.classList.remove('audit-review-card')}update()});
   const save=button('Сохранить черновик',async()=>{if(pending)return;const r=await api('quality/planned-audit/draft',envelope(f,{}));rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
   const bar=el('div',undefined,'row');bar.dataset.lc9AuditActions='1';if(!d.lc9){bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2'}bar.append(save,f.lastElementChild);f.append(bar);
   if(d.stale_draft)n.append(el('p','Сохранённый черновик относится к изменённому источнику. Начните повторную проверку; прежние ответы не подставлены автоматически.','lc81-notice'));
@@ -1050,9 +1203,9 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   setContent(host,n);
  }
  async function qualityCard(host,kind,id){
-  if(!discard())return;const d=await api('quality/detail?kind='+kind+'&id='+encodeURIComponent(id)),sub=el('div'),n=panel(kind==='audit'?'Аудит · '+(d.mentor||''):'Самооценка · '+(d.person_name||''),el('p',d.date+' · v'+d.version+' · '+(kind==='audit'?(d.method_label||d.method)+' · '+d.operation:'Место: '+d.place)));
+  if(!discard())return;const d=await api('quality/detail?kind='+kind+'&id='+encodeURIComponent(id)),observation=kind==='audit'&&d.method==='TWI_L1_RC1'&&d.method_label==='Аудит первого уровня',sub=el('div'),n=panel(kind==='audit'?'Аудит · '+(d.mentor||''):'Самооценка · '+(d.person_name||''),el('p',d.date+' · v'+d.version+' · '+(kind==='audit'?(d.method_label||d.method)+' · '+d.operation:'Место: '+d.place)));
   if(kind==='audit'){
-   n.append(el('p','Наблюдалось '+d.stats.observed+' / '+d.stats.expected+' · Да '+d.stats.yes+' · Нет '+d.stats.no+' · Результат '+(d.stats.pct===null?'нет сопоставимого факта':d.stats.pct.toFixed(1)+'%')+' · '+(d.state==='void'?'Аннулирован':'Зарегистрирован')),table(['№','Раздел','Критерий','Ответ','Комментарий','Рекомендация','Действие'],d.questions.map(q=>[q.position,q.section,q.question,d.labels[q.response]||q.response,q.note,q.recommendation,d.can_task&&q.response==='no'?button('Создать мероприятие',()=>taskEditor(sub,{kind:'audit',id:d.id,criterion_id:q.id})):'—'])),el('p',d.summary||''));
+   n.append(el('p','Наблюдалось '+d.stats.observed+' / '+d.stats.expected+' · '+(observation?'Выполнено ':'Да ')+d.stats.yes+' · '+(observation?'Не выполнено ':'Нет ')+d.stats.no+' · Результат '+(d.stats.pct===null?'нет сопоставимого факта':d.stats.pct.toFixed(1)+'%')+' · '+(d.state==='void'?'Аннулирован':'Зарегистрирован')),table(['№','Раздел','Критерий',observation?'Отметка наблюдения':'Ответ','Комментарий',observation?'Рекомендация тренеру':'Рекомендация','Действие'],d.questions.map(q=>[q.position,q.section,q.question,(observation?{yes:'Выполнено',no:'Не выполнено'}[q.response]:null)||d.labels[q.response]||q.response,q.note,q.recommendation,d.can_task&&q.response==='no'?button(observation?'Назначить действие по развитию':'Создать мероприятие',()=>taskEditor(sub,{kind:'audit',id:d.id,criterion_id:q.id},observation?'Улучшить проведение обучения по критерию: '+q.question:'')):'—'])));if(d.summary){const conclusion=el('p',d.summary);conclusion.style.whiteSpace='pre-wrap';n.append(observation?panel('Общий вывод тренера',conclusion):conclusion);}
    if(d.can_void)n.append(groups('Аннулировать ошибочную запись',[input('reason','Основание')],'Аннулировать',async f=>{await api('quality/void',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Запись аннулирована');await render()}));
    if(d.void_reason)n.append(el('p','Основание аннулирования: '+d.void_reason));
    if(d.related_tasks?.length)n.append(panel('Связанные мероприятия',table(['Мероприятие','Связь','Состояние',''],d.related_tasks.map(t=>[t.title,t.relation==='source'?'Исходное отклонение':'Повторная проверка',t.state_label,button('Открыть мероприятие',()=>openLinked(sub,{type:'task',id:t.id}))]))));
@@ -1060,14 +1213,14 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(kind==='self'){if(d.review_feedback)n.append(el('p','Обратная связь: '+d.review_feedback));if(d.plan_id)n.append(button('К назначению',()=>selfPlanEditor(host,d.plan_id)))}
   n.append(sub);appendExports(n,d);n.append(assistant({type:kind,id}));setContent(host,n);
  }
- async function taskEditor(host,source=null){
+ async function taskEditor(host,source=null,suggestion=''){
   if(!discard())return;
   const d=await api('tasks/options',source),key=source?[source.kind,source.id,source.criterion_id??''].join(':'):'standalone';
   const restored=await recovery.load('task',key);
   let attempt=restored&&typeof restored.request_id==='string'&&JSON.stringify(restored.source)===JSON.stringify(source)?restored:null;
   if(!d.owners.length&&!attempt){setContent(host,panel('Мероприятие',el('p','Нет доступных исполнителей')));return}
   const status=el('p','Мероприятие ещё не зарегистрировано.','muted');status.setAttribute('role','status');
-  const controls=[fill(input('title','Что необходимо выполнить'),source?d.label.slice(0,500):''),pick('owner_id','Ответственный',opts(d.owners)),pick('kind','Вид',d.kinds),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)];
+  const controls=[fill(input('title','Что необходимо выполнить'),suggestion?suggestion.slice(0,500):source?d.label.slice(0,500):''),pick('owner_id','Ответственный',opts(d.owners)),pick('kind','Вид',d.kinds,suggestion?'development':''),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)];
   const restoreFields=f=>{for(const k of ['title','owner_id','kind','priority','due_on']){
    const n=f.elements.namedItem(k);if(n.tagName==='SELECT'&&![...n.options].some(o=>o.value===attempt[k]))n.append(new Option('Ранее выбранное значение (проверяется сервером)',attempt[k]));n.value=attempt[k];
   }};
@@ -1247,9 +1400,9 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   n.append(host);return n;
  }
- async function openRecord(host,type,id){
+ async function openRecord(host,type,id,focus=null){
   if(type==='matrix_period'){const d=await api('matrix/period?id='+encodeURIComponent(id));return matrixPeriodsPanel(host,d.unit_id,d.month)}
-  const fn={training:assignment,assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:taskCard,development:developmentCard,bank:bankCard,person:card,matrix}[type];
+  const fn={training:(h,i)=>assignment(h,i,focus?.action||'overview',null,focus),assessment:assessmentCard,audit:(h,i)=>qualityCard(h,'audit',i),self:(h,i)=>qualityCard(h,'self',i),task:taskCard,development:developmentCard,bank:bankCard,person:card,matrix}[type];
   if(type==='authorization'){
    if(!discard())return;const r=await api('resources?action='+type+'.read&id='+encodeURIComponent(id));
    return setContent(host,mentor(type,[r.data],null));
@@ -1452,5 +1605,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {sop,annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

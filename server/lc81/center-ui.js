@@ -6,7 +6,7 @@ import {localChart} from '/shared/center-report.js';
 function sameEvidenceRoute(a,b){
  return !!a&&!!b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&a[k]===b[k]);
 }
-export function createCenterUI({api,run,button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel,nativeLinks=()=>false,roiDetailedReport=null}){
+export function createCenterUI({api,run,button,returnFromSheet=button,panel,table,el,input,select,form,value,note,render,discard,check,openLinked,assistant,goMetric,plannedAuditEditor,selfPlanEditor,selfAssign,selfPlansPanel,nativeLinks=()=>false,roiDetailedReport=null}){
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован'};
@@ -82,7 +82,7 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   });
   hostSet(host,panel('Запланировать аудит или оценку',el('p','Планирование не создаёт фактический результат. Завершение только по отдельной зарегистрированной записи.'),type,choose,out));
  }
- async function practicalEditor(host,id){
+ async function practicalEditor(host,id,plan=null){
   if(!discard())return;
   const d=await api(query('quality/planned-practical',{id})),n=panel('Назначенная практическая оценка',el('p',d.plan.title+' · '+d.plan.date),
    button('← Назначение',()=>scheduleCard(host,id)),
@@ -106,13 +106,15 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
     if(!s||!q||!t)throw Error('Заполните замер '+(i+1));return {seconds:Number(s),quality_ok:q==='yes',time_ok:t==='yes'};
    }).filter(Boolean),note:value(f,'rapid_note')};
    await api('quality/planned-practical/submit',{request_id:requestId,schedule_id:d.plan.id,expected_revision:d.plan.rev,assignment_rev:d.assignment.rev,practical});
-   f.lcResetForm?.();note('Оценка принята сервером; назначение завершено');await render();
+   f.lcResetForm?.();note('Оценка принята сервером; назначение завершено');if(plan?.onSaved)await plan.onSaved();else await render();
   }));
   hostSet(host,n);
  }
- async function scheduleCard(host,id,place=null){
+ async function scheduleCard(host,id,place=null,focus=null){
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
   if(d.type==='self_eval')return selfPlanEditor(host,id,()=>selfPlansPanel(host));
+  if(!place&&focus?.action==='plan-audit'&&d.cap.conduct_audit&&!d.candidates.length)return plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:()=>scheduleCard(host,id),onSaved:focus.onSaved});
+  if(!place&&focus?.action==='plan-practical'&&d.cap.conduct_practical)return practicalEditor(host,id,focus);
   const cmd=async(command,fields,f=null)=>{
    if(!place){if(!d.lc9)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});f?.lcResetForm?.();note('План обновлён');return scheduleCard(host,id)}
    await api(query('calendar/change',{workplace_id:place.id}),{id:d.id,expected_revision:d.rev,command,fields});
@@ -185,7 +187,104 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   }
   show();drawCards();return n;
  }
+ async function personalPlan(){
+  const root=el('section',undefined,'lcux-plan panel'),toolbar=el('div',undefined,'lcux-toolbar'),tabs=el('div',undefined,'lcux-tabs'),layout=el('div',undefined,'lcux-columns'),queue=el('section',undefined,'lcux-queue'),detail=el('section',undefined,'lcux-detail');
+  root.append(el('h2','Мой план работы'),toolbar,tabs,layout);layout.append(queue,detail);
+  let period=planBounds(today(),'month'),selected='tasks',filter='open',generation=0,selection=null,data=null;
+  const dateText=v=>v?v.split('-').reverse().join('.'):'Без срока',narrow=()=>matchMedia('(max-width:760px)').matches;
+  const read=()=>api(query('calendar/view',{mode:'plan',...period}));
+  const from=date('from','С даты',period.from),to=date('to','По дату',period.to);
+  const periodField=()=>({from:from.querySelector('input').value,to:to.querySelector('input').value});
+  const returnList=()=>{generation++;selection=null;root.classList.remove('lcux-has-detail','lcux-full-record');queue.inert=false;detail.replaceChildren(empty('Выберите дело, чтобы открыть подробности'));};
+  function actionFor(row){
+   if(!row.pending)return ['Посмотреть результат',null];
+   const kind=row.route?.type,has=key=>row.actions?.some(a=>a.key===key);
+   if(kind==='training'){
+    if(row.source==='learning')return ['Открыть занятие','plan-learner'];
+    if(row.source==='teaching'){
+     if(has('lesson_undated')&&row.plan_actions?.schedule_lesson)return ['Назначить дату','plan-lesson-date'];
+     if(!has('await_approval')&&!has('revision_review')&&row.plan_actions?.instruction)return ['Провести занятие','instruction'];
+    }
+    return ['Открыть занятие',null];
+   }
+   if(kind==='schedule'&&row.primary_action==='plan-audit')return ['Заполнить аудит','plan-audit'];
+   if(kind==='schedule'&&row.primary_action==='plan-practical')return ['Заполнить оценку','plan-practical'];
+   if(kind==='sop_approval')return [row.route.stage==='director'?'Утвердить СОП':row.route.stage==='rework'?'Доработать СОП':row.route.stage==='publish'?'Открыть ввод в действие':'Открыть согласование',null];
+   if(kind==='task')return [row.state==='implemented'?'Открыть результат':'Открыть задачу',null];
+   if(kind==='sop_review')return ['Пересмотреть СОП',null];
+   return [typeLabels[kind]||'Открыть дело',null];
+  }
+  function groups(d){
+   const result=[],known=new Set();
+   for(const [id,title] of [['learning','Я обучаюсь'],['teaching','Я обучаю']]){
+    const source=d.training_roles?.[id];if(!source)continue;
+    const items=source.items.map(x=>{
+     known.add(x.id);const pending=x.actions.length>0||['planned','in_progress'].includes(x.state),overdue=x.actions.some(a=>['lesson_late','training_late','observation_late'].includes(a.key));
+     const next=x.actions.find(a=>a.date&&a.date>=d.day),lesson=x.lesson_date,date=overdue&&x.due_on<d.day?x.due_on:next?.date||lesson||x.due_on;
+     return {...x,key:id+':'+x.id,title:x.operation||'Назначение обучения',type:title,owner:id==='learning'?x.instructor:x.person,participant:x.person,date,time:next?.date===date?next?.time:date===lesson?x.lesson_time:null,lesson,source:id,pending,overdue};
+    });
+    result.push({id,title,items});
+   }
+   const approvals=d.items.filter(x=>x.route?.type==='sop_approval'),director=r=>r.route.stage==='director'||d.can_see_director_approval&&r.route.stage==='publish';
+   result.push({id:'tasks',title:'Поручения',items:d.items.filter(x=>x.route?.type!=='sop_approval'&&(x.route?.type!=='training'||!known.has(x.route.id)))});
+   if(d.can_see_approvals||approvals.some(x=>!director(x)))result.push({id:'approvals',title:'Согласования',items:approvals.filter(x=>!director(x))});
+   if(d.can_see_director_approval||approvals.some(director))result.push({id:'director-approval',title:'Утверждение СОП',items:approvals.filter(director)});
+   return result;
+  }
+  const same=(a,b)=>a.key===b.key&&sameEvidenceRoute(a.route,b.route)&&a.state===b.state&&a.pending===b.pending&&a.date===b.date&&a.due_on===b.due_on&&a.primary_action===b.primary_action&&JSON.stringify(a.actions??null)===JSON.stringify(b.actions??null)&&JSON.stringify(a.plan_actions??null)===JSON.stringify(b.plan_actions??null);
+  async function openRecord(row,origin,documentField=null){
+   if(!discard())return;const g=++generation;
+   root.classList.add('lcux-has-detail','lcux-full-record');queue.inert=true;
+   const body=el('div',undefined,'lcux-record');
+   detail.replaceChildren(returnFromSheet('← Назад к поручению',()=>{if(discard()){generation++;root.classList.remove('lcux-full-record');queue.inert=narrow();preview(row,origin);}}),body);
+   body.append(empty('Проверка доступа к источнику…'));
+   try{
+    const d=await read();if(g!==generation||!root.isConnected)return;
+    const matches=groups(d).flatMap(x=>x.items).filter(x=>same(x,row));
+    if(matches.length!==1){body.replaceChildren(empty('Дело изменилось или больше недоступно.'),button('Обновить список',refresh));return}
+    const dest=documentField?matches[0][documentField]?.route:matches[0].route;
+    if(!dest||documentField&&!sameEvidenceRoute(dest,row[documentField]?.route)){body.replaceChildren(empty('Связь с исходной записью изменилась.'),button('Обновить список',refresh));return}
+    const target=el('div');body.replaceChildren(target);
+    const opened=await openLinked(target,dest,{documentView:!!documentField,action:documentField?null:actionFor(row)[1],planStage:row.route?.stage,onSaved:refresh});
+    if(!opened&&g===generation&&root.isConnected)body.replaceChildren(empty('Не удалось открыть выбранное дело.'));
+   }catch(e){if(g===generation&&root.isConnected)body.replaceChildren(empty('Источник недоступен. Обновите список.'))}
+  }
+  function preview(row,origin){
+   generation++;selection=row.key;root.classList.add('lcux-has-detail');root.classList.remove('lcux-full-record');queue.inert=narrow();
+   for(const n of queue.querySelectorAll('.lcux-row')){if(n.dataset.key===row.key)n.dataset.selected='1';else delete n.dataset.selected;}
+   const body=el('section',undefined,'lcux-summary'),facts=el('dl',undefined,'lcux-card-facts');
+   const field=(k,v)=>{if(v===null||v===undefined||v==='')return;const n=el('div');n.append(el('dt',k),el('dd',v));facts.append(n)};
+   body.append(el('div',row.type,'lcux-kind'),el('h2',row.title));const flag=el('span',row.overdue?'Просрочено':row.pending?'В плане':'История','lcux-card-badge');if(row.overdue)flag.dataset.late='1';body.append(flag);
+   field('Ответственный',row.owner);field('Обучаемый',row.participant);field('Инструктор',row.instructor);field('Рабочее место',row.workplace);field('Срок',dateText(row.due_on||row.date));
+   if(row.source){field('Занятие',row.lesson?dateText(row.lesson)+(row.lesson_time?' в '+row.lesson_time:''):'Дата не назначена');field('Проведено',row.held_on?dateText(row.held_on):null);field('Обучение завершено',row.completion_on?dateText(row.completion_on):null);}
+   field('Редакция / раунд',row.approval_context);field('Состояние',state[row.state]||row.state);body.append(facts);
+   for(const k of ['sop_ref','previous_ref'])if(row[k]?.route)body.append(button(row[k].label,()=>openRecord(row,origin,k),'lcux-doc-link'));
+   if(row.actions?.length){const list=el('ul');for(const a of row.actions)list.append(el('li',a.label));body.append(list);}
+   if(row.route)body.append(button(actionFor(row)[0],()=>openRecord(row,origin),'primary lcux-open'));
+   detail.replaceChildren(button('← Назад к списку',()=>{if(discard()){returnList();origin?.focus()}},'lcux-quiet'),body);
+   if(narrow())detail.scrollIntoView({block:'start'});
+  }
+  function draw(){
+   returnList();const sets=groups(data);if(!sets.some(x=>x.id===selected))selected=sets[0].id;
+   tabs.replaceChildren(...sets.map(x=>{const b=button(x.title+' · '+x.items.filter(y=>y.pending).length,()=>{if(discard()){selected=x.id;draw()}},'lcux-tab');b.setAttribute('aria-pressed',String(x.id===selected));return b}));
+   const items=sets.find(x=>x.id===selected).items.filter(x=>filter==='all'||filter==='open'&&x.pending||filter==='late'&&x.overdue||filter==='history'&&!x.pending).sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key));
+   queue.replaceChildren();let first=null;
+   for(const x of items){const n=el('div',undefined,'lcux-row');n.dataset.key=x.key;if(x.overdue)n.dataset.late='1';const b=button('',()=>{if(discard())preview(x,b)},'lcux-row-info');b.append(el('strong',x.title),el('small',[dateText(x.date),x.owner,x.overdue?'Просрочено':state[x.state]||x.state].filter(Boolean).join(' · ')));n.append(b);queue.append(n);first??=[x,b]}
+   if(!items.length)queue.append(empty('Нет дел за выбранный период'));
+   if(first&&!narrow())preview(...first);
+  }
+  async function refresh(){if(!discard())return;const g=++generation;const next=await read();if(g!==generation)return;data=next;draw();}
+  const f=pick('filter','Показать',[['open','Открытые'],['late','Просроченные'],['history','Завершённые'],['all','Все']],filter);f.querySelector('select').addEventListener('change',()=>{if(discard()){filter=f.querySelector('select').value;draw()}else f.querySelector('select').value=filter});
+  const setPeriod=key=>async()=>{if(!discard())return;period=planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
+  toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
+  data=await read();const correct=planBounds(data.day,'month');if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
+  if(data.can_plan)toolbar.append(button('Назначить аудит',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'audit')}}),button('Назначить оценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'practical')}}));
+  if(data.can_self_plans)toolbar.append(button('Самооценки TWI',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfPlansPanel(detail)}}));
+  if(data.can_self_assign)toolbar.append(button('Назначить самооценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfAssign(detail)}}));
+  selected=groups(data).find(x=>x.id==='teaching'&&x.items.some(y=>y.pending))?.id||groups(data).find(x=>x.items.some(y=>y.pending))?.id||'tasks';draw();return root;
+ }
  async function calendar(mode,personId=null){
+  if(mode==='plan'&&!personId&&nativeLinks())return personalPlan();
   const month=fill(input('month','Месяц','month'),today().slice(0,7)),from=date('from','С даты',today()),to=date('to','По дату',plus(today(),30)),out=el('div'),root=el('div'),personal=mode==='plan';
   // A single authorized calendar projection drives all three LC9 views.
   // View and selection are UI state, not permission or scheduling changes.
@@ -727,5 +826,5 @@ export function createCenterUI({api,run,button,panel,table,el,input,select,form,
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
   return n;
  }
- return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id,focus=null)=>type==='schedule'?scheduleCard(host,id):roiCard(host,id,focus)};
+ return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id,focus=null)=>type==='schedule'?scheduleCard(host,id,null,focus):roiCard(host,id,focus)};
 }

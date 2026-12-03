@@ -1,3 +1,4 @@
+import {mountSopSheet} from './sop-sheet-ui.js';
 // Client-side interaction only. Permissions, source checks and every write
 // are decided on the server. The opaque editor receives exactly one source.
 const context=(kind,command,operation_id,id=null,revision_id=null,origin_id=null,origin_revision=null)=>({kind,command,id,revision_id,operation_id,origin_id,origin_revision});
@@ -327,11 +328,12 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   if(d.versions.length)n.append(panel('История состава',table(['Версия','Создан','Причина','Принят','Выгрузка'],d.versions.map(x=>[x.version,x.created_on,x.reason,x.accepted_on??'—',x.can_export&&downloadForm?button('XLSX v'+x.version,()=>downloadForm('rollout_report',id,null,x.version)):'—']))));
   n.append(editor,nested);host.replaceChildren(n);host.scrollIntoView({block:'nearest'});
  }
- async function card(host,id,initial='steps',trail=[],currentDocument=false,place=null){
+ async function card(host,id,initial='steps',trail=[],currentDocument=false,place=null,exactReference=false){
   if(!discard())return;
   const d=await api((currentDocument?'library/current-card?document_id=':'library/card?id=')+encodeURIComponent(id)+(currentDocument&&place?'&workplace_id='+encodeURIComponent(place.id):'')),r=d.revision;
   if(currentDocument)id=r.revision_id;
   const n=panel('Карточка СОП · '+r.code+' · v'+r.version_no,el('h3',r.title),el('p',(r.approval?.status||stateLabel[r.state]||r.state)+' · '+(r.effective_at?'Введён: '+r.effective_at.slice(0,10):'Редакция '+r.version_no),'muted'));
+  if(exactReference)n.append(el('p','Эта редакция открыта для сравнения. Версия не переключается автоматически.','lcux-reference-note'));
   if(r.state!=='effective')n.append(el('p','Эта редакция не действует. Не используйте её как рабочую инструкцию.','lc81-notice'));
   let live=null;
   if(place)n.prepend(button('← Все СОП рабочего места',place.back));
@@ -409,11 +411,20 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    if(guard&&live)await live.probe();
   }
   for(const [key,label,allowed] of keys){if(!allowed)continue;const b=button(label,()=>show(key),'lc81-card-tab');b.dataset.tab=key;b.setAttribute('aria-pressed','false');tabs.append(b)}
+  if(d.can_steps||d.can_public||d.can_preview_draft){
+   const sheet=el('div');
+   n.append(button('Предпросмотр СОП',async()=>{
+    if(!discard())return;
+    if(sheet.childElementCount){sheet.replaceChildren();return}
+    if(live&&!await live.probe())return;
+    mountSopSheet(sheet,{mode:d.can_preview_draft?'approval':'library',id,workplace_id:place?.id},{el,button});
+   }),sheet);
+  }
   n.append(tabs,body,nested,assistant({type:'sop',id},'ИИ-помощник СОП'));
   // An explicitly selected historical revision remains a historical view.
   // Normal current SOP cards (QR, catalog and exact current links) use
   // a fail-closed wrapper without silently replacing the loaded revision.
-  if(r.state==='effective'&&(currentDocument||!trail.length)){
+  if(!exactReference&&r.state==='effective'&&(currentDocument||!trail.length)){
    live=liveView(n,r,d.can_steps,place,()=>card(host,r.document_id,'steps',[],true,place));
    host.replaceChildren(live.root);
   }else host.replaceChildren(n);

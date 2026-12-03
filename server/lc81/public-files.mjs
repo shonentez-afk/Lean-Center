@@ -8,6 +8,7 @@ export const PUBLIC_FILES=Object.freeze([
  ['/library-ui.js','./library-ui.js','text/javascript; charset=utf-8'],
  ['/remarks-ui.js','./remarks-ui.js','text/javascript; charset=utf-8'],
  ['/private-recovery.js','./private-recovery.js','text/javascript; charset=utf-8'],
+ ['/sop-sheet-ui.js','./sop-sheet-ui.js','text/javascript; charset=utf-8'],
  ['/sop-approval-ui.js','./sop-approval-ui.js','text/javascript; charset=utf-8'],
  ['/training-ui.js','./training-ui.js','text/javascript; charset=utf-8'],
  ['/lc9-org-ui.js','./lc9-org-ui.js','text/javascript; charset=utf-8'],

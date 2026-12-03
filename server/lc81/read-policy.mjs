@@ -452,6 +452,12 @@ function decide(db,security,accountId,action,resourceId,day,resourceAction=actio
  if(!Array.isArray(security.grants)||!Array.isArray(security.policies))return null;
  const resource=trustedResource||resolve(db,resourceAction,resourceId,day);
  if(!resource||['task.implement_own','training.confirm_participation'].includes(action)&&resource.self!==account.person_id)return null;
+ // LC9 L1 observes instruction; the instructor and learner are not recipients of that record.
+ // Keep independent trainer/manager grants for other records and leave training/assessment untouched.
+ if(isCleanLc9(db)&&['audit.read','audit.detail','forms.export'].includes(action)){
+  const observed=memoRead(db,'policy.audit-observed',[resourceId],()=>one(db,'SELECT mentor_id,trainee_id FROM audit_session WHERE id=?',[resourceId]));
+  if(observed&&(observed.mentor_id===account.person_id||observed.trainee_id===account.person_id))return null;
+ }
  for(const grant of security.grants){
   if(grant?.account_id!==accountId||grant.state!=='active'||grant.revoked_at!==null||!activePeriod(grant,day)||!isId(grant.id)||!isId(grant.role_id)||!isId(grant.assignment_id))continue;
   // Reject grants that cannot authorize this action before reading role rows.

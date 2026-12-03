@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
+import {sopSheetHtml} from './sop-sheet-preview.mjs';
 import {editorFrame} from './editor-frame.mjs';
 import {PUBLIC_FILES} from './public-files.mjs';
 import {askEditorCloud,validateEditorCloud} from './editor-cloud.mjs';
@@ -196,6 +197,8 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&p==='/api/lc81/training/result'){reply(res,200,await store.recordAssessmentResult(a.id,a.credential_revision,await body(req),url.searchParams.get('workplace_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/training/options'){reply(res,200,store.trainingOptions(a.id,a.credential_revision,url.searchParams.get('operation_id')));return}
    if(req.method==='GET'&&p==='/api/lc81/training/detail'){reply(res,200,store.trainingDetail(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/training/lesson-goal'){reply(res,200,await store.readSopSheet(a.id,a.credential_revision,url.searchParams.get('id'),{mode:'training',material:'twi-learner'}));return}
+   if(req.method==='GET'&&p==='/api/lc81/training/twi'){reply(res,200,await store.readSopSheet(a.id,a.credential_revision,url.searchParams.get('id'),{mode:'training',material:'twi'}));return}
    if(req.method==='GET'&&p==='/api/lc81/training/sop'){reply(res,200,store.trainingSop(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('workplace_id')));return}
    if(req.method==='POST'&&p==='/api/lc81/training/create'){
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
@@ -385,6 +388,17 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='POST'&&['/api/lc81/sop-approval/submit','/api/lc81/sop-approval/change'].includes(p)){
     must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
     try{const f=await body(req);reply(res,200,p.endsWith('/submit')?await store.submitSopApproval(a.id,a.credential_revision,f):await store.changeSopApproval(a.id,a.credential_revision,f));return}finally{libraryBusy--}
+   }
+   if(req.method==='GET'&&p==='/sop/preview'){
+    const side=url.searchParams.get('side')||'current',mode=url.searchParams.get('mode')||'approval',id=url.searchParams.get('id');
+    must(['approval','library','training'].includes(mode)&&(mode==='approval'||side==='current'),404,'Предпросмотр недоступен');
+    must(libraryBusy<1,429,'Документы обрабатываются, повторите запрос');libraryBusy++;
+    try{
+     const x=mode==='approval'?await store.approvalSheet(a.id,a.credential_revision,id,url.searchParams.get('round_id'),side):
+      await store.readSopSheet(a.id,a.credential_revision,id,{mode,workplaceId:url.searchParams.get('workplace_id')});
+     const view=sopSheetHtml(x.raw,x.label,x.notice||(side==='previous'?'Предыдущая действовавшая редакция · только для сравнения':(url.searchParams.get('round_id')?'Редакция из этого раунда · только для просмотра':'Текущий черновик · только просмотр')),true);
+     reply(res,200,view.bytes,'text/html; charset=utf-8',{'X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':view.csp});return;
+    }finally{libraryBusy--}
    }
    if(req.method==='GET'&&['/api/lc81/sop-approval/preview','/api/lc81/sop-approval/photo'].includes(p)){
     const pos=p.endsWith('/photo')?url.searchParams.get('position'):null;

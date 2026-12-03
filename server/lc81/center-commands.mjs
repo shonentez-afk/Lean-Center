@@ -5,11 +5,12 @@ import {scheduleKind,scheduleLabels,scheduleDisplayState,schedulePending,schedul
 import {selfPlans,selfPlan,selfRole,selfUnit,selfCoordinatorRole} from '../../src/modules/training/self-plan.js';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {standardCalendar} from '../../src/modules/training/standard-overview.js';
-import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
+import {progressFor,lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {pendingParticipationPredicate} from '../../src/modules/training/instruction-records.js';
+import {planTrainingActions,planTrainingSop} from './training-commands.mjs';
 import {trainingActivity,activityAssignments,activityLabels} from './training-activity.mjs';
 import {productionScope,productionScopeView} from './lc9-production-plan-scope.mjs';
-import {actionRows,actionStatus} from '../../src/modules/training/audit-domain.js';
+import {actionRows,actionStatus,actionSourceOf} from '../../src/modules/training/audit-domain.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {matchesRoleKind} from '../../src/modules/master-data/role-matching.js';
 import {centerProjection,personUnit} from '../../src/modules/training/center-overview.js';
@@ -17,7 +18,8 @@ import {centerAttention,scopedAttention} from '../../src/modules/training/center
 import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modules/training/metric-catalog.js';
 import {annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
 import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
-import {isCurrentStandard} from '../../src/modules/training/domain.js';
+import {isCurrentStandard,practicalMethods} from '../../src/modules/training/domain.js';
+import {qualityOptions} from './quality-commands.mjs';
 import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
 import {draftCurrencyTotals} from '../../src/modules/effect/reporting.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
@@ -68,12 +70,12 @@ export function recordAccess(db,a,type,id){
 const routeOf=x=>x?{type:x.type,id:x.id}:null;
 // Reuse the exact protected card and historic participant/date checks.
 // No role can gain additional visibility merely by selecting a summary.
-function nativeActivity(db,a,from,to,assignments,strict=false){
- return trainingActivity(db,{day:a.day,from,to,assignments,strict,
+function nativeActivity(db,a,from,to,assignments,strict=false,personalActions=false){
+ return trainingActivity(db,{day:a.day,from,to,assignments,strict,planActions:personalActions?(...args)=>planTrainingActions(db,a,...args):null,
   describe:(t,s)=>{
    if(!recordAccess(db,a,'training',t.id))return null;
    const labels=activityLabels(db,t,s);
-   if(!strict)return labels;
+   if(!strict)return {...labels,...(personalActions?{sop_ref:planTrainingSop(db,a,t,s)}:{})};
    // This is the current organizational slice, not a reconstruction of past shifts.
    const b=productionScope(db,t,a.day),v=productionScopeView(db,a,b);
    const op=one(db,'SELECT unit_id FROM operation WHERE id=?',[t.operation_id]),unit=op&&a.read('org.read',op.unit_id)?.data?.name;
@@ -223,7 +225,9 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
    continue;
   }
   const view=scheduleView(db,a,v.data);
-  add({anchor:s.id,key:'schedule:'+s.id,date:s.due_on,type:scheduleLabel(db,s),title:view.title,owner:view.owner??null,state:view.state,pending:schedulePending(db,s),route:view.can_detail?{type:'schedule',id:s.id}:null},r,[s.owner_id]);
+  const exactTraining=personal&&view.can_detail&&sourceLink(db,a,s)?.type==='training'?find(db,'training_assignment',s.source_id):null;
+  const sop_ref=exactTraining?planTrainingSop(db,a,exactTraining):null;
+  add({anchor:s.id,key:'schedule:'+s.id,date:s.due_on,type:scheduleLabel(db,s),title:view.title,owner:view.owner??null,state:view.state,pending:schedulePending(db,s),...(sop_ref?{sop_ref}:{}),route:view.can_detail?{type:'schedule',id:s.id}:null},r,[s.owner_id]);
  }
  // Independent review is an exact assigned obligation, not a second plan.
  for(const p of selfPlans(db).filter(p=>p.reviewer_id===a.personId&&p.state==='submitted'&&(!wanted||wanted===a.personId))){
@@ -251,7 +255,10 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
  for(const t of actionRows(db,null,{ownerId:wanted,dueThrough:to,dueFrom:includeOverdue?null:from})){
   if(personal&&t.owner_id!==self||person_id&&t.owner_id!==person_id)continue;
   const s=actionStatus(db,t);if(s==='cancelled')continue;
-  addRecord('task',t.id,t.due_on,t.title,t.owner_id,[t.owner_id],s,['open','in_progress','implemented','ineffective'].includes(s));
+  const rev=personal?(t.document_revision_id||t.standard_revision_id||actionSourceOf(db,t)?.revision_id):null;
+  const entry=rev&&(a.read('sop.read_history',rev)||a.read('sop.read_effective',rev))?.data;
+  const sop_ref=entry?{label:entry.code+' · '+entry.title+' · редакция '+entry.version_no,route:{type:'sop',id:rev}}:null;
+  addRecord('task',t.id,t.due_on,t.title,t.owner_id,[t.owner_id],s,['open','in_progress','implemented','ineffective'].includes(s),null,sop_ref?{sop_ref}:{});
  }
  for(const g of rows(db,"SELECT g.*,p.person_id FROM development_goal g JOIN development_plan p ON p.id=g.plan_id WHERE p.state<>'cancelled' AND g.state<>'cancelled' AND "+[...dateWhere('g.due_on'),...(wanted?['p.person_id=?']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted]:[])]))addRecord('development',g.plan_id,g.due_on,g.title,g.person_id,[g.person_id],g.state,g.state==='open','goal:'+g.id);
  // Annual milestones are derived from the original corporate rules.
@@ -277,9 +284,22 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   add({anchor:r.id,key:'roi:'+r.id,date:r.review_due,type:'Контроль экономического эффекта',title:r.title,owner:name(a,r.owner_id),state,pending:effectPending(db,r),route:{type:'roi',id:r.id}},unitResource(r.unit_id),[r.owner_id]);
  }
  items.sort((x,y)=>Number(y.overdue)-Number(x.overdue)||x.date.localeCompare(y.date)||x.key.localeCompare(y.key));
+ if(personal)for(const x of items){
+  if(x.route?.type!=='schedule'||!x.pending||!x.key.startsWith('schedule:'))continue;
+  const event=find(db,'schedule_event',x.route.id);
+  if(event?.owner_id!==a.personId||!['audit','practical'].includes(scheduleKind(event)))continue;
+  const d=calendarDetail(db,a,x.route.id);
+  if(d.cap.conduct_audit&&!d.candidates.length){
+   const q=qualityOptions(db,a,'audit',{assignmentId:event.source_id});
+   if(q.methods.length===1&&q.assignments.some(v=>v.id===event.source_id&&v.sessions.length))x.primary_action='plan-audit';
+  }else if(d.cap.conduct_practical){
+   const t=find(db,'training_assignment',event.source_id);
+   if(t&&progressFor(db,t).intro&&practicalMethods(db).some(m=>m.state==='active'))x.primary_action='plan-practical';
+  }
+ }
  const training_roles=personal&&has(a,'training.read')&&has(a,'training.detail')?{
-  learning:nativeActivity(db,a,from,to,activityAssignments(db,'a.trainee_id=?',[self])),
-  teaching:has(a,'training.stage')?nativeActivity(db,a,from,to,activityAssignments(db,'a.mentor_id=?',[self])):null
+  learning:nativeActivity(db,a,from,to,activityAssignments(db,'a.trainee_id=?',[self]),false,true),
+  teaching:has(a,'training.stage')?nativeActivity(db,a,from,to,activityAssignments(db,'a.mentor_id=?',[self]),false,true):null
  }:null;
  return {day:a.day,from,to,mode,items,training_roles,can_plan:!person_id&&!!a.personId&&has(a,'calendar.plan')&&has(a,'calendar.read')};
 }

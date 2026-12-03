@@ -471,8 +471,10 @@ export function applyTrainingEvent(db,e,old){
   createOnly(e,old);const structured=Object.hasOwn(p,'protocol');exact(p,['assignment_id','assignment_rev','stage_code','held_at','duration_minutes','result','notes','witness_id','mentor_ack','trainee_ack',...(structured?['protocol']:[])]);
   const a=freshAssignment(db,p),day=String(p.held_at).slice(0,10),pr=progressFor(db,a),stage=pr.stages.find(x=>x.code===p.stage_code);
   invariant(a.state!=='cancelled'&&a.approval_json&&isCurrentStandard(db,a.sop_revision_id),'Сначала согласуйте актуальное назначение. Для изменённого СОП требуется пересмотр.');
-  invariant(stage&&validClock(p.held_at)&&day>=a.assigned_on&&day>=JSON.parse(a.approval_json).approved_on&&day<=eventDay(e)&&integer(p.duration_minutes,1,1440)&&['completed','incomplete'].includes(p.result)&&required(p.notes),'Укажите этап, фактическую дату/время, длительность и результат');
-  invariant(!pr.facts.some(f=>f.held_at>p.held_at),'Факты должны регистрироваться в хронологическом порядке');
+  const dateOnly=structured&&isCleanLc9(db)&&date(p.held_at)&&p.duration_minutes===null;
+  invariant(stage&&(dateOnly||validClock(p.held_at)&&integer(p.duration_minutes,1,1440))&&day>=a.assigned_on&&day>=JSON.parse(a.approval_json).approved_on&&day<=eventDay(e)&&['completed','incomplete'].includes(p.result)&&required(p.notes),'Укажите этап, фактическую дату и результат');
+  const mixedDay=dateOnly||pr.facts.some(f=>f.held_at===day);
+  invariant(!pr.facts.some(f=>f.held_at.slice(0,10)>day||!mixedDay&&f.held_at>p.held_at),'Факты должны регистрироваться в хронологическом порядке');
   invariant(stage.additional?!!pr.supportOn&&!pr.done.has(stage.code):pr.done.has(stage.code)||stage.code===pr.next?.code,'Сначала завершите предыдущий этап; повторения разрешены, закрытое дополнительное наблюдение не переписывается');
   invariant(authorizationValid(db,a.authorization_id,day),'Право инструктора обучать операции недействительно на дату факта');
   invariant(p.mentor_ack===true&&typeof p.trainee_ack==='boolean','Факт подтверждает инструктор; участие обучаемого учитывается отдельно');

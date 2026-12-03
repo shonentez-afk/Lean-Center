@@ -75,7 +75,7 @@ export function captureDomainNotices(db,after,clock){
  for(const e of events)if(e.entity_type==='training_session'&&e.operation==='create'){const p=JSON.parse(e.payload_json);if(p.trainee_ack===false)lastFact.set(p.assignment_id,e.id)}
  for(const e of events){
   if(e.entity_type==='training_session'&&lastFact.get(JSON.parse(e.payload_json).assignment_id)!==e.id)continue;
-  const primary=evidence(db,e);if(!primary)continue;
+  const primary=evidence(db,e);if(!primary||primary.kind==='audit_result'&&isCleanLc9(db))continue;
   for(const person of new Set([primary.person,primary.extra_person].filter(isId))){
   const v=evidence(db,e,person);if(!v||v.person!==person)continue;
   const employment_id=employment(db,v.person,clock.day);if(!employment_id)continue;
@@ -105,6 +105,7 @@ function currentTraining(db,r){
 }
 const assignmentPending=r=>['planned','in_progress'].includes(r.state);
 export function domainNoticeView(db,a,n){
+ if(n.kind==='audit_result'&&isCleanLc9(db))return null;
  if(!a.personId||n.person_id!==a.personId||a.employmentFor(a.personId)!==n.employment_id)return null;
  const e=find(db,'change_event',n.event_id),v=e&&evidence(db,e,n.person_id);
  if(!v||v.person!==n.person_id||v.target.id!==n.target_id||v.kind!==n.kind||v.family!==n.family)return null;

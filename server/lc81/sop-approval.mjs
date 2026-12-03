@@ -129,10 +129,15 @@ export function approvalPlanItems(db,a,{mode,from,to,person_id=null}){
   const r=revision(db,rr.revision_id);
   if(!r||r.document_archived||r.operation_archived||latest(db,r.id)?.id!==rr.id||!canSee(db,a,r,rr))continue;
   const b=frozen(rr),job=pendingPublication(db,rr),rt=route(rr);
-  const title=b.code+' · v'+b.version_no+' · '+b.title+' · раунд '+rr.round_no;
+  const title=b.title;
+  const previous=rt.previous,previousRef=previous?.revision_id&&
+    (a.history(previous.revision_id)||a.effective(previous.revision_id))?{
+     label:'Предыдущая действовавшая редакция · '+previous.version_no,
+     route:{type:'approval_source',id:r.id,round_id:rr.id,side:'previous',resolved_id:previous.revision_id}
+    }:null;
   const add=(stage,due,state,pending=true)=>{
    if(due&&(due>to||due<from&&!(pending&&due<a.day)))return;
-   items.push({key:'sop-approval:'+rr.id+':'+stage,date:due,type:stage==='rework'?'Доработка СОП':LABELS[stage],title,owner:a.name,state,pending,overdue:!!(pending&&due&&due<a.day),route:{type:'sop_approval',id:r.id,round_id:rr.id,stage}});
+   items.push({key:'sop-approval:'+rr.id+':'+stage,date:due,type:stage==='rework'?'Доработка СОП':LABELS[stage],title,owner:a.name,approval_context:'Редакция '+b.version_no+' · раунд '+rr.round_no,release_kind:Object.hasOwn(rt,'previous')?(rt.previous?'revision':'new'):null,previous_ref:previousRef,sop_ref:{label:b.code+' · '+b.title,route:{type:'approval_source',id:r.id,round_id:rr.id}},state,pending,overdue:!!(pending&&due&&due<a.day),route:{type:'sop_approval',id:r.id,round_id:rr.id,stage}});
   };
   if(rr.state==='returned'){
    if(rr.submitted_account_id===a.accountId&&r.state==='draft'&&coordinate(a,r,rr))add('rework',null,'Возвращён на доработку');

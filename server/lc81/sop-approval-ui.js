@@ -1,5 +1,6 @@
+import {mountSopSheet} from './sop-sheet-ui.js';
 // Same route and decisions are shown in the personal queue and SOP card.
-export function createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh,openSop,openTraining,assignFamiliarization}){
+export function createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh,directorView=()=>false,openSop,openTraining,assignFamiliarization}){
  const url=(action,id,round=null)=>'sop-approval/'+action+'?id='+encodeURIComponent(id)+(round?'&round_id='+encodeURIComponent(round):'');
  const commandLabel={approve:'Согласовано / утверждено',return:'Возвращено',publish:'Введено в действие',cancel:'Возвращено организатором',withdraw:'Выведено'};
  const labels={description:'Описание',print_format:'Формат',changed_on:'Дата изменения',review_due:'Срок пересмотра',workplace_name:'Рабочее место (паспорт)',equipment_name:'Оборудование (паспорт)',branch:'Филиал',department:'Подразделение',workplace:'Рабочее место',operation:'Операция',sopNumber:'Номер',safety:'Безопасность',tools:'Инструменты',material:'Материалы'};
@@ -73,20 +74,20 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
  async function list(kind='all',offset=0){
   const d=await api('sop-approval/list?kind='+kind+'&offset='+offset),host=el('div');
   const controls=el('div',undefined,'row');
-  for(const [key,label] of [['all','Доступные раунды'],['mine','Мои согласования'],['sent','Мои отправленные']]){
+  for(const [key,label] of [['all','Доступные раунды'],['mine',directorView()?'На моём утверждении':'Мои согласования'],['sent','Мои отправленные']]){
    const b=button(label,async()=>{if(!discard())return;host.replaceChildren(await list(key,0));refresh()});b.setAttribute('aria-pressed',String(key===kind));if(key===kind)b.classList.add('primary');controls.append(b);
   }
   controls.append(button('Ознакомление с СОП',async()=>{if(discard())host.replaceChildren(await familiarizationPanel({back:()=>list(kind,offset)}))}));
-  const n=panel('Согласование и утверждение СОП',el('p','Задачи согласования формируются из назначенного маршрута. Согласующие видят только доступные редакции, решения не равнозначны юридической электронной подписи. Новый СОП не действует до отдельного ввода.','muted'),controls);
-  if(d.items.length)n.append(table(['СОП / редакция','Раунд','Состояние','Согласовано','Срок моего решения','Действия'],d.items.map(x=>[x.code+' · v'+x.version_no+' · '+x.title,x.round_no,x.status+(x.overdue?' · просрочен':'')+(x.pending?' · требуется моё решение':''),x.approved+' / 3',x.my_due||'—',button('Открыть согласование',()=>detail(host,x.revision_id,x.id,()=>list(kind,offset)))])));
+  const n=panel(directorView()?'Утверждение СОП':'Согласование и утверждение СОП',el('p',directorView()?'На утверждение поступают СОП после обязательных согласований. После утверждения требуется отдельный ввод в действие.':'Задачи согласования формируются из назначенного маршрута. Согласующие видят только доступные редакции, решения не равнозначны юридической электронной подписи. Новый СОП не действует до отдельного ввода.','muted'),controls);
+  if(d.items.length)n.append(table(['СОП / редакция','Раунд','Состояние','Согласовано','Срок моего решения','Действия'],d.items.map(x=>[x.code+' · v'+x.version_no+' · '+x.title,x.round_no,x.status+(x.overdue?' · просрочен':'')+(x.pending?' · требуется моё решение':''),x.approved+' / 3',x.my_due||'—',button(directorView()?'Открыть карточку утверждения':'Открыть согласование',()=>detail(host,x.revision_id,x.id,()=>list(kind,offset)))])));
   else n.append(el('p','Нет доступных раундов. Для нового СОП откройте «Редакции и черновики СОП», заполните паспорт и запустите согласование.','empty'));
   const pages=el('div',undefined,'row'),prev=button('← Назад',async()=>host.replaceChildren(await list(kind,Math.max(0,offset-d.limit)))),next=button('Вперёд →',async()=>host.replaceChildren(await list(kind,offset+d.limit)));
   prev.disabled=offset===0;next.disabled=offset+d.limit>=d.total;pages.append(prev,el('span','Показано '+(d.total?offset+1:0)+'–'+Math.min(offset+d.limit,d.total)+' из '+d.total),next);n.append(pages);host.append(n);return host;
  }
- async function detail(host,id,roundId=null,back=null,guard=true){
+ async function detail(host,id,roundId=null,back=null,guard=true,focus=null){
   if(guard&&!discard())return;
   const d=await api(url('detail',id,roundId)),r=d.round;
-  const n=panel('Согласование СОП · '+d.code+' · v'+d.version_no,el('h3',d.title),el('p',d.status,'lc83-state'));
+  const n=panel((focus?.planStage==='director'||directorView()?'Утверждение СОП':'Согласование СОП')+' · '+d.code+' · v'+d.version_no,el('h3',d.title),el('p',d.status,'lc83-state'));
   const overview=panel('Что изменилось и зачем',el('p',d.baseline_known?(d.previous_version===null?'Первый ввод: предыдущей действующей редакции нет':'Предыдущая действующая редакция на момент отправки: v'+d.previous_version+' → v'+d.version_no):'Предыдущий снимок не зафиксирован; сравнение не подтверждено.','muted'),el('p',r?.note||'Резюме автора ещё не зарегистрировано.'));
   overview.classList.add('lc835-release-summary');
   if(r)overview.append(el('p','Раунд '+r.no+' · '+r.submitted_name+' · '+r.submitted_at.slice(0,10),'muted'));
@@ -94,19 +95,16 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
   if(d.publication?.record)overview.append(el('p','Плановая дата ввода: '+d.publication.record.due_on+' · '+({pending:'ожидается',executed:'исполнен',cancelled:'отменён',blocked:'заблокирован'}[d.publication.record.state]||d.publication.record.state)));
   overview.append(el('p','Фактический ввод: '+(d.actual_effective_at?d.actual_effective_at.replace('T',' ').slice(0,19)+' UTC':'не зарегистрирован')));
   n.append(overview);
-  n.append(button('← Назад к списку',async()=>{if(!discard())return;if(back){const result=await back();if(result instanceof Node)host.replaceChildren(result)}else await render()}));
-  const reload=()=>detail(host,id,null,back,false);
+  if(!focus?.planStage)n.append(button('← Назад к списку',async()=>{if(!discard())return;if(back){const result=await back();if(result instanceof Node)host.replaceChildren(result)}else await render()}));
+  const reload=()=>detail(host,id,null,back,false,focus);
   if(d.can_preview){
-   const out=el('div'),load=button(d.preview_round_id?'Просмотреть зафиксированный СОП':'Просмотреть текущий черновик',async()=>{
-    if(out.childElementCount){out.replaceChildren();return}
-    const p=await api(url('preview',id,d.preview_round_id)),b=p.binding;
-    const source=panel('Содержание проверенного исходника',el('p','SHA-256: '+b.source.sha256,'lc83-hash'),table(['Реквизит','Значение'],[['СОП',b.code+' · v'+b.version_no+' · '+b.title],['Формат',b.print_format||'Не заполнен'],['Изменение',b.changed_on||'Не заполнено'],['Пересмотр',b.review_due||'Не заполнен'],...Object.entries(p.meta).filter(([,v])=>v).map(([k,v])=>[labels[k]||k,v])]));
-    if(p.description)source.append(el('p',p.description));
-    const photo=s=>{const cell=el('div');if(s.photo){const btn=button('Показать фото',()=>{if(cell.querySelector('img'))return;const im=el('img',undefined,'lc81-image');im.alt='Фото шага '+s.position;im.src='/api/lc81/'+url('photo',id,d.preview_round_id)+'&position='+s.position;im.addEventListener('error',()=>{im.remove();btn.disabled=false;note('Фото не получено; проверьте доступ и повторите',true)},{once:true});cell.append(im);btn.disabled=true});cell.append(btn)}return cell};
-    source.append(table(['Шаг','Действие','Ключевые моменты','Причина','Секунды','Фото'],p.steps.map(s=>[s.position,s.action,s.key_points.join(' · '),s.reason,s.seconds,photo(s)])));
-    const twi=el('details');twi.append(el('summary','План TWI · '+p.twi.status),table(['Этап','Содержание'],p.twi.fields.map(x=>[x.label,x.value])));
-    const frv=el('details');frv.append(el('summary','ФРВ по СОП (расчёт, не фактические замеры)'),table(['Шаг','Действие','Сек.','ВДЦ','М1','М2'],p.frv.rows.map(x=>[x.position,x.action,x.seconds,x.vdc,x.m1,x.m2])));
-    source.append(twi,frv);
+   const out=el('div'),sheet=el('div'),show=button('Предпросмотр СОП',()=>{
+    if(sheet.childElementCount){sheet.replaceChildren();return;}
+    sourceCard(sheet,id,d.preview_round_id);
+   });
+   const load=button('Что изменилось в редакции',async()=>{
+    if(out.childElementCount){out.replaceChildren();return;}
+    const p=await api(url('preview',id,d.preview_round_id)),source=el('section');
     const c=p.comparison;
     if(c){
      const x=panel('Сравнение с предыдущей действующей редакцией',el('p','v'+c.old_version+' → v'+c.new_version+' · '+(c.same_work_content?'Рабочее содержание совпадает':'Рабочее содержание изменено'),'lc83-state'),el('p','Сопоставление по уникальному содержанию/действию и позиции. Изменение номера не доказывает изменение содержания; неоднозначные пары требуют проверки.','muted'),el('p','Контрольные суммы исходников: '+c.old_sha+' → '+c.new_sha,'lc83-hash'));
@@ -125,13 +123,12 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
       if(c.manual_review)x.append(el('p','Есть сопоставления по действию/позиции или несопоставленные шаги. Проверьте оба исходника; визуальное сравнение не меняет серверное правило эквивалентности.','muted'));
      }
      else x.append(el('p','В отображаемых шагах нет различий.'));
-     x.append(el('p','TWI: '+(c.twi_changed?'изменён':'без изменений')+' · ФРВ по СОП: '+(c.frv_changed?'изменён':'без изменений')));
      if(!c.same_work_content)x.append(el('p','Даже при отсутствии видимых различий изменённые или неизвестные рабочие поля не считаются редакционно эквивалентными.','muted'));
      source.append(x);
     }else source.append(el('p',p.baseline_known?'Предыдущей действующей редакции на момент отправки нет.':'Для старого раунда предыдущая редакция не зафиксирована.','muted'));
     out.append(source);
    });
-   n.append(load,out);
+   n.append(show,load,sheet,out);
    if(d.can_submit&&d.preview_round_id)n.append(button('Открыть текущий черновик для нового раунда',()=>detail(host,id,null,back)));
   }
   if(r){
@@ -206,7 +203,7 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
    const actions=panel('Требуется ваше решение');
    for(const stage of d.can_decide){
     const label=d.stages.find(x=>x.stage===stage)?.label||stage;
-    actions.append(el('h3',label));
+    const heading=el('h3',label);if(focus?.planStage===stage){heading.dataset.planApprovalStage='1';heading.tabIndex=-1;}actions.append(heading);
     if(stage==='publish'){
      actions.append(el('p','После ввода предыдущая действующая редакция будет заменена. Оценка влияет на существующий реестр переобучения.','muted'));
      if(d.publication?.record?.state==='pending')actions.append(el('p','Ввод уже запланирован. Для ручного ввода сначала отмените план.','muted'));
@@ -224,6 +221,11 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
   if(d.can_withdraw){const x=el('details');x.append(el('summary','Вывод из действия'),decision('withdraw',null,'Вывести СОП из действия',true));n.append(x)}
   if(d.history.length)n.append(panel('Все доступные раунды этой редакции',table(['Раунд','Состояние','Отправлен','Действия'],d.history.map(x=>[x.round_no,x.status,x.submitted_at.slice(0,10),button('Открыть раунд '+x.round_no,()=>detail(host,id,x.id,back))]))));
   host.replaceChildren(n);refresh();
+  const stageHeading=n.querySelector('[data-plan-approval-stage]');if(stageHeading&&host.isConnected){stageHeading.focus({preventScroll:true});stageHeading.scrollIntoView({block:'center'})}
  }
- return {list,detail,familiarizationPanel};
+ function sourceCard(host,id,roundId,side='current'){
+  if(!discard())return;
+  mountSopSheet(host,{mode:'approval',id,round_id:roundId,side},{el,button});
+ }
+ return {list,detail,familiarizationPanel,sourceCard};
 }

@@ -58,7 +58,7 @@ export function productionRows(assignments,facts,label){
   if(!events.length)out.push({assignment:a,fact:null,facts:[],values:[...base,null,null,null,'','']});
   else{
    const byDay=new Map();for(const e of events.slice().sort((x,y)=>x.held_at.localeCompare(y.held_at))){const d=e.held_at.slice(0,10);if(!byDay.has(d))byDay.set(d,[]);byDay.get(d).push(e)}
-   for(const [date,facts] of byDay){const first=facts[0];out.push({assignment:a,fact:first,facts,values:[...base,date,first.held_at.slice(11,16),facts.reduce((n,f)=>n+f.duration_minutes,0)/1440,'','']})}
+   for(const [date,facts] of byDay){const first=facts[0];out.push({assignment:a,fact:first,facts,values:[...base,date,facts.every(f=>f.held_at.length>10)?first.held_at.slice(11,16):null,facts.every(f=>Number.isFinite(f.duration_minutes))?facts.reduce((n,f)=>n+f.duration_minutes,0)/1440:null,'','']})}
   }
  }
  return out

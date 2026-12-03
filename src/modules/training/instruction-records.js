@@ -28,7 +28,9 @@ export function instructionOutcomeLabel(f){
 export const trainingFactOrderSql=(descending=false)=>{
  const dir=descending?' DESC':' ASC';
  const ordinal="COALESCE((SELECT e.rowid FROM change_event e WHERE e.entity_type='training_session' AND e.entity_id=s.id AND e.operation='create' ORDER BY e.rowid LIMIT 1),9223372036854775807)";
- return ['s.held_at',ordinal,'s.recorded_at','s.rowid'].map(k=>k+dir).join(',');
+ // When a recorded fact has no clock, order that assignment/day by registration order.
+ const knownClock="CASE WHEN EXISTS (SELECT 1 FROM training_session d WHERE d.assignment_id=s.assignment_id AND d.stage_code IS NOT NULL AND d.held_at=substr(s.held_at,1,10)) THEN '' ELSE substr(s.held_at,12) END";
+ return ['substr(s.held_at,1,10)',knownClock,ordinal,'s.recorded_at','s.rowid'].map(k=>k+dir).join(',');
 };
 export function participationFor(db,id){
  const fs=rows(db,'SELECT s.id,s.trainee_ack FROM training_session s WHERE s.assignment_id=? AND s.stage_code IS NOT NULL AND s.mentor_ack=1 ORDER BY '+trainingFactOrderSql(),[id]);

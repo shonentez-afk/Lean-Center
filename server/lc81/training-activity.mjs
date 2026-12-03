@@ -35,7 +35,7 @@ const dueMeasures=Object.freeze([
 ]);
 const allMeasures=[...openMeasures,...dueMeasures,...actualMeasures];
 const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
-export function trainingActivity(db,{day,from,to,assignments,describe,allowFact,strict=false,showDifficulties=true}){
+export function trainingActivity(db,{day,from,to,assignments,describe,allowFact,planActions=null,strict=false,showDifficulties=true}){
  const horizon=plus(day,7),period={from,to},items=[],totals=Object.fromEntries(allMeasures.map(([k])=>[k,0]));
  for(const t of assignments){
   const pr=progressFor(db,t),standard=currentStandard(db,t.sop_revision_id),obs=observationProgress(db,t,day,pr),ack=participationFor(db,t.id),lesson=lessonSchedule(db,t);
@@ -77,7 +77,7 @@ export function trainingActivity(db,{day,from,to,assignments,describe,allowFact,
   for(const [k] of actualMeasures)values[k]=actual[k];
   for(const [k] of allMeasures)totals[k]+=values[k];
   actions.sort((a,b)=>String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key));
-  items.push({id:t.id,...safe,state:t.state,due_on:t.due_on,lesson_date:lesson?.date??null,lesson_time:lesson?.time??null,held_on:held,completion_on:completion,repeat,actions,values,difficulties:showDifficulties?actual.difficulties:''});
+  items.push({id:t.id,...safe,state:t.state,due_on:t.due_on,lesson_date:lesson?.date??null,lesson_time:lesson?.time??null,held_on:held,completion_on:completion,repeat,actions,...(planActions?{plan_actions:planActions(t,pr,standard,ack)}:{}),values,difficulties:showDifficulties?actual.difficulties:''});
  }
  const nearest=x=>x.actions[0]?.date??'9999-12-31';
  items.sort((a,b)=>Number(b.actions.length>0)-Number(a.actions.length>0)||nearest(a).localeCompare(nearest(b))||a.due_on.localeCompare(b.due_on)||a.id.localeCompare(b.id));

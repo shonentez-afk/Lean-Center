@@ -27,6 +27,30 @@ const allowed=(a,k,id,r)=>!!r&&a.allows(k,id,r);
 const site=(db,a,k)=>{const r=programResource(db);return !!r&&allowed(a,k,r.units[0],r)};
 const find=(db,t,id)=>isId(id)?one(db,'SELECT * FROM '+t+' WHERE id=?',[id]):null;
 const join=(r,extra)=>r&&extra?{...r,units:[...new Set([...r.units,...extra.units])]}:null;
+// Presentation guidance for the trainer; the approved checklist and scores are unchanged.
+const trainerObservationTips = [
+ "После занятия разберите с инструктором, чего не хватало на рабочем месте. На следующем занятии проверьте готовность до начала показа.",
+ "Сверьте с инструктором назначение и срок в плане обучения. Если срок не определён, договоритесь, когда его внести.",
+ "После занятия обсудите, как инструктор может помочь обучаемому освоиться. На следующем наблюдении обратите внимание на начало занятия.",
+ "После занятия предложите инструктору начинать с названия процедуры и короткого объяснения, где она применяется.",
+ "После занятия обсудите с инструктором, как он может выяснить исходный опыт обучаемого до показа. Самостоятельно опрашивать участников в ходе аудита не нужно.",
+ "Разберите, что закрывало обзор. С инструктором выберите безопасную позицию, с которой видны руки и рабочая зона.",
+ "Попросите инструктора подготовить короткое вступление: зачем нужна операция, какой результат ожидается и как будет устроено обучение.",
+ "Сверьте показ с СОП. Предложите инструктору отрепетировать полный показ с проговариванием этапов.",
+ "Отметьте пропущенные ключевые моменты по СОП. После занятия разберите с инструктором, в каком месте показа их выделить.",
+ "Запишите, для каких ключевых моментов не прозвучала причина. После занятия разберите эти места с инструктором по СОП.",
+ "Отметьте, где показ прервался или темп мешал наблюдать. Согласуйте с инструктором повторный показ полного цикла.",
+ "Если обучаемому не дали выполнить операцию, согласуйте с инструктором пробу под его наблюдением на следующем занятии.",
+ "Запишите, какие этапы обучаемый не проговорил. После занятия предложите инструктору проверить это на следующей практике.",
+ "Сверьте, какие ключевые моменты не прозвучали. Согласуйте с инструктором их проверку при следующем выполнении.",
+ "Отметьте, какие причины не прозвучали. Согласуйте с инструктором, когда он проверит понимание этих причин в ходе обучения.",
+ "После занятия обсудите с инструктором, как давать короткую обратную связь и отмечать конкретные успехи обучаемого.",
+ "После занятия обсудите, как выделить время на вопросы обучаемого в конце занятия. При аудите не подсказывайте и не вмешивайтесь.",
+ "Уточните с инструктором, кто действительно доступен для помощи. Договоритесь, чтобы на следующем занятии обучаемому назвали этого человека.",
+ "Сверьте, есть ли дата контроля в плане. Если её нет, согласуйте с инструктором срок и способ проверки.",
+ "Если нужна дополнительная отработка, согласуйте с инструктором конкретный шаг, срок и повторную проверку."
+];
+export const trainerAuditTip=(position,question)=>RC1_CRITERIA[position-1]?.question===question ? trainerObservationTips[position-1] : 'Зафиксируйте факт и определите, что обсудить с инструктором после занятия.';
 const METHODS=Object.freeze({rc1:{code:AUDIT_CODE,payload:{format:'lean-audit-checklist-v1',title:'Аудит 1-го уровня',source_sha256:createHash('sha256').update(canonical(RC1_CRITERIA)).digest('hex'),criteria:RC1_CRITERIA.map(({rc1_id,...q})=>q)}},self:{code:SELF_CODE,payload:SELF_V03}});
 function emit(db,a,t,id,operation,rev,payload,action){
  const e=uuid();try{applyEvent(db,{id:e,entity_type:t,entity_id:id,operation,expected_revision:rev,payload,occurred_at:a.at})}
@@ -136,7 +160,7 @@ export function qualityDetail(db,a,kind,id){
   const t=find(db,'audit_session',id),r=auditResource(db,t,a.day);
   must(t&&!isHistoricalRC1(db,t.id)&&a.read('audit.read',id)&&allowed(a,'audit.detail',id,r),404,'Аудит недоступен; исторический RC1 открывается в архиве');
   const d=auditDetails(db,id);
-  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?auditTitle(db):d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r),...(isCleanLc9(db)?{related_tasks:auditRelatedTasks(db,a,id)}:{})};
+  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?auditTitle(db):d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:isCleanLc9(db)&&d.method_code===AUDIT_CODE?(q.response==='no'?trainerAuditTip(q.position,q.question):''):q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r),...(isCleanLc9(db)?{related_tasks:auditRelatedTasks(db,a,id)}:{})};
  }
  must(kind==='self',400,'Неизвестный вид');
  const s=find(db,'mentor_self_evaluation',id),r=selfResource(db,s,a.day);
