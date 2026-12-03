@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
@@ -1406,7 +1406,18 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const factFields={period_from:cashDay,period_to:cashDay,gross_minor:120000,recurring_minor:10000,investment_minor:20000,evidence:'Учебный первичный документ QA-ROI-01'};
   const factCommand=(command,fields)=>({id:effect.id,expected_revision:target.rev,command,fields});
   assert.equal((await req('roi/change',cashReviewer.cookie,factCommand('fact.create',factFields))).status,403);
-  assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',{...factFields,period_from:saved.day,period_to:saved.day}))).status,422);
+  // This fixture uses UTC. The setup day can become yesterday during the
+  // long browser regression. Pin Date only for these non-mutating rejection
+  // requests, at the actual current instant (not the old setup instant).
+  const moneyBoundaryInstant=Date.now();
+  mock.timers.enable({apis:['Date'],now:moneyBoundaryInstant});
+  try{
+   const moneyToday=new Date(moneyBoundaryInstant).toISOString().slice(0,10);
+   for(const openDay of [moneyToday,plus(moneyToday,1)]){
+    assert.equal((await req('roi/change',roiUser.cookie,factCommand('fact.create',{...factFields,period_from:openDay,period_to:openDay}))).status,422,'Open UTC period must be rejected: '+openDay);
+   }
+  }finally{mock.timers.reset()}
+  assert.deepEqual((await ok(queueUrl('mine'),roiUser.cookie)).items,[]);
   const moneyDraft=nativeBrowser?await nativeBrowser.submitMoneyFact({login:'first-twi',password:newer,id:effect.id,title:roiPacket.title,fields:factFields,command:'fact.create',width:1440}):await ok('roi/change',roiUser.cookie,factCommand('fact.create',factFields));
   const draftDetail=await effectDetail();assert.equal(draftDetail.facts[0].state,'draft');assert(!draftDetail.facts[0].cap.confirm);
   const ownQueue=await ok(queueUrl('mine'),roiUser.cookie),independentQueue=await ok(queueUrl('review'),cashReviewer.cookie);
