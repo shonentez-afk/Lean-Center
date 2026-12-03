@@ -333,15 +333,27 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal((await checked(linked)).id,trainingId);
     await card.getByRole('heading',{name:/Карточка обучения ·/}).waitFor();await ready(page);
    }else{
+    // LC9 L1 uses observation terminology, not the legacy audit answer
+    // dictionary. Keep exact verification of all twenty persisted rows.
+    assert.equal(d.method,'TWI_L1_RC1');assert.equal(d.method_label,'Аудит первого уровня');
     assert.equal(d.questions.length,20);
-    const rows=tables.first().locator('tbody tr');assert.equal(await rows.count(),20);
+    const checklist=tables.first();
+    assert.deepEqual(await checklist.locator('thead th').allTextContents(),['№','Раздел','Критерий','Отметка наблюдения','Комментарий','Рекомендация тренеру','Действие']);
+    const rows=checklist.locator('tbody tr');assert.equal(await rows.count(),20);
+    const labels={yes:'Выполнено',no:'Не выполнено'};
     for(const [i,q] of d.questions.entries()){
+     assert(Object.hasOwn(labels,q.response),'Unexpected registered native L1 answer '+q.response);
      const cells=await rows.nth(i).locator('td').allTextContents();
      assert.equal(cells[0],String(q.position));assert.equal(cells[2],q.question);
-     assert.equal(cells[3],String(d.labels[q.response]||q.response));
-     assert.equal(cells[4],q.note??'—');
+     assert.equal(cells[3],labels[q.response]);
+     assert.equal(cells[4],q.note??'—');assert.equal(cells[5],q.recommendation);
+     assert.equal(await rows.nth(i).getByRole('button',{name:'Назначить действие по развитию',exact:true}).count(),Number(d.can_task&&q.response==='no'));
+     assert.equal(await rows.nth(i).getByRole('button',{name:'Создать мероприятие',exact:true}).count(),0);
     }
+    const conclusion=card.getByRole('heading',{name:'Общий вывод тренера',exact:true}).locator('xpath=..');
+    await conclusion.waitFor();assert.equal(await conclusion.locator('p').textContent(),d.summary);
     assert((await card.innerText()).includes('Результат '+d.stats.pct.toFixed(1)+'%'));
+    console.log('LC9_NATIVE_REGISTERED_L1_EXACT_OBSERVATION_AND_CONCLUSION_OK',width);
    }
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),x.section+' card overflow');
    assert.equal(await page.locator('#status.error:visible').count(),0);
