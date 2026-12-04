@@ -766,13 +766,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     form=editor.locator('form').filter({has:page.locator('[name="candidate"]')});
     await field(form,'candidate').selectOption(String(index));await field(form,'valid_to').fill(fields.valid_to);await field(form,'note').fill(fields.note);
    }else if(command==='create_task'){
-    assert(management.recipients.some(x=>x.person_id===fields.owner_id&&x.grant_id===fields.owner_grant_id));
-    form=editor.locator('form').filter({has:page.locator('[name="owner"]')});
-    await field(form,'title').fill(fields.title);await field(form,'owner').selectOption(fields.owner_id);await field(form,'due_on').fill(fields.due_on);await field(form,'priority').selectOption(fields.priority);
+    if(fields.result_review){
+     const x=management.result_recipients.find(x=>x.person_id===fields.owner_id&&x.grant_id===fields.owner_grant_id);assert(x&&x.reviewers.some(y=>y.id===fields.result_review.reviewer_id));
+     form=editor.locator('form').filter({has:page.locator('[name="result_owner"]')});
+     await field(form,'result_title').fill(fields.title);await field(form,'result_owner').selectOption(fields.owner_id);await field(form,'result_due').fill(fields.due_on);await field(form,'result_priority').selectOption(fields.priority);
+     await field(form,'result_reviewer').selectOption(fields.result_review.reviewer_id);await field(form,'result_review_due').fill(fields.result_review.review_due_on||'');await field(form,'result_instruction').fill(fields.result_review.instruction);
+    }else{
+     assert(management.recipients.some(x=>x.person_id===fields.owner_id&&x.grant_id===fields.owner_grant_id));
+     form=editor.locator('form').filter({has:page.locator('[name="owner"]')});
+     await field(form,'title').fill(fields.title);await field(form,'owner').selectOption(fields.owner_id);await field(form,'due_on').fill(fields.due_on);await field(form,'priority').selectOption(fields.priority);
+    }
    }else throw Error('Unsupported browser command '+command);
    await field(form,'confirmed').check();
    const save=wait(page,'lc9/leadership-management/change','POST'),refresh=wait(page,'lc9/leadership-management','GET',{grant_id:grantId});
-   await form.getByRole('button',{name:command==='assign_direct'?'Закрепить подчинённого':'Назначить поручение',exact:true}).click();
+   await form.getByRole('button',{name:command==='assign_direct'?'Закрепить подчинённого':fields.result_review?'Назначить с проверкой результата':'Назначить поручение',exact:true}).click();
    const response=await save,packet=response.request().postDataJSON(),result=await checked(response),after=await checked(await refresh);
    assert.equal(packet.command,command);assert.equal(packet.grant_id,grantId);
    if(command==='assign_direct')assert(after.links.some(x=>x.id===result.id));else assert(after.tasks.items.some(x=>x.id===result.id&&x.title===fields.title));
@@ -970,13 +977,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      return {from:new Date(Date.UTC(y,start,1)).toISOString().slice(0,10),to:new Date(Date.UTC(y,start+span,0)).toISOString().slice(0,10)};
     };
     const assertPeriod=key=>{const p=period(key);return Promise.all([field(content,'from').evaluate(e=>e.value).then(v=>assert.equal(v,p.from)),field(content,'to').evaluate(e=>e.value).then(v=>assert.equal(v,p.to))])};
-    await assertPeriod('upcoming');
+    await assertPeriod('month');
     for(const [key,label] of [['quarter','Квартал'],['year','Год'],['month','Месяц'],['upcoming','Ближайшие 30 дней']]){
      const [response]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',...period(key)}),content.getByRole('button',{name:label,exact:true}).click()]);
      const d=await checked(response);assert.equal(d.mode,'plan');assert.equal(d.from,period(key).from);assert.equal(d.to,period(key).to);await assertPeriod(key);
     }
     await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();
-    console.log('LC9_MYPLAN_DEFAULT_30_DAYS_AND_FULL_PERIODS_OK',width,person.learner?'learner':'instructor');
+    console.log('LC9_MYPLAN_DEFAULT_CALENDAR_MONTH_AND_FULL_PERIODS_OK',width,person.learner?'learner':'instructor');
     console.log('LC95_CLEAN6F_NATIVE_PERSONAL_FULL_PERIODS_OK',width,person.learner?'learner':'instructor');
     if(person.learner){
      for(const a of ['sop.constructor','sop.read_history','frv.read','instruction.view'])assert.equal(await nav.locator('[data-action="'+a+'"]').count(),0,a);
@@ -1862,6 +1869,40 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await fn(page,content,view);assert.deepEqual(errors,[]);
   }finally{await ctx.close()}
  }
+ // MP-2B: real personal plan, exact source and native submit at both widths.
+ async function changeLeadershipResult({login,password,id,width,command,note='',result=''}){
+  let saved;
+  await signerBrowser(login,password,width,async(page,content,view)=>{
+   const items=view.items.filter(x=>x.route?.type==='task'&&x.route.id===id);
+   assert.equal(items.length,1,'One exact task in personal plan');assert(items[0].pending);
+   const item=items[0],summary=await selectPlanItem(content,item);
+   const label=item.primary_action==='task-review'?'Проверить результат':['implemented','task_review_wait'].includes(item.state)?'Открыть результат':'Открыть задачу';
+   const [fresh,opened]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',from:view.from,to:view.to}),wait(page,'tasks/detail','GET',{id}),summary.getByRole('button',{name:label,exact:true}).click()]);
+   assert.equal((await checked(fresh)).items.filter(x=>x.route?.id===id).length,1);
+   const before=await checked(opened);assert.equal(before.id,id);assert(before.result_review);
+   const card=content.locator('.lcux-record').getByRole('heading',{name:before.title,exact:true}).locator('xpath=..');
+   await card.waitFor();await ready(page);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   let control,packet,endpoint='tasks/change';
+   if(command==='start'){
+    assert(before.cap.start);control=card.getByRole('button',{name:'Взять в работу',exact:true});packet={id,expected_revision:before.rev,command,fields:{}};
+   }else if(command==='implement'){
+    assert(before.cap.implement);endpoint='tasks/implement';await card.getByText('Передача результата',{exact:true}).click();await field(card,'result').fill(result);control=card.getByRole('button',{name:'Передать на проверку',exact:true});packet={id,expected_revision:before.rev,result};
+   }else if(command==='review_return'){
+    assert(before.result_review.can_decide);await card.getByText('Вернуть на доработку',{exact:true}).first().click();await field(card,'note').fill(note);control=card.getByRole('button',{name:'Вернуть на доработку',exact:true});packet={id,expected_revision:before.rev,command,fields:{note}};
+   }else if(command==='review_accept'){
+    assert(before.result_review.can_decide);control=card.getByRole('button',{name:'Принять результат',exact:true});packet={id,expected_revision:before.rev,command,fields:{note:''}};
+   }else throw Error('Unsupported command '+command);
+   const [response,refreshed]=await Promise.all([wait(page,endpoint,'POST'),wait(page,'calendar/view','GET',{mode:'plan'}),control.click()]);
+   assert.deepEqual(response.request().postDataJSON(),packet);saved=await checked(response);assert.equal(saved.id,id);assert.equal(saved.rev,before.rev+1);
+   const after=await checked(refreshed);const matches=after.items.filter(x=>x.route?.id===id);assert(matches.length<=1);
+   if(command==='review_accept'){assert.equal(matches.length,1);assert.equal(matches[0].pending,false)}
+   if(command==='implement'){assert.equal(matches.length,1);assert.equal(matches[0].state,'task_review_wait')}
+   await ready(page);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   console.log('LC9_MP2B_NATIVE_PLAN_RESULT_BROWSER_OK',width,command);
+  });
+  return saved;
+ }
  async function openSignerPlan(page,content,view,id,roundId,stage='rework'){
   const items=view.items.filter(x=>x.route?.id===id&&x.route?.round_id===roundId&&x.route?.stage===stage&&x.pending);
   assert.equal(items.length,1);
@@ -2007,5 +2048,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

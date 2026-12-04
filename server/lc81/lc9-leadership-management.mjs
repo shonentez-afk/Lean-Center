@@ -133,7 +133,8 @@ export function leadershipResultTaskAccess(db,c,id){
  if(c.personId===t.owner_id&&exactResultRecipient(tree,owner)&&owner.grant.account_id===c.accountId)return {...labels,role:'owner'};
  if(c.personId===q.reviewer_id&&c.personId!==t.owner_id&&taskReviewEmployment(db,c.personId,c.day)===q.reviewer_employment_id&&!previousTaskOwner(db,id,c.personId)){
   if(c.accountId===m.account_id&&c.personId===m.actor_id)return {...labels,role:'leader-reviewer'};
-  return {...labels,role:'ordinary-reviewer'};
+  const own=personWorkResource(db,[c.personId],c.day);
+  if(unitsOK(db,current,tree,own))return {...labels,role:'ordinary-reviewer'};
  }
  return denied;
 }

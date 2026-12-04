@@ -440,7 +440,10 @@ function projectView(db,a,action,data,d){
  }
  if(action==='sop.read_steps')return {...data,can_read_photo:photoAllowed(db,a,data.revision_id,d)};
  if(action!=='task.read')return directoryView(db,a,action,data,d);
- const view=qualityView(db,trainingAccess(db,a,d),action,data),t=one(db,'SELECT kind,followup_assignment_id FROM action_item WHERE id=?',[data.id]);
+ const access=trainingAccess(db,a,d),view=qualityView(db,access,action,data),t=one(db,'SELECT kind,followup_assignment_id FROM action_item WHERE id=?',[data.id]);
+ const scoped=access.leadershipResultAccess(data.id);
+ if(scoped?.role==='owner')return {...view,owner:scoped.ownerName,can_implement:taskDetail(db,access,data.id).cap.implement};
+ if(scoped)return {...view,can_implement:false};
  return {...view,can_implement:a.bootstrap!==1&&['open','in_progress','ineffective'].includes(view.state)&&canImplementOwnTask(db,security(db,a.id),a.id,data.id,d)&&(t.kind!=='trainee_training'||!!t.followup_assignment_id)&&(t.kind!=='instructor_training'||!!t.followup_assignment_id)};
 }
 const policyCatalogue=db=>isCleanLc9(db)?LC9_PERMISSIONS:PERMISSIONS;

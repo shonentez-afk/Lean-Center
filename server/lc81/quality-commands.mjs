@@ -211,6 +211,7 @@ export function taskReviewReviewerAuthorized(db,a,t,r,q=taskResultReview(db,t?.i
  if(!a?.personId||!q||!t||a.personId!==q.reviewer_id||a.personId===t.owner_id||taskReviewEmployment(db,a.personId,a.day)!==q.reviewer_employment_id||!prospective&&previousTaskOwner(db,t.id,a.personId))return false;
  const scoped=a.leadershipResultAccess?.(t.id);
  if(scoped&&scoped.role!=='ordinary-reviewer')return !prospective&&scoped.role==='leader-reviewer'&&!!r&&!!a.read('task.read',t.id);
+ if(scoped?.role==='ordinary-reviewer'&&!prospective&&!a.read('task.read',t.id))return false;
  const own=personWorkResource(db,[a.personId],a.day);
  return !!own&&!!r&&(prospective||!!a.read('task.read',t.id))&&['task.read','task.detail','task.verify'].every(k=>allowed(a,k,t.id,r))&&allowed(a,'plan.read',a.personId,{...own,self:a.personId,assigned:[a.personId]});
 }

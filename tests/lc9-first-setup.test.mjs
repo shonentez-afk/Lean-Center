@@ -1027,9 +1027,55 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await mgmt(lp)).links.find(x=>x.id===attached.id).valid_to,saved.day);
   console.log('LC95_CLEAN4C2B_NATIVE_DIRECT_SUBSTITUTE_INDEPENDENT_ACCESS_TASK_PLAN_NOTICE_HANDOFF_VERIFY_OK');
   const revokeLead=x=>ok('lc9/admin-revoke',admin.cookie,{grant_id:x.approved.grant_id,expected_policy_revision:preset(x.key).policy_revision,note:'Проверка немедленного отзыва точного контура',confirmed:true});
+  // MP-2B: use a distinct managed task, not the previously accepted legacy one.
+  const resultFields={request_id:randomUUID(),owner_id:primary.id,owner_grant_id:lh.approved.grant_id,title:'MP-2B QA: проверка результата руководителем',due_on:saved.day,priority:'normal',result_review:{reviewer_id:ph.id,review_due_on:saved.day,instruction:'Проверить действующую редакцию СОП'}};
+  const resultTask=nativeBrowser?(await nativeBrowser.manageLeadership({login:lp.name,password:lp.account.issued_password,grantId:lp.approved.grant_id,command:'create_task',fields:resultFields,mobile:false})).result:await manage(lp,'create_task',resultFields);
+  const resultDetail=x=>ok('tasks/detail?id='+resultTask.id,x.actual.cookie);
+  const act=async(x,width,command,fields={})=>{
+   const before=await resultDetail(x);
+   if(nativeBrowser)return nativeBrowser.changeLeadershipResult({login:x.name,password:x.account.issued_password,id:resultTask.id,width,command,...fields});
+   return command==='implement'?ok('tasks/implement',x.actual.cookie,{id:resultTask.id,expected_revision:before.rev,result:fields.result}):ok('tasks/change',x.actual.cookie,{id:resultTask.id,expected_revision:before.rev,command,fields});
+  };
+  assert.equal((await planTask(lh,resultTask.id)).length,1);assert.equal((await taskNotices(lh,resultTask.id)).length,1);
+  // Active substitution is not an implicit transfer of a personal task.
+  assert.equal((await mgmt(lp)).substitutions.current.find(x=>x.id===substitution.id).effective,true);
+  assert.equal((await planTask(lo,resultTask.id)).length,0);
+  assert.equal((await req('tasks/detail?id='+resultTask.id,lo.actual.cookie)).status,404);
+  assert.equal((await req('tasks/change',lo.actual.cookie,{id:resultTask.id,expected_revision:resultTask.rev,command:'start',fields:{}})).status,403);
+  const nextDay=plus(saved.day,1);
+  mock.timers.enable({apis:['Date'],now:Date.parse(nextDay+'T12:00:00Z')});
+  try{
+   assert(!s.lc9LeadershipManagement(lp.account.id,lp.actual.user.credential_revision,lp.approved.grant_id,0).substitutions.current.some(x=>x.id===substitution.id&&x.effective));
+   assert.throws(()=>s.taskDetail(lo.account.id,lo.actual.user.credential_revision,resultTask.id),e=>e.status===404);
+   assert.equal(s.calendarWorkspace(lo.account.id,lo.actual.user.credential_revision,{mode:'plan',from:saved.day,to:nextDay}).items.filter(x=>x.route?.id===resultTask.id).length,0);
+   assert.equal(s.calendarWorkspace(lh.account.id,lh.actual.user.credential_revision,{mode:'plan',from:nextDay,to:nextDay}).items.filter(x=>x.route?.id===resultTask.id&&x.overdue).length,1);
+  }finally{mock.timers.reset()}
+  await act(lh,1440,'start');await act(lh,390,'implement',{result:'Действующая редакция проверена'});
+  assert.equal((await planTask(lp,resultTask.id)).length,1);assert((await resultDetail(lp)).result_review.can_decide);
+  await act(lp,1440,'review_return',{note:'Указать номер редакции'});
   const beforeLeadStamp=(await ok('session',ld.actual.cookie)).user.access_stamp;
-  assert.equal((await revokeLead(lo)).state,'revoked');
+  // Revoking the current recipient must take effect even if their independent
+  // employee self grant is still valid. Repair uses the original issuer only.
+  const beforeResultTransfer=await resultDetail(lh);
   assert.equal((await revokeLead(lh)).state,'revoked');
+  assert.equal((await req('tasks/detail?id='+resultTask.id,lh.actual.cookie)).status,404);
+  assert.equal((await planTask(lh,resultTask.id)).length,0);assert.equal((await taskNotices(lh,resultTask.id)).filter(x=>x.pending).length,0);
+  assert.equal((await req('tasks/implement',lh.actual.cookie,{id:resultTask.id,expected_revision:beforeResultTransfer.rev,result:'Попытка после отзыва'})).status,403);
+  const resultHandoff={id:resultTask.id,expected_revision:beforeResultTransfer.rev,owner_id:other.id,owner_grant_id:lo.approved.grant_id,note:'Передача после отзыва сменного доступа'};
+  await manage(lp,'handoff_task',resultHandoff);
+  assert.equal((await attemptManage(lp,'handoff_task',resultHandoff)).status,409);
+  assert.equal((await planTask(lo,resultTask.id)).length,1);assert.equal((await taskNotices(lo,resultTask.id)).filter(x=>x.pending).length,1);
+  await act(lo,390,'implement',{result:'Номер редакции указан'});
+  await act(lp,390,'review_accept',{note:''});
+  const resultAccepted=await resultDetail(lo);
+  assert.equal(resultAccepted.result_review.state,'accepted');assert.equal(resultAccepted.verification.length,0);
+  assert.equal((await planTask(lo,resultTask.id)).filter(x=>!x.pending).length,1);
+  assert.equal(resultAccepted.result_review.history.filter(x=>x.command==='implement').length,2);
+  assert.equal(resultAccepted.result_review.history.filter(x=>x.command==='handoff').length,1);
+  console.log('LC9_MP2B_NATIVE_SUBSTITUTE_EXPIRY_REVOKE_REPAIR_RESULT_ACCEPT_OK');
+  assert.equal((await revokeLead(lo)).state,'revoked');
+  assert.equal((await req('tasks/detail?id='+resultTask.id,lo.actual.cookie)).status,404);
+  assert.equal((await planTask(lo,resultTask.id)).length,0);
   assert.equal((await leadEvidence(ld,'managed_shifts')).total,0);assert.equal((await leadEvidence(ld,'shift_leaders','no_fact')).total,2);
   assert.equal((await mgmt(lp)).tasks.restricted,true);
   assert.notEqual((await ok('session',ld.actual.cookie)).user.access_stamp,beforeLeadStamp);
@@ -2070,7 +2116,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(one(db,'SELECT count(*) n FROM change_event WHERE entity_type=? AND entity_id=? AND operation=?',['action_item',leadTask.id,'create']).n,1);
     assert.equal(one(db,'SELECT count(*) n FROM action_verification WHERE action_id=?',[leadTask.id]).n,1);
     assert.equal(one(db,'SELECT valid_to FROM lc9_reporting_line WHERE id=?',[substitution.id]).valid_to,saved.day);
-    assert.equal(one(db,'SELECT count(*) n FROM lc81_meta WHERE key LIKE ?', ['lc9.leadership.task:%']).n,4);
+    assert.equal(one(db,'SELECT count(*) n FROM lc81_meta WHERE key LIKE ?', ['lc9.leadership.task:%']).n,5);
+    assert.equal(one(db,'SELECT owner_id FROM action_item WHERE id=?',[resultTask.id]).owner_id,other.id);
+    assert.equal(one(db,'SELECT count(*) n FROM change_event WHERE entity_type=? AND entity_id=? AND operation=?',['action_item',resultTask.id,'create']).n,1);
+    assert.equal(one(db,'SELECT count(*) n FROM action_verification WHERE action_id=?',[resultTask.id]).n,0);
     assert.equal(one(db,'SELECT owner_id FROM action_item WHERE id=?',[shopTask.id]).owner_id,shopPerson.id);
     assert.equal(one(db,'SELECT count(*) n FROM org_unit WHERE id=? AND kind=?',[shop.id,'Цех']).n,1);
     const productionProof=JSON.parse(one(db,'SELECT value FROM lc81_meta WHERE key=?',['lc9.production_reporting.basis:'+masterLink.id]).value);
