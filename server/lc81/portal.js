@@ -867,6 +867,7 @@ async function openNoticeRoute(r){
  return true;
 }
 async function openLinkedRecord(host,r,focus=null){
+ if(r.type==='training_plan_approval')return trainingUI.productionPlanApproval(host,r,focus);
  if(r.type==='annual_l1')return trainingUI.annualPanel(host,{year:r.year||'',person_id:r.id,unit_id:r.unit_id||''});
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);
  if(r.type==='frv_report')return finalUI.frvDetail(host,r.id);

@@ -210,6 +210,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }
    if(kind==='schedule'&&row.primary_action==='plan-audit')return ['Заполнить аудит','plan-audit'];
    if(kind==='schedule'&&row.primary_action==='plan-practical')return ['Заполнить оценку','plan-practical'];
+   if(kind==='training_plan_approval')return ['Открыть план обучения',null];
    if(kind==='sop_approval')return [row.route.stage==='director'?'Утвердить СОП':row.route.stage==='rework'?'Доработать СОП':row.route.stage==='publish'?'Открыть ввод в действие':'Открыть согласование',null];
    if(kind==='task')return [row.primary_action==='task-review'?'Проверить результат':['implemented','task_review_wait'].includes(row.state)?'Открыть результат':'Открыть задачу',null];
    if(row.primary_action==='sop-review'||kind==='sop_review')return ['Пересмотреть СОП',null];
@@ -226,8 +227,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     });
     result.push({id,title,items});
    }
-   const approvals=d.items.filter(x=>x.route?.type==='sop_approval'&&x.route.stage!=='rework'),director=r=>r.route.stage==='director'||d.can_see_director_approval&&r.route.stage==='publish';
-   result.push({id:'tasks',title:'Поручения',items:d.items.filter(x=>(x.route?.type!=='sop_approval'||x.route.stage==='rework')&&(x.route?.type!=='training'||!known.has(x.route.id)))});
+   const isApproval=x=>x.route?.type==='training_plan_approval'||x.route?.type==='sop_approval'&&x.route.stage!=='rework';
+   const approvals=d.items.filter(isApproval),director=r=>r.route.type==='sop_approval'&&(r.route.stage==='director'||d.can_see_director_approval&&r.route.stage==='publish');
+   result.push({id:'tasks',title:'Поручения',items:d.items.filter(x=>!isApproval(x)&&(x.route?.type!=='training'||!known.has(x.route.id)))});
    if(d.can_see_approvals||approvals.some(x=>!director(x)))result.push({id:'approvals',title:'Согласования',items:approvals.filter(x=>!director(x))});
    if(d.can_see_director_approval||approvals.some(director))result.push({id:'director-approval',title:'Утверждение СОП',items:approvals.filter(director)});
    return result;

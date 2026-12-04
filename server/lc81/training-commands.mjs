@@ -247,6 +247,32 @@ function projectPlan(db,a,p){
  const scope=savedProductionScope(db,p.id,items[0].assignment_id);
  return {id:p.id,title:p.title,from:p.from_on,to:p.to_on,status,scope:productionScopeView(db,a,scope),can_export:!!planExportRows(db,a,p,items,current),rows:current.map((t,i)=>({...planRow(db,t,a),rev:items[i].expected_rev,assigned_on:items[i].assigned_on,due_on:items[i].due_on})),votes};
 }
+// Exact native plan approval projection. A personal obligation is derived
+// from the live vote, never represented by another assignment or action_item.
+export function productionPlanApprovalDetail(db,a,id,stage){
+ must(isId(id)&&['responsible','head'].includes(stage),400,'Укажите состав и этап согласования');
+ const p=hasTable(db,'lc81_production_plan')&&one(db,'SELECT * FROM lc81_production_plan WHERE id=?',[id]);
+ const v=p&&projectPlan(db,a,p);
+ must(v?.status==='draft'&&v.votes[stage].can,404,'Согласование больше недоступно');
+ return v;
+}
+export function productionPlanApprovalItems(db,a,shiftAccesses,{mode,person_id=null}){
+ if(!isCleanLc9(db)||mode!=='plan'||!a.personId||person_id&&person_id!==a.personId||!hasTable(db,'lc81_production_plan'))return [];
+ const contexts=[a,...shiftAccesses].filter(x=>x.permissions.some(k=>['training.approve_responsible','training.approve_head'].includes(k)));
+ if(!contexts.length)return [];
+ const items=[];
+ for(const p of rows(db,"SELECT * FROM lc81_production_plan WHERE approved_at IS NULL ORDER BY created_at,id")){
+  const stage=p.responsible_vote?'head':'responsible',permission='training.approve_'+stage;
+  for(const access of contexts){
+   if(!access.permissions.includes(permission))continue;
+   const v=projectPlan(db,access,p);
+   if(v?.status!=='draft'||!v.votes[stage].can)continue;
+   items.push({key:'training-plan:'+p.id+':'+stage,date:null,no_deadline:true,type:stage==='responsible'?'Первое согласование плана обучения':'Второе согласование плана обучения',title:p.title,owner:label(db,a.personId),state:'await_approval',state_label:'Ожидает согласования',pending:true,overdue:false,route:{type:'training_plan_approval',id:p.id,stage,...(access.shiftAuthority?{grant_id:access.shiftAuthority.grant_id}:{})}});
+   break;
+  }
+ }
+ return items;
+}
 export function productionPlans(db,a){
  must(a.personId&&a.permissions.includes('training.read')&&a.permissions.includes('training.detail'),403,'План обучения недоступен');
  const plans=hasTable(db,'lc81_production_plan')?rows(db,'SELECT * FROM lc81_production_plan ORDER BY created_at DESC,id').map(p=>projectPlan(db,a,p)).filter(Boolean).slice(0,100):[];

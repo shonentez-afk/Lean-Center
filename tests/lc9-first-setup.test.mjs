@@ -1191,8 +1191,44 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
    await checkActivity(x,'activity:area:'+areaB.id,'due_assigned',1,[[localTraining.id,1]]);
    await checkActivity(x,'activity:area:'+areaB.id,'actual_minutes',0);
   }
-  await localTrainingChange(localResponsible.actual,'approve_responsible',{note:'Учебное согласование ответственного'});
-  await localTrainingChange(head,'approve_head',{note:'Учебное согласование руководителя'});
+  // MP-3: the exact native composition owns the two votes. A draft never
+  // creates an operational obligation or overdue row for its participants.
+  const mp3plan=async u=>ok('calendar/view?mode=plan&from='+saved.day.slice(0,8)+'01&to='+plus(saved.day,30),u.cookie);
+  const mp3rows=async(u,id)=>(await mp3plan(u)).items.filter(t=>t.route?.id===id);
+  const noWork=async()=>{
+   for(const [u,role] of [[localTeacher.actual,'teaching'],[localLearner.actual,'learning']]){
+    const p=await mp3plan(u);assert(!p.items.some(x=>x.route?.id===localTraining.id));assert(!p.training_roles[role].items.some(x=>x.id===localTraining.id));
+   }
+   assert(!(await ok('notifications?limit=50',localLearner.actual.cookie)).items.some(n=>n.route?.id===localTraining.id));
+  };
+  await noWork();
+  const mp3=await ok('training/plan-create',reviewer.cookie,{title:'MP-3 QA · общий план обучения',from:saved.day,to:saved.day,rows:[{id:localTraining.id,rev:localTraining.rev}]});
+  const mp3url=(stage,grant=null)=>'training/plan-detail?'+new URLSearchParams({id:mp3.id,stage,...(grant?{grant_id:grant}:{})});
+  const voteRows=async(u,stage)=>{const a=await mp3rows(u,mp3.id);assert.equal(a.length,1);assert.equal(a[0].route.stage,stage);assert(a[0].pending&&!a[0].overdue);return a[0]};
+  await noWork();await voteRows(localResponsible.actual,'responsible');
+  assert.equal((await mp3rows(head,mp3.id)).length,0);
+  assert.equal((await req(mp3url('head'),head.cookie)).status,404);
+  assert.equal((await req(mp3url('responsible'),localLearner.actual.cookie)).status,404);
+  assert.equal((await req('training/plan-approve',head.cookie,{id:mp3.id,kind:'head',note:'Преждевременное решение'})).status,409);
+  assert.deepEqual((await ok(mp3url('responsible'),localResponsible.actual.cookie)).rows.map(x=>x.id),[localTraining.id]);
+  if(nativeBrowser)await nativeBrowser.approveNativePlan({login:localResponsible.name,password:localResponsible.account.issued_password,id:mp3.id,width:1440,stage:'responsible'});else await ok('training/plan-approve',localResponsible.actual.cookie,{id:mp3.id,kind:'responsible',note:'Первое согласование'});
+  await noWork();assert.equal((await localTrainingDetail(localTeacher.actual)).rev,localTraining.rev);
+  assert.equal((await mp3rows(localResponsible.actual,mp3.id)).length,0);assert.equal((await req(mp3url('responsible'),localResponsible.actual.cookie)).status,404);
+  await voteRows(head,'head');
+  // Verify a past due date before the second signature, without moving or
+  // mutating the real clock of the test fixture.
+  mock.timers.enable({apis:['Date'],now:Date.parse(plus(saved.day,1)+'T12:00:00Z')});
+  try{await noWork()}finally{mock.timers.reset()}
+  if(nativeBrowser)await nativeBrowser.approveNativePlan({login:'first-head',password:firstSecrets['first-head'],id:mp3.id,width:390,stage:'head'});else await ok('training/plan-approve',head.cookie,{id:mp3.id,kind:'head',note:'Второе согласование'});
+  assert.equal((await mp3rows(head,mp3.id)).length,0);assert.equal((await req(mp3url('head'),head.cookie)).status,404);
+  for(const [u,role] of [[localTeacher.actual,'teaching'],[localLearner.actual,'learning']]){
+   const p=await mp3plan(u);assert.equal(p.items.filter(x=>x.route?.id===localTraining.id&&x.pending).length,1);
+   assert.equal(p.training_roles[role].items.filter(x=>x.id===localTraining.id).length,1);assert((await localTrainingDetail(u)).approved);assert.equal((await localTrainingDetail(u)).rev,localTraining.rev+1);
+  }
+  const learningNotice=(await ok('notifications?limit=50',localLearner.actual.cookie)).items.filter(n=>n.route?.id===localTraining.id&&n.pending);
+  assert.equal(learningNotice.length,1);await s.runNotificationBackground();
+  assert.deepEqual((await ok('notifications?limit=50',localLearner.actual.cookie)).items.filter(n=>n.route?.id===localTraining.id&&n.pending).map(n=>n.id),[learningNotice[0].id]);
+  console.log('LC9_MP3_TWO_VOTES_SAME_ASSIGNMENT_NO_DRAFT_OVERDUE_ONE_NOTICE_OK');
   const localStage=liveStages[0];
   await localTrainingChange(localTeacher.actual,'stage',{stage_code:localStage.code,held_at:saved.day+'T01:00',duration_minutes:10,result:'completed',notes:'Учебная регистрация этапа',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:localStage.phase==='practice'?'independent':localStage.phase==='support'?'assigned':localStage.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
   const localPending=(await localTrainingDetail(localLearner.actual)).participation.pending;

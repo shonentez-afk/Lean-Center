@@ -1869,6 +1869,27 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await fn(page,content,view);assert.deepEqual(errors,[]);
   }finally{await ctx.close()}
  }
+ // MP-3: open the same native composition directly from the current vote.
+ async function approveNativePlan({login,password,id,width,stage,grantId=null,note='QA согласование из личного плана'}){
+  let saved;
+  await signerBrowser(login,password,width,async(page,content,view)=>{
+   const items=view.items.filter(x=>x.route?.type==='training_plan_approval'&&x.route.id===id);
+   assert.equal(items.length,1);const item=items[0];assert.equal(item.route.stage,stage);assert.equal(item.route.grant_id??null,grantId);assert(item.pending&&!item.overdue);
+   const summary=await selectPlanItem(content,item,'Согласования');
+   const [fresh,opened]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',from:view.from,to:view.to}),wait(page,'training/plan-detail','GET',{id,stage,...(grantId?{grant_id:grantId}:{})}),summary.getByRole('button',{name:'Открыть план обучения',exact:true}).click()]);
+   assert.equal((await checked(fresh)).items.filter(x=>x.key===item.key).length,1);
+   const before=await checked(opened);assert.equal(before.id,id);assert(before.votes[stage].can);
+   const card=content.locator('.lcux-record').getByRole('heading',{name:before.title,exact:true}).locator('xpath=..');await card.waitFor();await ready(page);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   const label=grantId?'Согласовать состав своей смены':'Согласовать весь план',control=card.getByRole('button',{name:label,exact:true});
+   const f=card.locator('form').filter({has:control});await field(f,'note').fill(note);
+   const [response,refreshed]=await Promise.all([wait(page,grantId?'lc9/shift-plan-approve':'training/plan-approve','POST'),wait(page,'calendar/view','GET',{mode:'plan'}),control.click()]);
+   assert.deepEqual(response.request().postDataJSON(),grantId?{grant_id:grantId,id,note}:{id,kind:stage,note});saved=await checked(response);assert.equal(saved.id,id);
+   assert(!(await checked(refreshed)).items.some(x=>x.key===item.key));await ready(page);
+   console.log('LC9_MP3_NATIVE_PLAN_APPROVAL_BROWSER_OK',width,stage);
+  });
+  return saved;
+ }
  // MP-2B: real personal plan, exact source and native submit at both widths.
  async function changeLeadershipResult({login,password,id,width,command,note='',result=''}){
   let saved;
@@ -2048,5 +2069,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

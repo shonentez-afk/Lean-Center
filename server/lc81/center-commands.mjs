@@ -72,7 +72,7 @@ const routeOf=x=>x?{type:x.type,id:x.id}:null;
 // Reuse the exact protected card and historic participant/date checks.
 // No role can gain additional visibility merely by selecting a summary.
 function nativeActivity(db,a,from,to,assignments,strict=false,personalActions=false){
- return trainingActivity(db,{day:a.day,from,to,assignments,strict,planActions:personalActions?(...args)=>planTrainingActions(db,a,...args):null,
+ return trainingActivity(db,{day:a.day,from,to,assignments:personalActions&&isCleanLc9(db)?assignments.filter(t=>!!t.approval_json):assignments,strict,planActions:personalActions?(...args)=>planTrainingActions(db,a,...args):null,
   describe:(t,s)=>{
    if(!recordAccess(db,a,'training',t.id))return null;
    const labels=activityLabels(db,t,s);
@@ -219,6 +219,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
  };
  for(const s of rows(db,'SELECT * FROM schedule_event WHERE '+[...dateWhere('due_on'),...(wanted?['owner_id=?']:[])].join(' AND ')+' ORDER BY due_on,id',[...dateArgs(),...(wanted?[wanted]:[])])){
   const v=a.read('calendar.read',s.id);if(!v||personal&&s.owner_id!==self||person_id&&s.owner_id!==person_id)continue;
+  if(personal&&isCleanLc9(db)&&['audit','practical'].includes(scheduleKind(s))&&!find(db,'training_assignment',s.source_id)?.approval_json)continue;
   const r=scheduleResource(db,s,a.day);
   if(!r){
    // A legacy self row already passed the original owner-only projection.
@@ -243,6 +244,9 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   add({anchor:id,key:key||type+':'+id,date,type:({training:'Инструктаж TWI',task:'Мероприятие',development:'Цель развития'})[type],title:typeof title==='function'?title():title,owner:name(a,owner),state,pending,route:routeOf(link),...extra},link.resource,people);
  };
  for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND (state<>'cancelled' OR (?=1 AND id IN(SELECT s.assignment_id FROM training_session s WHERE "+pendingParticipationPredicate+"))) AND (("+dateWhere('due_on').join(' AND ')+") OR id IN ("+lessonCandidatesSql(includeOverdue)+") OR id IN ("+supportCandidatesSql+")"+(includeOverdue?" OR id IN(SELECT s.assignment_id FROM training_session s WHERE "+pendingParticipationPredicate+")":"")+")"+(wanted?' AND (trainee_id=? OR mentor_id=? OR supervisor_id=?)':''),[includeOverdue?1:0,...dateArgs(),...dateArgs(),to,...(wanted?[wanted,wanted,wanted]:[])])){
+  // Draft assignments remain in the native planning registry, not a
+  // learner's/instructor's active personal work or overdue queue.
+  if(personal&&isCleanLc9(db)&&!t.approval_json)continue;
   const p=['planned','in_progress'].includes(t.state),lesson=lessonSchedule(db,t),people=[t.trainee_id,t.mentor_id,t.supervisor_id],title=()=>a.read('operation.read',t.operation_id)?.data.name||'Назначение обучения';
   if(t.state!=='cancelled')addRecord('training',t.id,t.due_on,title,t.mentor_id,people,t.state,p,null,{type:'Срок обучения TWI',lesson_date:lesson?.date??null,lesson_time:lesson?.time??null});
   if(lesson&&(lesson.pending||lesson.held))addRecord('training',t.id,lesson.date,title,t.mentor_id,people,lesson.held?'done':'planned',lesson.pending,'lesson:'+t.id,{type:'Занятие TWI',time:lesson.time,due_on:t.due_on});

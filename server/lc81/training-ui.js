@@ -387,6 +387,31 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if((d.page+1)*d.page_size<d.total)nav.append(button('Далее',()=>productionOverviewPanel(host,{...d.filter,page:d.page+1})));
   n.append(nav);setContent(host,n);
  }
+ function productionPlanCard(host,p,{grantId=null,stage=null,onSaved=null}={}){
+  const groupName=s=>s.kind==='blocked'?s.reason:s.unit+' · '+s.regime+(s.responsible?' · '+s.responsible:'');
+  const headers=['Сотрудник','Операция','Инструктор','Начало','Срок','Дата занятия','Целевой уровень',...(!grantId?['Действие']:[])];
+  const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),el('p',groupName(p.scope),'muted'),table(headers,p.rows.map(t=>[t.trainee,t.operation,t.instructor||'Не раскрывается',t.assigned_on,t.due_on,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',t.target_level,...(!grantId?[button('Открыть назначение',()=>assignment(host,t.id))]:[])])));
+  for(const kind of ['responsible','head']){
+   const v=p.votes[kind],label=kind==='responsible'?'Непосредственный руководитель / ответственный':'Руководитель подразделения';
+   box.append(el('p',label+': '+(v.done?'Подтверждено '+v.day:kind==='head'&&!p.votes.responsible.done?'После первого согласования':'Ожидается')));
+   if(v.can&&(!stage||kind===stage)){
+    const fields=[input('note','Примечание','text',false)],submit=grantId?'Согласовать состав своей смены':'Согласовать весь план',save=async f=>{
+     await api(grantId?'lc9/shift-plan-approve':'training/plan-approve',grantId?{grant_id:grantId,id:p.id,note:value(f,'note')}:{id:p.id,kind,note:value(f,'note')});
+     f.lcResetForm?.();note('Согласование плана зарегистрировано');if(onSaved)await onSaved();else await render();
+    };
+    box.append(stage?form(fields,submit,save):groups('Согласовать план: '+label,fields,submit,save));
+   }
+  }
+  if(p.can_export&&!grantId){
+   box.append(button('Скачать согласованный состав · приложение 6 XLSX',()=>downloadForm('production_plan',p.id)),button('Журнал по составу плана · приложение 8 XLSX',()=>downloadForm('production_journal',p.id)));
+   const extra=el('details');extra.append(el('summary','Дополнительная выгрузка'),button('Сводная форма приложения 6 · план и реализация XLSX',()=>downloadForm('production_combined',p.id)));box.append(extra);
+  }
+  return box;
+ }
+ async function productionPlanApproval(host,r,focus){
+  const p=await api('training/plan-detail?'+new URLSearchParams({id:r.id,stage:r.stage,...(r.grant_id?{grant_id:r.grant_id}:{})}));
+  setContent(host,productionPlanCard(host,p,{grantId:r.grant_id||null,stage:r.stage,onSaved:focus?.onSaved}));
+ }
  async function productionPlanPanel(host){
   if(!discard())return;
   const d=await api('training/plans'),n=panel('Планы производственного обучения',el('p','Согласование всего выбранного состава. При изменении строки требуется новый план; прошлые согласования остаются в истории.','muted'));
@@ -409,19 +434,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   if(d.blocked?.length)n.append(panel('Требуется уточнить организационные связи',table(['Сотрудник','Операция','Причина'],d.blocked.map(t=>[t.trainee,t.operation,t.reason]))));
 
-  for(const p of d.plans){
-   const box=panel(p.title,el('p',p.from+' — '+p.to+' · '+({draft:'На согласовании',approved:'Согласован',stale:'Состав или полномочия изменились'}[p.status])),el('p',groupName(p.scope),'muted'),table(['Сотрудник','Операция','Инструктор','Начало','Срок','Дата занятия','Целевой уровень','Действие'],p.rows.map(t=>[t.trainee,t.operation,t.instructor,t.assigned_on,t.due_on,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',t.target_level,button('Открыть назначение',()=>assignment(host,t.id))])));
-   for(const kind of ['responsible','head']){
-    const v=p.votes[kind],label=kind==='responsible'?'Непосредственный руководитель / ответственный':'Руководитель подразделения';
-    box.append(el('p',label+': '+(v.done?'Подтверждено '+v.day:kind==='head'&&!p.votes.responsible.done?'После первого согласования':'Ожидается')));
-    if(v.can)box.append(groups('Согласовать план: '+label,[input('note','Примечание','text',false)],'Согласовать весь план',async f=>{await api('training/plan-approve',{id:p.id,kind,note:value(f,'note')});note('Согласование плана зарегистрировано');await render()}));
-   }
-   if(p.can_export){
-    box.append(button('Скачать согласованный состав · приложение 6 XLSX',()=>downloadForm('production_plan',p.id)),button('Журнал по составу плана · приложение 8 XLSX',()=>downloadForm('production_journal',p.id)));
-    const extra=el('details');extra.append(el('summary','Дополнительная выгрузка'),button('Сводная форма приложения 6 · план и реализация XLSX',()=>downloadForm('production_combined',p.id)));box.append(extra);
-   }
-   n.append(box);
-  }
+  for(const p of d.plans)n.append(productionPlanCard(host,p));
   if(!d.plans.length)n.append(empty());setContent(host,n);
  }
  function training(items,user,view='plan'){
@@ -1646,5 +1659,5 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   await load();return root;
  }
 
- return {sop,annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
+ return {productionPlanApproval,sop,annualPanel,selfPlanEditor,selfPlansPanel,selfAssign,plannedAuditEditor,scopedMatrixPanel,shiftMatrixAssignmentEditor:(host,grant_id,rows,onSaved)=>assignmentEditor(host,null,null,null,null,onSaved,rows[0],{grant_id,rows}),workplaceTraining:(host,id,place)=>assignment(host,id,'instruction',place),familiarizationAssignmentEditor:(host,context,onSaved)=>context.retraining_source_id?assignmentEditor(host,null,context,null,null,onSaved):assignmentEditor(host,null,null,null,context,onSaved),rolloutAssignmentEditor:(host,context,onSaved)=>assignmentEditor(host,null,null,null,context,onSaved),training,matrices,card,mentor,qualityPanel,competencyPanel,openRecord,personnelPanel,transferRequestsPanel,registerPanel,sopEvaluationPanel,sopEvaluationCard};
 }

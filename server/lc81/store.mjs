@@ -45,7 +45,7 @@ import {changeOwnPassword,resetAccountPassword,renameAccount,grantStatus,endRole
 import {passwordChangeRequired,requirePasswordChange,checkTemporaryPasswordIntegrity} from './lc9-temporary-password.mjs';
 import {READ_ACTIONS,readAuthorized,readManagerProjection,canImplementOwnTask,canChangeDirectory,canReadPersonnelCatalogAtUnit,canUseScopedEmploymentTransfer,receivingEmploymentGrant,canUseScopedTaskHandoff,canReadSopPhoto,canUseLibrary,canReadLibraryAtOperation,canUseTrainingResource,canConductAssignedPractical,bootstrapTrainingScope,canReadPersonCard,trainingAssignmentResource,matrixResource,sopApprovalGrant,taskResource,personWorkResource} from './read-policy.mjs';
 import {REFERENCE_CREATE_TYPES,RESOURCE_TABLES,PERMISSIONS,DIRECTORIES,SITE_REFERENCE_TYPES,DIRECTORY_COMMANDS,DETAIL_ACTIONS,LIBRARY_COMMANDS,TRAINING_COMMANDS,MANAGER_PERMISSIONS,LC9_PERMISSIONS,LC9_MANAGER_PERMISSIONS} from './access-contract.mjs';
-import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
+import {trainingOptions,resolveTrainingCreate,createTraining,changeTraining,trainingDetail,trainingSop,productionPlans,productionPlanApprovalDetail,productionPlanApprovalItems,productionOverview,createProductionPlan,approveProductionPlan,saveInstructionDraft,recordInstructionProtocol,recordAssessmentResult} from './training-commands.mjs';
 import {matrixInfo,saveMatrix,retireMatrix,matrixDetail,suggestMatrix,matrixOverviewOptions,matrixOverview,matrixAssessmentHistory,profileOptions,professionProfile,saveProfessionProfile} from './matrix-commands.mjs';
 import {matrixPeriods,matrixPeriodById,prepareMatrixPeriod,editMatrixPeriod,confirmMatrixPeriod,matrixPeriodRevisionPreview,reviseMatrixPeriod,matrixPeriodCorrectionPreview,correctMatrixPeriod,dueMatrixPeriods,prepareDueMatrixPeriods,checkMatrixPeriodIntegrity,matrixLayoutOptions,saveMatrixLayout,archiveMatrixLayout,applyMatrixLayout,checkMatrixLayoutIntegrity,matrixPeriodRuleOptions,changeMatrixPeriodRule} from './matrix-periods.mjs';
 import {checkMatrixRuleIntegrity} from './matrix-rules.mjs';
@@ -1223,6 +1223,13 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    });
   },
   productionPlans(actor,revision){return read(db=>productionPlans(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
+  productionPlanApprovalDetail(actor,revision,{id,stage,grant_id=null}){return read(db=>{
+   const a=checkedAccount(db,actor,revision),base=trainingAccess(db,a,day(db));
+   must(isCleanLc9(db),404,'Личное согласование состава недоступно');
+   const access=grant_id===null?base:shiftPlanAccess(db,lc9AdminContext(db,a),base,grant_id);
+   must(access,404,'Полномочие согласующего изменилось');
+   return productionPlanApprovalDetail(db,access,id,stage);
+  })},
   productionOverview(actor,revision,f){return read(db=>productionOverview(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   createProductionPlan(actor,revision,input){return mutate(db=>createProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   approveProductionPlan(actor,revision,input){return mutate(db=>approveProductionPlan(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
@@ -1306,7 +1313,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    }else result=calendarWorkspace(db,access,{...query,person_id:id});
    const extra=familiarizationCalendar(db,approval,access,{...query,person_id:id},personal),decisions=personal?approvalPlanItems(db,approval,{...query,person_id:id}):[];
    const reviews=sopReviewCalendar(db,access,approval,{...query,person_id:id},personal),matrices=matrixPlanItems(db,access,{...query,person_id:id},personal);
-   return {...result,...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
+   const shiftContexts=personal&&isCleanLc9(db)&&access.permissions.includes('lc9.shift.approve')?shiftWorkspaceGrants(db,lc9AdminContext(db,a)).filter(x=>x.can_plan).map(x=>shiftPlanAccess(db,lc9AdminContext(db,a),access,x.grant_id)).filter(Boolean):[];
+   const planDecisions=personal?productionPlanApprovalItems(db,access,shiftContexts,{...query,person_id:id}):[];
+   return {...result,...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','training.approve_responsible','training.approve_head','lc9.shift.approve'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices,...planDecisions].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
