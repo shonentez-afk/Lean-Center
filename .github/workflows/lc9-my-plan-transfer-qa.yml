@@ -61,7 +61,12 @@ jobs:
           temp="$(mktemp -d "$RUNNER_TEMP/lc9-myplan-XXXXXXXX")"
           trap 'rm -rf -- "$temp"' EXIT
           demo="$temp/lc9-demo-ci"
-          node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1
+          if ! node tools/lc9-demo-replay.mjs --new-demo "$demo" > "$temp/replay.log" 2>&1; then
+            # Print only bounded diagnostic metadata, never the private log,
+            # account records, raw exception messages or checkpoint.
+            node --input-type=module -e 'import fs from "node:fs"; try { const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const b=r.blocks?.at(-1); const safe=x=>typeof x==="string"&&/^[a-zA-Z0-9._/ -]{1,100}$/.test(x)?x:null; console.error("LC9_DEMO_FAILURE_STAGE",JSON.stringify({phase:safe(b?.phase),fixture:safe(b?.key),day:safe(b?.day),route:safe(b?.route),httpStatus:Number.isInteger(b?.httpStatus)?b.httpStatus:null,code:safe(b?.code),lastMonth:safe(r.lastMonth)})); } catch { console.error("LC9_DEMO_FAILURE_STAGE unavailable"); }' "$demo/INCOMPLETE.json"
+            exit 1
+          fi
           node tools/lc9-demo-readback.mjs "$demo"
           node tests/lc9-myplan-annual-check.mjs "$demo"
           git diff --exit-code -- package-lock.json

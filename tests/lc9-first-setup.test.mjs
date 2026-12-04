@@ -945,7 +945,14 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const mgmtPacket=(x,command,fields={})=>({grant_id:x.approved.grant_id,command,...fields});
   const manage=(x,command,fields)=>ok(mgmtPath+'/change',x.actual.cookie,mgmtPacket(x,command,fields));
   const attemptManage=(x,command,fields,actor=x.actual.cookie)=>req(mgmtPath+'/change',actor,mgmtPacket(x,command,fields));
+  // Direct read first: a runtime failure must retain its JS stack in QA,
+  // while the actual protected HTTP route still returns only safe errors.
+  const directInitialManage=s.lc9LeadershipManagement(lp.account.id,lp.actual.user.credential_revision,lp.approved.grant_id,0);
+  assert.deepEqual(directInitialManage.result_recipients.map(x=>x.person_id),[primary.id]);
+  assert(directInitialManage.result_recipients[0].reviewers.some(x=>x.id===ph.id));
+  assert(!directInitialManage.result_recipients[0].reviewers.some(x=>x.id===primary.id||x.id===commercialHead.id||x.id===crossHead.id));
   const initialManage=await mgmt(lp);
+  assert.deepEqual(initialManage.result_recipients,directInitialManage.result_recipients);
   assert.deepEqual(initialManage.links.map(x=>x.id),[shiftLink.id]);assert.deepEqual(initialManage.candidates.map(x=>x.employment_id),[other.employment_id]);assert.equal(initialManage.recipients.length,0);
   assert.equal((await req(mgmtPath+'?grant_id='+lp.approved.grant_id,learner.cookie)).status,403);
   const attach={employment_id:other.employment_id,subject_grant_id:lo.approved.grant_id,valid_to:plus(saved.day,10),note:'Штатное закрепление второй смены'};
