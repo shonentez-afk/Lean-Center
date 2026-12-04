@@ -12,7 +12,7 @@ import {changeOrgLinks,shiftUnitAt} from './lc9-org-links.mjs';
 import {shiftBasisRecord} from './lc9-shift-grants.mjs';
 import {personWorkResource,taskResource} from './read-policy.mjs';
 import {actionRows,actionStatus} from '../../src/modules/training/audit-domain.js';
-import {taskOwnershipEvents,previousTaskOwner} from '../../src/modules/training/task-ownership.js';
+import {taskOwnershipEvents,previousTaskOwner,taskResultReview,taskReviewEmployment} from '../../src/modules/training/task-ownership.js';
 import {ACTION_VERIFY_DATE_BASIS} from '../../src/modules/training/action-calendar.js';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
 
@@ -94,47 +94,111 @@ function substitutions(db,c,tree){
 function standalone(t){
  return t&&t.kind==='corrective'&&![t.finding_id,t.goal_id,t.subject_id,t.source_assessment_id,t.source_self_id,t.comparison_self_id,t.source_criterion_id,t.source_assignment_id,t.source_evaluation_id,t.source_weighted_event_id,t.source_weighted_position,t.followup_assignment_id,t.followup_plan_id,t.followup_enrollment_id].some(Boolean);
 }
-function visibleTask(db,c,tree,id){
+function visibleTask(db,c,tree,id,{recover=false}={}){
  const m=isId(id)&&taskMeta(db,id),t=m&&actionRows(db,id)[0];
  if(!m||m.grant_id!==tree.grant.id||m.actor_id!==c.personId||m.account_id!==c.accountId||!standalone(t))return null;
- const owner=directByPerson(tree,t.owner_id),r=owner&&taskResource(db,t,c.day);
- return owner&&unitsOK(db,c,tree,r)?{t,r,owner,m}:null;
+ const review=taskResultReview(db,id);
+ // Recovery never delegates the previous owner's right. It only permits
+ // the original live issuer to repair a task while its dated direct link
+ // and employment are still in the same branch.
+ const owner=directByPerson(tree,t.owner_id)||(recover&&review&&tree.spec.key==='production_head'?tree.first.find(x=>x.subject.person_id===t.owner_id&&x.expected==='LC81_TWI_SHIFT_HEAD'):null);
+ const r=owner&&taskResource(db,t,c.day);
+ return owner&&unitsOK(db,c,tree,r)?{t,r,owner,m,review}:null;
+}
+function exactResultRecipient(tree,x){
+ return tree.spec.key==='production_head'&&x?.expected==='LC81_TWI_SHIFT_HEAD'&&!!x.grant&&tree.shifts.some(s=>s.length===1&&s[0].grant.id===x.grant.id);
+}
+// Return null for legacy/general tasks; a denied managed task is distinct
+// from null so an unrelated self/unit grant cannot bypass its live boundary.
+export function leadershipResultTaskAccess(db,c,id){
+ const m=isId(id)&&taskMeta(db,id);
+ if(!m)return null;
+ const q=taskResultReview(db,id);
+ if(!q)return null;
+ const denied={role:null};
+ if(!isCleanLc9(db)||!c.personId||c.bootstrap)return denied;
+ const raw=one(db,'SELECT * FROM lc81_grant WHERE id=? AND account_id=?',[m.grant_id,m.account_id]);
+ const issuer=one(db,"SELECT id,person_id FROM lc81_account WHERE id=? AND state='active' AND bootstrap=0",[m.account_id]);
+ if(!raw||issuer?.person_id!==m.actor_id)return denied;
+ const g={...raw,scope:JSON.parse(raw.scope_json)},role=roleRow(db,g.role_id),p=one(db,'SELECT revision,permissions_json FROM lc81_policy WHERE role_id=?',[g.role_id]);
+ if(role?.code!=='LC81_TWI_PRODUCTION_HEAD'||p?.revision!==g.policy_revision)return denied;
+ const current={...c,accountId:m.account_id,personId:m.actor_id,bootstrap:false};
+ const tree=leadershipTree(db,current,g,{permissions:JSON.parse(p.permissions_json)},role);
+ if(!tree?.can_manage)return denied;
+ const v=visibleTask(db,current,tree,id,{recover:true});
+ if(!v)return denied;
+ const {t,owner}=v;
+ const labels={ownerName:owner.subject.display_name,reviewerName:one(db,'SELECT display_name FROM person WHERE id=?',[q.reviewer_id])?.display_name??null,
+  data:{id:t.id,title:t.title,due_on:t.due_on,state:t.state,rev:t.rev}};
+ if(c.personId===t.owner_id&&exactResultRecipient(tree,owner)&&owner.grant.account_id===c.accountId)return {...labels,role:'owner'};
+ if(c.personId===q.reviewer_id&&c.personId!==t.owner_id&&taskReviewEmployment(db,c.personId,c.day)===q.reviewer_employment_id&&!previousTaskOwner(db,id,c.personId)){
+  if(c.accountId===m.account_id&&c.personId===m.actor_id)return {...labels,role:'leader-reviewer'};
+  return {...labels,role:'ordinary-reviewer'};
+ }
+ return denied;
 }
 function taskRows(db,c,tree){
  const records=rows(db,"SELECT key,value FROM lc81_meta WHERE key LIKE 'lc9.leadership.task:%' ORDER BY key").filter(r=>JSON.parse(r.value).grant_id===tree.grant.id);
  const visible=[];let restricted=false;
  for(const r of records){
-  const v=visibleTask(db,c,tree,r.key.slice('lc9.leadership.task:'.length));
+  const v=visibleTask(db,c,tree,r.key.slice('lc9.leadership.task:'.length),{recover:true});
   if(v)visible.push(v);else restricted=true;
  }
  return {visible,restricted};
 }
-function prospectiveRecipient(db,c,tree,x,id,base=null){
+function prospectiveRecipient(db,c,tree,x,id,base=null,managed=false){
  if(!x?.grant||x.subject.person_id===c.personId)return null;
  const person=x.subject.person_id;
  const r=personWorkResource(db,[person],c.day,base?[]:[c.at.slice(0,10)]);
  if(!r)return null;
  const resource={...r,self:person,units:[...new Set([...(base?.units||[]),...r.units])]};
- if(!unitsOK(db,c,tree,resource)||!c.recipientAllowed?.(person,id,resource))return null;
+ if(!unitsOK(db,c,tree,resource)||(managed?!exactResultRecipient(tree,x):!c.recipientAllowed?.(person,id,resource)))return null;
  return resource;
 }
-function taskView(db,c,tree,v,recipients){
- const {t,owner}=v,status=actionStatus(db,t);
+function resultReviewerPin(db,c,tree,t,r,person,prospective=false){
+ if(!isId(person)||person===t.owner_id||!prospective&&previousTaskOwner(db,t.id,person))return null;
+ const employment=taskReviewEmployment(db,person,c.day),own=personWorkResource(db,[person],c.day);
+ if(!employment||!unitsOK(db,c,tree,own)||!unitsOK(db,c,tree,r))return null;
+ if(person!==c.personId&&!c.resultReviewerAllowed?.(person,t.id,r))return null;
+ return {reviewer_id:person,reviewer_employment_id:employment};
+}
+function resultReviewerChoices(db,c,tree,t,r,prospective=false){
+ return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(x=>resultReviewerPin(db,c,tree,t,r,x.id,prospective));
+}
+function resultRecipientRows(db,c,tree){
+ const id=uuid();
+ return tree.first.flatMap(x=>{
+  const r=prospectiveRecipient(db,c,tree,x,id,null,true);
+  if(!r)return [];
+  return [{person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link),
+   reviewers:resultReviewerChoices(db,c,tree,{id,owner_id:x.subject.person_id},r,true)}];
+ });
+}
+function taskView(db,c,tree,v,recipients,managedRecipients){
+ const {t,owner,review}=v,status=actionStatus(db,t);
  const history=taskOwnershipEvents(db,t.id);
+ const reviewChoices=review&&!['accepted','cancelled'].includes(review.state)?resultReviewerChoices(db,c,tree,t,v.r):[];
+ const reviewLabel=review?({open:'Назначено',in_progress:'В работе',submitted:'Ждёт проверки результата',returned:'Возвращено',accepted:'Результат принят',effect_rework:'Эффект не подтверждён',cancelled:'Отменено'})[review.state]:null;
  return {id:t.id,rev:t.rev,title:t.title,owner_id:t.owner_id,owner:owner.subject.display_name,unit_id:owner.subject.unit_id,due_on:t.due_on,priority:t.priority,state:status,result:t.result_note??null,
+  ...(review?{result_review:{state:review.state,label:reviewLabel,reviewer_id:review.reviewer_id,reviewer:one(db,'SELECT display_name FROM person WHERE id=?',[review.reviewer_id])?.display_name??null,review_due_on:review.review_due_on,instruction:review.instruction,choices:reviewChoices,owner_live:exactResultRecipient(tree,owner),can_decide:review.state==='submitted'&&review.reviewer_id===c.personId&&!!resultReviewerPin(db,c,tree,t,v.r,c.personId),can_assign:reviewChoices.length>0,history:review.history}}:{}),
   history:history.map(h=>{const prev=directByPerson(tree,h.previous_owner_id),next=directByPerson(tree,h.owner_id);return {at:h.at,previous:prev?.subject.display_name??'Вне текущей цепочки',owner:next?.subject.display_name??'Вне текущей цепочки',reason:prev&&next?h.reason:null}}),
   verification:rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[t.id]).map(x=>({...x})),
   can_cancel:[...openStates,'implemented'].includes(status),
-  can_verify:status==='implemented'&&c.personId!==t.owner_id&&!previousTaskOwner(db,t.id,c.personId),
-  handoff:openStates.includes(status)?recipients.filter(x=>x.person_id!==t.owner_id&&!!prospectiveRecipient(db,c,tree,directByPerson(tree,x.person_id),t.id,v.r)):[]};
+  can_verify:status==='implemented'&&(!review||review.state==='accepted')&&c.personId!==t.owner_id&&!previousTaskOwner(db,t.id,c.personId),
+  handoff:openStates.includes(status)?(review?managedRecipients:recipients).filter(x=>{
+   if(x.person_id===t.owner_id||x.person_id===review?.reviewer_id)return false;
+   const next=prospectiveRecipient(db,c,tree,directByPerson(tree,x.person_id),t.id,v.r,!!review);
+   return !!next&&(!review||!!resultReviewerPin(db,c,tree,{...t,owner_id:x.person_id},next,review.reviewer_id));
+  }):[]};
 }
 export function leadershipManagement(db,c,grantId,offset=0){
  const tree=selectTree(db,c,grantId);
  must(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверная страница поручений');
  const probe=uuid(),recipients=tree.first.filter(x=>!!prospectiveRecipient(db,c,tree,x,probe)).map(x=>({person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link)}));
+ const result_recipients=resultRecipientRows(db,c,tree);
  const t=taskRows(db,c,tree),sort=t.visible.sort((a,b)=>a.t.due_on.localeCompare(b.t.due_on)||a.t.id.localeCompare(b.t.id));
  return {day:c.day,grant_id:tree.grant.id,role:tree.spec.name,branch:tree.spec.branch,subordinate_role:tree.spec.key==='commercial_director'?'Начальник смены или руководитель подразделения':tree.spec.report==='LC81_TWI_SHIFT_HEAD'?'Начальник смены':'Начальник цеха',can_substitute:tree.spec.report==='LC81_TWI_SHIFT_HEAD',
-  links:directRows(db,c,tree),candidates:eligible(db,c,tree),substitutions:substitutions(db,c,tree),recipients,tasks:{total:sort.length,offset,limit:50,restricted:t.restricted,items:sort.slice(offset,offset+50).map(v=>taskView(db,c,tree,v,recipients))}};
+  links:directRows(db,c,tree),candidates:eligible(db,c,tree),substitutions:substitutions(db,c,tree),recipients,result_recipients,tasks:{total:sort.length,offset,limit:50,restricted:t.restricted,items:sort.slice(offset,offset+50).map(v=>taskView(db,c,tree,v,recipients,result_recipients))}};
 }
 export function leadershipTaskSection(db,c,tree,f){
  const t=taskRows(db,c,tree),unitNames=new Map(tree.units.map(u=>[u.id,u.name])),items=[];
@@ -185,24 +249,39 @@ export function changeLeadershipManagement(db,c,f){
   return changeOrgLinks(db,c,{command:'close',kind:'reporting',id:x.id,expected_revision:f.expected_revision,valid_to:f.valid_to,note:f.note});
  }
  if(f.command==='create_task'){
-  must(exact(f,[...base,'request_id','owner_id','owner_grant_id','title','due_on','priority'])&&[f.request_id,f.owner_id,f.owner_grant_id].every(isId)&&text(f.title)&&date(f.due_on)&&['normal','major','critical'].includes(f.priority),400,'Укажите поручение, исполнителя, срок и приоритет');
+  const managed=Object.hasOwn(f,'result_review');
+  must(exact(f,[...base,'request_id','owner_id','owner_grant_id','title','due_on','priority',...(managed?['result_review']:[])])&&[f.request_id,f.owner_id,f.owner_grant_id].every(isId)&&text(f.title)&&date(f.due_on)&&['normal','major','critical'].includes(f.priority),400,'Укажите поручение, исполнителя, срок и приоритет');
   const digest=createHash('sha256').update(canonical({operation:'lc9.leadership.task',request:f})).digest('hex'),prior=getReceipt(db,c.accountId,f.request_id,digest);
   if(prior){must(visibleTask(db,c,tree,prior.id),404,'Ранее созданное поручение недоступно');return {...prior,duplicate:true}}
-  const x=directByPerson(tree,f.owner_id),id=uuid();
-  must(x?.grant.id===f.owner_grant_id&&prospectiveRecipient(db,c,tree,x,id),403,'Исполнитель вне подтверждённой цепочки или не имеет личного рабочего доступа');
+  const x=directByPerson(tree,f.owner_id),id=uuid(),r=x?.grant.id===f.owner_grant_id&&prospectiveRecipient(db,c,tree,x,id,null,managed);
+  must(r,403,'Исполнитель вне подтверждённой цепочки или не имеет личного рабочего доступа');
   must(f.due_on>=c.day&&f.due_on<=reportLimit(db,c,tree,x.subject,x.grant,x.link),422,'Срок поручения выходит за подтверждённый период');
-  const event=uuid(),saved=emit(db,c,id,'create',0,{response_id:null,title:f.title.trim(),owner_id:f.owner_id,subject_id:null,due_on:f.due_on,kind:'corrective',priority:f.priority},'task.create',event);
+  let review=null;
+  if(managed){
+   const q=f.result_review;
+   must(exact(q,['reviewer_id','review_due_on','instruction'])&&isId(q.reviewer_id)&&text(q.instruction,2000)&&(q.review_due_on===null||date(q.review_due_on)&&q.review_due_on>=c.day),400,'Укажите проверяющего, ожидаемый результат и срок проверки');
+   const pin=resultReviewerPin(db,c,tree,{id,owner_id:f.owner_id},r,q.reviewer_id,true);
+   must(pin,403,'Проверяющий вне полномочий');
+   review={...pin,review_due_on:q.review_due_on,instruction:q.instruction.trim()};
+  }
+  const event=uuid(),saved=emit(db,c,id,'create',0,{response_id:null,title:f.title.trim(),owner_id:f.owner_id,subject_id:null,due_on:f.due_on,kind:'corrective',priority:f.priority,...(review?{result_review:review,business_offset_minutes:c.offsetMinutes}:{})},'task.create',event);
   const m={grant_id:tree.grant.id,actor_id:c.personId,account_id:c.accountId,creation_event_id:event,owner_id:f.owner_id,owner_grant_id:x.grant.id,reporting_id:x.link.id,branch:tree.spec.branch,unit_id:tree.root};
   db.run('INSERT INTO lc81_meta VALUES(?,?)',[metaKey(id),JSON.stringify(m)]);
   must(visibleTask(db,c,tree,id),422,'Поручение не прошло проверку области');
   addReceipt(db,c.accountId,f.request_id,digest,saved,c.at);return saved;
  }
- must(['handoff_task','cancel_task','verify_task'].includes(f.command),400,'Неизвестная команда управления');
- const fields=f.command==='handoff_task'?['owner_id','owner_grant_id','note']:f.command==='verify_task'?['outcome','note']:['note'];
+ must(['handoff_task','cancel_task','verify_task','review_assign_task'].includes(f.command),400,'Неизвестная команда управления');
+ const fields=f.command==='handoff_task'?['owner_id','owner_grant_id','note']:f.command==='verify_task'?['outcome','note']:f.command==='review_assign_task'?['reviewer_id','review_due_on','note']:['note'];
  must(exact(f,[...base,'id','expected_revision',...fields])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&text(f.note,500),400,'Неверные поля решения по поручению');
- const v=visibleTask(db,c,tree,f.id);must(v,403,'Поручение вне текущей рабочей цепочки');
- const {t,r}=v;must(t.rev===f.expected_revision,409,'Поручение изменилось');
+ const v=visibleTask(db,c,tree,f.id,{recover:true});must(v,403,'Поручение вне текущей рабочей цепочки');
+ const {t,r,review}=v;must(t.rev===f.expected_revision,409,'Поручение изменилось');
  const status=actionStatus(db,t);
+ if(f.command==='review_assign_task'){
+  must(review&&!['accepted','cancelled'].includes(review.state),409,'Приёмка закрыта или не назначена');
+  must(isId(f.reviewer_id)&&(f.review_due_on===null||date(f.review_due_on)&&f.review_due_on>=c.day),400,'Неверный проверяющий или срок');
+  const pin=resultReviewerPin(db,c,tree,t,r,f.reviewer_id);must(pin,403,'Проверяющий вне полномочий');
+  return emit(db,c,t.id,'update',t.rev,{command:'review_assign',actor_id:c.personId,...pin,review_due_on:f.review_due_on,note:f.note.trim(),business_offset_minutes:c.offsetMinutes},'task.create');
+ }
  if(f.command==='handoff_task'){
   must(isId(f.owner_id)&&isId(f.owner_grant_id),400,'Укажите исполнителя и его точное полномочие');
   // A well-formed command against a closed task is a state conflict, even
@@ -210,8 +289,8 @@ export function changeLeadershipManagement(db,c,f){
   // above remain mandatory; recipient validation for open tasks is unchanged.
   must(openStates.includes(status),409,'Передавать можно только открытое поручение');
   must(f.owner_id!==t.owner_id,400,'Выберите другого исполнителя');
-  const x=directByPerson(tree,f.owner_id),next=x?.grant.id===f.owner_grant_id&&prospectiveRecipient(db,c,tree,x,t.id,r);
-  must(next,403,'Новый исполнитель вне цепочки или не имеет личного доступа');
+  const x=directByPerson(tree,f.owner_id),next=x?.grant.id===f.owner_grant_id&&prospectiveRecipient(db,c,tree,x,t.id,r,!!review);
+  must(next&&(!review||resultReviewerPin(db,c,tree,{...t,owner_id:f.owner_id},next,review.reviewer_id)),403,'Новый исполнитель вне цепочки или проверяющий утратил право');
   must(t.due_on<=reportLimit(db,c,tree,x.subject,x.grant,x.link),422,'Срок поручения выходит за период нового исполнителя');
   return emit(db,c,t.id,'update',t.rev,{command:'handoff',previous_owner_id:t.owner_id,owner_id:f.owner_id,actor_id:c.personId,reason:f.note.trim(),scope_units:[...new Set(next.units)].sort(),business_offset_minutes:c.offsetMinutes},'task.handoff');
  }
@@ -219,7 +298,7 @@ export function changeLeadershipManagement(db,c,f){
   must([...openStates,'implemented'].includes(status),409,'Поручение уже закрыто');
   return emit(db,c,t.id,'update',t.rev,{command:'cancel',reason:f.note.trim()},'task.cancel');
  }
- must(status==='implemented'&&t.owner_id!==c.personId&&!previousTaskOwner(db,t.id,c.personId),409,'Требуется независимая проверка выполненного поручения');
+ must(status==='implemented'&&(!review||review.state==='accepted')&&t.owner_id!==c.personId&&!previousTaskOwner(db,t.id,c.personId),409,'Требуется независимая проверка выполненного поручения после приёмки результата');
  must(['effective','ineffective','insufficient'].includes(f.outcome),400,'Укажите результат проверки');
  return emit(db,c,t.id,'update',t.rev,{command:'verify',verifier_id:c.personId,audit_id:null,outcome:f.outcome,evidence:f.note.trim(),verification_date_basis:ACTION_VERIFY_DATE_BASIS},'task.verify');
 }

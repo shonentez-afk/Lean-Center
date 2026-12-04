@@ -73,4 +73,37 @@ try{
  await assert.rejects(changeTask(reviewer,again,'review_accept',{note:''}),e=>e.status===409);
  await s.close();s=await start();assert.equal(detail(auth('demo.shop-01')).result_review.state,'accepted');assert.deepEqual(detail(auth('demo.shop-01')).result_review.history,history);
  check('MP-2A: one task, explicit reviewer, return, resubmission, acceptance, notices, rights, CAS, restart; effectiveness remains separate');
+ // MP-2B: exact production-head -> own principal shift-head chain.
+ const prod=auth('demo.production'),shiftA=auth('demo.shift-a'),shiftB=auth('demo.shift-b'),commercialShift=auth('demo.com-shift-a');
+ const leader=s.roleDashboardOptions(...prod.args).choices.find(x=>x.profile==='LC81_TWI_PRODUCTION_HEAD'&&x.can_manage);assert(leader,'Missing production management grant');
+ const mgmt=()=>s.lc9LeadershipManagement(...prod.args,leader.grant_id,0);
+ const aRecipient=mgmt().result_recipients.find(x=>x.person_id===shiftA.person),bRecipient=mgmt().result_recipients.find(x=>x.person_id===shiftB.person);
+ assert(aRecipient&&bRecipient,'Missing confirmed direct shift principals');
+ assert(aRecipient.reviewers.some(x=>x.id===prod.person));assert(!aRecipient.reviewers.some(x=>x.id===shiftA.person||x.id===commercialShift.person));
+ const assign={grant_id:leader.grant_id,command:'create_task',request_id:randomUUID(),owner_id:shiftA.person,owner_grant_id:aRecipient.grant_id,title:'MP-2B QA · проверить действующую СОП смены',due_on:'2026-12-08',priority:'normal',result_review:{reviewer_id:prod.person,review_due_on:'2026-12-10',instruction:'Проверить соответствие действующей редакции'}};
+ const manage=f=>s.lc9ChangeLeadershipManagement(...prod.args,f);
+ await assert.rejects(manage({...assign,request_id:randomUUID(),owner_id:commercialShift.person}),e=>e.status===403);
+ const leadTask=await manage(assign);assert.equal((await manage(assign)).id,leadTask.id);
+ const ld=x=>s.taskDetail(...x.args,leadTask.id),lp=x=>s.calendarWorkspace(...x.args,query).items.filter(t=>t.route?.id===leadTask.id);
+ const lc=(x,command,fields={})=>s.changeTask(...x.args,{id:leadTask.id,expected_revision:ld(x).rev,command,fields});
+ const leadFeed=x=>{let cursor=null,items=[];do{const p=s.notificationFeed(...x.args,{filter:'actions',limit:50,cursor});items.push(...p.items);cursor=p.next_cursor;}while(cursor);return items.filter(n=>n.route?.id===leadTask.id)};
+ assert.equal(lp(shiftA).length,1);assert.equal(leadFeed(shiftA).length,1);assert.equal(lp(shiftB).length,0);assert.throws(()=>ld(shiftB),e=>e.status===404);
+ await assert.rejects(s.changeTask(...shiftB.args,{id:leadTask.id,expected_revision:leadTask.rev,command:'start',fields:{}}),e=>e.status===403);
+ await lc(shiftA,'start');await s.implementOwnTask(...shiftA.args,{id:leadTask.id,expected_revision:ld(shiftA).rev,result:'Инструкция проверена'});
+ assert.equal(lp(shiftA)[0].state,'task_review_wait');assert.equal(lp(prod).length,1);assert.equal(leadFeed(prod).length,1);assert(ld(prod).result_review.can_decide);
+ await assert.rejects(lc(prod,'review_return',{note:''}),e=>e.status===400);
+ await assert.rejects(manage({grant_id:leader.grant_id,command:'verify_task',id:leadTask.id,expected_revision:ld(prod).rev,note:'Нельзя засчитать эффект до приёмки',outcome:'effective'}),e=>e.status===409);
+ await lc(prod,'review_return',{note:'Указать номер редакции'});assert.equal(ld(shiftA).result_review.state,'returned');assert.equal(leadFeed(prod).length,0);
+ const beforeTransfer=ld(shiftA).rev;
+ await manage({grant_id:leader.grant_id,command:'handoff_task',id:leadTask.id,expected_revision:beforeTransfer,owner_id:shiftB.person,owner_grant_id:bRecipient.grant_id,note:'Явная передача второй смене'});
+ assert.equal(lp(shiftA).length,0);assert.equal(leadFeed(shiftA).length,0);assert.throws(()=>ld(shiftA),e=>e.status===404);
+ assert.equal(lp(shiftB).length,1);assert.equal(leadFeed(shiftB).length,1);assert.equal(ld(shiftB).result_review.decision,'Указать номер редакции');
+ await assert.rejects(s.implementOwnTask(...shiftA.args,{id:leadTask.id,expected_revision:beforeTransfer+1,result:'Чужой результат'}),e=>e.status===403);
+ await s.implementOwnTask(...shiftB.args,{id:leadTask.id,expected_revision:ld(shiftB).rev,result:'Номер редакции указан'});
+ assert.equal(lp(prod).length,1);assert.equal(leadFeed(prod).length,1);await lc(prod,'review_accept',{note:'Принято'});
+ assert.equal(ld(shiftB).result_review.state,'accepted');assert.equal(ld(prod).verification.length,0);assert.equal(lp(shiftB).length,1);assert.equal(lp(shiftB)[0].pending,false);assert.equal(lp(prod)[0].pending,false);assert.equal(leadFeed(prod).length,0);
+ const leadHistory=ld(shiftB).result_review.history;
+ assert.equal(leadHistory.filter(x=>x.command==='handoff').length,1);assert.equal(leadHistory.filter(x=>x.command==='implement').length,2);
+ await s.close();s=await start();assert.equal(ld(auth('demo.shift-b')).result_review.state,'accepted');assert.deepEqual(ld(auth('demo.shift-b')).result_review.history,leadHistory);
+ check('MP-2B: dedicated exact production/shift task, neighbor and commercial denial, return, handoff, resubmission, acceptance, no automatic effectiveness, same ID and restart');
 }finally{if(s)await s.close();mock.timers.reset();await fs.rm(root,{recursive:true,force:true});}

@@ -201,7 +201,7 @@ export function changeSchedule(db,a,f){
 }
 export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
  must(['calendar','plan'].includes(mode)&&validDate(from)&&validDate(to)&&from<=to&&Date.parse(to)-Date.parse(from)<=366*86400000,400,'Выберите период не более года');
- const personal=mode==='plan'&&(!person_id||person_id===a.personId)&&personalPlanWorkspace(db,a),self=personal?a.personId:null;
+ const personal=mode==='plan'&&(!person_id||person_id===a.personId)&&(personalPlanWorkspace(db,a)||a.personalTaskPlan===true),self=personal?a.personId:null;
  // Explicit personnel context is checked by the store before entering this
  // projection. It still uses each record's calendar permission, not self.
  if(!personal)must((mode==='calendar'||person_id)&&has(a,'calendar.read'),403,'Календарь или план недоступен');
@@ -278,7 +278,8 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   const rev=personal?(t.document_revision_id||t.standard_revision_id||actionSourceOf(db,t)?.revision_id):null;
   const entry=rev&&(a.read('sop.read_history',rev)||a.read('sop.read_effective',rev))?.data;
   const sop_ref=entry?{label:entry.code+' · '+entry.title+' · редакция '+entry.version_no,route:{type:'sop',id:rev}}:null;
-  const extra={state_label:checking?'Проверить результат':waiting?'Ждёт проверки':accepted?'Результат принят':q.state==='returned'?'Возвращено на доработку':null,primary_action:checking&&reviewLive?'task-review':null,no_deadline:waiting||checking&&!q.review_due_on,due_on:checking?q.review_due_on:waiting?null:t.due_on,...(sop_ref?{sop_ref}:{})};
+  const scoped=a.leadershipResultAccess?.(id);
+  const extra={state_label:checking?'Проверить результат':waiting?'Ждёт проверки':accepted?'Результат принят':q.state==='returned'?'Возвращено на доработку':null,primary_action:checking&&reviewLive?'task-review':null,no_deadline:waiting||checking&&!q.review_due_on,due_on:checking?q.review_due_on:waiting?null:t.due_on,...(scoped?.role?{owner:checking?scoped.reviewerName:scoped.ownerName}:{}),...(sop_ref?{sop_ref}:{})};
   addRecord('task',id,when,t.title,responsible,personal?[self]:[t.owner_id,q.reviewer_id],state,!accepted,null,extra);
  }
  for(const g of rows(db,"SELECT g.*,p.person_id FROM development_goal g JOIN development_plan p ON p.id=g.plan_id WHERE p.state<>'cancelled' AND g.state<>'cancelled' AND "+[...dateWhere('g.due_on'),...(wanted?['p.person_id=?']:[])].join(' AND '),[...dateArgs(),...(wanted?[wanted]:[])]))addRecord('development',g.plan_id,g.due_on,g.title,g.person_id,[g.person_id],g.state,g.state==='open','goal:'+g.id);

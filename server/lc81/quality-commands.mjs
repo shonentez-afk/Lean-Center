@@ -209,6 +209,8 @@ const reviewLabels={open:'Назначено',in_progress:'В работе',subm
 function reviewResource(r,owner){return r?{...r,self:owner,assigned:[owner]}:null}
 export function taskReviewReviewerAuthorized(db,a,t,r,q=taskResultReview(db,t?.id),prospective=false){
  if(!a?.personId||!q||!t||a.personId!==q.reviewer_id||a.personId===t.owner_id||taskReviewEmployment(db,a.personId,a.day)!==q.reviewer_employment_id||!prospective&&previousTaskOwner(db,t.id,a.personId))return false;
+ const scoped=a.leadershipResultAccess?.(t.id);
+ if(scoped&&scoped.role!=='ordinary-reviewer')return !prospective&&scoped.role==='leader-reviewer'&&!!r&&!!a.read('task.read',t.id);
  const own=personWorkResource(db,[a.personId],a.day);
  return !!own&&!!r&&(prospective||!!a.read('task.read',t.id))&&['task.read','task.detail','task.verify'].every(k=>allowed(a,k,t.id,r))&&allowed(a,'plan.read',a.personId,{...own,self:a.personId,assigned:[a.personId]});
 }
@@ -344,7 +346,7 @@ export function taskDetail(db,a,id){
  const source_link=native?(visibleAuditRoute(db,a,t.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',t.source_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',t.source_weighted_event_id)):null;
  const verification=native?rows(db,'SELECT checked_at,outcome,evidence_note,audit_id,sop_evaluation_id,weighted_event_id FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]).map(v=>({checked_at:v.checked_at,outcome:v.outcome,evidence_note:v.evidence_note,evidence_link:visibleAuditRoute(db,a,v.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',v.sop_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',v.weighted_event_id)})):rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]);
 
- return {id,rev:t.rev,title:t.title,owner:name(a,t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:status==='verified'?ACTION_STATES[status]:result_review?.label||ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
+ return {id,rev:t.rev,title:t.title,owner:participantName(t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:status==='verified'?ACTION_STATES[status]:result_review?.label||ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
   cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!review||reviewerLive&&['in_progress','returned','effect_rework'].includes(review.state))&&(!['trainee_training','instructor_training'].includes(t.kind)||!!t.followup_assignment_id),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
   handoff,ownership,
   candidates:cap('task.link')&&open?linkedCandidates(db,a,t,r):{type:null,items:[]},evidence:canVerify?taskEvidence(db,a,t,r):{audits:[],practical:[]},
@@ -353,7 +355,9 @@ export function taskDetail(db,a,id){
 export function changeTask(db,a,f){
  must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify','handoff','review_assign','review_accept','review_return'].includes(f.command),400,'Неверная команда задачи');
  const t=actionRows(db,f.id)[0],r=taskResource(db,t,a.day),review=taskResultReview(db,f.id),action='task.'+(['review_accept','review_return'].includes(f.command)?'verify':f.command==='review_assign'?'create':f.command);
- must(t&&a.read('task.read',t.id)&&allowed(a,action,t.id,r),403,'Задача недоступна');
+ const decision=['review_accept','review_return'].includes(f.command);
+ const scopedReview=decision&&a.leadershipResultAccess?.(f.id)?.role==='leader-reviewer'&&taskReviewReviewerAuthorized(db,a,t,r,review);
+ must(t&&a.read('task.read',t.id)&&(allowed(a,action,t.id,r)||scopedReview),403,'Задача недоступна');
  must(t.rev===f.expected_revision,409,'Задача изменилась');
  if(['review_accept','review_return'].includes(f.command)){
   must(review&&taskReviewCanDecide(db,a,t,r,review),403,'Решение доступно только назначенному действующему проверяющему');

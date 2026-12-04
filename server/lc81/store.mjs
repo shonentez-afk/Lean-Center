@@ -29,7 +29,7 @@ import {nativeNavigationPlan} from './lc9-navigation.mjs';
 import {nativeMenusFor,nativeMenuCatalog,publishNativeMenu} from './lc9-native-menu-store.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
-import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity} from './lc9-leadership-management.mjs';
+import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity,leadershipResultTaskAccess} from './lc9-leadership-management.mjs';
 import {ROLE_PRESETS,LC9_FINANCE_PRESETS,rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
 import {retiredTwiRole} from './retired-roles.mjs';
 import {sharedLibrary,SHARED_LIBRARY_READS} from './shared-library.mjs';
@@ -203,6 +203,11 @@ function leadershipManagementContext(db,a){
   if(!other||resource?.self!==person)return false;
   const sec=security(db,other.id),needed=['task.read','task.detail','task.start','task.implement_own','plan.read','calendar.read'];
   return sec.grants.filter(g=>g.scope.kind==='self'&&grantStatus(db,g,c.day,c.site)==='effective').some(g=>needed.every(k=>canUseTrainingResource(db,{...sec,grants:[g]},other.id,k,id,c.day,resource)));
+ },resultReviewerAllowed:(person,id,resource)=>{
+  const raw=one(db,"SELECT id FROM lc81_account WHERE person_id=? AND bootstrap=0 AND state='active'",[person]),other=raw&&account(db,raw.id);
+  if(!other||passwordChangeRequired(db,other.id)||setupPasswordChangeRequired(db,other.id))return false;
+  const sec=security(db,other.id),own=personWorkResource(db,[person],c.day);
+  return !!own&&['task.read','task.detail','task.verify'].every(k=>canUseTrainingResource(db,sec,other.id,k,id,c.day,resource))&&canUseTrainingResource(db,sec,other.id,'plan.read',person,c.day,{...own,self:person,assigned:[person]});
  }};
 }
 function loadSecurity(db,accountId){
@@ -219,8 +224,18 @@ function loadSecurity(db,accountId){
  });
  return {accounts:[a],policies,grants};
 }
+function leadershipTaskDecision(db,a,id,d){
+ return a.bootstrap===1?null:memoRead(db,'store.leadershipResultTask',[a.id,a.credential_revision,d,id],()=>leadershipResultTaskAccess(db,lc9AdminContext(db,a),id));
+}
 function readFor(db,a,action,id,d){
- const load=()=>a.bootstrap===1?readManagerProjection(db,config(db).site,action,id,d):readAuthorized(db,security(db,a.id),a.id,action,id,d);
+ const load=()=>{
+  const scoped=action==='task.read'&&leadershipTaskDecision(db,a,id,d);
+  if(scoped){
+   if(['owner','leader-reviewer'].includes(scoped.role))return {data:scoped.data};
+   if(scoped.role!=='ordinary-reviewer')return null;
+  }
+  return a.bootstrap===1?readManagerProjection(db,config(db).site,action,id,d):readAuthorized(db,security(db,a.id),a.id,action,id,d);
+ };
  // These small, fixed projections are repeatedly used for labels and links.
  // Clone to prevent one consumer modifying a cached authorization projection.
  if(['person.read_basic','person.read_directory','operation.read','task.read','calendar.read','training.read'].includes(action))return structuredClone(memoRead(db,'store.read',[a.id,a.credential_revision,d,action,id],load));
@@ -351,10 +366,22 @@ function libraryPeople(db,a,d){
 }
 function trainingAccess(db,a,d){
  const clock=siteClock(db);d=clock.day;
+ const scopedTask=id=>leadershipTaskDecision(db,a,id,d);
+ const use=(action,id,resource,scope)=>{
+  const task=action.startsWith('task.')&&scopedTask(id);
+  if(task){
+   if(!resource)return false;
+   if(task.role==='owner')return ['task.read','task.detail','task.start','task.implement_own'].includes(action);
+   if(task.role==='leader-reviewer')return ['task.read','task.detail'].includes(action);
+   if(task.role!=='ordinary-reviewer'||!['task.read','task.detail','task.verify'].includes(action))return false;
+  }
+  return a.bootstrap===1?(scope?(READ_ACTIONS.includes(action)||DETAIL_ACTIONS.includes(action)):DETAIL_ACTIONS.includes(action))&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource);
+ };
  return {accountId:a.id,personId:a.person_id,credentialRevision:a.credential_revision,lc9:!!firstSetupState(db),day:d,at:clock.at,clockConfigured:clock.configured,offsetMinutes:clock.offset_minutes,permissions:permissionsFor(db,a),
+ leadershipResultAccess:scopedTask,
  read:(action,id)=>readFor(db,a,action,id,d),
- scope:(action,id,resource)=>a.bootstrap===1?(READ_ACTIONS.includes(action)||DETAIL_ACTIONS.includes(action))&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
- allows:(action,id,resource)=>a.bootstrap===1?DETAIL_ACTIONS.includes(action)&&bootstrapTrainingScope(db,config(db).site,resource):canUseTrainingResource(db,security(db,a.id),a.id,action,id,d,resource),
+ scope:(action,id,resource)=>use(action,id,resource,true),
+ allows:(action,id,resource)=>use(action,id,resource,false),
  audit:(action,target)=>audit(db,a.id,action,target),
  assignedPractical:(id,on=d)=>a.bootstrap!==1&&canConductAssignedPractical(db,security(db,a.id),a.id,id,d,on),
  transferAllowed:(id,unit,extras=[])=>a.bootstrap!==1&&canUseScopedEmploymentTransfer(db,security(db,a.id),a.id,id,unit,d,extras),
@@ -1139,7 +1166,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     return entry.items.map(row=>staffView(db,a,action,d,entry,row));
    }
    const table=RESOURCE_TABLES[action];
-   const s=security(db,actor);return rows(db,'SELECT id FROM '+table+' ORDER BY id').map(({id})=>shared?access.read(action,id):a.bootstrap===1?readManagerProjection(db,config(db).site,action,id,d):readAuthorized(db,s,actor,action,id,d)).filter(Boolean).map(v=>projectView(db,a,action,v.data,d));
+   return rows(db,'SELECT id FROM '+table+' ORDER BY id').map(({id})=>shared?access.read(action,id):readFor(db,a,action,id,d)).filter(Boolean).map(v=>projectView(db,a,action,v.data,d));
   })},
   staffPage(actor,{page=1,limit=50,q='',unit=''}={}){
    return read(db=>{
@@ -1268,7 +1295,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const personal=own&&(native||sopPersonalPlanAvailable(db,approval,access));
    if(id)must(isId(id)&&cardAllowed(db,a,id,d)&&(personal||access.permissions.includes('calendar.read')),404,'План сотрудника недоступен');
    let result;
-   if(personal&&!native){
+   if(personal&&!native&&access.permissions.some(k=>['lc9.shift.read','lc9.leadership.read'].includes(k))){
+    result=calendarWorkspace(db,{...access,personalTaskPlan:true},{...query,person_id:id});
+   }else if(personal&&!native){
     must(planDate(query.from)&&planDate(query.to)&&query.from<=query.to&&Date.parse(query.to)-Date.parse(query.from)<=366*86400000,400,'Выберите период не более года');
     result={day:access.day,from:query.from,to:query.to,mode:'plan',items:[],can_plan:false};
    }else result=calendarWorkspace(db,access,{...query,person_id:id});
@@ -1993,13 +2022,13 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const a=account(db,actor);
     must(a&&a.credential_revision===revision,401,'Сеанс завершён');
     must(keys(input,['id','expected_revision','result'])&&isId(input.id)&&Number.isSafeInteger(input.expected_revision)&&input.expected_revision>0&&typeof input.result==='string'&&input.result.trim().length>0&&input.result.length<=2000,400,'Неверные поля выполнения');
-    const sec=security(db,actor),clock=siteClock(db),d=clock.day;
-    must(a.bootstrap!==1&&canImplementOwnTask(db,sec,actor,input.id,d)&&readAuthorized(db,sec,actor,'task.read',input.id,d),403,'Можно выполнить только своё назначенное мероприятие');
+    const sec=security(db,actor),clock=siteClock(db),d=clock.day,access=trainingAccess(db,a,d),scoped=access.leadershipResultAccess(input.id);
+    must(a.bootstrap!==1&&(scoped?scoped.role==='owner'&&!!access.read('task.read',input.id):canImplementOwnTask(db,sec,actor,input.id,d)&&readAuthorized(db,sec,actor,'task.read',input.id,d)),403,'Можно выполнить только своё назначенное мероприятие');
     const row=one(db,'SELECT * FROM action_item WHERE id=?',[input.id]);
     must(row?.rev===input.expected_revision,409,'Запись изменилась; обновите данные');
     must(row.kind!=='trainee_training'||row.followup_assignment_id,422,'Сначала свяжите мероприятие с повторным обучением');
     must(row.kind!=='instructor_training'||row.followup_assignment_id,422,'Сначала свяжите мероприятие с новым назначением TWI инструктора');
-    const reviewFields=taskReviewSubmitFields(db,trainingAccess(db,a,d),row,taskResource(db,row,d));
+    const reviewFields=taskReviewSubmitFields(db,access,row,taskResource(db,row,d));
     const eventId=uuid();
     try{applyEvent(db,{id:eventId,entity_type:'action_item',entity_id:input.id,operation:'update',expected_revision:row.rev,payload:{command:'implement',result:input.result.trim(),business_offset_minutes:clock.offset_minutes,...reviewFields},occurred_at:clock.at})}catch{throw new PilotError(422,'Выполнение не прошло существующие проверки мероприятия')}
     audit(db,actor,'task.implement_own',eventId);

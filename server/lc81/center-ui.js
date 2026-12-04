@@ -191,7 +191,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const root=el('section',undefined,'lcux-plan panel'),toolbar=el('div',undefined,'lcux-toolbar'),tabs=el('div',undefined,'lcux-tabs'),layout=el('div',undefined,'lcux-columns'),queue=el('section',undefined,'lcux-queue'),detail=el('section',undefined,'lcux-detail');
   root.append(el('h2','Мой план работы'),toolbar,tabs,layout);layout.append(queue,detail);
   const upcoming=day=>({from:day,to:plus(day,30)});
-  let period=upcoming(today()),selected='tasks',filter='open',generation=0,selection=null,data=null;
+  let period=planBounds(today(),'month'),selected='tasks',filter='open',generation=0,selection=null,data=null;
   const dateText=v=>v?v.split('-').reverse().join('.'):'Без срока',narrow=()=>matchMedia('(max-width:760px)').matches;
   const read=()=>api(query('calendar/view',{mode:'plan',...period}));
   const from=date('from','С даты',period.from),to=date('to','По дату',period.to);
@@ -278,7 +278,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const f=pick('filter','Показать',[['open','Открытые'],['late','Просроченные'],['history','Завершённые'],['all','Все']],filter);f.querySelector('select').addEventListener('change',()=>{if(discard()){filter=f.querySelector('select').value;draw()}else f.querySelector('select').value=filter});
   const setPeriod=key=>async()=>{if(!discard())return;period=key==='upcoming'?upcoming(data?.day||today()):planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
   toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Ближайшие 30 дней',setPeriod('upcoming')),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
-  data=await read();const correct=upcoming(data.day);if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
+  data=await read();const correct=planBounds(data.day,'month');if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
   if(data.can_plan)toolbar.append(button('Назначить аудит',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'audit')}}),button('Назначить оценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'practical')}}));
   if(data.can_self_plans)toolbar.append(button('Самооценки TWI',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfPlansPanel(detail)}}));
   if(data.can_self_assign)toolbar.append(button('Назначить самооценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfAssign(detail)}}));
@@ -452,20 +452,42 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     await submit(f,'create_task',{request_id:requestId,owner_id:x.person_id,owner_grant_id:x.grant_id,title:value(f,'title'),due_on:value(f,'due_on'),priority:value(f,'priority')},'Поручение зарегистрировано');requestId=crypto.randomUUID();
    }));
   }else taskPanel.append(empty('Нет прямых подчинённых с подтверждённым личным доступом к задачам. Выдача доступа — отдельный процесс.'));
+  if(d.result_recipients?.length){
+   const owner=pick('result_owner','Исполнитель',d.result_recipients.map(x=>[x.person_id,x.name]),d.result_recipients[0].person_id);
+   const reviewer=pick('result_reviewer','Назначенный проверяющий',[]),due=date('result_due','Срок исполнения',d.day),reviewDue=date('result_review_due','Срок проверки (необязательно)','');
+   const ownerField=owner.querySelector('select'),reviewerField=reviewer.querySelector('select'),dueField=due.querySelector('input'),reviewDate=reviewDue.querySelector('input');
+   reviewDate.required=false;reviewDate.min=d.day;
+   const sync=()=>{const x=d.result_recipients.find(y=>y.person_id===ownerField.value);if(!x)return;dueField.min=d.day;dueField.max=x.valid_to;if(dueField.value>x.valid_to)dueField.value=x.valid_to;reviewerField.replaceChildren(new Option('Выберите проверяющего',''),...x.reviewers.map(y=>new Option(y.name,y.id)));reviewerField.required=true};
+   ownerField.addEventListener('change',sync);sync();let requestId=crypto.randomUUID();
+   taskPanel.append(panel('Поручение с приёмкой результата',form([input('result_title','Название поручения'),owner,due,reviewer,reviewDue,input('result_instruction','Ожидаемый результат'),pick('result_priority','Приоритет',[['normal','Обычный'],['major','Высокий'],['critical','Критический']],'normal'),confirmField()],'Назначить с проверкой результата',async f=>{
+    requireConfirm(f);const x=d.result_recipients.find(y=>y.person_id===value(f,'result_owner'));if(!x||!x.reviewers.some(y=>y.id===value(f,'result_reviewer')))throw Error('Выберите исполнителя и проверяющего');
+    await submit(f,'create_task',{request_id:requestId,owner_id:x.person_id,owner_grant_id:x.grant_id,title:value(f,'result_title'),due_on:value(f,'result_due'),priority:value(f,'result_priority'),result_review:{reviewer_id:value(f,'result_reviewer'),review_due_on:value(f,'result_review_due')||null,instruction:value(f,'result_instruction')}},'Поручение зарегистрировано');requestId=crypto.randomUUID();
+   })));
+  }
   const taskDetail=x=>{
-   const t=panel('Поручение · '+x.title,el('p',x.owner+' · до '+x.due_on+' · '+(state[x.state]||x.state)),el('p',x.result||'Фактический результат ещё не зарегистрирован.'));
+   const q=x.result_review;
+   const t=panel('Поручение · '+x.title,el('p',x.owner+' · до '+x.due_on+' · '+(q?.label||state[x.state]||x.state)),el('p',x.result||'Фактический результат ещё не зарегистрирован.'));
+   if(q){
+    t.append(el('p','Проверяющий: '+(q.reviewer||'Недоступно')+' · срок '+(q.review_due_on||'не назначен')),el('p',q.instruction));
+    if(!q.owner_live)t.append(el('p','Исполнитель утратил действующее полномочие. Требуется явная передача.'));
+    if(q.can_decide)t.append(button('Проверить результат',()=>openLinked(detail,{type:'task',id:x.id}),'primary'));
+    t.append(table(['Дата','Действие','Результат / основание'],q.history.map(h=>[h.at,h.command,h.note||'—'])));
+   }
    if(x.history.length)t.append(table(['Дата','Прежний исполнитель','Новый исполнитель','Основание'],x.history.map(h=>[h.at,h.previous,h.owner,h.reason])));
    if(x.verification.length)t.append(table(['Дата','Результат проверки','Основание'],x.verification.map(h=>[h.checked_at,h.outcome,h.evidence_note])));
    const command=(f,k,extra)=>{requireConfirm(f);return submit(f,k,{id:x.id,expected_revision:x.rev,note:value(f,'note'),...extra},'Решение зарегистрировано')};
    if(x.handoff.length)t.append(panel('Передача поручения',form([pick('new_owner','Новый исполнитель',x.handoff.map(y=>[y.person_id,y.name])),reason(),confirmField()],'Передать поручение',async f=>{
     const y=x.handoff.find(y=>y.person_id===value(f,'new_owner'));if(!y)throw Error('Выберите исполнителя');await command(f,'handoff_task',{owner_id:y.person_id,owner_grant_id:y.grant_id});
    })));
-   if(x.can_verify)t.append(panel('Проверка результата',form([pick('outcome','Результат',[['effective','Подтверждён'],['ineffective','Не подтверждён'],['insufficient','Недостаточно данных']],'effective'),reason(),confirmField()],'Зарегистрировать проверку',f=>command(f,'verify_task',{outcome:value(f,'outcome')}))));
+   if(q?.can_assign){const reviewDue=date('review_due_on','Срок проверки (необязательно)',q.review_due_on||'');reviewDue.querySelector('input').required=false;reviewDue.querySelector('input').min=d.day;
+    t.append(panel('Переназначить проверяющего',form([pick('reviewer_id','Проверяющий',q.choices.map(y=>[y.id,y.name]),q.reviewer_id),reviewDue,reason(),confirmField()],'Сохранить назначение',f=>command(f,'review_assign_task',{reviewer_id:value(f,'reviewer_id'),review_due_on:value(f,'review_due_on')||null}))));
+   }
+   if(x.can_verify)t.append(panel('Независимая проверка эффекта',form([pick('outcome','Результат',[['effective','Подтверждён'],['ineffective','Не подтверждён'],['insufficient','Недостаточно данных']],'effective'),reason(),confirmField()],'Зарегистрировать проверку',f=>command(f,'verify_task',{outcome:value(f,'outcome')}))));
    if(x.can_cancel)t.append(panel('Отмена',form([reason(),confirmField()],'Отменить поручение',f=>command(f,'cancel_task',{}))));
    hostSet(detail,t);
   };
   taskPanel.append(el('p','Доступно записей: '+d.tasks.total+(d.tasks.restricted?' · часть источников вне текущей цепочки, полная сводка недоступна':'')));
-  taskPanel.append(d.tasks.items.length?table(['Поручение','Исполнитель','Срок','Состояние','Действие'],d.tasks.items.map(x=>[x.title,x.owner,x.due_on,state[x.state]||x.state,button('Карточка поручения',()=>{if(discard())taskDetail(x)})])):empty('Нет доступных поручений.'));
+  taskPanel.append(d.tasks.items.length?table(['Поручение','Исполнитель','Срок','Состояние','Действие'],d.tasks.items.map(x=>[x.title,x.owner,x.due_on,x.result_review?.label||state[x.state]||x.state,button('Карточка поручения',()=>{if(discard())taskDetail(x)})])):empty('Нет доступных поручений.'));
   const paging=el('div',undefined,'row');
   if(offset>0)paging.append(button('Предыдущие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,Math.max(0,offset-d.tasks.limit))}));
   if(offset+d.tasks.limit<d.tasks.total)paging.append(button('Следующие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,offset+d.tasks.limit)}));
