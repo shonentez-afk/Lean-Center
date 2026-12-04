@@ -138,11 +138,11 @@ export function leadershipResultTaskAccess(db,c,id){
  }
  return denied;
 }
-function taskRows(db,c,tree){
+function taskRows(db,c,tree,{recover=false}={}){
  const records=rows(db,"SELECT key,value FROM lc81_meta WHERE key LIKE 'lc9.leadership.task:%' ORDER BY key").filter(r=>JSON.parse(r.value).grant_id===tree.grant.id);
  const visible=[];let restricted=false;
  for(const r of records){
-  const v=visibleTask(db,c,tree,r.key.slice('lc9.leadership.task:'.length),{recover:true});
+  const v=visibleTask(db,c,tree,r.key.slice('lc9.leadership.task:'.length),{recover});
   if(v)visible.push(v);else restricted=true;
  }
  return {visible,restricted};
@@ -197,7 +197,7 @@ export function leadershipManagement(db,c,grantId,offset=0){
  must(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверная страница поручений');
  const probe=uuid(),recipients=tree.first.filter(x=>!!prospectiveRecipient(db,c,tree,x,probe)).map(x=>({person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link)}));
  const result_recipients=resultRecipientRows(db,c,tree);
- const t=taskRows(db,c,tree),sort=t.visible.sort((a,b)=>a.t.due_on.localeCompare(b.t.due_on)||a.t.id.localeCompare(b.t.id));
+ const t=taskRows(db,c,tree,{recover:true}),sort=t.visible.sort((a,b)=>a.t.due_on.localeCompare(b.t.due_on)||a.t.id.localeCompare(b.t.id));
  return {day:c.day,grant_id:tree.grant.id,role:tree.spec.name,branch:tree.spec.branch,subordinate_role:tree.spec.key==='commercial_director'?'Начальник смены или руководитель подразделения':tree.spec.report==='LC81_TWI_SHIFT_HEAD'?'Начальник смены':'Начальник цеха',can_substitute:tree.spec.report==='LC81_TWI_SHIFT_HEAD',
   links:directRows(db,c,tree),candidates:eligible(db,c,tree),substitutions:substitutions(db,c,tree),recipients,result_recipients,tasks:{total:sort.length,offset,limit:50,restricted:t.restricted,items:sort.slice(offset,offset+50).map(v=>taskView(db,c,tree,v,recipients,result_recipients))}};
 }

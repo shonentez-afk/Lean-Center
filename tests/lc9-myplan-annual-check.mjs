@@ -74,12 +74,12 @@ try{
  await s.close();s=await start();assert.equal(detail(auth('demo.shop-01')).result_review.state,'accepted');assert.deepEqual(detail(auth('demo.shop-01')).result_review.history,history);
  check('MP-2A: one task, explicit reviewer, return, resubmission, acceptance, notices, rights, CAS, restart; effectiveness remains separate');
  // MP-2B: exact production-head -> own principal shift-head chain.
- const prod=auth('demo.production'),shiftA=auth('demo.shift-a'),shiftB=auth('demo.shift-b'),commercialShift=auth('demo.com-shift-a');
+ const prod=auth('demo.shop'),shiftA=auth('demo.shift-a'),shiftB=auth('demo.shift-b'),commercialShift=auth('demo.com-shift-a');
  const leader=s.roleDashboardOptions(...prod.args).choices.find(x=>x.profile==='LC81_TWI_PRODUCTION_HEAD'&&x.can_manage);assert(leader,'Missing production management grant');
  const mgmt=()=>s.lc9LeadershipManagement(...prod.args,leader.grant_id,0);
  const aRecipient=mgmt().result_recipients.find(x=>x.person_id===shiftA.person),bRecipient=mgmt().result_recipients.find(x=>x.person_id===shiftB.person);
  assert(aRecipient&&bRecipient,'Missing confirmed direct shift principals');
- assert(aRecipient.reviewers.some(x=>x.id===prod.person));assert(!aRecipient.reviewers.some(x=>x.id===shiftA.person||x.id===commercialShift.person));
+ assert(aRecipient.reviewers.some(x=>x.id===prod.person));assert(aRecipient.reviewers.some(x=>x.id===reviewer.person));assert(!aRecipient.reviewers.some(x=>x.id===shiftA.person||x.id===commercialShift.person));
  const assign={grant_id:leader.grant_id,command:'create_task',request_id:randomUUID(),owner_id:shiftA.person,owner_grant_id:aRecipient.grant_id,title:'MP-2B QA · проверить действующую СОП смены',due_on:'2026-12-08',priority:'normal',result_review:{reviewer_id:prod.person,review_due_on:'2026-12-10',instruction:'Проверить соответствие действующей редакции'}};
  const manage=f=>s.lc9ChangeLeadershipManagement(...prod.args,f);
  await assert.rejects(manage({...assign,request_id:randomUUID(),owner_id:commercialShift.person}),e=>e.status===403);
@@ -100,10 +100,33 @@ try{
  assert.equal(lp(shiftB).length,1);assert.equal(leadFeed(shiftB).length,1);assert.equal(ld(shiftB).result_review.decision,'Указать номер редакции');
  await assert.rejects(s.implementOwnTask(...shiftA.args,{id:leadTask.id,expected_revision:beforeTransfer+1,result:'Чужой результат'}),e=>e.status===403);
  await s.implementOwnTask(...shiftB.args,{id:leadTask.id,expected_revision:ld(shiftB).rev,result:'Номер редакции указан'});
- assert.equal(lp(prod).length,1);assert.equal(leadFeed(prod).length,1);await lc(prod,'review_accept',{note:'Принято'});
+ assert.equal(lp(prod).length,1);assert.equal(leadFeed(prod).length,1);
+ // Reassign the submitted result to the independently entitled production
+ // trainer. The issuer has a separate UNIT_HEAD grant, which must not let
+ // them decide the result after they are no longer the designated reviewer.
+ const reassign={grant_id:leader.grant_id,command:'review_assign_task',id:leadTask.id,expected_revision:ld(prod).rev,reviewer_id:reviewer.person,review_due_on:'2026-12-11',note:'Независимая проверка внутренним тренером'};
+ await assert.rejects(manage({...reassign,reviewer_id:outsider.person}),e=>e.status===403);
+ await assert.rejects(manage({...reassign,reviewer_id:shiftA.person}),e=>e.status===403);
+ const oldNotice=leadFeed(prod)[0].id;
+ const reassigned=await manage(reassign);assert.equal(reassigned.id,leadTask.id);assert.equal(reassigned.rev,reassign.expected_revision+1);
+ await assert.rejects(manage(reassign),e=>e.status===409);
+ assert.equal(lp(prod).length,0);assert.equal(leadFeed(prod).length,0);assert.throws(()=>s.resolveNotification(...prod.args,oldNotice),e=>e.status===404);
+ assert.equal(lp(reviewer).length,1);assert.equal(lp(reviewer)[0].date,'2026-12-11');assert.equal(leadFeed(reviewer).length,1);assert(ld(reviewer).result_review.can_decide);
+ await assert.rejects(s.changeTask(...prod.args,{id:leadTask.id,expected_revision:reassigned.rev,command:'review_accept',fields:{note:'Прежний проверяющий'}}),e=>e.status===403);
+ // Immediate revocation, with the result itself and its journal retained.
+ const access=auth('demo.access'),consoleView=s.lc9Console(...access.args);
+ const trainerGrant=consoleView.grants.find(g=>g.person_id===reviewer.person&&g.can_revoke&&g.state==='active'&&g.scope.kind==='unit_tree');
+ assert(trainerGrant,'Missing independently revocable trainer grant');
+ const revoked=await s.lc9ConsoleRevoke(...access.args,{grant_id:trainerGrant.id,expected_policy_revision:trainerGrant.policy_revision,note:'MP-2B QA: отзыв проверяющего',confirmed:true});assert.equal(revoked.state,'revoked');
+ assert.throws(()=>ld(reviewer),e=>e.status===404);assert.equal(leadFeed(reviewer).length,0);
+ await assert.rejects(s.changeTask(...reviewer.args,{id:leadTask.id,expected_revision:reassigned.rev,command:'review_accept',fields:{note:'После отзыва'}}),e=>e.status===403);
+ assert.equal(ld(shiftB).result_review.state,'submitted');assert(!ld(shiftB).result_review.reviewer_live);
+ const repaired=await manage({...reassign,expected_revision:reassigned.rev,reviewer_id:prod.person,note:'Назначение действующего проверяющего после отзыва'});
+ assert.equal(repaired.id,leadTask.id);assert.equal(lp(prod).length,1);assert.equal(leadFeed(prod).length,1);assert.notEqual(leadFeed(prod)[0].id,oldNotice);
+ await lc(prod,'review_accept',{note:'Принято'});
  assert.equal(ld(shiftB).result_review.state,'accepted');assert.equal(ld(prod).verification.length,0);assert.equal(lp(shiftB).length,1);assert.equal(lp(shiftB)[0].pending,false);assert.equal(lp(prod)[0].pending,false);assert.equal(leadFeed(prod).length,0);
  const leadHistory=ld(shiftB).result_review.history;
- assert.equal(leadHistory.filter(x=>x.command==='handoff').length,1);assert.equal(leadHistory.filter(x=>x.command==='implement').length,2);
+ assert.equal(leadHistory.filter(x=>x.command==='handoff').length,1);assert.equal(leadHistory.filter(x=>x.command==='implement').length,2);assert.equal(leadHistory.filter(x=>x.command==='review_assign').length,2);
  await s.close();s=await start();assert.equal(ld(auth('demo.shift-b')).result_review.state,'accepted');assert.deepEqual(ld(auth('demo.shift-b')).result_review.history,leadHistory);
- check('MP-2B: dedicated exact production/shift task, neighbor and commercial denial, return, handoff, resubmission, acceptance, no automatic effectiveness, same ID and restart');
+ check('MP-2B: dedicated exact production/shift task, neighbor and commercial denial, return, handoff, resubmission, reviewer reassignment, revocation, repair, acceptance, no automatic effectiveness, same ID and restart');
 }finally{if(s)await s.close();mock.timers.reset();await fs.rm(root,{recursive:true,force:true});}
