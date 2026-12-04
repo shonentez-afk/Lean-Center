@@ -974,10 +974,34 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const subGrant=await ok('lc9/access-request/change',admin.cookie,{id:subReq.id,expected_revision:subReq.rev,command:'approve',note:'Отдельное подтверждение замещающей смены'});
   assert.equal((await mgmt(lp)).substitutions.current.find(x=>x.id===substitution.id).effective,true);
   assert.deepEqual((await leadEvidence(lp,'managed_shifts','fact')).items.map(x=>x.source.id).sort(),[ps.binding,otherPs.binding].sort(),'A substitute is not a second primary shift');
+  // MP-3: the same composition may be signed by the principal or a
+  // separately approved substitute, never by the neighbor's own shift grant.
+  await leadLink(shiftWorker,primary);
+  const shiftMP3=await ok('training/plan-create',reviewer.cookie,{title:'MP-3 QA · состав производственной смены',from:saved.day,to:saved.day,rows:[{id:shiftTraining.id,rev:shiftTraining.rev}]});
+  const shiftMP3Rows=async x=>(await ok('calendar/view?mode=plan&from='+saved.day.slice(0,8)+'01&to='+plus(saved.day,30),x.actual.cookie)).items.filter(t=>t.route?.id===shiftMP3.id);
+  const shiftMP3Detail=(grant_id)=>'training/plan-detail?'+new URLSearchParams({id:shiftMP3.id,stage:'responsible',grant_id});
+  const ownVote=await shiftMP3Rows(lh),subVote=await shiftMP3Rows(lo);
+  assert.equal(ownVote.length,1);assert.equal(ownVote[0].route.grant_id,lh.approved.grant_id);
+  assert.equal(subVote.length,1);assert.equal(subVote[0].route.grant_id,subGrant.grant_id);
+  assert.equal((await shiftMP3Rows(lch)).length,0);
+  assert.equal((await req(shiftMP3Detail(lo.approved.grant_id),lo.actual.cookie)).status,404);
+  assert.deepEqual((await ok(shiftMP3Detail(subGrant.grant_id),lo.actual.cookie)).rows.map(x=>x.id),[shiftTraining.id]);
   const subClose={id:substitution.id,expected_revision:substitution.rev,valid_to:saved.day,note:'Последний день замещения'};
   await manage(lp,'close_substitute',subClose);assert.equal((await attemptManage(lp,'close_substitute',subClose)).status,409);
   assert.equal((await mgmt(lp)).substitutions.current.find(x=>x.id===substitution.id).valid_to,saved.day);
   assert.equal((await req('lc9/access-request',head.cookie,{...leadPacket(other,'SHIFT_HEAD',shiftScope(ps)),valid_to:plus(saved.day,1)})).status,422);
+  mock.timers.enable({apis:['Date'],now:Date.parse(plus(saved.day,1)+'T12:00:00Z')});
+  try{
+   assert.equal(s.calendarWorkspace(lo.account.id,lo.actual.user.credential_revision,{mode:'plan',from:saved.day,to:plus(saved.day,30)}).items.filter(t=>t.route?.id===shiftMP3.id).length,0);
+   assert.throws(()=>s.productionPlanApprovalDetail(lo.account.id,lo.actual.user.credential_revision,{id:shiftMP3.id,stage:'responsible',grant_id:subGrant.grant_id}),e=>e.status===404);
+  }finally{mock.timers.reset()}
+  if(nativeBrowser)await nativeBrowser.approveNativePlan({login:lh.name,password:lh.account.issued_password,id:shiftMP3.id,width:390,stage:'responsible',grantId:lh.approved.grant_id});else await ok('lc9/shift-plan-approve',lh.actual.cookie,{grant_id:lh.approved.grant_id,id:shiftMP3.id,note:'Первое согласование смены'});
+  assert.equal((await shiftMP3Rows(lh)).length,0);assert.equal((await shiftMP3Rows(lo)).length,0);
+  const headMP3=(await ok('calendar/view?mode=plan&from='+saved.day+'&to='+plus(saved.day,30),head.cookie)).items.filter(x=>x.route?.id===shiftMP3.id);
+  assert.equal(headMP3.length,1);assert.equal(headMP3[0].route.stage,'head');
+  assert.equal((await ok('training/plan-approve',head.cookie,{id:shiftMP3.id,kind:'head',note:'Второе согласование смены'})).status,'approved');
+  assert((await ok('training/detail?id='+shiftTraining.id,reviewer.cookie)).approved);
+  console.log('LC9_MP3_SHIFT_EXACT_PLAN_SUBSTITUTE_EXPIRY_AND_TWO_VOTES_OK');
   for(const x of [lp,lh,lo]){
    const r=await ok('lc9/access-request',head.cookie,leadPacket(x.p,'EMPLOYEE',{kind:'self'}));
    await ok('lc9/access-request/change',admin.cookie,{id:r.id,expected_revision:r.rev,command:'approve',note:'Отдельный личный доступ к собственным задачам и плану'});
@@ -1218,7 +1242,13 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   // Verify a past due date before the second signature, without moving or
   // mutating the real clock of the test fixture.
   mock.timers.enable({apis:['Date'],now:Date.parse(plus(saved.day,1)+'T12:00:00Z')});
-  try{await noWork()}finally{mock.timers.reset()}
+  try{
+   for(const [x,role] of [[localTeacher,'teaching'],[localLearner,'learning']]){
+    const p=s.calendarWorkspace(x.account.id,x.actual.user.credential_revision,{mode:'plan',from:saved.day.slice(0,8)+'01',to:plus(saved.day,30)});
+    assert(!p.items.some(v=>v.route?.id===localTraining.id));assert(!p.training_roles[role].items.some(v=>v.id===localTraining.id));
+   }
+   assert(!s.notificationFeed(localLearner.account.id,localLearner.actual.user.credential_revision,{filter:'actions',limit:50}).items.some(v=>v.route?.id===localTraining.id));
+  }finally{mock.timers.reset()}
   if(nativeBrowser)await nativeBrowser.approveNativePlan({login:'first-head',password:firstSecrets['first-head'],id:mp3.id,width:390,stage:'head'});else await ok('training/plan-approve',head.cookie,{id:mp3.id,kind:'head',note:'Второе согласование'});
   assert.equal((await mp3rows(head,mp3.id)).length,0);assert.equal((await req(mp3url('head'),head.cookie)).status,404);
   for(const [u,role] of [[localTeacher.actual,'teaching'],[localLearner.actual,'learning']]){
@@ -2143,6 +2173,11 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[scales[0].id]).map(r=>[r.value,r.label]),CORPORATE_SCALE_LEVELS);
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
     assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'},{id:localTraining.id,state:'in_progress'}].sort((a,b)=>a.id.localeCompare(b.id)));
+    for(const [plan,assignment] of [[shiftMP3,shiftTraining],[mp3,localTraining]]){
+     assert.equal(one(db,'SELECT count(*) n FROM lc81_production_plan_row WHERE plan_id=? AND assignment_id=?',[plan.id,assignment.id]).n,1);
+     assert(one(db,'SELECT approved_at FROM lc81_production_plan WHERE id=?',[plan.id]).approved_at);
+     assert.equal(one(db,"SELECT count(*) n FROM change_event WHERE entity_type='training_assignment' AND entity_id=? AND json_extract(payload_json,'$.command')='approve'",[assignment.id]).n,1);
+    }
     assert.deepEqual(rows(db,"SELECT code FROM business_role WHERE code LIKE 'LC81_TWI_%' ORDER BY code").map(x=>x.code),['EMPLOYEE','TRAINEE','INSTRUCTOR','INTERNAL_TRAINER','LINE_MANAGER','SHIFT_HEAD','UNIT_HEAD','HR','CHANGE_AGENT','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','SOP_AUTHOR','OBSERVER','INSTRUCTOR_STATUS_REGISTRAR','TWI_PORTAL_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_EFFECT_PLANNER','TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER'].map(k=>'LC81_TWI_'+k).sort());
     console.log('LC95_CLEAN6K_NATIVE_PRESET_CATALOGUE_24_OK');
     assert.equal(one(db,'SELECT count(*) n FROM economic_effect WHERE id=? AND action_id=?',[effect.id,leadTask.id]).n,1);

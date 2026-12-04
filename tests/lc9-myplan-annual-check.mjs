@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mock} from 'node:test';
 import {openSecureQA} from '../server/lc81/store.mjs';
+import {januaryPlans,people,operations} from '../tools/lc9-demo-plan.mjs';
 const source=path.resolve(process.argv[2]||'');
 assert(process.argv.length===3&&/^lc9-demo-/.test(path.basename(source)),'Use a fresh synthetic demo directory');
 const accounts=JSON.parse(await fs.readFile(path.join(source,'private-logins.json'),'utf8'));
@@ -79,6 +80,43 @@ try{
  const mgmt=()=>s.lc9LeadershipManagement(...prod.args,leader.grant_id,0);
  const aRecipient=mgmt().result_recipients.find(x=>x.person_id===shiftA.person),bRecipient=mgmt().result_recipients.find(x=>x.person_id===shiftB.person);
  assert(aRecipient&&bRecipient,'Missing confirmed direct shift principals');
+ // MP-3: resolve a January draft from the actual native candidate list.
+ // The scenario manifest identifies participants, not runtime IDs.
+ const fixturePlan=januaryPlans.find(x=>x.instructor==='demo.shop-02');assert(fixturePlan&&fixturePlan.responsible==='demo.shift-b'&&fixturePlan.head==='demo.shop');
+ const name=login=>people.find(p=>p.login===login)?.name;
+ const learnerMP3=auth(fixturePlan.learner),teacherMP3=auth(fixturePlan.instructor);
+ const candidatesMP3=s.productionPlans(...reviewer.args).candidates.filter(t=>t.assigned_on===fixturePlan.assigned_on&&t.due_on===fixturePlan.due_on&&t.trainee===name(fixturePlan.learner)&&t.instructor===name(fixturePlan.instructor)&&t.operation===operations.find(o=>o.key===fixturePlan.operation)?.name);
+ assert.equal(candidatesMP3.length,1,'Exact January draft candidate');const rowMP3=candidatesMP3[0];
+ const planMP3=a=>s.calendarWorkspace(...a.args,query);
+ const noticesMP3=()=>{let cursor=null,items=[];do{const p=s.notificationFeed(...learnerMP3.args,{filter:'actions',limit:50,cursor});items.push(...p.items);cursor=p.next_cursor;}while(cursor);return items.filter(n=>n.route?.id===rowMP3.id)};
+ const noTrainingMP3=()=>{
+  for(const [a,role] of [[teacherMP3,'teaching'],[learnerMP3,'learning']]){
+   const p=planMP3(a);assert(!p.items.some(v=>v.route?.id===rowMP3.id));assert(!p.training_roles[role].items.some(v=>v.id===rowMP3.id));assert(!s.trainingDetail(...a.args,rowMP3.id).approved);
+  }
+  assert.equal(noticesMP3().length,0);
+ };
+ noTrainingMP3();
+ const composition=await s.createProductionPlan(...reviewer.args,{title:'MP-3 QA · январский состав смены',from:rowMP3.assigned_on,to:rowMP3.due_on,rows:[{id:rowMP3.id,rev:rowMP3.rev}]});
+ const voteMP3=a=>planMP3(a).items.filter(t=>t.route?.id===composition.id);
+ const detailMP3=(a,stage,grant_id=null)=>s.productionPlanApprovalDetail(...a.args,{id:composition.id,stage,grant_id});
+ const firstVote=voteMP3(shiftB);assert.equal(firstVote.length,1);assert.equal(firstVote[0].route.grant_id,bRecipient.grant_id);assert(!firstVote[0].overdue);
+ assert.equal(voteMP3(shiftA).length,0);assert.equal(voteMP3(prod).length,0);assert.throws(()=>detailMP3(shiftA,'responsible',aRecipient.grant_id),e=>e.status===404);
+ assert.deepEqual(detailMP3(shiftB,'responsible',bRecipient.grant_id).rows.map(t=>t.id),[rowMP3.id]);
+ await assert.rejects(s.approveProductionPlan(...prod.args,{id:composition.id,kind:'head',note:'Преждевременная подпись'}),e=>e.status===409);
+ noTrainingMP3();await s.lc9ApproveShiftPlan(...shiftB.args,{id:composition.id,grant_id:bRecipient.grant_id,note:'Первое согласование смены'});
+ noTrainingMP3();assert.equal(voteMP3(shiftB).length,0);assert.throws(()=>detailMP3(shiftB,'responsible',bRecipient.grant_id),e=>e.status===404);
+ assert.equal(voteMP3(prod).length,1);assert.equal(voteMP3(prod)[0].route.stage,'head');
+ assert.deepEqual(detailMP3(prod,'head').rows.map(t=>t.id),[rowMP3.id]);
+ time(new Date(Date.parse(rowMP3.due_on+'T00:00:00Z')+86400000).toISOString().slice(0,10));
+ try{noTrainingMP3()}finally{time('2026-12-03')}
+ const signedMP3=await s.approveProductionPlan(...prod.args,{id:composition.id,kind:'head',note:'Второе согласование'});
+ assert.equal(signedMP3.status,'approved');assert.equal(voteMP3(prod).length,0);
+ for(const [a,role] of [[teacherMP3,'teaching'],[learnerMP3,'learning']]){
+  const d=s.trainingDetail(...a.args,rowMP3.id),p=planMP3(a);assert(d.approved);assert.equal(d.rev,rowMP3.rev+1);assert.equal(p.training_roles[role].items.filter(t=>t.id===rowMP3.id).length,1);assert.equal(p.items.filter(t=>t.route?.id===rowMP3.id&&t.pending).length,1);
+ }
+ const noticeMP3=noticesMP3();assert.equal(noticeMP3.length,1);await s.runNotificationBackground();assert.deepEqual(noticesMP3().map(n=>n.id),[noticeMP3[0].id]);
+ await s.close();s=await start();assert(s.trainingDetail(...auth(fixturePlan.learner).args,rowMP3.id).approved);assert.equal(noticesMP3().length,1);
+ check('MP-3: January shift composition, exact active votes, no preapproval work even after due date, same assignment and one notice after second signature and restart');
  assert(aRecipient.reviewers.some(x=>x.id===prod.person));assert(aRecipient.reviewers.some(x=>x.id===reviewer.person));assert(!aRecipient.reviewers.some(x=>x.id===shiftA.person||x.id===commercialShift.person));
  const assign={grant_id:leader.grant_id,command:'create_task',request_id:randomUUID(),owner_id:shiftA.person,owner_grant_id:aRecipient.grant_id,title:'MP-2B QA · проверить действующую СОП смены',due_on:'2026-12-08',priority:'normal',result_review:{reviewer_id:prod.person,review_due_on:'2026-12-10',instruction:'Проверить соответствие действующей редакции'}};
  const manage=f=>s.lc9ChangeLeadershipManagement(...prod.args,f);
