@@ -70,7 +70,7 @@ import {directoryPeople} from '../../src/modules/master-data/people-directory.js
 import {photoDescriptor,extractPhoto} from './sop-photo.mjs';
 import {notificationsEnabled,notificationFeed,resolveNotification,readNotification,readAllNotifications,checkNotificationIntegrity} from './notifications.mjs';
 import {domainEventWatermark,captureDomainNotices,checkDomainNoticeIntegrity} from './domain-notices.mjs';
-import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity,changeSopReviewCycle,linkSopReviewDraft} from './sop-review-owner.mjs';
+import {ownSopReviewAvailable,sopReviewCalendar,sopReviewOwnerInfo,sopReviewHistory,assignSopReviewOwner,sopReviewStatus,checkSopReviewOwnerIntegrity,changeSopReviewCycle,linkSopReviewDraft} from './sop-review-owner.mjs';
 import {pushDevices,registerPushDevice,revokePushDevice,queuePushTest,setPushPolicy,pushAdminStatus,pushNeedsRecovery,recoverPush,stalePushDevices,retireStalePushDevices,discoverPush,enqueuePush,pushReady,claimPush,recheckPush,releaseChangedPush,finishPush,checkPushIntegrity} from './web-push.mjs';
 import {sendWebPush} from './web-push-transport.mjs';
 import {sendSmtp} from './email-transport.mjs';
@@ -1844,7 +1844,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
     const rev=history?projectView(db,a,'sop.read_history',history.data,d):(pub||entry.data);
     const origin=readableFrvOrigin(db,v,id),approval=approvalAccess(db,a,d);
     const familiarization=approval.personId?familiarizationList(db,approval,{kind:'visible',revision_id:id},false):null;
-    return {day:d,revision:rev,versions,measured,review_owner:sopReviewOwnerInfo(db,access,v,approval,id),can_familiarization:!!familiarization?.registered,origin:origin?publicFrvOrigin(origin):null,evaluations:sopEvaluationsForRevision(db,access,id),can_evaluation:access.permissions.includes('sop.evaluation.read')&&!!history,can_effectiveness:canEffect,can_rollout:canReadRollout(db,access,id),can_preview_draft:!!history&&rev.state==='draft'&&approval.coordinate(id),can_public:!!effective&&v.allows('sop.read_public','sop.read_effective',id),can_steps:!!v.read('sop.read_steps',id),can_twi:!!pub?.can_twi,can_linked_frv:!!pub?.can_linked_frv};
+    return {day:d,revision:rev,versions,measured,review_owner:sopReviewOwnerInfo(db,access,v,approval,id),review_history:sopReviewHistory(db,access,v,approval,id),can_familiarization:!!familiarization?.registered,origin:origin?publicFrvOrigin(origin):null,evaluations:sopEvaluationsForRevision(db,access,id),can_evaluation:access.permissions.includes('sop.evaluation.read')&&!!history,can_effectiveness:canEffect,can_rollout:canReadRollout(db,access,id),can_preview_draft:!!history&&rev.state==='draft'&&approval.coordinate(id),can_public:!!effective&&v.allows('sop.read_public','sop.read_effective',id),can_steps:!!v.read('sop.read_steps',id),can_twi:!!pub?.can_twi,can_linked_frv:!!pub?.can_linked_frv};
    });
   },
   changeSopReviewCycle(actor,revision,f){return mutate(db=>{const a=checkedAccount(db,actor,revision),d=day(db);return changeSopReviewCycle(db,trainingAccess(db,a,d),libraryAccess(db,a,d),approvalAccess(db,a,d),f)})},

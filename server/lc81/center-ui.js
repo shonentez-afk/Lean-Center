@@ -249,7 +249,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const dest=documentField?matches[0][documentField]?.route:matches[0].route;
     if(!dest||documentField&&!sameEvidenceRoute(dest,row[documentField]?.route)){body.replaceChildren(empty('Связь с исходной записью изменилась.'),button('Обновить список',refresh));return}
     const target=el('div');body.replaceChildren(target);
-    const opened=await openLinked(target,dest,{documentView:!!documentField,action:documentField?null:actionFor(row)[1],planStage:row.route?.stage,onSaved:refresh});
+    const opened=await openLinked(target,dest,{documentView:!!documentField,action:documentField?null:actionFor(row)[1],planStage:row.route?.stage,onSaved:row.route?.review_cycle?()=>refresh(row.key):refresh});
     if(!opened&&g===generation&&root.isConnected)body.replaceChildren(empty('Не удалось открыть выбранное дело.'));
    }catch(e){if(g===generation&&root.isConnected)body.replaceChildren(empty('Источник недоступен. Обновите список.'))}
   }
@@ -268,16 +268,16 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    detail.replaceChildren(button('← Назад к списку',()=>{if(discard()){returnList();origin?.focus()}},'lcux-quiet'),body);
    if(narrow())detail.scrollIntoView({block:'start'});
   }
-  function draw(){
+  function draw(preferredKey=null){
    returnList();const sets=groups(data);if(!sets.some(x=>x.id===selected))selected=sets[0].id;
    tabs.replaceChildren(...sets.map(x=>{const b=button(x.title+' · '+x.items.filter(y=>y.pending).length,()=>{if(discard()){selected=x.id;draw()}},'lcux-tab');b.setAttribute('aria-pressed',String(x.id===selected));return b}));
    const items=sets.find(x=>x.id===selected).items.filter(x=>filter==='all'||filter==='open'&&x.pending||filter==='late'&&x.overdue||filter==='history'&&!x.pending).sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key));
-   queue.replaceChildren();let first=null;
-   for(const x of items){const n=el('div',undefined,'lcux-row');n.dataset.key=x.key;if(x.overdue)n.dataset.late='1';const b=button('',()=>{if(discard())preview(x,b)},'lcux-row-info');b.append(el('strong',x.title),el('small',[dateText(x.date),x.owner,x.overdue?'Просрочено':state[x.state]||x.state].filter(Boolean).join(' · ')));n.append(b);queue.append(n);first??=[x,b]}
+   queue.replaceChildren();let first=null,preferred=null;
+   for(const x of items){const n=el('div',undefined,'lcux-row');n.dataset.key=x.key;if(x.overdue)n.dataset.late='1';const b=button('',()=>{if(discard())preview(x,b)},'lcux-row-info');b.append(el('strong',x.title),el('small',[dateText(x.date),x.owner,x.overdue?'Просрочено':state[x.state]||x.state].filter(Boolean).join(' · ')));n.append(b);queue.append(n);first??=[x,b];if(x.key===preferredKey)preferred=[x,b]}
    if(!items.length)queue.append(empty('Нет дел за выбранный период'));
-   if(first&&!narrow())preview(...first);
+   if(preferred)preview(...preferred);else if(first&&!narrow())preview(...first);
   }
-  async function refresh(){if(!discard())return;const g=++generation;const next=await read();if(g!==generation)return;data=next;draw();}
+  async function refresh(preferredKey=null){if(!discard())return;const g=++generation;const next=await read();if(g!==generation)return;data=next;draw(preferredKey);}
   const f=pick('filter','Показать',[['open','Открытые'],['late','Просроченные'],['history','Завершённые'],['all','Все']],filter);f.querySelector('select').addEventListener('change',()=>{if(discard()){filter=f.querySelector('select').value;draw()}else f.querySelector('select').value=filter});
   const setPeriod=key=>async()=>{if(!discard())return;period=key==='upcoming'?upcoming(data?.day||today()):planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
   toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Ближайшие 30 дней',setPeriod('upcoming')),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
