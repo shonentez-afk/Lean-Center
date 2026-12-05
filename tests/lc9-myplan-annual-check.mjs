@@ -182,7 +182,7 @@ try{
  const freshRemark=await s.submitRemark(...ra.args,{id:draft.id,expected_revision:draft.rev,description:'MP-4 QA: отдельная проверка изображения',photo:null});
  const rid=freshRemark.id,rd=a=>s.remarkDetail(...a.args,rid),assignRemark=(a,d,who,note='Явная передача разбора')=>s.assignRemark(...a.args,{id:rid,expected_revision:d.rev,expected_assignment_id:d.routing?.assignment_id??null,account_id:who,note});
  const decide=(a,d,command,note=null,task=null)=>s.changeRemark(...a.args,{id:rid,expected_revision:d.rev,assignment_id:d.routing?.assignment_id??null,command,note,task});
- const initial= [rd(rt),rd(rh)],signals=[];
+ const initialRemarkClaims=[rd(rt),rd(rh)],signals=[];
  for(const a of [rt,rh]){
   assert(s.remarkList(...a.args).items.some(t=>t.id===rid));assert(rd(a).can_take&&!rd(a).can_assign&&!rd(a).can_review);assert.equal(activeRemark(a,rid).length,0);
   const list=remarkFeed(a,rid);assert.equal(list.length,1);assert.equal(list[0].kind,'remark_received');assert(!list[0].pending&&!list[0].read_at);signals.push(list[0]);
@@ -200,7 +200,7 @@ try{
  await s.readNotification(...rt.args,{id:signals[0].id});assert(remarkFeed(rt,rid)[0].read_at);assert(!remarkFeed(rh,rid)[0].read_at);
  assert(rd(rt).can_take&&rd(rh).can_take);assert.equal(activeRemark(rt,rid).length,0);assert.equal(activeRemark(rh,rid).length,0);
  // Competing writes use the same remark revision and null assignment.
- const results=await Promise.allSettled([decide(rt,initial[0],'take'),decide(rh,initial[1],'take')]);
+ const results=await Promise.allSettled([decide(rt,initialRemarkClaims[0],'take'),decide(rh,initialRemarkClaims[1],'take')]);
  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);const loss=results.find(x=>x.status==='rejected');assert.equal(loss.reason.status,409);
  const index=results.findIndex(x=>x.status==='fulfilled'),winner=[rt,rh][index],loser=[rt,rh][1-index],started=results[index].value;
  assert.equal(started.state,'review');assert.equal(started.rev,freshRemark.rev+1);assert.equal(started.reviewer_history.length,1);assert(started.routing.mine);
@@ -230,10 +230,10 @@ try{
  // on the separate original remark. Only the current owner can transfer.
  const seedDetail=a=>s.remarkDetail(...a.args,seedRemark.id),seedAssign=(a,d,target,note)=>s.assignRemark(...a.args,{id:seedRemark.id,expected_revision:d.rev,expected_assignment_id:d.routing.assignment_id,account_id:target.id,note});
  const oldSeed=seedDetail(rt);await assert.rejects(seedAssign(rh,seedDetail(rh),rh,'Чужое назначение'),e=>e.status===403);
- const handed=await seedAssign(rt,oldSeed,rh,'Передать руководителю склада');assert(handed.can_review);assert.equal(handed.rev,oldSeed.rev);assert.equal(handed.reviewer_history.length,2);
+ const handed=await seedAssign(rt,oldSeed,rh,'Передать руководителю склада');assert(!handed.can_review);assert(seedDetail(rh).can_review);assert.equal(handed.rev,oldSeed.rev);assert.equal(handed.reviewer_history.length,2);
  assert.equal(activeRemark(rt,seedRemark.id).length,0);assert.equal(activeRemark(rh,seedRemark.id).length,1);assert.throws(()=>s.remarkDetail(...rt.args,seedRemark.id,oldSeed.routing.assignment_id),e=>e.status===404);
  const assignmentNotice=remarkFeed(rh,seedRemark.id,'actions')[0];assert(assignmentNotice);
- const handedBack=await seedAssign(rh,handed,rt,'Передать обратно тренеру');assert(handedBack.can_review);assert.equal(handedBack.reviewer_history.length,3);
+ const handedBack=await seedAssign(rh,seedDetail(rh),rt,'Передать обратно тренеру');assert(!handedBack.can_review);assert(seedDetail(rt).can_review);assert.equal(handedBack.reviewer_history.length,3);
  assert.throws(()=>s.resolveNotification(...rh.args,assignmentNotice.id),e=>e.status===404);
  const seedSignal=remarkFeed(rt,seedRemark.id).find(x=>x.kind==='remark_received');assert(seedSignal);
  const seedNotice=remarkFeed(rt,seedRemark.id,'actions')[0],seedCard=seedDetail(rt);assert(seedNotice);
