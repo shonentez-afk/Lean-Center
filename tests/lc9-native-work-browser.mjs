@@ -1869,6 +1869,54 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await fn(page,content,view);assert.deepEqual(errors,[]);
   }finally{await ctx.close()}
  }
+ // MP-5: exact live review source, native editor, and return to the
+ // selected obligation. Closing the editor without saving never creates a revision.
+ async function reviewSopFromPlan({login,password,id,cycle,width,command}){
+  let saved=null;
+  await signerBrowser(login,password,width,async(page,content,view)=>{
+   const matches=view.items.filter(x=>x.route?.type==='sop'&&x.route.id===id&&x.route.review_cycle===cycle&&x.pending);
+   assert.equal(matches.length,1);const item=matches[0];
+   const summary=await selectPlanItem(content,item);
+   const [fresh,opened]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',from:view.from,to:view.to}),wait(page,'library/card','GET',{id}),summary.getByRole('button',{name:'Пересмотреть СОП',exact:true}).click()]);
+   assert.equal((await checked(fresh)).items.filter(x=>x.key===item.key).length,1);
+   let before=await checked(opened);assert.equal(before.review_owner.cycle.id,cycle);
+   const record=content.locator('.lcux-record'),review=record.getByRole('heading',{name:'Пересмотр СОП',exact:true}).locator('xpath=..');
+   await review.waitFor();await ready(page);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   if(before.review_owner.cycle.can_take){
+    const c=before.review_owner.cycle;
+    const [taken,reopened]=await Promise.all([wait(page,'library/review-cycle','POST'),wait(page,'library/card','GET',{id}),review.getByRole('button',{name:'Взять в работу',exact:true}).click()]);
+    assert.deepEqual(taken.request().postDataJSON(),{revision_id:id,cycle_id:cycle,expected_revision:c.rev,expected_owner_revision:before.review_owner.rev,command:'take',fields:{}});
+    assert.equal((await checked(taken)).state,'in_progress');before=await checked(reopened);assert.equal(before.review_owner.cycle.state,'in_progress');
+   }
+   assert(before.review_owner.cycle.can_revise);assert(!before.review_owner.cycle.revision_in_progress);
+   const openedEditor=wait(page,'library/open','POST');
+   await review.getByRole('button',{name:'Начать новую редакцию',exact:true}).click();
+   const response=await openedEditor,d=await checked(response),raw=JSON.parse(d.text);
+   assert.equal(d.context.command,'revise');assert.equal(d.context.revision_id,id);assert.equal(d.context.id,before.revision.document_id);
+   assert.deepEqual(response.request().postDataJSON(),d.context);
+   const {host,editor}=await waitLibraryEditor(page);
+   const step=raw.constructor.steps[0];assert(step.hasPhoto);
+   assert.equal(await editor.locator('[data-step-field=action]').first().inputValue(),step.action);
+   assert(await editor.evaluate(()=>state.steps[0].hasPhoto&&!!state.steps[0].imageData));
+   if(command==='cancel-editor'){
+    await closeLibraryEditor(page,host);await review.getByRole('button',{name:'Начать новую редакцию',exact:true}).waitFor();return;
+   }
+   assert.equal(command,'save-editor');
+   await editor.locator('#lc-editor-send').click();
+   const preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');await preview.waitFor();
+   const [saveResponse,planResponse]=await Promise.all([wait(page,'library/save','POST'),wait(page,'calendar/view','GET',{mode:'plan'}),preview.getByRole('button',{name:'Создать новую редакцию',exact:true}).click()]);
+   saved=await checked(saveResponse);assert.equal(saved.id,d.context.id);assert.notEqual(saved.revision_id,id);assert.equal(saved.state,'draft');
+   const sent=saveResponse.request().postDataJSON(),copy=JSON.parse(sent.text);
+   assert.deepEqual(sent.context,d.context);assert.equal(sent.expected_revision,d.expected_revision);assert.equal(copy.constructor.steps.length,raw.constructor.steps.length);
+   assert.equal(copy.constructor.steps[0].action,step.action);assert.equal(copy.constructor.steps[0].reason,step.reason);assert(copy.constructor.steps[0].hasPhoto);
+   const after=await checked(planResponse);assert.equal(after.items.filter(x=>x.key===item.key&&x.pending).length,1);
+   await host.waitFor({state:'detached'});await ready(page);
+   await content.locator('.lcux-row[data-selected="1"][data-key="'+item.key+'"]').waitFor();assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+  });
+  console.log('LC9_MP5_NATIVE_REVIEW_EDITOR_RETURN_OK',width,command);
+  return saved;
+ }
  // MP-4: exact remark assignment from the personal queue, with native
  // decision controls and server responses, not a second local task.
  async function resolveNativeRemark({login,password,id,width,command,reason=null}){
@@ -2102,5 +2150,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,reviewSopFromPlan,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
