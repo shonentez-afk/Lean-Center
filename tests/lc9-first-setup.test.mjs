@@ -1854,9 +1854,28 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await libraryDenied(currentReviewOwner,'library/open',revisePacket);
   const openedCorrection=await ok('library/open',currentLocalAuthor.cookie,revisePacket),correction=JSON.parse(openedCorrection.text);
   correction.constructor.steps[0].action+=' (уточнение QA)';
-  const corrected=await ok('library/save',currentLocalAuthor.cookie,{request_id:randomUUID(),context:revisePacket,expected_revision:openedCorrection.expected_revision,title:localSopTitle,code:null,observed_at:null,text:JSON.stringify(correction)});
-  assert.equal(corrected.revision_id,plannedCase.id);assert.equal(corrected.id,plannedCase.document);
+  const correctionPacket={request_id:randomUUID(),context:revisePacket,expected_revision:openedCorrection.expected_revision,title:localSopTitle,code:null,observed_at:null,text:JSON.stringify(correction)};
+  // A modified transfer with its original checksum must fail closed.
+  const tampered=await req('library/save',currentLocalAuthor.cookie,correctionPacket);
+  assert.equal(tampered.status,422);assert.match((await tampered.json()).error,/Контрольная сумма переносимого СОП не совпадает/);
+  const untouched=await ok('library/open',currentLocalAuthor.cookie,revisePacket);
+  assert.equal(untouched.expected_revision,openedCorrection.expected_revision);assert.equal(untouched.text,openedCorrection.text);
+  // Serialize the same four-field transfer base as the native constructor.
+  // Never reuse a stale content digest or fabricate a new approval.
+  const transferBase={schemaVersion:correction.schemaVersion,document:correction.document,constructor:correction.constructor,photoAssets:correction.photoAssets};
+  const correctedText=JSON.stringify({...transferBase,integrity:{algorithm:'SHA-256',sha256:createHash('sha256').update(JSON.stringify(transferBase),'utf8').digest('hex')}});
+  const corrected=await ok('library/save',currentLocalAuthor.cookie,{...correctionPacket,request_id:randomUUID(),text:correctedText});
+  assert.equal(corrected.revision_id,plannedCase.id);assert.equal(corrected.id,plannedCase.document);assert.equal(corrected.rev,openedCorrection.expected_revision+1);
+  const readCorrection=await ok('library/open',currentLocalAuthor.cookie,revisePacket),correctedSource=JSON.parse(readCorrection.text);
+  assert.equal(correctedSource.constructor.steps[0].action,correction.constructor.steps[0].action);
+  assert.equal(correctedSource.constructor.steps[0].hasPhoto,true);
+  assert.equal(Object.keys(correctedSource.photoAssets).length,Object.keys(correction.photoAssets).length);
+  // Native save invalidates the passport; record it again before submitting.
+  const afterEditCard=await reviewCard(currentLocalAuthor,plannedCase.id);
+  assert.equal(afterEditCard.revision.print_format,null);assert.equal(afterEditCard.revision.changed_on,null);
+  await ok('library/passport',currentLocalAuthor.cookie,{id:plannedCase.document,revision_id:plannedCase.id,expected_revision:corrected.rev,print_format:'portrait',changed_on:saved.day});
   assert.equal((await approvals(currentLocalAuthor,plannedCase.id,returnedParallel.round.id)).round.binding_sha256,returnedParallel.round.binding_sha256);
+  console.log('LC9_MP5_TAMPER_REJECT_CORRECTED_TRANSFER_PASSPORT_OK');
   const parallelSigning=await resubmit(plannedCase,currentLocalAuthor);
   assert.notEqual(parallelSigning.round.id,returnedParallel.round.id);assert.equal(parallelSigning.revision_id,plannedCase.id);
   await ok('sop-approval/change',newDirector.cookie,signerPacket(parallelSigning,'director'));
