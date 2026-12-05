@@ -29,14 +29,14 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
  const change=(d,command,note=null,task=null)=>api('remarks/change',{id:d.id,expected_revision:d.rev,command,note,task,...(command!=='discard'&&d.routing&&Object.hasOwn(d.routing,'assignment_id')?{assignment_id:d.routing.assignment_id}:{})});
  const pendingBegin=new Map();let filter='all';
  function reset(){pendingBegin.clear();filter='all'}
- const routingText=d=>!d.routing?'—':d.routing.state==='unassigned'?'Нет адресата · очередь участка':d.routing.mine?'Вы ответственны за разбор':d.routing.name?'Ответственный: '+d.routing.name:'Ответственный назначен';
+ const routingText=d=>!d.routing?'—':d.routing.state==='unassigned'?(d.routing.intake&&d.state==='new'?'Ожидает первого взятия в рассмотрение':'Нет адресата · очередь участка'):d.routing.mine?'Вы ответственны за разбор':d.routing.name?'Ответственный: '+d.routing.name:'Ответственный назначен';
  async function list(host,back=null,confirmed=false){
   if(!confirmed&&!discard())return false;
   const d=await api('remarks'),n=panel('Замечания сотрудников',el('p','Свои замечания и доступные обращения участка. Рабочая инструкция не изменяется автоматически.'));
   const controls=el('div',undefined,'row'),body=el('div'),tabs=[];
   const draw=()=>{
    for(const [key,b] of tabs){b.setAttribute('aria-pressed',String(key===filter));b.classList.toggle('primary',key===filter)}
-   const items=d.items.filter(r=>filter==='all'||filter==='mine'&&r.mine||filter==='review'&&r.can_review&&['new','review','accepted'].includes(r.state)||filter==='assigned'&&r.routing?.mine);
+   const items=d.items.filter(r=>filter==='all'||filter==='mine'&&r.mine||filter==='review'&&(r.can_take||r.can_review&&['new','review','accepted'].includes(r.state))||filter==='assigned'&&r.routing?.mine);
    body.replaceChildren(items.length?table(['Дата','Источник','Статус','Маршрутизация','Действие'],items.map(r=>[r.created_at.slice(0,10),r.context+(r.place?' · '+r.place:''),states[r.state]||r.state,routingText(r),button(r.state==='draft'?'Продолжить черновик':'Открыть замечание',()=>detail(host,r.id,back))])):el('p','Нет доступных замечаний','empty'));
   };
   for(const [key,label] of [['all','Все доступные'],['mine','Мои замечания'],['review','Требуют рассмотрения'],['assigned','Назначены мне']]){
@@ -170,8 +170,11 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
      f.lcResetForm?.();note('Ответственный зарегистрирован');await refreshRecord();
     })));
    }
+   if(d.can_take||d.can_review&&d.state==='new')n.append(button('Взять на рассмотрение',async()=>{
+    try{await change(d,'take');note('Замечание взято на рассмотрение');await refreshRecord()}
+    catch(e){if(e.status===409){note('Замечание уже изменилось. Показано актуальное состояние.',true);await refreshRecord();return}throw e}
+   }));
    if(d.can_review&&['new','review','accepted'].includes(d.state)){
-    if(d.state==='new')n.append(button('Взять на рассмотрение',async()=>{await change(d,'take');note('Замечание взято на рассмотрение');await refreshRecord()}));
     if(['new','review'].includes(d.state)){
      n.append(panel('Решение по замечанию',form([select('decision','Решение',[['accept','Принять к улучшению / пересмотру'],['reject','Отклонить']]),textarea('reason','Обоснование решения',2000)],'Зарегистрировать решение',async f=>{
       await change(d,value(f,'decision'),value(f,'reason'));f.lcResetForm?.();note('Решение зарегистрировано');await refreshRecord();

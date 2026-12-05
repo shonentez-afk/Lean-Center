@@ -266,14 +266,24 @@ function checkWorkplaceWrite(db,account,a,place,type,id,{current=false}={}){
  const item=requireWorkplaceWork(db,workplaceAccess(db,account,a.day),a,place,type,id);
  if(current)must(item.current,409,'Редакция обучения не является действующей. Требуется штатный пересмотр назначения.');
 }
+function remarkIntakeEligible(db,a,unit,d){
+ if(!a?.person_id||a.bootstrap===1||!isCleanLc9(db)||passwordChangeRequired(db,a.id)||setupPasswordChangeRequired(db,a.id))return false;
+ const sec=security(db,a.id),resource={data:{},self:null,units:[unit],assigned:[]};
+ // Only an actual live trainer or unit-head grant covering this unit.
+ // Do not infer the role from task permissions or merge scopes.
+ return sec.grants.some(g=>g.scope.kind==='unit_tree'&&['LC81_TWI_INTERNAL_TRAINER','LC81_TWI_UNIT_HEAD'].includes(roleRow(db,g.role_id)?.code)&&grantStatus(db,g,d,config(db).site)==='effective'&&(()=>{
+  const scoped={...sec,grants:[g]};
+  return !!readAuthorized(db,scoped,a.id,'org.read',unit,d)&&['task.create','task.read'].every(k=>canUseTrainingResource(db,scoped,a.id,k,unit,d,resource));
+ })());
+}
 function remarkReviewerAccess(db,id,d){
  const a=account(db,id);if(!a?.person_id||a.bootstrap===1||isCleanLc9(db)&&(passwordChangeRequired(db,a.id)||setupPasswordChangeRequired(db,a.id)))return null;
  const e=employment(db,a.person_id,d)[0];
- return {...trainingAccess(db,a,d),employmentId:e.id,employmentUnit:e.unit_id};
+ return {...trainingAccess(db,a,d),employmentId:e.id,employmentUnit:e.unit_id,intakeEligible:unit=>remarkIntakeEligible(db,a,unit,d)};
 }
 function remarkAccess(db,a,d){
  const t=trainingAccess(db,a,d),e=a.person_id?employment(db,a.person_id,d)[0]:null;
- return {...t,employmentId:e?.id??null,employmentUnit:e?.unit_id??null,workplace:workplaceAccess(db,a,d),accessFor:id=>remarkReviewerAccess(db,id,d)};
+ return {...t,employmentId:e?.id??null,employmentUnit:e?.unit_id??null,workplace:workplaceAccess(db,a,d),accessFor:id=>remarkReviewerAccess(db,id,d),intakeEligible:unit=>remarkIntakeEligible(db,a,unit,d)};
 }
 function remarkAdminAccess(db,a){
  const clock=siteClock(db),site=config(db).site;

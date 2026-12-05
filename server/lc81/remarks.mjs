@@ -9,7 +9,7 @@ import {taskOptions,createTask} from './quality-commands.mjs';
 import {taskResource,personWorkResource} from './read-policy.mjs';
 import {sanitizeRemarkPhoto,photoDigest,REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {externalRemarkPhotos} from './remark-photo-store.mjs';
-import {remarkRoutingInfo,captureRemarkTransition,remarkReviewer,assignedRemarkReviewer,remarkReviewerChoices,remarkReviewerHistory,assignRemarkReviewer} from './remark-routing.mjs';
+import {remarkRoutingInfo,captureRemarkTransition,remarkReviewer,assignedRemarkReviewer,remarkReviewerChoices,remarkReviewerHistory,assignRemarkReviewer,remarkIntake,canTakeRemark,canAssignRemark,claimRemarkReviewer} from './remark-routing.mjs';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 const T='lc834_remark',H='lc834_remark_history';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[T]);
@@ -29,7 +29,7 @@ const record=(db,id)=>exists(db)&&isId(id)?one(db,'SELECT '+cols+' FROM '+T+' WH
 const own=(a,r)=>!!a.personId&&r.account_id===a.accountId&&r.person_id===a.personId&&r.employment_id===a.employmentId;
 const review=(a,r)=>remarkReviewer(a,r.unit_id);
 const mayDecide=(db,a,r)=>r.person_id!==a.personId&&review(a,r)&&(!isCleanLc9(db)||!!assignedRemarkReviewer(db,a,r));
-const mayAssign=(db,a,r)=>isCleanLc9(db)&&['new','review'].includes(r.state)&&r.person_id!==a.personId&&review(a,r);
+const mayAssign=(db,a,r)=>canAssignRemark(db,a,r);
 function nativeTask(db,a,id){
  if(!id)return null;
  const t=one(db,'SELECT * FROM action_item WHERE id=?',[id]),v=t&&a.read('task.read',id);
@@ -49,7 +49,7 @@ function history(db,a,r){
  });
 }
 function summary(db,a,r){
- return {id:r.id,rev:r.rev,kind:r.kind,context:r.context_label,place:r.place_label,revision_id:r.revision_id,version_no:r.version_no,step:r.step,state:r.state,created_at:r.created_at,submitted_at:r.submitted_at,mine:own(a,r),has_photo:r.photo_size>0,routing:remarkRoutingInfo(db,a,r),can_review:r.state!=='draft'&&mayDecide(db,a,r),...(isCleanLc9(db)?{can_assign:mayAssign(db,a,r)}:{})};
+ return {id:r.id,rev:r.rev,kind:r.kind,context:r.context_label,place:r.place_label,revision_id:r.revision_id,version_no:r.version_no,step:r.step,state:r.state,created_at:r.created_at,submitted_at:r.submitted_at,mine:own(a,r),has_photo:r.photo_size>0,routing:remarkRoutingInfo(db,a,r),can_review:r.state!=='draft'&&mayDecide(db,a,r),...(isCleanLc9(db)?{can_assign:mayAssign(db,a,r),can_take:canTakeRemark(db,a,r)}:{})};
 }
 function owners(db,a,r){
  if(!mayDecide(db,a,r)||!['new','review','accepted'].includes(r.state))return [];
@@ -149,9 +149,13 @@ export function changeRemark(db,a,f){
   must(own(a,r)&&r.state==='draft'&&f.note===null&&f.task===null,403,'Можно отменить только свой черновик');
   db.run("UPDATE "+T+" SET rev=rev+1,state='discarded' WHERE id=?",[r.id]);event(db,a,record(db,r.id),'discard');return {id:r.id,state:'discarded'};
  }
- must(mayDecide(db,a,r)&&['new','review','accepted'].includes(r.state),403,'Рассмотрение замечания недоступно');
- if(addressed)must(f.assignment_id===assignedRemarkReviewer(db,a,r)?.id,409,'Назначение разбора изменилось');
+ const firstClaim=clean&&f.command==='take'&&!!remarkIntake(db,r)&&r.state==='new';
+ must((firstClaim?canTakeRemark(db,a,r):mayDecide(db,a,r))&&['new','review','accepted'].includes(r.state),403,'Рассмотрение замечания недоступно');
+ if(addressed)must(f.assignment_id===(firstClaim?null:assignedRemarkReviewer(db,a,r)?.id),409,'Назначение разбора изменилось');
  must(f.command==='take'?f.note===null&&f.task===null:text(f.note,2000),400,'Укажите обоснование решения');
+ // Store.mutate serializes candidate writes in one transaction. Claim and
+ // state/revision update are atomic; the second caller sees a stale rev.
+ if(firstClaim)claimRemarkReviewer(db,a,r);
  const state=f.command==='take'?'review':f.command==='accept'?'accepted':f.command==='reject'?'rejected':'task';let taskId=null;
  if(f.command==='task'){
   const t=f.task;
