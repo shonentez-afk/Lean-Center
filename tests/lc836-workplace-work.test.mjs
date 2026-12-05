@@ -124,21 +124,46 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   const after=s.trainingDetail(u.author.id,1,w.singleAssignment);assert.equal(after.rev,before.rev);assert.deepEqual(after.facts,before.facts);
   assert.equal((await author.ctx.request.get(origin+'/api/lc81/training/detail?id='+w.assignment+'&workplace_id='+p.single)).status(),404);
   await author.ctx.close();
-  // Native TWI fact from the actual mobile form.
+  // Native TWI fact from the actual mobile form. The legacy fixture still
+  // records minutes and time, unlike clean LC9's date-only protocol.
   const instructor=await profile('mentor',p.single);
+  async function fillFactTime(form,detail,stamp,minutes){
+   assert.equal(detail.date_only_protocol,false,'This QR fixture uses dated and timed facts');
+   assert.equal(await form.locator('input[name=time_0]').count(),0);
+   const date=form.locator('input[name=time_0_date]'),clock=form.locator('input[name=time_0_clock]');
+   assert.equal(await date.count(),1);assert.equal(await clock.count(),1);
+   await date.fill(stamp.slice(0,10));await clock.fill(stamp.slice(11,16));
+   await form.locator('input[name=minutes_0]').fill(String(minutes));
+   assert.equal(await date.inputValue(),stamp.slice(0,10));assert.equal(await clock.inputValue(),stamp.slice(11,16));
+  }
+  async function submitFact(form,detail,stageCode,stamp,minutes,outcome,notes){
+   const responseFor=endpoint=>instructor.page.waitForResponse(r=>{
+    const url=new URL(r.url());return r.request().method()==='POST'&&url.pathname==='/api/lc81/training/'+endpoint&&url.searchParams.get('workplace_id')===p.single;
+   });
+   const [draftResponse,recordResponse]=await Promise.all([responseFor('protocol-draft'),responseFor('protocol'),form.getByRole('button',{name:'Проверить и записать',exact:true}).click()]);
+   assert.equal(draftResponse.status(),200,await draftResponse.text());
+   const draft=draftResponse.request().postDataJSON(),draftReceipt=await draftResponse.json();
+   assert.equal(draft.id,w.singleAssignment);assert.equal(draft.expected_revision,detail.rev);assert.equal(draft.expected_draft_revision,detail.draft?.rev??0);
+   assert.deepEqual(draft.facts,[{stage_code:stageCode,held_at:stamp,duration_minutes:minutes,observation:outcome,notes,witness_id:null,step_position:null,next_action:''}]);
+   assert.equal(draftReceipt.id,w.singleAssignment);assert.equal(draftReceipt.assignment_rev,detail.rev);
+   assert.deepEqual(recordResponse.request().postDataJSON(),{id:w.singleAssignment,expected_revision:detail.rev,draft_revision:draftReceipt.rev});
+   assert.equal(recordResponse.status(),200,await recordResponse.text());
+   const receipt=await recordResponse.json();assert.equal(receipt.id,w.singleAssignment);assert.equal(receipt.rev,detail.rev+1);assert.equal(receipt.recorded,1);
+   const saved=s.trainingDetail(u.mentor.id,1,w.singleAssignment);
+   assert.equal(saved.draft,null);assert(saved.facts.some(f=>f.stage_code===stageCode&&f.held_at===stamp&&f.notes===notes));
+  }
   await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
   await instructor.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await instructor.ready();
   const protocol=instructor.content.locator('form').filter({has:instructor.page.getByRole('button',{name:'Проверить и записать',exact:true})});
+  const firstProtocol=s.trainingDetail(u.mentor.id,1,w.singleAssignment);
+  assert.equal(firstProtocol.stages.find(v=>!v.done).code,'prepare');
   await protocol.locator('input[name=include_0]').check();
-  await protocol.locator('input[name=time_0]').fill('2026-01-20T08:00');
-  await protocol.locator('input[name=minutes_0]').fill('10');
+  await fillFactTime(protocol,firstProtocol,'2026-01-20T08:00',10);
   await protocol.locator('select[name=result_0]').selectOption('ready');
   await protocol.locator('input[name=note_0]').fill('QA мобильный факт TWI');
   await protocol.locator('input[name=worked]').fill('Подготовка выполнена');await protocol.locator('input[name=repeat]').fill('Не требуется');await protocol.locator('input[name=next]').fill('Показ операции');
   await protocol.locator('input[name=mentor_ack]').check();
-  const recorded=instructor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/protocol?workplace_id='+p.single));
-  await protocol.getByRole('button',{name:'Проверить и записать',exact:true}).click();
-  const saved=await recorded;assert.equal(saved.status(),200,await saved.text());
+  await submitFact(protocol,firstProtocol,'prepare','2026-01-20T08:00',10,'ready','QA мобильный факт TWI');
   await instructor.content.getByRole('heading',{name:'Назначения рабочего места',exact:true}).waitFor();await instructor.ready();
   const taught=s.trainingDetail(u.author.id,1,w.singleAssignment);
   assert.equal(taught.facts.length,before.facts.length+1);assert(taught.facts.some(f=>f.notes==='QA мобильный факт TWI'));
@@ -171,16 +196,15 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   await instructor.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();
   await instructor.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await instructor.ready();
   const extraProtocol=instructor.content.locator('form').filter({has:instructor.page.getByRole('button',{name:'Проверить и записать',exact:true})});
+  const extraBefore=read();assert.equal(extraBefore.stages.find(v=>!v.done).code,plannedExtra.code);
   await extraProtocol.locator('input[name=include_0]').check();
-  await extraProtocol.locator('input[name=time_0]').fill(x.day+'T09:00');
-  await extraProtocol.locator('input[name=minutes_0]').fill('5');
+  await fillFactTime(extraProtocol,extraBefore,x.day+'T09:00',5);
   await extraProtocol.locator('select[name=result_0]').selectOption('conforms');
   await extraProtocol.locator('input[name=note_0]').fill('QA мобильное дополнительное наблюдение');
   await extraProtocol.locator('input[name=worked]').fill('Выполнено по СОП');await extraProtocol.locator('input[name=repeat]').fill('Не требуется');await extraProtocol.locator('input[name=next]').fill('Самостоятельная работа в рамках допуска');
   await extraProtocol.locator('input[name=mentor_ack]').check();
-  const extraRecorded=instructor.page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/training/protocol?workplace_id='+p.single));
-  await extraProtocol.getByRole('button',{name:'Проверить и записать',exact:true}).click();
-  const extraSaved=await extraRecorded;assert.equal(extraSaved.status(),200,await extraSaved.text());
+  await submitFact(extraProtocol,extraBefore,plannedExtra.code,x.day+'T09:00',5,'conforms','QA мобильное дополнительное наблюдение');
+  console.log('LC9_MP6_MOBILE_QR_TWI_SPLIT_DATE_TIME_DRAFT_AND_FACT_OK');
   await instructor.content.getByRole('heading',{name:'СОП рабочего места',exact:true}).waitFor();await instructor.ready();
   assert.equal(read().state,'completed');assert(read().observations.find(v=>v.additional)?.done);
   assert(!qrWork('mentor').some(v=>v.id===lessonId),'Completed extra observation must disappear from instructor work');
