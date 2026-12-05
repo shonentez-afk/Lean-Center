@@ -69,6 +69,9 @@ jobs:
           fi
           node tools/lc9-demo-readback.mjs "$demo"
           node tests/lc9-myplan-annual-check.mjs "$demo"
+          node --test tests/lc9-demo-matrix-materials.test.mjs
+          node .github/qa/lc9-demo-approval-queues.mjs "$demo" "$demo/approval-qa-result.json"
+          node .github/qa/lc9-demo-materials.mjs "$demo"
           git diff --exit-code -- package-lock.json
   browser-regression:
     if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
@@ -103,3 +106,317 @@ jobs:
       - name: Verify unchanged dependency lock
         if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
         run: git diff --exit-code -- package-lock.json
+
+  foundation-regression:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Build pinned LC8.1 and check the standard startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash -n deploy/cloudcore/install.sh
+          bash tests/cloudcore-install-lock.test.sh
+          bash tests/cloudcore-control-rollback.test.sh
+          bash -n deploy/cloudcore/start.sh
+          bash -n deploy/cloudcore/check-update.sh
+          bash -n deploy/cloudcore/host-control.sh
+          bash -n deploy/cloudcore/host-snapshot.sh
+          node deploy/cloudcore/pin-source.mjs
+          node --check deploy/cloudcore/smoke.mjs
+          for script in tests/lc83-approval-fixture.mjs tests/lc826-annual-modules-fixture.mjs tests/lc826-annual-modules.test.mjs tests/lc828-annual-preparation-fixture.mjs tests/lc828-annual-preparation.test.mjs tests/lc829-email.test.mjs tests/lc831-sop-qr.test.mjs tests/lc832-workplace-qr.test.mjs tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs tests/lc836-workplace-work.test.mjs tests/lc837-photo-capacity.test.mjs tests/lc838-photo-store.test.mjs tests/lc840-ux-regression.test.mjs tests/lc840-a3-browser.mjs tests/lc83-sop-approval.test.mjs tests/lc83-sop-approval-browser.mjs tests/lc81-secure-qa.test.mjs tests/lc81-migration.test.mjs tests/lc81-browser.mjs tests/lc81-parity-r2-browser.mjs tests/lc53-mobile-browser.mjs tests/lc74-cloud-browser.mjs; do node --check "$script"; done
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc81-amvera-smoke.test.mjs
+          node tools/lc81-inventory.mjs
+          git diff --exit-code -- package-lock.json
+      - name: RELEASE-2B detached native server package (no deployment)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check tools/build_lc9_server.mjs
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/lc9-release-archive.test.py
+          node --test tests/lc9-server-package.test.mjs
+      - name: LC9.1 directory, organisation and navigation contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check server/lc81/lc9-org-ui.js
+          node --check tests/lc9-organisation-browser.mjs
+          node --check tests/lc9-first-setup-browser.mjs
+          node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-org-links.test.mjs tests/lc9-transfer.test.mjs tests/lc9-access-requests.test.mjs tests/lc9-templates.test.mjs tests/lc9-admin-console.test.mjs tests/lc9-workbook-import.test.mjs tests/lc9-initial-person.test.mjs tests/lc9-transfer-requests.test.mjs tests/lc9-task-handoff.test.mjs tests/lc9-first-setup.test.mjs tests/lc9-shift-access.test.mjs tests/lc9-shift-workspace.test.mjs
+      - name: RELEASE-5B exact UNIT_HEAD appointment and succession
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc9-unit-head-owner.test.mjs
+      - name: RELEASE-5B full-year scenario input consistency (no database writes)
+        run: |
+          set -euo pipefail
+          node --test tests/lc9-demo-plan.test.mjs
+      - name: RELEASE-5B exact master reporting and guarded replay path
+        run: |
+          set -euo pipefail
+          node --test tests/lc9-master-area-reporting.test.mjs tests/lc9-demo-replay.test.mjs
+          node --test tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-frv-revise.test.mjs
+      - name: E2 provision independent QR decoder from signed Ubuntu mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+          # QA-only dependency. The runner's Ubuntu sources and application
+          # package are untouched; use separate indexes and archive caches.
+          # The default runner mirror returned HTTP 503 twice (46672335834).
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_CODENAME" = noble
+          test "$(dpkg --print-architecture)" = amd64
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$keyring"
+          work=$(mktemp -d /tmp/lc9-qr-apt.XXXXXXXX)
+          chmod 755 "$work"
+          trap 'sudo rm -rf -- "$work"' EXIT
+          mirrors=(
+            https://mirror.math.princeton.edu/pub/ubuntu
+            https://mirrors.edge.kernel.org/ubuntu
+            https://archive.ubuntu.com/ubuntu
+          )
+          downloaded=0
+          for i in "${!mirrors[@]}"; do
+            mirror="${mirrors[$i]}"
+            dir="$work/$i"
+            mkdir -p "$dir/lists" "$dir/archives"
+            chmod 755 "$dir" "$dir/lists" "$dir/archives"
+            for suite in noble noble-updates noble-security; do
+              printf 'deb [arch=amd64 signed-by=%s] %s %s main universe\n' "$keyring" "$mirror" "$suite"
+            done > "$dir/ubuntu.list"
+            chmod 644 "$dir/ubuntu.list"
+            opts=(
+              -o "Dir::Etc::sourcelist=$dir/ubuntu.list"
+              -o "Dir::Etc::sourceparts=-"
+              -o "Dir::State::lists=$dir/lists"
+              -o "Dir::Cache::archives=$dir/archives"
+              -o Acquire::Languages=none
+              -o Acquire::Retries=2
+              -o Acquire::https::Timeout=15
+              -o Acquire::http::Timeout=15
+              -o Acquire::https::Verify-Peer=true
+              -o Acquire::https::Verify-Host=true
+              -o Acquire::AllowInsecureRepositories=false
+              -o Acquire::AllowDowngradeToInsecureRepositories=false
+              -o APT::Get::AllowUnauthenticated=false
+              -o APT::Update::Error-Mode=any
+            )
+            echo "LC9_QR_APT_MIRROR_ATTEMPT=$mirror"
+            # Only downloads may be timed out/retried. Never interrupt dpkg
+            # installation or hide a real installation/configuration error.
+            if sudo timeout --kill-after=10s 150s apt-get "${opts[@]}" update &&
+               sudo timeout --kill-after=10s 120s apt-get "${opts[@]}" -y --download-only --no-install-recommends install zbar-tools; then
+              downloaded=1
+              break
+            fi
+            echo "::warning::QR decoder fetch failed at $mirror; trying next signed Ubuntu mirror"
+          done
+          if [ "$downloaded" != 1 ]; then
+            echo "::error::Unable to obtain authenticated zbar-tools from any configured Ubuntu mirror"
+            exit 100
+          fi
+          sudo apt-get "${opts[@]}" -y --no-download --no-install-recommends install zbar-tools
+          command -v zbarimg
+          zbarimg --version
+          dpkg-query -W zbar-tools
+          echo "LC9_QR_APT_MIRROR_OK=$mirror"
+
+      - name: E2 stable SOP QR, independent decode and protected mobile browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Both tests must still execute the actual independent decoder.
+          npx playwright install --with-deps chromium
+          command -v zbarimg
+          node --test tests/lc831-sop-qr.test.mjs tests/lc832-workplace-qr.test.mjs
+
+      - name: LC9.1C organisation directory desktop and personal card mobile
+        shell: bash
+        env:
+          LC9_QA_EVIDENCE_DIR: '${{ runner.temp }}/lc9-visual-evidence'
+        run: |
+          set -euo pipefail
+          node tests/lc9-organisation-browser.mjs
+          node tests/lc9-access-browser.mjs
+          node tests/lc9-templates-browser.mjs
+          node tests/lc9-first-setup-browser.mjs
+          node --check tests/lc9-native-work-browser.mjs
+          node --check tests/lc9-release-navigation.mjs
+          node --check tests/lc9-release-cards.mjs
+          LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
+          node tests/lc9-shift-access-browser.mjs
+
+      - name: CLEAN-8B wide matrix and long registered comment print contracts
+        shell: bash
+        env:
+          LC9_QA_EVIDENCE_DIR: '${{ runner.temp }}/lc9-visual-evidence'
+        run: |
+          set -euo pipefail
+          node --check src/modules/training/print-layout.js
+          node --test tests/lc9-print-layout.test.mjs
+
+      - name: CLEAN-8 synthetic browser and form evidence (no private originals)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lc9-clean8-visual-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/lc9-visual-evidence/*.png
+            ${{ runner.temp }}/lc9-visual-evidence/*.xlsx
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: RELEASE-1A synthetic all-profile navigation evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lc9-release1-navigation-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-visual-evidence/release-1/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: E3 remarks, exact source revision, photo validation and corrective task
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc834-remarks.test.mjs tests/lc835-remark-routing.test.mjs tests/lc836-workplace-work.test.mjs
+
+      - name: E4.2 private files, migration, crash, upload and integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc838-photo-store.test.mjs
+
+      - name: E4.3 same-runner inline and file capacity comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc837-photo-capacity.test.mjs
+          LC837_PHOTO_FILES=1 node --test tests/lc837-photo-capacity.test.mjs
+
+      - name: LC840 mandatory E4 UX and actual A3 downloads on the release SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          TEST_EDITOR_AI=0 node tests/lc840-a3-browser.mjs
+          TEST_EDITOR_AI=1 node tests/lc840-a3-browser.mjs
+          node --test tests/lc840-ux-regression.test.mjs
+          echo "LC840_RELEASE_SHA_TESTED=$GITHUB_SHA"
+
+      - name: Complete protected and domain regressions (no VPS access)
+        shell: bash
+        run: |
+          set -euo pipefail
+          find server/lc81 -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n 1 node --check
+          node --test tests/lc81-read-policy.test.mjs tests/lc81-secure-qa.test.mjs tests/lc81-migration.test.mjs tests/lc83-sop-approval.test.mjs
+          npm test
+          node --test tests/lc74-server.test.mjs tests/lc74-save-state.test.mjs
+          node tests/lc83-sop-approval-browser.mjs
+          node tests/lc81-browser.mjs
+          node tests/lc81-parity-r2-browser.mjs
+          node tests/lc53-mobile-browser.mjs
+          node tests/lc74-cloud-browser.mjs
+
+      - name: D4 linked annual domain history and mixed protected HTTP acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc826-annual-modules.test.mjs
+
+      - name: D4.2 annual preparation, mobile handoff, personnel and concurrent protected writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc828-annual-preparation.test.mjs
+
+      - name: E1 email outbox, security and local SMTP protocol tests (no external mail)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/lc829-email.test.mjs
+
+      - name: CLEAN-6D fresh native LC9 year, scoped mixed load and checkpoint recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check tests/lc9-native-annual.test.mjs
+          node --test tests/lc9-native-annual.test.mjs
+
+  foundation-scale-year:
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: CLEAN-7 native year with 200 employees, live sessions, CAS and recovery
+        shell: bash
+        env:
+          LC9_YEAR_SCALE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --check tests/lc9-native-annual.test.mjs
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc9-native-annual.test.mjs
+          git diff --exit-code -- package-lock.json
+
+  release-package:
+    needs: [protected-regression, annual-private, browser-regression, foundation-regression, foundation-scale-year]
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: MP-6 exact offline server ZIP (no database or deployment)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/lc9-myplan-delivery"
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/lc9-release-archive.test.py
+          LC9_RELEASE_OUT="$RUNNER_TEMP/lc9-myplan-delivery" node --test tests/lc9-server-package.test.mjs
+          cp tools/lc9_release_archive.py "$RUNNER_TEMP/lc9-myplan-delivery/"
+          cp docs/LC9_INSTALL_CANDIDATE_RU.md "$RUNNER_TEMP/lc9-myplan-delivery/"
+          cp docs/LC9_MY_PLAN_FINAL_QA_RU.md "$RUNNER_TEMP/lc9-myplan-delivery/"
+          (
+            cd "$RUNNER_TEMP/lc9-myplan-delivery"
+            printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+            printf '%s\n' "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > ACCEPTANCE_RUN
+            sha256sum -- "LeanCenter-LC9-${GITHUB_SHA}-linux-x64.zip" lc9_release_archive.py LC9_INSTALL_CANDIDATE_RU.md LC9_MY_PLAN_FINAL_QA_RU.md SOURCE_COMMIT ACCEPTANCE_RUN > SHA256SUMS
+            sha256sum --check SHA256SUMS
+            test "$(find . -maxdepth 1 -type f | wc -l)" -eq 7
+          )
+          git diff --exit-code -- package-lock.json
+      - name: Publish only verified code-only server package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LC9-MY-PLAN-MP6-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-myplan-delivery/
+          if-no-files-found: error
+          retention-days: 30
