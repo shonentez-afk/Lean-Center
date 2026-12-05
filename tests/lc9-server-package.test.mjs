@@ -77,8 +77,20 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
   const extra=path.join(target,'unexpected.txt');await fs.writeFile(extra,'unexpected');
   assert.throws(()=>verifyLc9ServerPackage(target),/Unexpected or missing/);await fs.unlink(extra);
   const html=path.join(target,'server/lc81/portal.html'),original=await fs.readFile(html);
+  const originalMode=manifest.files.find(f=>f.path==='server/lc81/portal.html').mode;
+  assert.equal((await fs.stat(html)).mode&0o777,originalMode);
+  // A probe that unlinks a regular file must restore both its bytes and
+  // its exact installed mode. writeFile's creation mode alone is filtered
+  // by the process umask (the release job deliberately uses 077).
+  const restoreFile=async(file,bytes,mode)=>{
+   await fs.writeFile(file,bytes,{mode});
+   await fs.chmod(file,mode);
+   const st=await fs.lstat(file);
+   assert(st.isFile());assert.equal(st.mode&0o777,mode);
+   assert((await fs.readFile(file)).equals(bytes));
+  };
   await fs.appendFile(html,'changed');
-  assert.throws(()=>verifyLc9ServerPackage(target),/Changed package file/);await fs.writeFile(html,original);
+  assert.throws(()=>verifyLc9ServerPackage(target),/Changed package file/);await restoreFile(html,original,originalMode);
   assert.deepEqual(verifyLc9ServerPackage(target),manifest);
   // A real legacy checkpoint made by the original QA source; no native
   // migration or marker editing. Both staged entrypoints must refuse it.
@@ -170,8 +182,10 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
    await unchanged();
   };
   const manifestPath=path.join(target,'lc9-server-manifest.json'),manifestBytes=await fs.readFile(manifestPath);
+  const manifestMode=(await fs.stat(manifestPath)).mode&0o777;
   await fs.unlink(manifestPath);
-  try{await refusePackage()}finally{await fs.writeFile(manifestPath,manifestBytes)}
+  try{await refusePackage()}finally{await restoreFile(manifestPath,manifestBytes,manifestMode)}
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
   await fs.writeFile(extra,'unexpected');
   try{await refusePackage()}finally{await fs.unlink(extra)}
   await fs.appendFile(html,'changed');
@@ -186,12 +200,24 @@ test('RELEASE-2B isolated native server package, resources, clean-only startup a
    await refusePackage();
    const owner=spawnSync(process.execPath,['server/lc9-access-maintenance.mjs','revoke',data,randomUUID()],{cwd:target,env:{...env,LC9_OWNER_MAINTENANCE:'1',LC9_OWNER_REASON:'Synthetic package integrity probe'},encoding:'utf8',timeout:15000});
    assert.equal(owner.error,undefined);assert.equal(owner.status,1);assert.match(owner.stderr,/LC9 owner maintenance refused/);await unchanged();
-  }finally{await fs.writeFile(html,original);await fs.writeFile(manifestPath,manifestBytes)}
-  await fs.unlink(html);
-  try{await fs.symlink(path.join(root,'external.html'),html);await refusePackage()}finally{await fs.unlink(html);await fs.writeFile(html,original)}
-  const previousMode=(await fs.stat(html)).mode&0o777;await fs.chmod(html,0o600);
-  try{await refusePackage()}finally{await fs.chmod(html,previousMode)}
+  }finally{await restoreFile(html,original,originalMode);await restoreFile(manifestPath,manifestBytes,manifestMode)}
   assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  await fs.unlink(html);
+  try{await fs.symlink(path.join(root,'external.html'),html);await refusePackage()}finally{await fs.unlink(html);await restoreFile(html,original,originalMode)}
+  // Prove the symlink probe was undone completely before independently
+  // changing only file permissions, regardless of the initial mode.
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  const tamperedMode=originalMode===0o600?0o644:0o600;
+  assert.notEqual(tamperedMode,originalMode);
+  await fs.chmod(html,tamperedMode);
+  try{
+   assert.equal((await fs.stat(html)).mode&0o777,tamperedMode);
+   assert((await fs.readFile(html)).equals(original));
+   assert.throws(()=>verifyLc9ServerPackage(target),/Changed package file: server\/lc81\/portal\.html/);
+   await refusePackage();
+  }finally{await fs.chmod(html,originalMode)}
+  assert.deepEqual(verifyLc9ServerPackage(target),manifest);
+  console.log('LC9_MP6_PACKAGE_RESTORE_EXACT_MODE_AND_MODE_ONLY_TAMPER_OK',JSON.stringify({umask:process.umask().toString(8),originalMode:originalMode.toString(8),tamperedMode:tamperedMode.toString(8)}));
   const inside=path.join(target,'private-storage'),alias=path.join(root,'package-alias');
   await fs.symlink(target,alias);
   try{
