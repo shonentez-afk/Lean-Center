@@ -3,7 +3,8 @@
 // every read/delivery resolves their current employment and permissions.
 import {one,rows,isId,uuid} from '../../src/core/primitives.js';
 import {PilotError} from '../lc74-store.mjs';
-const O='lc835_remark_owner',N='lc835_remark_notice',R='lc834_remark',H='lc834_remark_history';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
+const O='lc835_remark_owner',N='lc835_remark_notice',R='lc834_remark',H='lc834_remark_history',I='lc9_remark_reviewer';
 const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[t]);
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -23,20 +24,54 @@ const resource=unit=>({data:{},self:null,units:[unit],assigned:[]});
 export function remarkReviewer(a,unit){
  return !!a?.personId&&!!a.read('org.read',unit)&&a.allows('task.create',unit,resource(unit))&&a.allows('task.read',unit,resource(unit));
 }
-const latest=(db,unit)=>exists(db,O)?one(db,'SELECT * FROM '+O+' WHERE unit_id=? ORDER BY rev DESC LIMIT 1',[unit]):null;
+const latest=(db,unit)=>exists(db,O)?one(db,'SELECT * FROM '+O+' o WHERE unit_id=?'+(exists(db,I)?' AND NOT EXISTS(SELECT 1 FROM '+I+' i WHERE i.assignment_id=o.id)':'')+' ORDER BY rev DESC LIMIT 1',[unit]):null;
+const nextOwnerRev=(db,unit)=>one(db,'SELECT coalesce(max(rev),0)+1 n FROM '+O+' WHERE unit_id=?',[unit]).n;
+const individual=(db,id)=>exists(db,I)?one(db,'SELECT o.* FROM '+I+' i JOIN '+O+' o ON o.id=i.assignment_id WHERE i.remark_id=? ORDER BY o.rev DESC LIMIT 1',[id]):null;
+const individualRows=(db,id)=>exists(db,I)?rows(db,'SELECT o.* FROM '+I+' i JOIN '+O+' o ON o.id=i.assignment_id WHERE i.remark_id=? ORDER BY o.rev',[id]):[];
+const current=(db,r)=>individual(db,r.id)||latest(db,r.unit_id);
 const pending=r=>['new','review'].includes(r.state);
 const fields='id,unit_id,kind,account_id,person_id,employment_id,context_label,state,rev';
 const getRemark=(db,id)=>exists(db,R)&&isId(id)?one(db,'SELECT '+fields+' FROM '+R+' WHERE id=?',[id]):null;
-function live(db,unit,accessFor){
- const o=latest(db,unit),a=o?.account_id&&accessFor(o.account_id);
+function liveOwner(o,unit,accessFor){
+ const a=o?.account_id&&accessFor(o.account_id);
  return o&&a&&a.personId===o.person_id&&a.employmentId===o.employment_id&&remarkReviewer(a,unit)?o:null;
 }
+const live=(db,unit,accessFor)=>liveOwner(latest(db,unit),unit,accessFor);
+const liveRemark=(db,r,accessFor)=>liveOwner(current(db,r),r.unit_id,accessFor);
+export function assignedRemarkReviewer(db,a,r){
+ const o=liveRemark(db,r,a.accessFor);
+ return o&&o.account_id===a.accountId&&o.person_id===a.personId&&o.employment_id===a.employmentId&&r.person_id!==a.personId?o:null;
+}
 export function remarkRoutingInfo(db,a,r){
- if(!pending(r))return null;
- const o=live(db,r.unit_id,a.accessFor),mine=o?.person_id===a.personId;
- if(!o||o.person_id===r.person_id)return {state:'unassigned',mine:false,name:null};
+ const clean=isCleanLc9(db);
+ if(!pending(r)&&!(clean&&r.state==='accepted'))return null;
+ const o=liveRemark(db,r,a.accessFor),mine=!!o&&o.account_id===a.accountId&&o.person_id===a.personId&&o.employment_id===a.employmentId;
+ const extra=clean?{assignment_id:current(db,r)?.id??null}:{};
+ if(!o||o.person_id===r.person_id)return {state:'unassigned',mine:false,name:null,...extra};
  const p=a.read('person.read_basic',o.person_id)||a.read('person.read_directory',o.person_id);
- return {state:'assigned',mine,name:mine?'Вы':p?.data.display_name??null};
+ return {state:'assigned',mine,name:mine?'Вы':p?.data.display_name??null,...extra};
+}
+export function remarkReviewerChoices(db,a,r){
+ if(!isCleanLc9(db)||!pending(r)||r.person_id===a.personId||!remarkReviewer(a,r.unit_id))return [];
+ return candidates(db,a,r.unit_id).filter(x=>x.person_id!==r.person_id).map(({account_id,name})=>({account_id,name}));
+}
+export function remarkReviewerHistory(db,a,r){
+ const name=id=>id===a.personId?'Вы':(a.read('person.read_basic',id)||a.read('person.read_directory',id))?.data.display_name??'Уполномоченный сотрудник';
+ return individualRows(db,r.id).map(o=>({at:o.changed_at,actor:name(one(db,'SELECT person_id FROM lc81_account WHERE id=?',[o.actor_id])?.person_id),recipient:o.person_id?name(o.person_id):'Не назначен',note:o.note}));
+}
+export function assignRemarkReviewer(db,a,r,f){
+ must(isCleanLc9(db)&&r&&pending(r)&&r.person_id!==a.personId&&remarkReviewer(a,r.unit_id),403,'Назначение разбора недоступно');
+ must(exact(f,['id','expected_revision','expected_assignment_id','account_id','note'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&(f.expected_assignment_id===null||isId(f.expected_assignment_id))&&(f.account_id===null||isId(f.account_id))&&text(f.note,500),400,'Укажите адресата и основание назначения');
+ const old=current(db,r);
+ must(r.rev===f.expected_revision&&(old?.id??null)===f.expected_assignment_id,409,'Замечание или назначение изменилось');
+ const c=f.account_id===null?null:candidates(db,a,r.unit_id).find(x=>x.account_id===f.account_id&&x.person_id!==r.person_id);
+ must(f.account_id===null||c,403,'У адресата нет действующего права на разбор этого замечания');
+ must((old?.account_id??null)!==f.account_id||old?.employment_id!==(c?.employment_id??null),409,'Это назначение уже зарегистрировано');
+ db.run(ownerSchema);db.run('CREATE TABLE IF NOT EXISTS '+I+'(assignment_id TEXT PRIMARY KEY REFERENCES '+O+'(id),remark_id TEXT NOT NULL REFERENCES '+R+'(id)); CREATE INDEX IF NOT EXISTS lc9_remark_reviewer_target ON '+I+'(remark_id);');
+ const o={id:uuid(),unit_id:r.unit_id,rev:nextOwnerRev(db,r.unit_id),account_id:c?.account_id??null,person_id:c?.person_id??null,employment_id:c?.employment_id??null};
+ db.run('INSERT INTO '+O+' VALUES(?,?,?,?,?,?,?,?,?)',[o.id,o.unit_id,o.rev,o.account_id,o.person_id,o.employment_id,a.accountId,f.note.trim(),a.at]);
+ db.run('INSERT INTO '+I+' VALUES(?,?)',[o.id,r.id]);a.audit('remark.reviewer.assign',o.id);
+ assignNotice(db,r,o,a.at);return o.id;
 }
 function insert(db,r,kind,recipient,at,assignment=null,history=null){
  db.run(ownerSchema);db.run(noticeSchema);
@@ -44,10 +79,10 @@ function insert(db,r,kind,recipient,at,assignment=null,history=null){
  db.run('INSERT OR IGNORE INTO '+N+'(id,remark_id,kind,assignment_id,history_id,account_id,person_id,employment_id,basis,occurred_at,read_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL)',[uuid(),r.id,kind,assignment,history,recipient.account_id,recipient.person_id,recipient.employment_id,basis,at]);
 }
 function assignNotice(db,r,o,at){
- if(o&&pending(r)&&o.person_id!==r.person_id)insert(db,r,'remark_assigned',o,at,o.id);
+ if(o?.account_id&&pending(r)&&o.person_id!==r.person_id)insert(db,r,'remark_assigned',o,at,o.id);
 }
 export function captureRemarkTransition(db,a,r,command,historyId){
- if(command==='submit'){assignNotice(db,r,live(db,r.unit_id,a.accessFor),a.at);return}
+ if(command==='submit'){assignNotice(db,r,liveRemark(db,r,a.accessFor),a.at);return}
  const kind={take:'remark_review',accept:'remark_accepted',reject:'remark_rejected',task:'remark_task'}[command];
  if(kind)insert(db,r,kind,r,a.at,null,historyId);
 }
@@ -80,12 +115,12 @@ export function setRemarkRouting(db,admin,f){
  must(f.account_id===null||c,403,'У сотрудника нет действующих полномочий на рассмотрение этого подразделения');
  must(!old||old.account_id!==f.account_id||old.employment_id!==(c?.employment_id??null),409,'Это назначение уже зарегистрировано');
  db.run(ownerSchema);
- const o={id:uuid(),unit_id:f.unit_id,rev:(old?.rev??0)+1,account_id:c?.account_id??null,person_id:c?.person_id??null,employment_id:c?.employment_id??null};
+ const o={id:uuid(),unit_id:f.unit_id,rev:nextOwnerRev(db,f.unit_id),account_id:c?.account_id??null,person_id:c?.person_id??null,employment_id:c?.employment_id??null};
  db.run('INSERT INTO '+O+' VALUES(?,?,?,?,?,?,?,?,?)',[o.id,o.unit_id,o.rev,o.account_id,o.person_id,o.employment_id,admin.accountId,f.note.trim(),admin.at]);
  admin.audit('remark.routing.assign',o.id);
  // Explicit adoption of the current open queue, not a periodic replay
  // of historic decisions. Old assignment notices become invisible.
- if(c&&exists(db,R))for(const r of rows(db,"SELECT "+fields+" FROM "+R+" WHERE unit_id=? AND state IN('new','review') ORDER BY submitted_at,id",[o.unit_id]))assignNotice(db,r,o,admin.at);
+ if(c&&exists(db,R))for(const r of rows(db,"SELECT "+fields+" FROM "+R+" WHERE unit_id=? AND state IN('new','review') ORDER BY submitted_at,id",[o.unit_id]))if(!individual(db,r.id))assignNotice(db,r,o,admin.at);
  return status(db,admin,f.unit_id);
 }
 export function remarkNoticeRows(db,a,id=null){
@@ -103,7 +138,7 @@ export function remarkNoticeView(db,a,n){
  const r=getRemark(db,n.remark_id);if(!r||!states[r.state])return null;
  let action=false,deliverable=false;
  if(n.kind==='remark_assigned'){
-  const o=live(db,r.unit_id,a.remarkActor);
+  const o=liveRemark(db,r,a.remarkActor);
   if(!o||o.id!==n.assignment_id||o.account_id!==a.accountId||r.person_id===a.personId||!pending(r))return null;
   action=deliverable=true;
  }else{
@@ -112,12 +147,13 @@ export function remarkNoticeView(db,a,n){
   if(!h||h.remark_id!==r.id||h.command!==commands[n.kind])return null;
   deliverable=h.rev===r.rev;
  }
- return {label:labels[n.kind],title:r.context_label,reason:action?'Вы назначены ответственным за рассмотрение замечаний подразделения':'Решение по вашему замечанию зарегистрировано',due_on:null,overdue:false,pending:action,state:states[r.state],route:{type:'remark',id:r.id},category:'remarks',deliverable,email_current:deliverable};
+ return {label:labels[n.kind],title:r.context_label,reason:action?'Вы назначены ответственным за рассмотрение замечаний подразделения':'Решение по вашему замечанию зарегистрировано',due_on:null,overdue:false,pending:action,state:states[r.state],route:{type:'remark',id:r.id,...(action&&isCleanLc9(db)?{remark_assignment:n.assignment_id}:{})},category:'remarks',deliverable,email_current:deliverable};
 }
 export function checkRemarkRoutingIntegrity(db){
  if(exists(db,O))for(const o of rows(db,'SELECT * FROM '+O)){
   const a=one(db,'SELECT person_id FROM lc81_account WHERE id=?',[o.account_id]),e=one(db,'SELECT person_id FROM person_assignment WHERE id=?',[o.employment_id]),actor=one(db,'SELECT bootstrap FROM lc81_account WHERE id=?',[o.actor_id]);
-  must(isId(o.id)&&actor?.bootstrap===1&&instant(o.changed_at)&&text(o.note,500)&&(!o.account_id||a?.person_id===o.person_id&&e?.person_id===o.person_id),503,'Повреждено назначение ответственного за замечания');
+  const i=exists(db,I)?one(db,'SELECT remark_id FROM '+I+' WHERE assignment_id=?',[o.id]):null,r=i&&getRemark(db,i.remark_id);
+  must(isId(o.id)&&(i?actor?.bootstrap===0&&r?.unit_id===o.unit_id&&(!o.person_id||r.person_id!==o.person_id):actor?.bootstrap===1)&&instant(o.changed_at)&&text(o.note,500)&&(!o.account_id||a?.person_id===o.person_id&&e?.person_id===o.person_id),503,'Повреждено назначение ответственного за замечания');
  }
  if(!exists(db,N))return;
  for(const n of rows(db,'SELECT * FROM '+N)){
@@ -125,7 +161,8 @@ export function checkRemarkRoutingIntegrity(db){
   let valid=false;
   if(n.kind==='remark_assigned'){
    const o=one(db,'SELECT * FROM '+O+' WHERE id=?',[n.assignment_id]);
-   valid=!!r&&o?.unit_id===r.unit_id&&o.account_id===n.account_id&&o.person_id===n.person_id&&o.employment_id===n.employment_id&&r.person_id!==n.person_id&&n.basis==='assignment:'+o.id+':'+r.id;
+   const i=exists(db,I)?one(db,'SELECT remark_id FROM '+I+' WHERE assignment_id=?',[n.assignment_id]):null;
+   valid=!!r&&(!i||i.remark_id===r.id)&&o?.unit_id===r.unit_id&&o.account_id===n.account_id&&o.person_id===n.person_id&&o.employment_id===n.employment_id&&r.person_id!==n.person_id&&n.basis==='assignment:'+o.id+':'+r.id;
   }else{
    const h=one(db,'SELECT * FROM '+H+' WHERE id=?',[n.history_id]);
    valid=!!r&&r.account_id===n.account_id&&r.person_id===n.person_id&&r.employment_id===n.employment_id&&h?.remark_id===r.id&&h.command===commands[n.kind]&&n.basis==='history:'+h.id;

@@ -408,10 +408,11 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
     try{const result=await store.approvalMaterial(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('round_id')||null,pos===null?null:Number(pos),url.searchParams.get('side')||'current');if(pos===null)reply(res,200,result);else reply(res,200,result.bytes,result.type);return}finally{libraryBusy--}
    }
    if(req.method==='GET'&&p==='/api/lc81/remarks'){reply(res,200,store.remarkList(a.id,a.credential_revision));return}
-   if(req.method==='GET'&&p==='/api/lc81/remarks/detail'){reply(res,200,store.remarkDetail(a.id,a.credential_revision,url.searchParams.get('id')));return}
+   if(req.method==='GET'&&p==='/api/lc81/remarks/detail'){reply(res,200,store.remarkDetail(a.id,a.credential_revision,url.searchParams.get('id'),url.searchParams.get('remark_assignment')));return}
    if(req.method==='GET'&&p==='/api/lc81/remarks/photo'){reply(res,200,store.remarkPhoto(a.id,a.credential_revision,url.searchParams.get('id')),'image/png');return}
    if(req.method==='POST'&&p==='/api/lc81/remarks/begin'){reply(res,200,await store.beginRemark(a.id,a.credential_revision,await body(req),url.searchParams.get('resume')==='1'));return}
    if(req.method==='POST'&&p==='/api/lc81/remarks/submit'){reply(res,200,await store.submitRemark(a.id,a.credential_revision,await body(req,400*1024)));return}
+   if(req.method==='POST'&&p==='/api/lc81/remarks/assign'){reply(res,200,await store.assignRemark(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/remarks/change'){reply(res,200,await store.changeRemark(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplaces'){reply(res,200,store.workplaceQrCatalog(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/library/workplace'){

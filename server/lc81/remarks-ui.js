@@ -26,7 +26,7 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
  const textarea=(name,label,max)=>{const l=el('label',label,'field'),n=el('textarea');n.name=name;n.required=true;n.maxLength=max;n.rows=4;l.append(n);return l};
  const title=d=>d.kind==='step'?'Замечание к шагу СОП':'Замечание к рабочему месту';
  const context=d=>panel('Контекст замечания',el('p',d.context),el('p',d.place||'Рабочее место не определено в привязке СОП','muted'));
- const change=(d,command,note=null,task=null)=>api('remarks/change',{id:d.id,expected_revision:d.rev,command,note,task});
+ const change=(d,command,note=null,task=null)=>api('remarks/change',{id:d.id,expected_revision:d.rev,command,note,task,...(command!=='discard'&&d.routing&&Object.hasOwn(d.routing,'assignment_id')?{assignment_id:d.routing.assignment_id}:{})});
  const pendingBegin=new Map();let filter='all';
  function reset(){pendingBegin.clear();filter='all'}
  const routingText=d=>!d.routing?'—':d.routing.state==='unassigned'?'Нет адресата · очередь участка':d.routing.mine?'Вы ответственны за разбор':d.routing.name?'Ответственный: '+d.routing.name:'Ответственный назначен';
@@ -60,9 +60,10 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
    return await detail(host,d.id,back,{confirmed:true,initialText});
   }catch(e){if(e.status&&e.status<500&&e.status!==429)pendingBegin.delete(key);throw e}
  }
- async function detail(host,id,back=null,{confirmed=false,initialText=null}={}){
+ async function detail(host,id,back=null,{confirmed=false,initialText=null,assignment=null,onSaved=null}={}){
   if(!confirmed&&!discard())return false;
-  const d=await api('remarks/detail?id='+encodeURIComponent(id)),n=panel(title(d),el('p',states[d.state]||d.state,'pill'),context(d));
+  const d=await api('remarks/detail?'+new URLSearchParams({id,...(assignment?{remark_assignment:assignment}:{})})),n=panel(title(d),el('p',states[d.state]||d.state,'pill'),context(d));
+  const refreshRecord=async()=>{if(onSaved)await onSaved();else await detail(host,id,back)};
   n.append(button('Все замечания',()=>list(host,back)));
   if(d.routing)n.append(el('p',routingText(d),d.routing.state==='unassigned'?'lc81-notice':'muted'));
   if(back)n.append(button('Вернуться к инструкции / месту',back));
@@ -162,22 +163,30 @@ export function createRemarksUI({api,button,panel,table,el,input,select,form,val
     const box=el('div');box.append(button('Показать фото замечания',()=>{if(box.querySelector('img'))return;const img=el('img',undefined,'lc834-photo');img.alt='Фото замечания';img.src='/api/lc81/remarks/photo?id='+encodeURIComponent(d.id);img.addEventListener('error',()=>{img.remove();note('Фото недоступно',true)},{once:true});box.append(img)}));n.append(box);
    }
    if(d.task)n.append(el('p','Связано корректирующее мероприятие'+(d.task.title?' · '+d.task.title+' · '+d.task.due_on:'')),...(d.task.id?[button('Открыть мероприятие',()=>openLinked(host,{type:'task',id:d.task.id}))]:[]));
+   if(d.can_assign){
+    const choices=[['none','Снять назначение'],...d.reviewer_choices.map(o=>[o.account_id,o.name])],choice=select('account_id','Ответственный за разбор',choices);
+    n.append(panel('Назначить или передать разбор',form([choice,textarea('assignment_reason','Основание назначения',500)],'Сохранить назначение',async f=>{
+     const v=value(f,'account_id');await api('remarks/assign',{id:d.id,expected_revision:d.rev,expected_assignment_id:d.routing?.assignment_id??null,account_id:v==='none'?null:v,note:value(f,'assignment_reason')});
+     f.lcResetForm?.();note('Ответственный зарегистрирован');await refreshRecord();
+    })));
+   }
    if(d.can_review&&['new','review','accepted'].includes(d.state)){
-    if(d.state==='new')n.append(button('Взять на рассмотрение',async()=>{await change(d,'take');note('Замечание взято на рассмотрение');await detail(host,id,back)}));
+    if(d.state==='new')n.append(button('Взять на рассмотрение',async()=>{await change(d,'take');note('Замечание взято на рассмотрение');await refreshRecord()}));
     if(['new','review'].includes(d.state)){
      n.append(panel('Решение по замечанию',form([select('decision','Решение',[['accept','Принять к улучшению / пересмотру'],['reject','Отклонить']]),textarea('reason','Обоснование решения',2000)],'Зарегистрировать решение',async f=>{
-      await change(d,value(f,'decision'),value(f,'reason'));f.lcResetForm?.();note('Решение зарегистрировано');await detail(host,id,back);
+      await change(d,value(f,'decision'),value(f,'reason'));f.lcResetForm?.();note('Решение зарегистрировано');await refreshRecord();
      })));
     }
     if(d.owners.length){
      const due=input('due_on','Срок','date');due.querySelector('input').value=d.day;due.querySelector('input').min=d.day;
      const taskTitle=input('title','Что необходимо выполнить');taskTitle.querySelector('input').maxLength=500;
      n.append(panel('Корректирующее мероприятие',form([taskTitle,select('owner_id','Исполнитель участка',d.owners.map(o=>[o.id,o.name])),due,select('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']]),textarea('reason','Решение по замечанию / основание',2000)],'Создать мероприятие',async f=>{
-      await change(d,'task',value(f,'reason'),{title:value(f,'title'),owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),priority:value(f,'priority')});f.lcResetForm?.();note('Мероприятие создано и связано с замечанием');await detail(host,id,back);
+      await change(d,'task',value(f,'reason'),{title:value(f,'title'),owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),priority:value(f,'priority')});f.lcResetForm?.();note('Мероприятие создано и связано с замечанием');await refreshRecord();
      })));
     }else n.append(el('p','Нет доступных исполнителей этого участка для создания мероприятия.','muted'));
    }
   }
+  if(d.reviewer_history?.length)n.append(panel('История назначений',table(['Дата','Кто назначил','Ответственный','Основание'],d.reviewer_history.map(e=>[e.at.slice(0,19).replace('T',' '),e.actor,e.recipient,e.note]))));
   n.append(panel('История',table(['Дата','Действие','Кто','Обоснование'],d.history.map(e=>[e.at.slice(0,19).replace('T',' '),commands[e.command]||e.command,e.actor,e.note||'—']))));
   host.replaceChildren(n);section(host);refresh();host.scrollIntoView({block:'nearest'});return true;
  }

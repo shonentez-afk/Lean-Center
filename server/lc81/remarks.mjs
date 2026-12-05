@@ -9,7 +9,8 @@ import {taskOptions,createTask} from './quality-commands.mjs';
 import {taskResource,personWorkResource} from './read-policy.mjs';
 import {sanitizeRemarkPhoto,photoDigest,REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {externalRemarkPhotos} from './remark-photo-store.mjs';
-import {remarkRoutingInfo,captureRemarkTransition,remarkReviewer} from './remark-routing.mjs';
+import {remarkRoutingInfo,captureRemarkTransition,remarkReviewer,assignedRemarkReviewer,remarkReviewerChoices,remarkReviewerHistory,assignRemarkReviewer} from './remark-routing.mjs';
+import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 const T='lc834_remark',H='lc834_remark_history';
 const exists=db=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name=?",[T]);
 const schema=[
@@ -27,6 +28,8 @@ const cols='id,rev,kind,person_id,employment_id,account_id,unit_id,workplace_id,
 const record=(db,id)=>exists(db)&&isId(id)?one(db,'SELECT '+cols+' FROM '+T+' WHERE id=?',[id]):null;
 const own=(a,r)=>!!a.personId&&r.account_id===a.accountId&&r.person_id===a.personId&&r.employment_id===a.employmentId;
 const review=(a,r)=>remarkReviewer(a,r.unit_id);
+const mayDecide=(db,a,r)=>r.person_id!==a.personId&&review(a,r)&&(!isCleanLc9(db)||!!assignedRemarkReviewer(db,a,r));
+const mayAssign=(db,a,r)=>isCleanLc9(db)&&['new','review'].includes(r.state)&&r.person_id!==a.personId&&review(a,r);
 function nativeTask(db,a,id){
  if(!id)return null;
  const t=one(db,'SELECT * FROM action_item WHERE id=?',[id]),v=t&&a.read('task.read',id);
@@ -46,10 +49,10 @@ function history(db,a,r){
  });
 }
 function summary(db,a,r){
- return {id:r.id,rev:r.rev,kind:r.kind,context:r.context_label,place:r.place_label,revision_id:r.revision_id,version_no:r.version_no,step:r.step,state:r.state,created_at:r.created_at,submitted_at:r.submitted_at,mine:own(a,r),has_photo:r.photo_size>0,routing:remarkRoutingInfo(db,a,r),can_review:r.state!=='draft'&&r.person_id!==a.personId&&review(a,r)};
+ return {id:r.id,rev:r.rev,kind:r.kind,context:r.context_label,place:r.place_label,revision_id:r.revision_id,version_no:r.version_no,step:r.step,state:r.state,created_at:r.created_at,submitted_at:r.submitted_at,mine:own(a,r),has_photo:r.photo_size>0,routing:remarkRoutingInfo(db,a,r),can_review:r.state!=='draft'&&mayDecide(db,a,r),...(isCleanLc9(db)?{can_assign:mayAssign(db,a,r)}:{})};
 }
 function owners(db,a,r){
- if(!review(a,r)||r.person_id===a.personId||!['new','review','accepted'].includes(r.state))return [];
+ if(!mayDecide(db,a,r)||!['new','review','accepted'].includes(r.state))return [];
  return taskOptions(db,a,null).owners.filter(p=>{
   const w=personWorkResource(db,[p.id],a.day);if(!w||!w.units.includes(r.unit_id))return false;
   const composite={...w,units:[...new Set([...w.units,r.unit_id])]};
@@ -59,7 +62,7 @@ function owners(db,a,r){
 function detail(db,a,r){
  if(!canSee(db,a,r))throw missing();
  const s=summary(db,a,r),p=a.read('person.read_basic',r.person_id)||a.read('person.read_directory',r.person_id),t=nativeTask(db,a,r.task_id);
- return {...s,...(s.mine?{source:{kind:r.kind,revision_id:r.revision_id,step:r.step,workplace_id:r.requested_place}}:{}),description:r.description,author:s.mine?'Вы':p?.data.display_name??'Сотрудник',history:history(db,a,r),task:r.task_id?{linked:true,...(t?{id:t.id,title:t.title,state:t.state,due_on:t.due_on}:{})}:null,owners:s.can_review?owners(db,a,r):[],day:a.day};
+ return {...s,...(s.mine?{source:{kind:r.kind,revision_id:r.revision_id,step:r.step,workplace_id:r.requested_place}}:{}),description:r.description,author:s.mine?'Вы':p?.data.display_name??'Сотрудник',history:history(db,a,r),task:r.task_id?{linked:true,...(t?{id:t.id,title:t.title,state:t.state,due_on:t.due_on}:{})}:null,owners:s.can_review?owners(db,a,r):[],...(isCleanLc9(db)?{reviewer_choices:s.can_assign?remarkReviewerChoices(db,a,r):[],reviewer_history:remarkReviewerHistory(db,a,r)}:{}),day:a.day};
 }
 function event(db,a,r,command,note=null){
  const historyId=uuid();db.run('INSERT INTO '+H+' VALUES(?,?,?,?,?,?,?)',[historyId,r.id,r.rev,a.accountId,command,note,a.at]);a.audit('remark.'+command,r.id);captureRemarkTransition(db,a,r,command,historyId);
@@ -138,14 +141,16 @@ export function submitRemark(db,a,f,stagePhoto=null){
  const next=record(db,r.id);event(db,a,next,'submit');return detail(db,a,next);
 }
 export function changeRemark(db,a,f){
- must(exact(f,['id','expected_revision','command','note','task'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['discard','take','accept','reject','task'].includes(f.command),400,'Неверная команда замечания');
+ const clean=isCleanLc9(db),addressed=clean&&f?.command!=='discard';
+ must(exact(f,['id','expected_revision','command','note','task',...(addressed?['assignment_id']:[])])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['discard','take','accept','reject','task'].includes(f.command),400,'Неверная команда замечания');
  const r=record(db,f.id);if(!canSee(db,a,r))throw missing();
  must(r.rev===f.expected_revision,409,'Замечание изменилось');
  if(f.command==='discard'){
   must(own(a,r)&&r.state==='draft'&&f.note===null&&f.task===null,403,'Можно отменить только свой черновик');
   db.run("UPDATE "+T+" SET rev=rev+1,state='discarded' WHERE id=?",[r.id]);event(db,a,record(db,r.id),'discard');return {id:r.id,state:'discarded'};
  }
- must(r.person_id!==a.personId&&review(a,r)&&['new','review','accepted'].includes(r.state),403,'Рассмотрение замечания недоступно');
+ must(mayDecide(db,a,r)&&['new','review','accepted'].includes(r.state),403,'Рассмотрение замечания недоступно');
+ if(addressed)must(f.assignment_id===assignedRemarkReviewer(db,a,r)?.id,409,'Назначение разбора изменилось');
  must(f.command==='take'?f.note===null&&f.task===null:text(f.note,2000),400,'Укажите обоснование решения');
  const state=f.command==='take'?'review':f.command==='accept'?'accepted':f.command==='reject'?'rejected':'task';let taskId=null;
  if(f.command==='task'){
@@ -162,7 +167,28 @@ export function remarkList(db,a){
  if(!exists(db)||!a.personId)return {items:[]};
  const items=rows(db,'SELECT '+cols+' FROM '+T+" WHERE state<>'discarded' ORDER BY created_at DESC,id").filter(r=>canSee(db,a,r)).map(r=>summary(db,a,r));return {items};
 }
-export function remarkDetail(db,a,id){return detail(db,a,record(db,id))}
+export function remarkDetail(db,a,id,assignment=null){
+ const r=record(db,id);
+ if(assignment!==null)must(r&&['new','review'].includes(r.state)&&assignedRemarkReviewer(db,a,r)?.id===assignment,404,'Назначенный разбор недоступен');
+ return detail(db,a,r);
+}
+export function assignRemark(db,a,f){
+ const r=record(db,f?.id);if(!canSee(db,a,r))throw missing();
+ assignRemarkReviewer(db,a,r,f);return detail(db,a,record(db,r.id));
+}
+export function remarkPlanItems(db,a,{mode,from,to,person_id=null}){
+ if(!isCleanLc9(db)||mode!=='plan'||!a.personId||person_id&&person_id!==a.personId||!exists(db))return [];
+ const out=[];
+ for(const r of rows(db,"SELECT "+cols+" FROM "+T+" WHERE state IN('new','review','accepted','rejected','task') ORDER BY submitted_at,id")){
+  const pending=['new','review'].includes(r.state),appointed=review(a,r)&&assignedRemarkReviewer(db,a,r);
+  if(pending&&!appointed||!pending&&!appointed&&!own(a,r))continue;
+  const h=!pending&&one(db,'SELECT at FROM '+H+' WHERE remark_id=? AND rev=?',[r.id,r.rev]);
+  const date=h?new Date(Date.parse(h.at)+(a.offsetMinutes??0)*60000).toISOString().slice(0,10):null;
+  if(date&&(date<from||date>to))continue;
+  out.push({key:'remark:'+r.id,date,no_deadline:pending,type:'Разбор замечания',title:r.context_label,owner:one(db,'SELECT display_name FROM person WHERE id=?',[pending?appointed.person_id:a.personId])?.display_name??null,state:r.state,state_label:({new:'Новое замечание',review:'На рассмотрении',accepted:'Принято к улучшению',rejected:'Отклонено',task:'Создано мероприятие'})[r.state],pending,overdue:false,route:{type:'remark',id:r.id,...(pending?{remark_assignment:appointed.id}:{})}});
+ }
+ return out;
+}
 export function remarkPhoto(db,a,id,readFile=null){
  const r=record(db,id);if(!canSee(db,a,r)||!r.photo_size)throw missing();
  const external=externalRemarkPhotos(db);

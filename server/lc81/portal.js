@@ -884,7 +884,7 @@ async function openLinkedRecord(host,r,focus=null){
   const n=panel('Операция · '+data.code,el('h3',data.name),el('p','Исходная запись операции · критичность: '+data.criticality));
   host.replaceChildren(n);host.scrollIntoView({block:'nearest'});return;
  }
- if(r.type==='remark')return remarksUI.detail(host,r.id);
+ if(r.type==='remark')return remarksUI.detail(host,r.id,null,{assignment:r.remark_assignment??null,onSaved:focus?.onSaved});
  if(r.type==='sop_approval')return approvalUI.detail(host,r.id,r.round_id,null,false,focus);
  if(r.type==='familiarization')return openFamiliarization(host,{kind:'visible',revision_id:r.id,...(r.person_id?{person_id:r.person_id}:{})});
  if(r.type==='frv'){

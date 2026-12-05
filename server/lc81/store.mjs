@@ -36,7 +36,7 @@ import {sharedLibrary,SHARED_LIBRARY_READS} from './shared-library.mjs';
 import {currentSopRevision} from './sop-qr.mjs';
 import {workplaceQrView,workplaceQrCatalog,requireWorkplaceDocument} from './workplace-qr.mjs';
 import {workplaceWork,requireWorkplaceWork} from './workplace-work.mjs';
-import {beginRemark,submitRemark,changeRemark,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
+import {beginRemark,submitRemark,changeRemark,assignRemark,remarkPlanItems,remarkList,remarkDetail,remarkPhoto,remarkForTask,checkRemarkIntegrity} from './remarks.mjs';
 import {PHOTO_STORAGE_KEY,PHOTO_STORAGE_FILES,externalRemarkPhotos,remarkPhotoRefs,readRemarkPhotoFile,persistRemarkPhoto,checkRemarkPhotoFiles,copyRemarkPhotoFiles,validateUploadedRemarkPhoto,migrateInlineRemarkPhotos} from './remark-photo-store.mjs';
 import {REMARK_PHOTO_MAX,REMARK_PHOTO_TOTAL} from './remark-photo.mjs';
 import {remarkRoutingAdmin,setRemarkRouting,checkRemarkRoutingIntegrity} from './remark-routing.mjs';
@@ -267,7 +267,7 @@ function checkWorkplaceWrite(db,account,a,place,type,id,{current=false}={}){
  if(current)must(item.current,409,'Редакция обучения не является действующей. Требуется штатный пересмотр назначения.');
 }
 function remarkReviewerAccess(db,id,d){
- const a=account(db,id);if(!a?.person_id||a.bootstrap===1)return null;
+ const a=account(db,id);if(!a?.person_id||a.bootstrap===1||isCleanLc9(db)&&(passwordChangeRequired(db,a.id)||setupPasswordChangeRequired(db,a.id)))return null;
  const e=employment(db,a.person_id,d)[0];
  return {...trainingAccess(db,a,d),employmentId:e.id,employmentUnit:e.unit_id};
 }
@@ -1284,7 +1284,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   remarkRoutingAdmin(actor,revision,unit=null){return read(db=>remarkRoutingAdmin(db,remarkAdminAccess(db,requireAdmin(db,actor,revision)),unit))},
   setRemarkRouting(actor,revision,f){return mutate(db=>setRemarkRouting(db,remarkAdminAccess(db,requireAdmin(db,actor,revision)),f))},
   remarkList(actor,revision){return read(db=>remarkList(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db))))},
-  remarkDetail(actor,revision,id){return read(db=>remarkDetail(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+  remarkDetail(actor,revision,id,assignment=null){return read(db=>remarkDetail(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id,assignment))},
+  assignRemark(actor,revision,f){return mutate(db=>assignRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f))},
   remarkPhoto(actor,revision,id){return read(db=>remarkPhoto(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),id,ref=>readRemarkPhotoFile(dataDir,ref)))},
   beginRemark(actor,revision,f,resume=false){return mutate(db=>beginRemark(db,remarkAccess(db,checkedAccount(db,actor,revision),day(db)),f,resume))},
   submitRemark(actor,revision,f){
@@ -1315,7 +1316,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const reviews=sopReviewCalendar(db,access,approval,{...query,person_id:id},personal),matrices=matrixPlanItems(db,access,{...query,person_id:id},personal);
    const shiftContexts=personal&&isCleanLc9(db)&&access.permissions.includes('lc9.shift.approve')?shiftWorkspaceGrants(db,lc9AdminContext(db,a)).filter(x=>x.can_plan).map(x=>shiftPlanAccess(db,lc9AdminContext(db,a),access,x.grant_id)).filter(Boolean):[];
    const planDecisions=personal?productionPlanApprovalItems(db,access,shiftContexts,{...query,person_id:id}):[];
-   return {...result,...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','training.approve_responsible','training.approve_head','lc9.shift.approve'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices,...planDecisions].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
+   const remarks=personal?remarkPlanItems(db,remarkAccess(db,a,d),{...query,person_id:id}):[];
+   return {...result,...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','training.approve_responsible','training.approve_head','lc9.shift.approve'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices,...planDecisions,...remarks].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},

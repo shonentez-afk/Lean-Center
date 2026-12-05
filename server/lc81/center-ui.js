@@ -211,6 +211,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(kind==='schedule'&&row.primary_action==='plan-audit')return ['Заполнить аудит','plan-audit'];
    if(kind==='schedule'&&row.primary_action==='plan-practical')return ['Заполнить оценку','plan-practical'];
    if(kind==='training_plan_approval')return ['Открыть план обучения',null];
+   if(kind==='remark')return ['Разобрать замечание',null];
    if(kind==='sop_approval')return [row.route.stage==='director'?'Утвердить СОП':row.route.stage==='rework'?'Доработать СОП':row.route.stage==='publish'?'Открыть ввод в действие':'Открыть согласование',null];
    if(kind==='task')return [row.primary_action==='task-review'?'Проверить результат':['implemented','task_review_wait'].includes(row.state)?'Открыть результат':'Открыть задачу',null];
    if(row.primary_action==='sop-review'||kind==='sop_review')return ['Пересмотреть СОП',null];
