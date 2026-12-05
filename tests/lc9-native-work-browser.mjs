@@ -1882,7 +1882,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const card=content.locator('.lcux-record').getByRole('heading',{name:before.title,exact:true}).locator('xpath=..');await card.waitFor();await ready(page);
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
    const label=grantId?'Согласовать состав своей смены':'Согласовать весь план',control=card.getByRole('button',{name:label,exact:true});
-   const f=card.locator('form').filter({has:control});await field(f,'note').fill(note);
+   // Playwright's has locator is evaluated relative to each form. A
+   // card-rooted locator cannot be found inside that form.
+   const f=card.locator('form').filter({has:page.getByRole('button',{name:label,exact:true})});
+   assert.equal(await f.count(),1,'One exact active approval form');
+   assert.equal(await field(f,'note').count(),1,'One note field in the active approval form');
+   await field(f,'note').fill(note);
    const [response,refreshed]=await Promise.all([wait(page,grantId?'lc9/shift-plan-approve':'training/plan-approve','POST'),wait(page,'calendar/view','GET',{mode:'plan'}),control.click()]);
    assert.deepEqual(response.request().postDataJSON(),grantId?{grant_id:grantId,id,note}:{id,kind:stage,note});saved=await checked(response);assert.equal(saved.id,id);
    assert(!(await checked(refreshed)).items.some(x=>x.key===item.key));await ready(page);
