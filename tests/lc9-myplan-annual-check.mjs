@@ -169,54 +169,83 @@ try{
  assert.equal(leadHistory.filter(x=>x.command==='handoff').length,1);assert.equal(leadHistory.filter(x=>x.command==='implement').length,2);assert.equal(leadHistory.filter(x=>x.command==='review_assign').length,2);
  await s.close();s=await start();assert.equal(ld(auth('demo.shift-b')).result_review.state,'accepted');assert.deepEqual(ld(auth('demo.shift-b')).result_review.history,leadHistory);
  check('MP-2B: dedicated exact production/shift task, neighbor and commercial denial, return, handoff, resubmission, reviewer reassignment, revocation, repair, acceptance, no automatic effectiveness, same ID and restart');
- // MP-4: an already routed annual remark and a new remark on the same
- // exact effective source. Individual reassignment cannot reroute the other.
+ // MP-4 clarification on an isolated generated-year copy. Preserve the
+ // seeded taken remark, and race two independently authorized recipients
+ // on a second submission with identical expected revisions.
  const spec=remarkPlan.find(x=>x.state==='open');assert(spec);
  const ra=auth(spec.author),rt=auth(spec.recipient),rh=auth(spec.head),foreignReviewer=auth('demo.trainer-engineering');
- const seedRemark=s.remarkList(...rt.args).items.find(x=>x.state==='new'&&x.routing?.mine);assert(seedRemark,'Assigned annual open remark');
+ const seedRemark=s.remarkList(...rt.args).items.find(x=>x.state==='review'&&x.routing?.mine);assert(seedRemark,'Taken annual open remark');
  const activeRemark=(a,id)=>s.calendarWorkspace(...a.args,query).items.filter(t=>t.route?.type==='remark'&&t.route.id===id&&t.pending);
- const remarkFeed=(a,id)=>{let cursor=null,items=[];do{const p=s.notificationFeed(...a.args,{filter:'actions',limit:50,cursor});items.push(...p.items);cursor=p.next_cursor;}while(cursor);return items.filter(n=>n.route?.type==='remark'&&n.route.id===id)};
- assert.equal(activeRemark(rt,seedRemark.id).length,1);assert.equal(remarkFeed(rt,seedRemark.id).length,1);
+ const remarkFeed=(a,id,filter='all')=>{let cursor=null,items=[];do{const p=s.notificationFeed(...a.args,{filter,limit:50,cursor});items.push(...p.items);cursor=p.next_cursor;}while(cursor);return items.filter(n=>n.route?.type==='remark'&&n.route.id===id)};
+ assert.equal(activeRemark(rt,seedRemark.id).length,1);assert.equal(remarkFeed(rt,seedRemark.id).filter(n=>n.kind==='remark_received').length,1);
  const draft=await s.beginRemark(...ra.args,{id:randomUUID(),kind:'step',revision_id:seedRemark.revision_id,step:seedRemark.step,workplace_id:null});
  const freshRemark=await s.submitRemark(...ra.args,{id:draft.id,expected_revision:draft.rev,description:'MP-4 QA: отдельная проверка изображения',photo:null});
- const rid=freshRemark.id,rd=a=>s.remarkDetail(...a.args,rid),assignRemark=(a,d,who,note='Явное назначение разбора')=>s.assignRemark(...a.args,{id:rid,expected_revision:d.rev,expected_assignment_id:d.routing?.assignment_id??null,account_id:who,note});
+ const rid=freshRemark.id,rd=a=>s.remarkDetail(...a.args,rid),assignRemark=(a,d,who,note='Явная передача разбора')=>s.assignRemark(...a.args,{id:rid,expected_revision:d.rev,expected_assignment_id:d.routing?.assignment_id??null,account_id:who,note});
  const decide=(a,d,command,note=null,task=null)=>s.changeRemark(...a.args,{id:rid,expected_revision:d.rev,assignment_id:d.routing?.assignment_id??null,command,note,task});
- for(const a of [rt,rh]){assert(rd(a).can_assign&&!rd(a).can_review);assert.equal(activeRemark(a,rid).length,0);assert.equal(remarkFeed(a,rid).length,0)}
+ const initial= [rd(rt),rd(rh)],signals=[];
+ for(const a of [rt,rh]){
+  assert(s.remarkList(...a.args).items.some(t=>t.id===rid));assert(rd(a).can_take&&!rd(a).can_assign&&!rd(a).can_review);assert.equal(activeRemark(a,rid).length,0);
+  const list=remarkFeed(a,rid);assert.equal(list.length,1);assert.equal(list[0].kind,'remark_received');assert(!list[0].pending&&!list[0].read_at);signals.push(list[0]);
+  assert.deepEqual(s.resolveNotification(...a.args,list[0].id).route,{type:'remark',id:rid});assert.equal(remarkFeed(a,rid,'actions').length,0);
+  await assert.rejects(assignRemark(a,rd(a),a.id),e=>e.status===403);
+  await assert.rejects(decide(a,rd(a),'accept','Преждевременное решение'),e=>e.status===403);
+ }
+ assert.notEqual(signals[0].id,signals[1].id);
  assert.throws(()=>rd(foreignReviewer),e=>e.status===404);
+ assert(!s.remarkList(...foreignReviewer.args).items.some(x=>x.id===rid));assert.equal(remarkFeed(foreignReviewer,rid).length,0);
+ assert.throws(()=>s.resolveNotification(...foreignReviewer.args,signals[0].id),e=>e.status===404);
+ assert.throws(()=>s.resolveNotification(...rh.args,signals[0].id),e=>e.status===404);
  await assert.rejects(assignRemark(ra,freshRemark,ra.id),e=>e.status===403);
- await assert.rejects(assignRemark(rt,rd(rt),foreignReviewer.id),e=>e.status===403);
- await assert.rejects(decide(rt,rd(rt),'take'),e=>e.status===403);
- const ar=await assignRemark(rt,rd(rt),rt.id);assert(ar.can_review);assert.equal(activeRemark(rt,rid).length,1);assert.equal(activeRemark(rh,rid).length,0);assert.equal(remarkFeed(rt,rid).length,1);
- const firstNotice=remarkFeed(rt,rid)[0];assert.deepEqual(firstNotice.route,activeRemark(rt,rid)[0].route);assert.deepEqual(s.resolveNotification(...rt.args,firstNotice.id).route,firstNotice.route);
- const started=await decide(rt,rd(rt),'take');assert.equal(started.state,'review');
- const transferred=await assignRemark(rh,rd(rh),rh.id,'Передать руководителю склада');assert.equal(transferred.rev,started.rev);assert.equal(transferred.reviewer_history.length,2);
- assert.equal(activeRemark(rt,rid).length,0);assert.equal(remarkFeed(rt,rid).length,0);assert.throws(()=>s.resolveNotification(...rt.args,firstNotice.id),e=>e.status===404);assert.throws(()=>s.remarkDetail(...rt.args,rid,ar.routing.assignment_id),e=>e.status===404);
- assert(s.remarkList(...rt.args).items.some(t=>t.id===rid));assert(!rd(rt).can_review);assert.equal(activeRemark(rt,seedRemark.id).length,1);
- await assert.rejects(decide(rt,started,'accept','Старый адресат'),e=>e.status===403);
- await assert.rejects(decide(rh,started,'accept','Устаревшее назначение'),e=>e.status===409);
- assert.equal(activeRemark(rh,rid).length,1);assert.equal(remarkFeed(rh,rid).length,1);
- const accepted=await decide(rh,rd(rh),'accept','Проверить метку отдельным мероприятием');assert.equal(accepted.state,'accepted');assert.equal(activeRemark(rh,rid).length,0);assert.equal(remarkFeed(rh,rid).length,0);
+ await assert.rejects(decide(ra,freshRemark,'take'),e=>e.status===403);
+ await s.readNotification(...rt.args,{id:signals[0].id});assert(remarkFeed(rt,rid)[0].read_at);assert(!remarkFeed(rh,rid)[0].read_at);
+ assert(rd(rt).can_take&&rd(rh).can_take);assert.equal(activeRemark(rt,rid).length,0);assert.equal(activeRemark(rh,rid).length,0);
+ // Competing writes use the same remark revision and null assignment.
+ const results=await Promise.allSettled([decide(rt,initial[0],'take'),decide(rh,initial[1],'take')]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);const loss=results.find(x=>x.status==='rejected');assert.equal(loss.reason.status,409);
+ const index=results.findIndex(x=>x.status==='fulfilled'),winner=[rt,rh][index],loser=[rt,rh][1-index],started=results[index].value;
+ assert.equal(started.state,'review');assert.equal(started.rev,freshRemark.rev+1);assert.equal(started.reviewer_history.length,1);assert(started.routing.mine);
+ const loserView=rd(loser);assert(!loserView.can_take&&!loserView.can_review&&!loserView.can_assign);assert(loserView.routing.name);
+ assert.equal(activeRemark(winner,rid).length,1);assert.equal(activeRemark(loser,rid).length,0);
+ for(const [i,a] of [rt,rh].entries()){const list=remarkFeed(a,rid);assert.equal(list.length,1);assert.equal(list[0].id,signals[i].id);assert.deepEqual(s.resolveNotification(...a.args,signals[i].id).route,{type:'remark',id:rid})}
+ await s.readNotification(...loser.args,{id:signals[1-index].id});assert.equal(activeRemark(winner,rid).length,1);
+ await assert.rejects(decide(loser,rd(loser),'accept','Чужое решение'),e=>e.status===403);
+ await assert.rejects(assignRemark(loser,rd(loser),loser.id),e=>e.status===403);
+ assert.throws(()=>s.remarkDetail(...loser.args,rid,started.routing.assignment_id),e=>e.status===404);
+ // The losing reader sees the final result with the exact responsible
+ // person even without transfer. No auto-revision, task or second claim.
+ const reason='Проверить метку отдельным мероприятием';
+ const accepted=await decide(winner,rd(winner),'accept',reason);assert.equal(accepted.state,'accepted');assert.equal(accepted.task,null);
+ assert.equal(activeRemark(winner,rid).length,0);assert.equal(activeRemark(loser,rid).length,0);assert.equal(rd(loser).routing.name,loserView.routing.name);assert(rd(loser).history.some(x=>x.command==='accept'&&x.note===reason));
+ assert.equal(rd(ra).state,'accepted');assert(rd(ra).history.some(x=>x.command==='accept'&&x.note===reason));assert(remarkFeed(ra,rid).some(x=>x.kind==='remark_accepted'));
  const ownerRemark=auth('demo.logistics-01');assert(accepted.owners.some(x=>x.id===ownerRemark.person));
  const action={title:'MP-4 QA: проверить контрольную метку',owner_id:ownerRemark.person,due_on:'2026-12-10',priority:'normal'};
- const linked=await decide(rh,accepted,'task','Связанная работа по замечанию',action);assert.equal(linked.state,'task');assert(linked.task.id);
- await assert.rejects(decide(rh,accepted,'task','Дублирующее мероприятие',action),e=>e.status===409);
+ const linked=await decide(winner,accepted,'task','Связанная работа по замечанию',action);assert.equal(linked.state,'task');assert(linked.task.id);
+ await assert.rejects(decide(winner,accepted,'task','Дублирующее мероприятие',action),e=>e.status===409);
  assert.equal(s.taskDetail(...rh.args,linked.task.id).remark_id,rid);
  assert.equal(s.calendarWorkspace(...ownerRemark.args,query).items.filter(x=>x.route?.id===linked.task.id).length,1);
  const authorView=rd(ra);assert.equal(authorView.state,'task');assert(authorView.task.linked);assert.equal(authorView.revision_id,seedRemark.revision_id);assert.equal(authorView.step,seedRemark.step);
  assert(s.listResources(ra.id,'sop.read_effective').some(x=>x.revision_id===seedRemark.revision_id));
  assert.equal(activeRemark(rt,seedRemark.id).length,1);
- // Revoke the current reviewer of the untouched annual remark. The
- // address and history remain, but the live action and notice disappear.
- const seedNotice=remarkFeed(rt,seedRemark.id)[0],seedCard=s.remarkDetail(...rt.args,seedRemark.id);
- const commercialGrant=s.lc9Console(...access.args).grants.find(g=>g.person_id===rt.person&&g.can_revoke&&g.state==='active'&&g.scope.kind==='unit_tree');
- assert(commercialGrant);
+ // Retain the former MP-4 explicit handoff and revoked-scope recovery
+ // on the separate original remark. Only the current owner can transfer.
+ const seedDetail=a=>s.remarkDetail(...a.args,seedRemark.id),seedAssign=(a,d,target,note)=>s.assignRemark(...a.args,{id:seedRemark.id,expected_revision:d.rev,expected_assignment_id:d.routing.assignment_id,account_id:target.id,note});
+ const oldSeed=seedDetail(rt);await assert.rejects(seedAssign(rh,seedDetail(rh),rh,'Чужое назначение'),e=>e.status===403);
+ const handed=await seedAssign(rt,oldSeed,rh,'Передать руководителю склада');assert(handed.can_review);assert.equal(handed.rev,oldSeed.rev);assert.equal(handed.reviewer_history.length,2);
+ assert.equal(activeRemark(rt,seedRemark.id).length,0);assert.equal(activeRemark(rh,seedRemark.id).length,1);assert.throws(()=>s.remarkDetail(...rt.args,seedRemark.id,oldSeed.routing.assignment_id),e=>e.status===404);
+ const assignmentNotice=remarkFeed(rh,seedRemark.id,'actions')[0];assert(assignmentNotice);
+ const handedBack=await seedAssign(rh,handed,rt,'Передать обратно тренеру');assert(handedBack.can_review);assert.equal(handedBack.reviewer_history.length,3);
+ assert.throws(()=>s.resolveNotification(...rh.args,assignmentNotice.id),e=>e.status===404);
+ const seedSignal=remarkFeed(rt,seedRemark.id).find(x=>x.kind==='remark_received');assert(seedSignal);
+ const seedNotice=remarkFeed(rt,seedRemark.id,'actions')[0],seedCard=seedDetail(rt);assert(seedNotice);
+ const commercialGrant=s.lc9Console(...access.args).grants.find(g=>g.person_id===rt.person&&g.can_revoke&&g.state==='active'&&g.scope.kind==='unit_tree');assert(commercialGrant);
  await s.lc9ConsoleRevoke(...access.args,{grant_id:commercialGrant.id,expected_policy_revision:commercialGrant.policy_revision,note:'MP-4 QA: отзыв полномочия разбора',confirmed:true});
  assert.throws(()=>s.remarkDetail(...rt.args,seedRemark.id,seedCard.routing.assignment_id),e=>e.status===404);
- assert.throws(()=>s.resolveNotification(...rt.args,seedNotice.id),e=>e.status===404);
- const recover=s.remarkDetail(...rh.args,seedRemark.id);assert(recover.can_assign&&!recover.can_review);assert.equal(recover.routing.state,'unassigned');
- const reassignedSeed=await s.assignRemark(...rh.args,{id:seedRemark.id,expected_revision:recover.rev,expected_assignment_id:recover.routing.assignment_id,account_id:rh.id,note:'Восстановление адресного разбора после отзыва'});
- assert(reassignedSeed.can_review);assert.equal(activeRemark(rh,seedRemark.id).length,1);assert.equal(remarkFeed(rh,seedRemark.id).length,1);
+ assert.throws(()=>s.resolveNotification(...rt.args,seedNotice.id),e=>e.status===404);assert.throws(()=>s.resolveNotification(...rt.args,seedSignal.id),e=>e.status===404);
+ const recover=seedDetail(rh);assert(recover.can_assign&&!recover.can_review);assert.equal(recover.routing.state,'unassigned');
+ const reassignedSeed=await seedAssign(rh,recover,rh,'Восстановление адресного разбора после отзыва');
+ assert(reassignedSeed.can_review);assert.equal(activeRemark(rh,seedRemark.id).length,1);assert.equal(remarkFeed(rh,seedRemark.id,'actions').length,1);
  await s.close();s=await start();assert.equal(rd(auth(spec.author)).state,'task');assert.equal(s.taskDetail(...auth(spec.head).args,linked.task.id).remark_id,rid);
  assert.equal(activeRemark(auth(spec.head),seedRemark.id).length,1);
- check('MP-4: one addressed remark, stale route/notice denial, individual transfer, linked corrective task, unchanged SOP, reviewer revocation and restart');
+ assert.equal(remarkFeed(auth(spec.head),rid).filter(n=>n.kind==='remark_received').length,1);
+ check('MP-4 clarified: two distinct signals, atomic competing claims 1/2, one personal obligation, second sees result, author sees result, foreign denied, read independent, explicit owner handoff, revoke/recover and restart');
 }finally{if(s)await s.close();mock.timers.reset();await fs.rm(root,{recursive:true,force:true});}

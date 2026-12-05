@@ -1917,6 +1917,43 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   console.log('LC9_MP5_NATIVE_REVIEW_EDITOR_RETURN_OK',width,command);
   return saved;
  }
+ // MP-4 intake: the initial notice is a shared-review signal, not a plan
+ // row. The same native detail and read receipt work before and after claim.
+ async function inspectRemarkIntake({login,password,id,width,claim=false,state='new',responsible=null,reason=null}){
+  let saved=null;
+  await signerBrowser(login,password,width,async(page,content,view)=>{
+   assert.equal(view.items.filter(x=>x.route?.id===id&&x.pending).length,0);
+   const feedWait=wait(page,'notifications','GET',{limit:'30'});
+   await page.locator('#lc82-bell').click();const feed=await checked(await feedWait);
+   const signals=feed.items.filter(n=>n.route?.id===id&&n.kind==='remark_received');assert.equal(signals.length,1);
+   const signal=signals[0];assert.equal(signal.pending,false);assert.deepEqual(signal.route,{type:'remark',id});
+   const row=page.locator('[data-notice-id="'+signal.id+'"]');await row.waitFor({state:'visible'});
+   const proof=async tag=>{const dir=process.env.LC9_MP4_EVIDENCE_DIR;if(dir){await fs.mkdir(dir,{recursive:true});await page.screenshot({path:path.join(dir,'mp4-'+tag+'-'+width+'.png'),fullPage:true,animations:'disabled'})}};
+   if(claim)await proof('incoming');
+   const [resolved,opened,read]=await Promise.all([wait(page,'notifications/resolve','GET',{id:signal.id}),wait(page,'remarks/detail','GET',{id}),wait(page,'notifications/read','POST'),row.getByRole('button',{name:'Открыть замечание',exact:true}).click()]);
+   assert.deepEqual((await checked(resolved)).route,signal.route);assert.deepEqual(read.request().postDataJSON(),{id:signal.id});await checked(read);
+   const before=await checked(opened);assert.equal(before.id,id);assert.equal(before.state,state);assert.equal(before.can_take,claim);assert(!before.can_review&&!before.can_assign);
+   await content.getByRole('heading',{name:'Замечание к шагу СОП',exact:true}).waitFor();await ready(page);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   if(responsible){assert.equal(before.routing.name,responsible);assert((await content.innerText()).includes('Ответственный: '+responsible));}
+   if(reason){assert(before.history.some(x=>x.note===reason));assert((await content.innerText()).includes(reason));}
+   assert.equal(await content.getByRole('button',{name:'Зарегистрировать решение',exact:true}).count(),0);
+   assert.equal(await content.getByRole('button',{name:'Взять на рассмотрение',exact:true}).count(),claim?1:0);
+   await proof(claim?'before-take':'observer-'+state);
+   if(claim){
+    const [changed,reopened]=await Promise.all([wait(page,'remarks/change','POST'),wait(page,'remarks/detail','GET',{id}),content.getByRole('button',{name:'Взять на рассмотрение',exact:true}).click()]);
+    assert.deepEqual(changed.request().postDataJSON(),{id,expected_revision:before.rev,command:'take',note:null,task:null,assignment_id:null});
+    saved=await checked(changed);assert.equal(saved.id,id);assert.equal(saved.state,'review');assert.equal(saved.rev,before.rev+1);assert(saved.routing.mine&&saved.routing.assignment_id);
+    const fresh=await checked(reopened);assert.equal(fresh.routing.assignment_id,saved.routing.assignment_id);assert(fresh.can_review&&!fresh.can_take);
+    await ready(page);await proof('claimed');
+   }
+   const back=wait(page,'calendar/view','GET',{mode:'plan'});await content.getByRole('button',{name:'Вернуться к рабочему разделу',exact:true}).click();
+   const after=await checked(await back);assert.equal(after.items.filter(x=>x.route?.id===id&&x.pending).length,claim?1:0);
+   await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await ready(page);
+   await proof(claim?'one-personal-task':'observer-no-task-'+state);
+   console.log('LC9_MP4_INTAKE_NATIVE_NOTICE_AND_PLAN_OK',width,claim,state);
+  });return saved;
+ }
  // MP-4: exact remark assignment from the personal queue, with native
  // decision controls and server responses, not a second local task.
  async function resolveNativeRemark({login,password,id,width,command,reason=null}){
@@ -2150,5 +2187,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,reviewSopFromPlan,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

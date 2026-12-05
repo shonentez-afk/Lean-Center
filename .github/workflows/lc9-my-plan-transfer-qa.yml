@@ -102,7 +102,15 @@ jobs:
         run: node tests/lc9-shift-access-browser.mjs
       - name: Native first setup and browser acceptance
         if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
-        run: LC9_NATIVE_BROWSER=1 node --test tests/lc9-first-setup.test.mjs
+        run: LC9_NATIVE_BROWSER=1 LC9_MP4_EVIDENCE_DIR="$RUNNER_TEMP/lc9-mp4-evidence" node --test tests/lc9-first-setup.test.mjs
+      - name: Publish only synthetic MP-4 screenshots
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LC9-MP4-intake-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-mp4-evidence/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Verify unchanged dependency lock
         if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
         run: git diff --exit-code -- package-lock.json

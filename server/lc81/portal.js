@@ -858,13 +858,21 @@ async function openLinked(host,r,focus=null){
 async function openNoticeRoute(r){
  if(!user?.lc9_navigation)return openLinked($('content'),r);
  const originPage=page,originWorkspace=activeWorkspace,generation=authGeneration;
- if(!await openLinked($('content'),r)||generation!==authGeneration)return false;
- activeWorkspace='';buildNav();
- $('page-heading').replaceChildren(el('div',undefined,'eyebrow'),el('h1','Уведомление · связанная запись'));
- $('content').prepend(panel('Личное уведомление',el('p','Запись открыта по действующим правам аккаунта, не по фильтру выбранного ранее дашборда.','muted'),button('Вернуться к рабочему разделу',async()=>{
-  if(!discard()||generation!==authGeneration)return;page=originPage;activeWorkspace=originWorkspace;await render();
- })));
- return true;
+ const decorate=()=>{
+  activeWorkspace='';buildNav();
+  $('page-heading').replaceChildren(el('div',undefined,'eyebrow'),el('h1','Уведомление · связанная запись'));
+  $('content').prepend(panel('Личное уведомление',el('p','Запись открыта по действующим правам аккаунта, не по фильтру выбранного ранее дашборда.','muted'),button('Вернуться к рабочему разделу',async()=>{
+   if(!discard()||generation!==authGeneration)return;page=originPage;activeWorkspace=originWorkspace;await render();
+  })));
+ };
+ // After taking or deciding a remark, keep the same authorized record and
+ // return destination. An obsolete assignment URL is not reused.
+ const focus=r.type==='remark'?{onSaved:async()=>{
+  if(generation!==authGeneration)return;
+  if(await openLinked($('content'),{type:'remark',id:r.id},focus)&&generation===authGeneration)decorate();
+ }}:null;
+ if(!await openLinked($('content'),r,focus)||generation!==authGeneration)return false;
+ decorate();return true;
 }
 async function openLinkedRecord(host,r,focus=null){
  if(r.type==='training_plan_approval')return trainingUI.productionPlanApproval(host,r,focus);

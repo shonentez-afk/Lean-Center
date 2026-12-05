@@ -1259,46 +1259,58 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(learningNotice.length,1);await s.runNotificationBackground();
   assert.deepEqual((await ok('notifications?limit=50',localLearner.actual.cookie)).items.filter(n=>n.route?.id===localTraining.id&&n.pending).map(n=>n.id),[learningNotice[0].id]);
   console.log('LC9_MP3_TWO_VOTES_SAME_ASSIGNMENT_NO_DRAFT_OVERDUE_ONE_NOTICE_OK');
-  // MP-4: same original step, visible register, only the explicitly
-  // assigned reviewer can act, even when both hold scoped task rights.
+  // MP-4 clarified: both current scoped roles receive a signal at
+  // submission, neither receives work until the first atomic claim.
   const remarkAuthor=localLearner.actual,remarkTrainer=reviewer,remarkHead=head;
   const draftRemark=await ok('remarks/begin',remarkAuthor.cookie,{id:randomUUID(),kind:'step',revision_id:localRevision,step:1,workplace_id:null});
   const mp4=await ok('remarks/submit',remarkAuthor.cookie,{id:draftRemark.id,expected_revision:draftRemark.rev,description:'MP-4 QA: уточнить контрольную метку',photo:null});
   const remarkDetail=(u,assignment=null)=>ok('remarks/detail?'+new URLSearchParams({id:mp4.id,...(assignment?{remark_assignment:assignment}:{})}),u.cookie);
   const remarkRows=async u=>(await mp3rows(u,mp4.id)).filter(x=>x.route.type==='remark');
-  const remarkNotices=async u=>(await ok('notifications?limit=50',u.cookie)).items.filter(n=>n.route?.id===mp4.id&&n.pending);
+  const remarkNotices=async u=>(await ok('notifications?limit=50',u.cookie)).items.filter(n=>n.route?.id===mp4.id);
   const remarkCommand=(d,command,note=null)=>({id:mp4.id,expected_revision:d.rev,assignment_id:d.routing?.assignment_id??null,command,note,task:null});
   const remarkAssign=(d,account_id,note='Явное назначение разбора')=>({id:mp4.id,expected_revision:d.rev,expected_assignment_id:d.routing?.assignment_id??null,account_id,note});
+  const signals=[];
   for(const u of [remarkTrainer,remarkHead]){
    assert((await ok('remarks',u.cookie)).items.some(x=>x.id===mp4.id));
-   const d=await remarkDetail(u);assert(d.can_assign&&!d.can_review);assert.equal((await remarkRows(u)).length,0);assert.equal((await remarkNotices(u)).length,0);
-   assert.equal((await req('remarks/change',u.cookie,remarkCommand(d,'take'))).status,403);
+   const d=await remarkDetail(u);assert(d.can_take&&!d.can_assign&&!d.can_review);assert.equal(d.routing.assignment_id,null);assert.equal((await remarkRows(u)).length,0);
+   const notices=await remarkNotices(u);assert.equal(notices.length,1);const signal=notices[0];assert.equal(signal.kind,'remark_received');assert(!signal.pending&&!signal.read_at);
+   assert.deepEqual(signal.route,{type:'remark',id:mp4.id});signals.push(signal.id);
+   assert.equal((await req('remarks/change',u.cookie,remarkCommand(d,'accept','До взятия'))).status,403);
+   assert.equal((await req('remarks/assign',u.cookie,remarkAssign(d,u.user.id))).status,403);
   }
+  assert.notEqual(signals[0],signals[1]);
+  assert.equal((await req('remarks/change',remarkAuthor.cookie,remarkCommand(mp4,'take'))).status,403);
   assert.equal((await req('remarks/assign',remarkAuthor.cookie,remarkAssign(mp4,remarkHead.user.id))).status,403);
-  const unassigned=await remarkDetail(remarkTrainer);assert(unassigned.reviewer_choices.some(x=>x.account_id===remarkTrainer.user.id));assert(unassigned.reviewer_choices.some(x=>x.account_id===remarkHead.user.id));
-  assert.equal((await req('remarks/assign',remarkTrainer.cookie,remarkAssign(unassigned,remarkAuthor.user.id))).status,403);
-  const assignmentPacket=remarkAssign(unassigned,remarkTrainer.user.id);
-  const firstAssignment=await ok('remarks/assign',remarkTrainer.cookie,assignmentPacket);
-  assert.equal((await req('remarks/assign',remarkTrainer.cookie,assignmentPacket)).status,409);
-  assert.equal(firstAssignment.rev,mp4.rev);assert(firstAssignment.can_review);
-  assert.equal((await remarkRows(remarkTrainer)).length,1);assert.equal((await remarkRows(remarkHead)).length,0);assert.equal((await remarkRows(remarkAuthor)).length,0);
-  const firstRemarkNotice=(await remarkNotices(remarkTrainer))[0];assert(firstRemarkNotice);assert.deepEqual(firstRemarkNotice.route,(await remarkRows(remarkTrainer))[0].route);
-  const takenRemark=nativeBrowser?await nativeBrowser.resolveNativeRemark({login:'ordinary-twi-1',password:trainer.account.issued_password,id:mp4.id,width:1440,command:'take'}):await ok('remarks/change',remarkTrainer.cookie,remarkCommand(firstAssignment,'take'));
-  assert.equal(takenRemark.state,'review');
-  const movedRemark=await ok('remarks/assign',remarkHead.cookie,remarkAssign(await remarkDetail(remarkHead),remarkHead.user.id,'Явная передача руководителю'));
-  assert.equal(movedRemark.rev,takenRemark.rev);assert(movedRemark.can_review);assert.equal(movedRemark.reviewer_history.length,2);
-  assert((await ok('remarks',remarkTrainer.cookie)).items.some(x=>x.id===mp4.id));assert(!(await remarkDetail(remarkTrainer)).can_review);
-  assert.equal((await remarkRows(remarkTrainer)).length,0);assert.equal((await remarkNotices(remarkTrainer)).length,0);
-  assert.equal((await req('remarks/detail?id='+mp4.id+'&remark_assignment='+firstAssignment.routing.assignment_id,remarkTrainer.cookie)).status,404);
-  assert.equal((await req('remarks/change',remarkTrainer.cookie,remarkCommand(takenRemark,'accept','Попытка прежнего адресата'))).status,403);
-  assert.equal((await req('remarks/change',remarkHead.cookie,remarkCommand(takenRemark,'accept','Попытка со старым ID назначения'))).status,409);
-  assert.equal((await remarkRows(remarkHead)).length,1);assert.equal((await remarkNotices(remarkHead)).length,1);
-  const decidedRemark=nativeBrowser?await nativeBrowser.resolveNativeRemark({login:'first-head',password:firstSecrets['first-head'],id:mp4.id,width:390,command:'accept',reason:'Уточнить изображение при плановом пересмотре'}):await ok('remarks/change',remarkHead.cookie,remarkCommand(movedRemark,'accept','Уточнить изображение при плановом пересмотре'));
+  assert.equal((await req('remarks/detail?id='+mp4.id,lch.actual.cookie)).status,404);
+  assert(!(await ok('remarks',lch.actual.cookie)).items.some(x=>x.id===mp4.id));
+  assert.equal((await remarkNotices(lch.actual)).length,0);
+  assert.equal((await req('notifications/resolve?id='+signals[0],remarkHead.cookie)).status,404);
+  const staleHead=await remarkDetail(remarkHead),initialTrainer=await remarkDetail(remarkTrainer);
+  const takenRemark=nativeBrowser?await nativeBrowser.inspectRemarkIntake({login:'ordinary-twi-1',password:trainer.account.issued_password,id:mp4.id,width:1440,claim:true}):await ok('remarks/change',remarkTrainer.cookie,remarkCommand(initialTrainer,'take'));
+  assert.equal(takenRemark.state,'review');assert.equal(takenRemark.reviewer_history.length,1);
+  assert(takenRemark.routing.mine&&takenRemark.routing.assignment_id);
+  assert.equal((await req('remarks/change',remarkHead.cookie,remarkCommand(staleHead,'take'))).status,409);
+  const headView=await remarkDetail(remarkHead);assert(headView.routing.name&&!headView.can_take&&!headView.can_review&&!headView.can_assign);
+  assert.equal((await req('remarks/assign',remarkHead.cookie,remarkAssign(headView,remarkHead.user.id))).status,403);
+  assert.equal((await req('remarks/change',remarkHead.cookie,remarkCommand(headView,'accept','Чужое решение'))).status,403);
+  assert.equal((await req('remarks/detail?id='+mp4.id+'&remark_assignment='+takenRemark.routing.assignment_id,remarkHead.cookie)).status,404);
+  const active=(await remarkRows(remarkTrainer)).filter(x=>x.pending);assert.equal(active.length,1);assert.equal(active[0].route.remark_assignment,takenRemark.routing.assignment_id);
+  assert.equal((await remarkRows(remarkHead)).length,0);assert.equal((await remarkRows(remarkAuthor)).length,0);
+  for(const [i,u] of [remarkTrainer,remarkHead].entries()){const notices=await remarkNotices(u);assert.equal(notices.length,1);assert.equal(notices[0].id,signals[i]);assert(!notices[0].pending)}
+  if(nativeBrowser)await nativeBrowser.inspectRemarkIntake({login:'first-head',password:firstSecrets['first-head'],id:mp4.id,width:320,state:'review',responsible:headView.routing.name});
+  else await ok('notifications/read',remarkHead.cookie,{id:signals[1]});
+  assert.equal((await remarkRows(remarkTrainer)).filter(x=>x.pending).length,1);assert.equal((await remarkRows(remarkHead)).length,0);
+  assert.equal((await remarkDetail(remarkAuthor)).state,'review');
+  const decisionReason='Уточнить изображение при плановом пересмотре';
+  const decidedRemark=nativeBrowser?await nativeBrowser.resolveNativeRemark({login:'ordinary-twi-1',password:trainer.account.issued_password,id:mp4.id,width:390,command:'accept',reason:decisionReason}):await ok('remarks/change',remarkTrainer.cookie,remarkCommand(takenRemark,'accept',decisionReason));
   assert.equal(decidedRemark.state,'accepted');assert.equal(decidedRemark.task,null);
-  const authorRemark=await remarkDetail(remarkAuthor);assert.equal(authorRemark.state,'accepted');assert.equal(authorRemark.revision_id,localRevision);assert.equal(authorRemark.step,1);assert(authorRemark.history.some(x=>x.command==='accept'));
-  assert.equal((await remarkRows(remarkAuthor)).filter(x=>!x.pending).length,1);assert.equal((await remarkRows(remarkHead)).filter(x=>x.pending).length,0);assert.equal((await remarkNotices(remarkHead)).length,0);
+  const authorRemark=await remarkDetail(remarkAuthor);assert.equal(authorRemark.state,'accepted');assert.equal(authorRemark.revision_id,localRevision);assert.equal(authorRemark.step,1);assert(authorRemark.history.some(x=>x.command==='accept'&&x.note===decisionReason));
+  const observer=await remarkDetail(remarkHead);assert.equal(observer.state,'accepted');assert.equal(observer.routing.name,headView.routing.name);assert(observer.history.some(x=>x.command==='accept'&&x.note===decisionReason));assert(!observer.can_review);
+  assert.equal((await remarkRows(remarkAuthor)).filter(x=>!x.pending).length,1);assert.equal((await remarkRows(remarkTrainer)).filter(x=>x.pending).length,0);assert.equal((await remarkRows(remarkHead)).length,0);
+  assert((await remarkNotices(remarkAuthor)).some(n=>n.kind==='remark_accepted'));
+  if(nativeBrowser)await nativeBrowser.inspectRemarkIntake({login:'first-head',password:firstSecrets['first-head'],id:mp4.id,width:390,state:'accepted',responsible:headView.routing.name,reason:decisionReason});
   assert.equal((await localDetail(localTeacher.actual)).document_state,'effective');
-  console.log('LC9_MP4_NATIVE_REMARK_ASSIGN_TRANSFER_EXACT_DECISION_HISTORY_OK');
+  console.log('LC9_MP4_TWO_SCOPED_SIGNALS_FIRST_CLAIM_SINGLE_PLAN_OBSERVER_AUTHOR_OK');
   const localStage=liveStages[0];
   await localTrainingChange(localTeacher.actual,'stage',{stage_code:localStage.code,held_at:saved.day+'T01:00',duration_minutes:10,result:'completed',notes:'Учебная регистрация этапа',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:localStage.phase==='practice'?'independent':localStage.phase==='support'?'assigned':localStage.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
   const localPending=(await localTrainingDetail(localLearner.actual)).participation.pending;
@@ -2282,7 +2294,9 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.deepEqual(rows(db,'SELECT name FROM skill_category WHERE archived=0').map(r=>r.name),['Производственные навыки']);
     assert.deepEqual(rows(db,'SELECT id,state FROM training_assignment ORDER BY id'),[{id:liveTraining.id,state:'completed'},{id:shiftTraining.id,state:'planned'},{id:localTraining.id,state:'in_progress'}].sort((a,b)=>a.id.localeCompare(b.id)));
     assert.deepEqual(one(db,'SELECT state,revision_id,step,task_id FROM lc834_remark WHERE id=?',[mp4.id]),{state:'accepted',revision_id:localRevision,step:1,task_id:null});
-    assert.equal(one(db,'SELECT count(*) n FROM lc9_remark_reviewer WHERE remark_id=?',[mp4.id]).n,2);
+    assert.equal(one(db,'SELECT count(*) n FROM lc9_remark_reviewer WHERE remark_id=?',[mp4.id]).n,1);
+    assert.equal(one(db,"SELECT count(*) n FROM lc835_remark_notice WHERE remark_id=? AND basis LIKE 'intake:%'",[mp4.id]).n,2);
+    assert.equal(one(db,"SELECT count(*) n FROM lc835_remark_notice WHERE remark_id=? AND kind='remark_assigned'",[mp4.id]).n,0);
     assert.deepEqual(rows(db,'SELECT command FROM lc834_remark_history WHERE remark_id=? ORDER BY rev',[mp4.id]).map(x=>x.command),['begin','submit','take','accept']);
     for(const [plan,assignment] of [[shiftMP3,shiftTraining],[mp3,localTraining]]){
      assert.equal(one(db,'SELECT count(*) n FROM lc81_production_plan_row WHERE plan_id=? AND assignment_id=?',[plan.id,assignment.id]).n,1);
