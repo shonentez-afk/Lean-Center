@@ -1869,6 +1869,34 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await content.getByRole('heading',{name:'Мой план работы',exact:true}).waitFor();await fn(page,content,view);assert.deepEqual(errors,[]);
   }finally{await ctx.close()}
  }
+ // MP-4: exact remark assignment from the personal queue, with native
+ // decision controls and server responses, not a second local task.
+ async function resolveNativeRemark({login,password,id,width,command,reason=null}){
+  let saved;
+  await signerBrowser(login,password,width,async(page,content,view)=>{
+   const items=view.items.filter(x=>x.route?.type==='remark'&&x.route.id===id);
+   assert.equal(items.length,1);const item=items[0];assert(item.pending&&!item.overdue&&item.route.remark_assignment);
+   const summary=await selectPlanItem(content,item);
+   const [fresh,opened]=await Promise.all([wait(page,'calendar/view','GET',{mode:'plan',from:view.from,to:view.to}),wait(page,'remarks/detail','GET',{id,remark_assignment:item.route.remark_assignment}),summary.getByRole('button',{name:'Разобрать замечание',exact:true}).click()]);
+   assert.equal((await checked(fresh)).items.filter(x=>x.key===item.key).length,1);
+   const before=await checked(opened);assert.equal(before.id,id);assert(before.can_review);assert.equal(before.routing.assignment_id,item.route.remark_assignment);
+   const record=content.locator('.lcux-record');await record.getByRole('heading',{name:'Замечание к шагу СОП',exact:true}).waitFor();await ready(page);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   let control;
+   if(command==='take')control=record.getByRole('button',{name:'Взять на рассмотрение',exact:true});
+   else{
+    assert(['accept','reject'].includes(command));const label='Зарегистрировать решение',f=record.locator('form').filter({has:page.getByRole('button',{name:label,exact:true})});
+    assert.equal(await f.count(),1);await field(f,'decision').selectOption(command);await field(f,'reason').fill(reason);control=f.getByRole('button',{name:label,exact:true});
+   }
+   const [response,refreshed]=await Promise.all([wait(page,'remarks/change','POST'),wait(page,'calendar/view','GET',{mode:'plan'}),control.click()]);
+   assert.deepEqual(response.request().postDataJSON(),{id,expected_revision:before.rev,command,note:reason,task:null,assignment_id:item.route.remark_assignment});
+   saved=await checked(response);assert.equal(saved.id,id);assert.equal(saved.rev,before.rev+1);
+   const next=(await checked(refreshed)).items.filter(x=>x.key===item.key);assert.equal(next.length,1);assert.equal(next[0].pending,command==='take');await ready(page);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+   console.log('LC9_MP4_NATIVE_REMARK_BROWSER_OK',width,command);
+  });
+  return saved;
+ }
  // MP-3: open the same native composition directly from the current vote.
  async function approveNativePlan({login,password,id,width,stage,grantId=null,note='QA согласование из личного плана'}){
   let saved;
@@ -2074,5 +2102,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

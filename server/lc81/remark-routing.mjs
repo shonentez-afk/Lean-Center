@@ -66,7 +66,7 @@ export function assignRemarkReviewer(db,a,r,f){
  must(r.rev===f.expected_revision&&(old?.id??null)===f.expected_assignment_id,409,'Замечание или назначение изменилось');
  const c=f.account_id===null?null:candidates(db,a,r.unit_id).find(x=>x.account_id===f.account_id&&x.person_id!==r.person_id);
  must(f.account_id===null||c,403,'У адресата нет действующего права на разбор этого замечания');
- must((old?.account_id??null)!==f.account_id||old?.employment_id!==(c?.employment_id??null),409,'Это назначение уже зарегистрировано');
+ must((old?.account_id??null)!==f.account_id||(old?.employment_id??null)!==(c?.employment_id??null),409,'Это назначение уже зарегистрировано');
  db.run(ownerSchema);db.run('CREATE TABLE IF NOT EXISTS '+I+'(assignment_id TEXT PRIMARY KEY REFERENCES '+O+'(id),remark_id TEXT NOT NULL REFERENCES '+R+'(id)); CREATE INDEX IF NOT EXISTS lc9_remark_reviewer_target ON '+I+'(remark_id);');
  const o={id:uuid(),unit_id:r.unit_id,rev:nextOwnerRev(db,r.unit_id),account_id:c?.account_id??null,person_id:c?.person_id??null,employment_id:c?.employment_id??null};
  db.run('INSERT INTO '+O+' VALUES(?,?,?,?,?,?,?,?,?)',[o.id,o.unit_id,o.rev,o.account_id,o.person_id,o.employment_id,a.accountId,f.note.trim(),a.at]);
