@@ -102,7 +102,24 @@ test('LC836 mobile single-SOP QR does not skip existing work; fixed L1 method an
   assert.equal(await author.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).count(),1);
   assert.equal(await author.content.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).count(),0);
   await author.content.getByRole('button',{name:'Открыть обучение TWI',exact:true}).click();await author.content.getByRole('heading',{name:/Карточка обучения/}).waitFor();await author.ready();
-  await author.content.getByRole('button',{name:'СОП назначения',exact:true}).click();await author.content.getByRole('heading',{name:/QR-SOP-C.*v1/}).waitFor();await author.ready();
+  // The actual assigned SOP now uses the shared read-only sheet rather
+  // than the former outer card heading. Verify its protected request,
+  // exact workplace/assignment, rendered revision and sandbox.
+  const [sheetResponse]=await Promise.all([
+   author.page.waitForResponse(r=>{const url=new URL(r.url());return r.request().method()==='GET'&&url.pathname==='/sop/preview'&&url.searchParams.get('mode')==='training'}),
+   author.content.getByRole('button',{name:'СОП назначения',exact:true}).click()
+  ]);
+  assert.equal(sheetResponse.status(),200);
+  const sheetUrl=new URL(sheetResponse.url());assert.equal(sheetUrl.origin,origin);assert.equal(sheetUrl.searchParams.get('id'),w.singleAssignment);assert.equal(sheetUrl.searchParams.get('workplace_id'),p.single);assert.equal(sheetUrl.searchParams.get('side'),'current');
+  assert.match(sheetResponse.headers()['content-type'],/^text\/html/);assert.match(sheetResponse.headers()['content-security-policy'],/sandbox allow-scripts/);
+  const frame=author.content.locator('iframe.lcux-sop-frame');await frame.waitFor({state:'visible'});assert.equal(await frame.count(),1);assert.equal(await frame.getAttribute('sandbox'),'allow-scripts');
+  const sheet=author.content.frameLocator('iframe.lcux-sop-frame');
+  await sheet.getByRole('heading',{name:'Предпросмотр СОП',exact:true}).waitFor();
+  const identity=sheet.locator('header.bar p').first();await identity.waitFor({state:'visible'});assert.match(await identity.innerText(),/^QR-SOP-C · .+ · Редакция 1$/);
+  await sheet.locator('#previewContainer .sop-preview').waitFor({state:'visible'});
+  assert.equal((await author.ctx.request.get(origin+'/sop/preview?'+new URLSearchParams({mode:'training',id:w.assignment,workplace_id:p.single,side:'current'}))).status(),404);
+  await author.ready();
+  console.log('LC9_MP6_MOBILE_QR_ASSIGNED_SOP_PROTECTED_SHEET_OK');
   await author.content.getByRole('button',{name:'← Рабочее место',exact:true}).click();await author.content.getByRole('heading',{name:'Назначения рабочего места',exact:true}).waitFor();await author.ready();
   const after=s.trainingDetail(u.author.id,1,w.singleAssignment);assert.equal(after.rev,before.rev);assert.deepEqual(after.facts,before.facts);
   assert.equal((await author.ctx.request.get(origin+'/api/lc81/training/detail?id='+w.assignment+'&workplace_id='+p.single)).status(),404);
