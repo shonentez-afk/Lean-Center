@@ -33,6 +33,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  const origin='https://127.0.0.1:'+proxy.address().port;
  const wait=(page,endpoint,method='GET',query={})=>page.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()===method&&u.pathname==='/api/lc81/'+endpoint&&Object.entries(query).every(([k,v])=>u.searchParams.get(k)===v)});
  const checked=async res=>{assert.equal(res.status(),200,await res.text());return res.json()};
+ // APIRequestContext may encounter a transient TLS socket reset in the
+ // test proxy. Retry ONLY a transport reset on a read, once; never retry a
+ // write, a failing HTTP status, a UI action or a failed business assertion.
+ async function qaRead(request,url){
+  try{return await request.get(url)}
+  catch(e){
+   if(!/apiRequestContext\.get:.*\bECONNRESET\b/.test(String(e?.message||e)))throw e;
+   console.warn('LC9_QA_READ_TRANSPORT_RETRY_ONCE',new URL(url).pathname);
+   return request.get(url);
+  }
+ }
  const ready=async page=>{await page.locator('html:not(.lc81-access-check)').waitFor();await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'})};
  const field=(root,name)=>root.locator('[name="'+name+'"]');
  // Save only explicit synthetic browser evidence, never cookies, tokens,
@@ -77,7 +88,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   await root.waitFor();await ready(page);
   await inspectCardTabs({page,root,expected:sopTabs(d),ready,evidenceDir,tag:'sop-'+tag+'-'+page.viewportSize().width});
   // A read-only tab sweep must preserve the exact live card revision.
-  const again=await checked(await page.request.get(origin+'/api/lc81/library/current-card?document_id='+encodeURIComponent(r.document_id)));
+  const again=await checked(await qaRead(page.request,origin+'/api/lc81/library/current-card?document_id='+encodeURIComponent(r.document_id)));
   assert.equal(again.revision.revision_id,revisionId);
  }
  const openSection=async block=>{
@@ -253,7 +264,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     });
     await content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).click();
     await content.locator('[data-lc9-audit-uncertain="1"]').waitFor();await ready(page);
-    const readback=async()=>checked(await page.request.get(origin+'/api/lc81/calendar/detail?id='+encodeURIComponent(id)));
+    const readback=async()=>checked(await qaRead(page.request,origin+'/api/lc81/calendar/detail?id='+encodeURIComponent(id)));
     assert.equal((await readback()).state,'planned');assert.equal(await field(form,'feedback').inputValue(),packet.audit.feedback);
     assert(await field(form,'feedback').isDisabled());
     assert.equal(await form.evaluate(f=>f.lcIsDirty()),true,'Pending receipt must protect an otherwise saved draft');
@@ -361,7 +372,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const [back]=await Promise.all([wait(page,'center/role-evidence','GET',scope),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
    assert((await checked(back)).items.some(v=>v.key===item.key));await ready(page);
    assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);await row.waitFor();
-   const after=await checked(await page.request.get(origin+'/api/lc81/'+x.endpoint+'?'+new URLSearchParams(x.query)));
+   const after=await checked(await qaRead(page.request,origin+'/api/lc81/'+x.endpoint+'?'+new URLSearchParams(x.query)));
    assert.equal(after.id,d.id);
    // No revision or registered facts can be changed by opening and returning.
    for(const key of ['rev','state','stages','facts','verification','qualification','admission','items','questions','stats','practical'])if(Object.hasOwn(d,key))assert.deepEqual(after[key],d[key],x.section+' changed '+key);
@@ -548,7 +559,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(audit.related_tasks.filter(x=>x.id===id&&x.relation==='source'&&x.state==='implemented').length,1);
    const relation=card.getByRole('heading',{name:'Связанные мероприятия',exact:true}).locator('xpath=..');
    await relation.waitFor();assert.equal(await relation.getByText(title,{exact:true}).count(),1);
-   const after=await checked(await page.request.get(origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(id)));
+   const after=await checked(await qaRead(page.request,origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(id)));
    assert.deepEqual(after,before,'Opening the verification form must not close the correction');
    console.log('LC95_RELEASE1B_AUDIT_TASK_INDEPENDENT_VERIFICATION_FORM_OK',width);
   });
@@ -598,7 +609,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   await captureReleaseCard(page,card,evidenceDir,'person-trainer-empty-'+page.viewportSize().width);
   await search.fill('');await ready(page);
   assert.equal(await rows.count(),before,'Clearing search must restore the original rows');
-  const same=await checked(await page.request.get(origin+'/api/lc81/person/card?id='+encodeURIComponent(personId)));
+  const same=await checked(await qaRead(page.request,origin+'/api/lc81/person/card?id='+encodeURIComponent(personId)));
   assert.equal(same.person.id,personId);assert.equal(same.person.employee_code,p.employee_code);
   console.log('LC95_RELEASE1B_SCOPED_EMPLOYEE_CARD_OK',page.viewportSize().width);
  }
@@ -611,7 +622,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();
     await checked(await logged);
     await page.locator('#workspace').waitFor();await ready(page);
-    const session=await checked(await ctx.request.get(origin+'/api/lc81/session'));assert(session.user.role_dashboards.some(x=>x.grant_id===grantId));
+    const session=await checked(await qaRead(ctx.request,origin+'/api/lc81/session'));assert(session.user.role_dashboards.some(x=>x.grant_id===grantId));
     const action=mobile?'mentoring.view':'center.read',nav=page.locator('#nav [data-action="'+action+'"]'),group=nav.locator('xpath=ancestor::details');
     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
     if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
@@ -667,7 +678,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
       await content.getByText('Запись или основание изменились. Обновите ролевой дашборд.',{exact:true}).waitFor();await ready(page);
       assert.equal(intercepted,1);assert.equal(cardRequests,0);assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);
-      assert.equal((await ctx.request.get(origin+'/api/lc81/library/card?id='+revisionId)).status(),200);
+      assert.equal((await qaRead(ctx.request,origin+'/api/lc81/library/card?id='+revisionId)).status(),200);
      }finally{await page.unroute(pattern);page.off('request',countCard)}
      console.log('LC95_CLEAN4D2D1_NATIVE_EXACT_SOURCE_RECHECK_STALE_BROWSER_OK',1440);
     }else{
@@ -1102,7 +1113,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['plan.read','calendar.read','sop.read_effective']);
     if(width===1440)await rows.first().locator('[draggable=true]').dragTo(rows.nth(1));else await rows.first().getByRole('button',{name:'Ниже',exact:true}).click();
     assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.action)),['calendar.read','plan.read','sop.read_effective']);
-    const readCatalog=async()=>checked(await ctx.request.get(origin+'/api/lc81/lc9/native-menu'));
+    const readCatalog=async()=>checked(await qaRead(ctx.request,origin+'/api/lc81/lc9/native-menu'));
     const originalMenu=(await readCatalog()).roles.find(r=>r.code===code);assert(originalMenu);
     const changed=[originalMenu.items[1],originalMenu.items[0],originalMenu.items[2]];
     await rows.nth(1).getByRole('button',{name:'Выше',exact:true}).click();
@@ -1196,7 +1207,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const [response]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);assert((await checked(response)).user.password_change_required);
    const heading=page.getByRole('heading',{name:'Обязательная смена временного пароля',exact:true});
    await heading.waitFor();await ready(page);assert(!await page.locator('#nav').isVisible());assert.equal(await page.locator('#lc82-bell').count(),0);
-   assert.equal((await ctx.request.get(origin+'/api/lc81/resources?action=sop.read_effective')).status(),403);
+   assert.equal((await qaRead(ctx.request,origin+'/api/lc81/resources?action=sop.read_effective')).status(),403);
    await page.reload();await heading.waitFor();await ready(page);
    const content=page.locator('#content');await field(content,'current_password').fill(temporary);await field(content,'new_password').fill(newPassword);await field(content,'new_password_confirm').fill(newPassword);
    const [changed]=await Promise.all([wait(page,'password/change','POST'),content.getByRole('button',{name:'Сменить временный пароль',exact:true}).click()]);await checked(changed);
@@ -1495,9 +1506,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      for(const k of keys)assert(layout.get(k)?.place!=='hidden',x.login+' '+k);
      assert(!u.lc9_navigation.start||keys.includes(u.lc9_navigation.start),x.login+' start');
      assert.equal(await page.locator('#nav [aria-current=page]').count(),u.lc9_navigation.start?1:0);
-     if(!u.lc9_admin.access){assert(!keys.some(k=>k.startsWith('lc9.admin.')||k==='lc9.access.manage'));assert.equal((await ctx.request.get(origin+'/api/lc81/lc9/native-menu')).status(),403)}
+     if(!u.lc9_admin.access){assert(!keys.some(k=>k.startsWith('lc9.admin.')||k==='lc9.access.manage'));assert.equal((await qaRead(ctx.request,origin+'/api/lc81/lc9/native-menu')).status(),403)}
      assert(!keys.includes('audit.history.read'),x.login+' legacy history menu');
-     assert.equal((await ctx.request.get(origin+'/api/lc81/history/options')).status(),404,x.login+' legacy history route');
+     assert.equal((await qaRead(ctx.request,origin+'/api/lc81/history/options')).status(),404,x.login+' legacy history route');
      if(!u.permissions.includes('sop.approval.director'))assert(!u.permissions.includes('sop.approval.publish'));
      assert(!u.password_change_required);assert.deepEqual(errors,[],x.login);
      assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),x.login+' overflow '+width);
@@ -2119,7 +2130,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await sopCard.waitFor();await captureReleaseCard(page,sopCard,evidenceDir,'matrix-cell-sop-'+width);
     await openCell();await cellCard.getByRole('button',{name:'Закрыть ячейку',exact:true}).click();
     await heading.waitFor({state:'detached'});
-    const same=await checked(await page.request.get(origin+'/api/lc81/matrix/detail?id='+encodeURIComponent(view.id)));
+    const same=await checked(await qaRead(page.request,origin+'/api/lc81/matrix/detail?id='+encodeURIComponent(view.id)));
     assert.equal(same.id,view.id);assert.equal(same.rev,view.rev);assert.deepEqual(same.cells,view.cells);assert.deepEqual(same.totals,view.totals);
     await compare(same);console.log('LC95_RELEASE1B_MATRIX_CELL_QUALIFICATION_SOP_RETURN_OK',width);
     const filter=async(name,value,query)=>{
