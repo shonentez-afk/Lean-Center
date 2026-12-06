@@ -30,20 +30,31 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   async function show(kind,title,id=null){
    if(!discard())return;
    const fresh=groups(await load())[kind],rows=id?fresh.filter(x=>x.id===id):fresh;
-   const box=panel(title);for(const r of rows)box.append(el('h3',r.name),el('p',[r.scope,r.impact,r.date].filter(Boolean).join(' · ')),button('Рабочий раздел',openPage(r.action)));
+   const box=panel(title);box.dataset.adminEvidence=kind;
+   for(const r of rows){
+    const row=el('div','','admin-evidence-row');row.dataset.adminRecord=r.id;
+    row.append(el('h3',r.name),el('p',[r.scope,r.impact,r.date].filter(Boolean).join(' · ')),button('Открыть запись',async()=>{
+     if(!discard())return;
+     const latest=groups(await load())[kind].find(x=>x.id===r.id);
+     if(!latest){await show(kind,title,r.id);return}
+     const next=kind==='access'?await accessRequestUI.screen(true,null,render,r.id):kind==='expiry'?await access(r.id):await integrations(r.id);
+     if(detail.isConnected){detail.replaceChildren(button('← К исходным записям',()=>show(kind,title,id)),next);detail.scrollIntoView({block:'nearest'});refresh()}
+    }));
+    box.append(row);
+   }
    if(!rows.length)box.append(el('p',id?'Запись изменилась или недоступна.':'Нет записей.'));
    detail.replaceChildren(box);if(detail.isConnected)detail.scrollIntoView({block:'nearest'});
   }
-  const labels=[['access','Заявки на доступ'],['expiry','Истекает за 7 дней'],['failure','Сбои доставки']];
+  const labels=[['access','Заявки на доступ'],['expiry','Истекает за 7 дней'],['failure','Сбои в журнале почты']];
   for(const [k,title] of labels){const b=button('',()=>show(k,title),'exec-kpi');b.dataset.adminKpi=k;b.dataset.count=g[k].length;b.append(el('span',title,'exec-kpi-label'),el('strong',g[k].length));stats.append(b)}
   hero.append(intro,stats);
-  const grid=el('div','','admin-grid'),queue=panel('Что требует внимания'),health=panel('Состояние портала');queue.classList.add('dash-panel');health.classList.add('dash-panel');queue.dataset.adminQueue='';health.dataset.adminContext='';
-  for(const k of ['failure','access','expiry'])for(const r of g[k].slice(0,4)){const b=button('',()=>show(k,r.impact,r.id),'admin-queue-row'),name=el('span','','admin-record-name'),meta=el('span','','admin-record-meta');name.append(el('strong',r.name),el('small',r.scope+' · '+r.impact));meta.append(el('span',labels.find(x=>x[0]===k)[1],'dash-pill'),el('small',r.date||'—'));b.append(name,meta);queue.append(b)}
+  const grid=el('div','','admin-grid'),queue=panel('Готовность и текущие задачи'),health=panel('Состояние портала');queue.classList.add('dash-panel');health.classList.add('dash-panel');queue.dataset.adminQueue='';health.dataset.adminContext='';
+  for(const k of ['failure','access','expiry'])for(const r of g[k].slice(0,4)){const b=button('',()=>show(k,r.impact,r.id),'admin-queue-row'),name=el('span','','admin-record-name'),meta=el('span','','admin-record-meta');b.dataset.adminQueueId=r.id;b.dataset.adminQueueKind=k;name.append(el('strong',r.name),el('small',r.scope+' · '+r.impact));meta.append(el('span',labels.find(x=>x[0]===k)[1],'dash-pill'),el('small',r.date||'—'));b.append(name,meta);queue.append(b)}
   if(!Object.values(g).some(x=>x.length))queue.append(el('p','Нет записей в доступных очередях.','muted'));
   const line=(title,state,desc,action)=>{const b=action?button('',openPage(action),'admin-context-row'):el('div','','admin-context-row'),name=el('span','','admin-record-name');name.append(el('strong',title),el('small',desc));b.append(name,el('span',state,'dash-pill'));health.append(b)};
   line('Доступность для пользователей','Нет данных','Независимая проверка не подключена.');
   line('Внутренние уведомления',i.notifications.enabled&&!i.notifications.worker_disabled?'Включены':'Отключены','Последнее завершение: '+(i.notifications.last_finished||'нет данных'),'lc9.admin.integrations');
-  line('Внешняя почта',i.email.policy.enabled&&!i.email.worker_disabled?'Включена':'Отключена','Отключение настройкой не является сбоем.','lc9.admin.integrations');
+  line('Внешняя почта',i.email.policy.enabled&&!i.email.worker_disabled?'Включена':'Отключена','Отключение настройкой не является сбоем. Счётчик сводки — записи доступного журнала, не мониторинг всех заданий.','lc9.admin.integrations');
   line('Последняя резервная копия','Нет данных','Источник в разрешённом API отсутствует.');
   line('Проверка восстановления','Нет данных','Подтверждение восстановления не предоставлено.');
   line('Активные учётные записи',String(d.accounts.filter(x=>x.account?.state==='active').length),'По доступному реестру.','lc9.admin.accounts');
@@ -145,7 +156,7 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   root.append(panel('Настройка штатных меню',el('p','Порядок, группы и видимость существующих основных разделов. Публикация не изменяет политики, выдачу доступа и области. Раздел «Доступ» администратора нельзя скрыть.','muted'),picker,button('Открыть меню',()=>{if(discard())edit(picker.querySelector('select').value)}),out),panel('Проверка фактического меню',inspect,actual));
   return root;
  }
- async function access(){
+ async function access(focusGrantId=null){
   const d=await api('lc9/admin-console'),root=el('div'),nav=el('div',undefined,'row'),body=el('div'),editor=el('div');
   async function show(tab){
    if(!discard())return;
@@ -155,15 +166,16 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
    const query=search('grant_search','Сотрудник, роль, область'),state=select('grant_state','Состояние',[['effective','Действующие'],['all','Все'],...Object.entries(grantLabels).filter(([k])=>k!=='effective')]),out=el('div');
    function draw(){
     const st=state.querySelector('select').value;
-    const grants=d.grants.filter(g=>(st==='all'||g.status===st)&&match([g.person_name,g.employee_code,g.role,g.unit],q(query)));
-    out.replaceChildren(table(['Сотрудник','Роль','Область','Срок','Версия','Состояние','Действие'],grants.map(g=>[g.person_name+' · '+g.employee_code,g.role,scopeText(g),g.valid_from+' — '+(g.valid_to||'Бессрочно'),g.policy_revision,grantLabels[g.status]||g.status,g.can_revoke?button('Отозвать',()=>dialog(editor,'Отзыв доступа',g.person_name+' · '+g.role+' · '+scopeText(g),[],'Отозвать доступ',async f=>{await api('lc9/admin-revoke',{grant_id:g.id,expected_policy_revision:g.policy_revision,note:value(f,'note'),confirmed:true});f.lcResetForm?.();note('Доступ отозван');await render()})):'—'])));
+    const grants=d.grants.filter(g=>(!focusGrantId||g.id===focusGrantId)&&(st==='all'||g.status===st)&&match([g.person_name,g.employee_code,g.role,g.unit],q(query)));
+    out.replaceChildren(table(['Сотрудник','Роль','Область','Срок','Версия','Состояние','Действие'],grants.map(g=>{const name=el('span',g.person_name+' · '+g.employee_code);name.dataset.adminGrantId=g.id;return [name,g.role,scopeText(g),g.valid_from+' — '+(g.valid_to||'Бессрочно'),g.policy_revision,grantLabels[g.status]||g.status,g.can_revoke?button('Отозвать',()=>dialog(editor,'Отзыв доступа',g.person_name+' · '+g.role+' · '+scopeText(g),[],'Отозвать доступ',async f=>{await api('lc9/admin-revoke',{grant_id:g.id,expected_policy_revision:g.policy_revision,note:value(f,'note'),confirmed:true});f.lcResetForm?.();note('Доступ отозван');await render()})):'—']})));
    }
-   query.querySelector('input').addEventListener('input',draw);state.querySelector('select').addEventListener('change',draw);draw();body.replaceChildren(panel('Активный доступ и история',query,state,editor,out));
+   const clear=button('Показать все полномочия',()=>{focusGrantId=null;clear.hidden=true;draw()});clear.hidden=!focusGrantId;if(focusGrantId)state.querySelector('select').value='all';
+   query.querySelector('input').addEventListener('input',draw);state.querySelector('select').addEventListener('change',draw);draw();body.replaceChildren(panel('Активный доступ и история',clear,query,state,editor,out));
   }
   nav.append(button('Запросы',()=>show('requests')),button('Активный доступ',()=>show('grants')),button('Шаблоны ролей',()=>show('templates')),...(d.can_edit_native_menus?[button('Настройка штатных меню',()=>show('native-menu'))]:[]));
-  root.append(nav,body);await show('requests');return root;
+  root.append(nav,body);await show(focusGrantId?'grants':'requests');return root;
  }
- async function integrations(){
+ async function integrations(focusJobId=null){
   const d=await api('lc9/admin-integrations'),root=el('div'),editor=el('div');
   const ai=panel('ИИ',el('p','Переключатели независимы. Внешний запрос блокируется на сервере; локальные рекомендации и ручное редактирование сохраняются. Настройки размещения имеют приоритет.','muted'));
   for(const [key,title] of [['center','Помощник портала'],['editor','ИИ конструктора СОП/ФРВ']]){
@@ -174,9 +186,10 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   const counts=v=>table(['Состояние','Количество'],Object.entries(v||{}));
   const p=d.email.policy,mail=panel('Почта',el('p',p.enabled?'Рассылка разрешена':p.configured?'Рассылка выключена':'SMTP-профиль не подтверждён'),el('p','Секреты и содержимое писем не отображаются. Адреса, SMTP-профиль и категории сохраняются по прежней утверждённой политике. Повтор возможен только для временной ошибки существующего задания.','muted'));
   if(p.configured)mail.append(button(p.enabled?'Отключить рассылку':'Разрешить рассылку',()=>dialog(editor,'Рабочая рассылка',p.enabled?'Отключить новые рабочие письма':'Разрешить рабочие письма по существующим настройкам',[],p.enabled?'Отключить почту':'Разрешить почту',async f=>{await api('lc9/admin-email-switch',{expected_revision:p.rev,enabled:!p.enabled,note:value(f,'note'),confirmed:true});f.lcResetForm?.();note('Политика почты сохранена');await render()})));
-  mail.append(counts(d.email.counts),table(['Сотрудник','Дата','Категория','Состояние','Попытки','Результат','Действие'],d.email.journal.map(j=>[j.person,j.created_at,j.category,j.state,j.attempts,j.last_code||'—',j.can_retry?button('Повторить',()=>dialog(editor,'Повтор доставки',j.person+' · попыток '+j.attempts+' · '+j.last_code,[],'Подтвердить повтор',async f=>{await api('lc9/admin-email-retry',{id:j.id,expected_attempts:j.attempts,expected_next_attempt_at:j.next_attempt_at,note:value(f,'note'),confirmed:true});f.lcResetForm?.();note('Существующее задание поставлено на ближайшую проверку');await render()})):'—'])));
+  mail.append(counts(d.email.counts),table(['Сотрудник','Дата','Категория','Состояние','Попытки','Результат','Действие'],d.email.journal.filter(j=>!focusJobId||j.id===focusJobId).map(j=>{const name=el('span',j.person);name.dataset.adminJobId=j.id;return [name,j.created_at,j.category,j.state,j.attempts,j.last_code||'—',j.can_retry?button('Повторить',()=>dialog(editor,'Повтор доставки',j.person+' · попыток '+j.attempts+' · '+j.last_code,[],'Подтвердить повтор',async f=>{await api('lc9/admin-email-retry',{id:j.id,expected_attempts:j.attempts,expected_next_attempt_at:j.next_attempt_at,note:value(f,'note'),confirmed:true});f.lcResetForm?.();note('Существующее задание поставлено на ближайшую проверку');await render()})):'—']})));
+  if(focusJobId)mail.prepend(button('Весь журнал почты',async()=>{if(discard()){const next=await integrations();root.replaceChildren(next);refresh()}}));
   const notifications=panel('Уведомления',el('p',d.notifications.enabled&&!d.notifications.worker_disabled?'Обработчик включён':'Обработчик отключён'),el('p','Последнее завершение: '+dateText(d.notifications.last_finished)),counts(d.notifications.counts),el('h3','Web Push'),el('p',d.notifications.push.enabled?'Включён':'Отключён'),counts(d.notifications.push.counts));
-  root.append(ai,editor,mail,notifications);return root;
+  if(focusJobId)root.append(mail,editor,ai,notifications);else root.append(ai,editor,mail,notifications);return root;
  }
  async function journal(){
   const d=await api('lc9/admin-journal'),root=panel('Журнал администрирования',el('p','До 1000 последних административных событий. Для прежних записей без структурированных данных показан доступный факт и основание. Секреты, токены и рабочие записи не включаются.','muted')),out=el('div');

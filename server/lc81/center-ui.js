@@ -543,7 +543,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  async function roleDashboard(mode='dashboard',fixedGrantId=null){
   const d=await api('center/role-options'),choices=d.choices.filter(x=>(!fixedGrantId||x.grant_id===fixedGrantId)&&(mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors))),root=el('div'),out=el('div'),common=el('div');
   if(!choices.length)return panel('Ролевой дашборд',empty(fixedGrantId?'Выбранное полномочие больше недоступно. Выберите другое рабочее пространство.':'Нет действующего полномочия для этого рабочего пространства.'));
-  const role=select('role_grant_id','Рабочая роль и закреплённая область',choices.map(x=>[x.grant_id,x.role+' · '+x.unit]));
+  const role=select('role_grant_id','Рабочая роль',choices.map(x=>[x.grant_id,x.role+' · '+x.unit]));
   const unit=select('role_unit_id','Подразделение',[['','Вся область выбранной роли']]);
   const from=date('role_from','С даты',d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
   const roleField=role.querySelector('select'),unitField=unit.querySelector('select');
@@ -795,7 +795,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const hero=el('section','','dash-top exec-hero'),intro=el('div'),heroDay=el('span','Состояние на '+d.day,'dash-eyebrow'),heroTitle=el('h2','Ролевой дашборд'),heroScope=el('p');
   intro.append(heroDay,heroTitle,heroScope);
   const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis');
-  role.hidden=choices.length===1;period.hidden=true;
+  period.hidden=true;role.classList.toggle('dash-single-role',choices.length===1);
   period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.setAttribute('aria-expanded','false');
   controls.append(role,unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
   hero.append(intro,controls,priorityBar);root.append(hero,out);

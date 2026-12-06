@@ -9,9 +9,12 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
   s.value=opts.some(([id])=>id===chosen)?chosen:'';
  }
  const reason=(key='reason',label='Основание')=>{const x=input(key,label);x.querySelector('input').maxLength=500;return x};
- async function screen(manage=false,personId=null,refreshScreen=render){
+ async function screen(manage=false,personId=null,refreshScreen=render,focusId=null){
   const d=await api('lc9/access-requests?mode='+(manage?'manage':'own'));
   const root=el('div'),editor=el('div'),out=el('div');
+  // The exact focus is applied to the already authorized server projection.
+  // No separate lookup, permission or operation is introduced.
+  let focused=manage?focusId:null;
   const state=select('request_status','Состояние',[['pending','На рассмотрении'],['all','Все'],['approved','Подтверждённые'],['rejected','Отклонённые'],['cancelled','Отменённые']]);
   const query=input('request_search','Поиск по сотруднику, табельному, роли','search',false);
   function close(){editor.replaceChildren();refresh()}
@@ -31,7 +34,7 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
   }
   function draw(){
    const q=query.querySelector('input').value.trim().toLocaleLowerCase('ru-RU'),s=state.querySelector('select').value;
-   const list=d.items.filter(r=>(s==='all'||r.state===s)&&(!q||[r.person_name,r.employee_code,r.role,r.unit,r.scope_unit].some(v=>String(v??'').toLocaleLowerCase('ru-RU').includes(q))));
+   const list=d.items.filter(r=>(!focused||r.id===focused)&&(s==='all'||r.state===s)&&(!q||[r.person_name,r.employee_code,r.role,r.unit,r.scope_unit].some(v=>String(v??'').toLocaleLowerCase('ru-RU').includes(q))));
    out.replaceChildren(list.length?table(['Сотрудник','Подразделение / смена','Роль и область','Дата запроса / до','Основание','Состояние',...(manage?['Инициатор','Учётная запись']:[]),'Действия'],list.map(r=>{
     const actions=el('div',undefined,'row');
     if(manage&&r.can_decide){
@@ -39,7 +42,8 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
      if(r.account?.state==='active')actions.append(button('Подтвердить доступ',()=>decision(r,'approve'),'primary'));
      actions.append(button('Отклонить',()=>decision(r,'reject')));
     }else if(!manage&&r.can_cancel)actions.append(button('Отменить',()=>decision(r,'cancel')));
-    return [r.person_name+' · '+r.employee_code,r.unit+(r.shift?' · '+r.shift:' · без указанной смены'),r.role+' · '+scopeLabels[r.scope.kind]+(r.scope_unit?' · '+r.scope_unit:'')+(r.scope_shift?' · '+r.scope_shift+(r.scope_basis==='substitute'?' · замещение':' · своя смена'):'')+' · v'+r.policy_revision,r.requested_on+' — '+r.valid_to,r.reason,statuses[r.state]+(r.decision_note?' · '+r.decision_note:''),...(manage?[r.requester,r.account?r.account.login+' · '+(r.account.state==='active'?'Активна':'Заблокирована'):'Нет учётной записи']:[]),actions.childElementCount?actions:'—'];
+    const personLabel=el('span',r.person_name+' · '+r.employee_code);personLabel.dataset.adminRequestId=r.id;
+    return [personLabel,r.unit+(r.shift?' · '+r.shift:' · без указанной смены'),r.role+' · '+scopeLabels[r.scope.kind]+(r.scope_unit?' · '+r.scope_unit:'')+(r.scope_shift?' · '+r.scope_shift+(r.scope_basis==='substitute'?' · замещение':' · своя смена'):'')+' · v'+r.policy_revision,r.requested_on+' — '+r.valid_to,r.reason,statuses[r.state]+(r.decision_note?' · '+r.decision_note:''),...(manage?[r.requester,r.account?r.account.login+' · '+(r.account.state==='active'?'Активна':'Заблокирована'):'Нет учётной записи']:[]),actions.childElementCount?actions:'—'];
    })):el('p','Нет записей в выбранном состоянии.','muted'));
   }
   if(!manage){
@@ -69,8 +73,10 @@ export function createAccessRequestUI({api,button,panel,table,el,input,select,fo
    });
    root.append(panel('Запросить доступ',el('p','Запрос не создаёт роль, учётную запись или доступ. Доступны разрешённые личные, справочные и штатные рабочие профили TWI, а также точная смена с подтверждённым основанием. Замещение требует отдельного запроса и срока.','muted'),f));
   }
+  if(focused)state.querySelector('select').value='all';
+  const clearFocus=button('Показать все запросы',()=>{focused=null;clearFocus.hidden=true;draw()});clearFocus.hidden=!focused;
   state.querySelector('select').addEventListener('change',draw);query.querySelector('input').addEventListener('input',draw);
-  root.append(panel(manage?'Запросы на доступ':'Мои запросы',el('p',manage?'Учётная запись и выдача полномочия — два разных действия. Привилегированные и финансовые назначения не выдаются этой очередью.':'Отображаются ваши запросы на сотрудников в действующей области.','muted'),state,query,editor,out));draw();return root;
+  root.append(panel(manage?'Запросы на доступ':'Мои запросы',el('p',manage?'Учётная запись и выдача полномочия — два разных действия. Привилегированные и финансовые назначения не выдаются этой очередью.':'Отображаются ваши запросы на сотрудников в действующей области.','muted'),clearFocus,state,query,editor,out));draw();return root;
  }
  return {screen};
 }

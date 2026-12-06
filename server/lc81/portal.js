@@ -1129,7 +1129,7 @@ async function shiftWorkspacePanel(fixedGrantId=null){
   const planButton=d.scope.can_plan?button('Подготовить / согласовать план смены',async()=>{if(!discard())return;const p=await shiftProductionPlansPanel(d.scope.grant_id,d.from,d.to,async()=>{if(discard())await reload()});root.replaceChildren(p)},'primary'):el('span');
   root.classList.add('lc9-ux-dash','exec-dash','compact-dash');root.dataset.uxShift='';
   const hero=el('section','','dash-top exec-hero'),intro=el('div'),stats=el('div','','exec-kpis'),detail=el('div'),filters=el('div');
-  intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Моя смена'),el('p',d.scope.unit+' · '+d.scope.shift+' · '+(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')));
+  intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Моя смена · '+d.scope.unit+' · '+d.scope.shift),el('p',d.scope.basis==='substitute'?'Временное замещение':'Собственная смена'));
   const showRows=async(key,title,record=null)=>{
    if(!discard())return;
    const fresh=await get(),list=fresh.dashboard[key];

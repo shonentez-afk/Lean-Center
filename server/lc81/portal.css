@@ -367,3 +367,10 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-ux-dash .compact-secondary>.dash-panel:only-child{grid-column:1/-1}
 .lc9-ux-dash .dash-panel-head p{overflow-wrap:anywhere}.lc9-ux-dash .exec-hero .dash-controls>label{min-width:0}.lc9-ux-dash .dash-controls .dash-refresh{grid-column:auto;justify-self:stretch}.lc9-ux-dash .dash-controls .dash-period{grid-column:1/-1}.lc9-ux-dash .dash-controls .field:has(select[name=role_unit_id]){grid-column:1/-1}
 @media(max-width:620px){.lc9-ux-dash .exec-hero p{font-size:11px;line-height:1.3}.lc9-ux-dash .dash-controls .field{font-size:11px}.lc9-ux-dash .dash-controls select{font-size:12px;min-height:32px;padding:5px}.lc9-ux-dash .dash-controls .dash-refresh{font-size:11px;min-height:32px}.lc9-ux-dash .dash-controls .dash-filter-toggle{font-size:11px;min-height:32px}.lc9-ux-dash .dash-panel-head p{font-size:11px;line-height:1.3}.lc9-ux-dash .exec-map-row{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}}
+
+/* The active role remains a visible, keyboard-accessible control even
+   when a scoped workspace contains only one eligible grant. */
+.lc9-ux-dash .dash-controls .dash-single-role select{font-size:12px;min-height:32px}
+.lc9-ux-dash .dash-controls .dash-single-role{font-size:11px}
+.lc9-ux-dash .admin-evidence-row{border-bottom:1px solid #e7edf2;padding:7px 0}
+.lc9-ux-dash .admin-evidence-row h3{margin:0;font-size:14px}.lc9-ux-dash .admin-evidence-row p{margin:3px 0 7px;overflow-wrap:anywhere}

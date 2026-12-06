@@ -1293,6 +1293,10 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      if(x.transferred)assert(layout.panels>0);
      await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'top-'+tag+'.png'),animations:'disabled'});
      await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));await page.screenshot({path:path.join(dir,'bottom-'+tag+'.png'),animations:'disabled'});
+     if(x.profile==='ACCESS_ADMIN'){
+      const kpi=content.locator('[data-admin-kpi="access"]'),count=Number(await kpi.getAttribute('data-count'));await kpi.click();const evidence=content.locator('[data-admin-evidence="access"]');await evidence.waitFor();assert.equal(await evidence.locator('[data-admin-record]').count(),count);
+      if(count){const first=evidence.locator('[data-admin-record]').first(),id=await first.getAttribute('data-admin-record');await first.getByRole('button',{name:'Открыть запись',exact:true}).click();await content.locator('[data-admin-request-id="'+id+'"]').waitFor();assert.equal(await content.locator('[data-admin-request-id]').count(),1)}
+     }
      if(view){
       const kpi=content.locator('[data-kpi="soon"]');const soon=view.priority.find(x=>x.id==='priority_soon');
       if(soon.availability==='available'){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:'priority_soon'}),kpi.click()]);const e=await checked(r);assert.equal(e.total,soon.total);assert(e.items.every(x=>x.date>=view.day&&x.deadline_open));await ready(page)}
