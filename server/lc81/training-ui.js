@@ -1270,7 +1270,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   let attempt=restored&&typeof restored.request_id==='string'&&JSON.stringify(restored.source)===JSON.stringify(source)?restored:null;
   if(!d.owners.length&&!attempt){setContent(host,panel('Мероприятие',el('p','Нет доступных исполнителей')));return}
   const status=el('p','Мероприятие ещё не зарегистрировано.','muted');status.setAttribute('role','status');
-  const controls=[fill(input('title','Что необходимо выполнить'),suggestion?suggestion.slice(0,500):source?d.label.slice(0,500):''),pick('owner_id','Ответственный',opts(d.owners)),pick('kind','Вид',d.kinds,suggestion?'development':''),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)];
+  const controls=[fill(input('title','Что необходимо выполнить'),suggestion?suggestion.slice(0,500):source?d.label.slice(0,500):''),pick('owner_id','Ответственный',d.owners.map(x=>[x.id,x.label||x.name])),pick('kind','Вид',d.kinds,suggestion?'development':''),pick('priority','Приоритет',[['normal','Обычный'],['major','Значимый'],['critical','Критический']],'normal'),dt('due_on','Срок',d.day)];
   const reviewControls=el('details'),reviewer=optional('reviewer_id','Проверяющий результата',[]),deadline=input('review_due_on','Срок проверки (необязательно)','date',false),instruction=input('review_instruction','Суть задачи','text',false),reviewStatus=el('p','Выберите исполнителя, затем проверяющего.','muted');
   const ownerSelect=controls[1].querySelector('select'),reviewSelect=reviewer.querySelector('select');reviewSelect.disabled=true;
   reviewControls.append(el('summary','Назначить отдельную приёмку результата'),el('p','Приёмка результата не заменяет проверку эффективности мероприятия.','muted'),reviewer,deadline,instruction,reviewStatus);
@@ -1282,7 +1282,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    reviewStatus.textContent='Проверяю полномочия…';
    try{
     const options=await api('tasks/options',{source,owner_id});if(i!==request||attempt)return;
-    for(const x of options.reviewers||[])reviewSelect.append(new Option(x.name,x.id));
+    for(const x of options.reviewers||[])reviewSelect.append(new Option(x.label||x.name,x.id));
     if((options.reviewers||[]).some(x=>x.id===previous))reviewSelect.value=previous;
     reviewSelect.disabled=false;reviewStatus.textContent=(options.reviewers||[]).length?'Выберите проверяющего.':'Нет доступных проверяющих с действующими полномочиями.';
    }catch(e){if(i===request)reviewStatus.textContent=e.message||'Не удалось проверить полномочия';}
@@ -1340,7 +1340,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(b);
    if(q.can_decide)n.append(button('Принять результат',command('review_accept',()=>({note:''})),'primary'),groups('Вернуть на доработку',[input('note','Что необходимо исправить')],'Вернуть на доработку',command('review_return',f=>({note:value(f,'note')}))));
    if(q.can_assign&&q.choices.length){const rd=input('review_due_on','Срок проверки (необязательно)','date',false);rd.querySelector('input').value=q.review_due_on||'';
-    n.append(groups('Переназначить проверяющего',[pick('reviewer_id','Проверяющий',opts(q.choices)),rd,input('note','Основание')],'Сохранить назначение',command('review_assign',f=>({reviewer_id:value(f,'reviewer_id'),review_due_on:value(f,'review_due_on')||null,note:value(f,'note')}))));
+    n.append(groups('Переназначить проверяющего',[pick('reviewer_id','Проверяющий',q.choices.map(x=>[x.id,x.label||x.name])),rd,input('note','Основание')],'Сохранить назначение',command('review_assign',f=>({reviewer_id:value(f,'reviewer_id'),review_due_on:value(f,'review_due_on')||null,note:value(f,'note')}))));
    }
    const labels={assign:'Назначение',start:'Взято в работу',handoff:'Передано исполнителю',implement:'Передан результат',review_return:'Возвращено',review_accept:'Принято',review_assign:'Проверяющий изменён',cancel:'Отменено',verify:'Требуется повторная работа'};
    n.append(panel('История приёмки результата',table(['Дата','Действие','Проверяющий','Результат / основание'],q.history.map(h=>[h.at,labels[h.command]||h.command,h.reviewer||'—',h.note||'—']))));
@@ -1350,7 +1350,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.followup_link){const l=d.followup_link;n.append(button('Открыть связанное обучение / план',()=>l.type==='assignment'?assignment(sub,l.id):developmentCard(sub,l.id)))}
   if(d.cap.link&&d.candidates.type){if(d.candidates.items.length)n.append(groups('Связать повторное обучение / план',[pick('id','Назначение / план',opts(d.candidates.items,'label'))],'Сохранить связь',command('link',f=>({type:d.candidates.type,id:value(f,'id')}))));else n.append(el('p','Сначала создайте соответствующее новое назначение обучения или план в рабочем разделе.'))}
   if(d.ownership?.length)n.append(panel('История передачи мероприятия',table(['Дата','Прежний исполнитель','Новый исполнитель','Кто передал','Основание'],d.ownership.map(h=>[h.at,h.previous||'Нет доступа к имени',h.owner||'Нет доступа к имени',h.actor||'Нет доступа к имени',h.reason]))));
-  if(d.cap.handoff)n.append(groups('Передать другому исполнителю',[el('p','Срок, источник и история сохранятся. Новые права не выдаются; новый исполнитель получит уведомление.'),pick('owner_id','Новый исполнитель',opts(d.handoff)),input('reason','Основание передачи'),check('confirmed','Подтверждаю передачу открытого мероприятия')],'Подтвердить передачу',async f=>{
+  if(d.cap.handoff)n.append(groups('Передать другому исполнителю',[el('p','Срок, источник и история сохранятся. Новые права не выдаются; новый исполнитель получит уведомление.'),pick('owner_id','Новый исполнитель',d.handoff.map(x=>[x.id,x.label||x.name])),input('reason','Основание передачи'),check('confirmed','Подтверждаю передачу открытого мероприятия')],'Подтвердить передачу',async f=>{
    if(!checked(f,'confirmed'))throw Error('Подтвердите передачу');
    await command('handoff',f=>({owner_id:value(f,'owner_id'),reason:value(f,'reason')}))(f);
   }));

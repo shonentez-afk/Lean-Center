@@ -15,6 +15,7 @@ import {ACTION_VERIFY_DATE_BASIS} from '../../src/modules/training/action-calend
 import {auditResource,selfResource,developmentResource,practicalResource,taskResource,trainingAssignmentResource,personWorkResource,programResource} from './read-policy.mjs';
 import {PilotError} from '../lc74-store.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
+import {confirmedWorkSchedule,taskRecipientLabel} from './lc9-org-links.mjs';
 import {taskOwnershipEvents,previousTaskOwner,taskReviewEmployment,taskResultReview} from '../../src/modules/training/task-ownership.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -225,8 +226,16 @@ function choiceFor(db,a,t,r,person,prospective=false){
  const q={reviewer_id:person,reviewer_employment_id:employment};
  return taskReviewReviewerAuthorized(db,other,t,r,q,prospective)?q:null;
 }
+function recipientChoice(db,a,p){
+ if(!isCleanLc9(db))return p;
+ const assignments=rows(db,"SELECT id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[p.id,a.day,a.day]);
+ const e=assignments.length===1?a.read('employment.read',assignments[0].id)?.data:null;
+ const unit=a.read('person.read_directory',p.id)?.data?.unit||(e&&a.read('org.read',e.unit_id)?.data?.name)||null;
+ const shift=e?.shift_id?a.read('shift.read',e.shift_id)?.data?.name:null;
+ return {...p,label:taskRecipientLabel(p.name,unit,confirmedWorkSchedule(db,e,a.day,shift))};
+}
 function reviewerChoices(db,a,t,r,prospective=false){
- return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>choiceFor(db,a,t,r,p.id,prospective));
+ return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>choiceFor(db,a,t,r,p.id,prospective)).map(p=>recipientChoice(db,a,p));
 }
 function managedRecipientAllowed(a,person,id,r){
  const other=a.personAccess?.(person);
@@ -246,7 +255,7 @@ export function taskOptions(db,a,source){
  if(extended)must(isId(selected)&&owners.some(o=>o.id===selected),403,'Исполнитель недоступен');
  const r=selected?reviewResource(taskCreateResource(db,a,s,selected),selected):null;
  const reviewers=selected&&r&&managedRecipientAllowed(a,selected,selected,r)?reviewerChoices(db,a,{id:selected,owner_id:selected},r,true):[];
- return {day:a.day,owners,label:s.label,kinds:s.kinds.map(k=>[k,ACTION_KINDS[k]]),can_result_review:isCleanLc9(db),...(extended?{reviewers}:{})};
+ return {day:a.day,owners:owners.map(p=>recipientChoice(db,a,p)),label:s.label,kinds:s.kinds.map(k=>[k,ACTION_KINDS[k]]),can_result_review:isCleanLc9(db),...(extended?{reviewers}:{})};
 }
 export function createTask(db,a,f){
  const fields=['source','title','owner_id','due_on','kind','priority'],hasId=!!f&&Object.hasOwn(f,'request_id'),managed=!!f&&Object.hasOwn(f,'result_review');
@@ -328,7 +337,7 @@ function handoffResource(db,a,t,r,person){
 }
 function handoffOptions(db,a,t,r,open){
  if(!open||!a.personId||a.personId===t.owner_id||!a.handoffAllowed(t.id,r))return [];
- return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>handoffResource(db,a,t,r,p.id));
+ return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>handoffResource(db,a,t,r,p.id)).map(p=>recipientChoice(db,a,p));
 }
 export function taskDetail(db,a,id){
  const t=isId(id)?actionRows(db,id)[0]:null,r=taskResource(db,t,a.day);

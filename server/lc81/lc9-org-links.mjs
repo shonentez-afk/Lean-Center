@@ -229,3 +229,13 @@ export function checkOrgLinksIntegrity(db){
   must(r&&r.rev>=c.rev&&date(c.new_valid_to)&&(c.old_valid_to===null||date(c.old_valid_to)&&c.new_valid_to<c.old_valid_to),503,'Повреждена история закрытия связи');
  }
 }
+
+// Labels are constructed only after a recipient passed its existing scope guard.
+export function confirmedWorkSchedule(db,e,day,shiftName){
+ if(!e)return null;
+ const mode=confirmedRegime(db,e.id);
+ if(mode==='day_5_2'&&!e.shift_id)return 'График 5/2';
+ if(mode==='shift'&&e.shift_id&&shiftUnitAt(db,e.unit_id,e.shift_id,day)&&shiftName)return 'Смена '+shiftName;
+ return null;
+}
+export function taskRecipientLabel(name,unit,schedule){return [name,unit||'Подразделение недоступно',schedule||'График не подтверждён / недоступен'].join(' · ')}

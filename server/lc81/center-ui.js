@@ -465,7 +465,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   }
   const taskPanel=panel('Поручения подчинённым',el('p','Получатель должен иметь отдельно выданный личный доступ к своим задачам и плану. Поручение — обычное мероприятие, без дублирующих записей.'));
   if(d.recipients.length){
-   const owner=pick('owner','Исполнитель',d.recipients.map(x=>[x.person_id,x.name]),d.recipients[0].person_id),due=date('due_on','Срок',d.day),ownerField=owner.querySelector('select'),dueField=due.querySelector('input');
+   const owner=pick('owner','Исполнитель',d.recipients.map(x=>[x.person_id,x.label||x.name]),d.recipients[0].person_id),due=date('due_on','Срок',d.day),ownerField=owner.querySelector('select'),dueField=due.querySelector('input');
    const sync=()=>{dueField.min=d.day;dueField.max=d.recipients.find(x=>x.person_id===ownerField.value)?.valid_to||d.day;if(dueField.value>dueField.max)dueField.value=dueField.max};
    ownerField.addEventListener('change',sync);sync();
    let requestId=crypto.randomUUID();
@@ -475,11 +475,11 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }));
   }else taskPanel.append(empty('Нет прямых подчинённых с подтверждённым личным доступом к задачам. Выдача доступа — отдельный процесс.'));
   if(d.result_recipients?.length){
-   const owner=pick('result_owner','Исполнитель',d.result_recipients.map(x=>[x.person_id,x.name]),d.result_recipients[0].person_id);
+   const owner=pick('result_owner','Исполнитель',d.result_recipients.map(x=>[x.person_id,x.label||x.name]),d.result_recipients[0].person_id);
    const reviewer=pick('result_reviewer','Назначенный проверяющий',[]),due=date('result_due','Срок исполнения',d.day),reviewDue=date('result_review_due','Срок проверки (необязательно)','');
    const ownerField=owner.querySelector('select'),reviewerField=reviewer.querySelector('select'),dueField=due.querySelector('input'),reviewDate=reviewDue.querySelector('input');
    reviewDate.required=false;reviewDate.min=d.day;
-   const sync=()=>{const x=d.result_recipients.find(y=>y.person_id===ownerField.value);if(!x)return;dueField.min=d.day;dueField.max=x.valid_to;if(dueField.value>x.valid_to)dueField.value=x.valid_to;reviewerField.replaceChildren(new Option('Выберите проверяющего',''),...x.reviewers.map(y=>new Option(y.name,y.id)));reviewerField.required=true};
+   const sync=()=>{const x=d.result_recipients.find(y=>y.person_id===ownerField.value);if(!x)return;dueField.min=d.day;dueField.max=x.valid_to;if(dueField.value>x.valid_to)dueField.value=x.valid_to;reviewerField.replaceChildren(new Option('Выберите проверяющего',''),...x.reviewers.map(y=>new Option(y.label||y.name,y.id)));reviewerField.required=true};
    ownerField.addEventListener('change',sync);sync();let requestId=crypto.randomUUID();
    taskPanel.append(panel('Поручение с приёмкой результата',form([input('result_title','Название поручения'),owner,due,reviewer,reviewDue,input('result_instruction','Ожидаемый результат'),pick('result_priority','Приоритет',[['normal','Обычный'],['major','Высокий'],['critical','Критический']],'normal'),confirmField()],'Назначить с проверкой результата',async f=>{
     requireConfirm(f);const x=d.result_recipients.find(y=>y.person_id===value(f,'result_owner'));if(!x||!x.reviewers.some(y=>y.id===value(f,'result_reviewer')))throw Error('Выберите исполнителя и проверяющего');
@@ -498,11 +498,11 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(x.history.length)t.append(table(['Дата','Прежний исполнитель','Новый исполнитель','Основание'],x.history.map(h=>[h.at,h.previous,h.owner,h.reason])));
    if(x.verification.length)t.append(table(['Дата','Результат проверки','Основание'],x.verification.map(h=>[h.checked_at,h.outcome,h.evidence_note])));
    const command=(f,k,extra)=>{requireConfirm(f);return submit(f,k,{id:x.id,expected_revision:x.rev,note:value(f,'note'),...extra},'Решение зарегистрировано')};
-   if(x.handoff.length)t.append(panel('Передача поручения',form([pick('new_owner','Новый исполнитель',x.handoff.map(y=>[y.person_id,y.name])),reason(),confirmField()],'Передать поручение',async f=>{
+   if(x.handoff.length)t.append(panel('Передача поручения',form([pick('new_owner','Новый исполнитель',x.handoff.map(y=>[y.person_id,y.label||y.name])),reason(),confirmField()],'Передать поручение',async f=>{
     const y=x.handoff.find(y=>y.person_id===value(f,'new_owner'));if(!y)throw Error('Выберите исполнителя');await command(f,'handoff_task',{owner_id:y.person_id,owner_grant_id:y.grant_id});
    })));
    if(q?.can_assign){const reviewDue=date('review_due_on','Срок проверки (необязательно)',q.review_due_on||'');reviewDue.querySelector('input').required=false;reviewDue.querySelector('input').min=d.day;
-    t.append(panel('Переназначить проверяющего',form([pick('reviewer_id','Проверяющий',q.choices.map(y=>[y.id,y.name]),q.reviewer_id),reviewDue,reason(),confirmField()],'Сохранить назначение',f=>command(f,'review_assign_task',{reviewer_id:value(f,'reviewer_id'),review_due_on:value(f,'review_due_on')||null}))));
+    t.append(panel('Переназначить проверяющего',form([pick('reviewer_id','Проверяющий',q.choices.map(y=>[y.id,y.label||y.name]),q.reviewer_id),reviewDue,reason(),confirmField()],'Сохранить назначение',f=>command(f,'review_assign_task',{reviewer_id:value(f,'reviewer_id'),review_due_on:value(f,'review_due_on')||null}))));
    }
    if(x.can_verify)t.append(panel('Независимая проверка эффекта',form([pick('outcome','Результат',[['effective','Подтверждён'],['ineffective','Не подтверждён'],['insufficient','Недостаточно данных']],'effective'),reason(),confirmField()],'Зарегистрировать проверку',f=>command(f,'verify_task',{outcome:value(f,'outcome')}))));
    if(x.can_cancel)t.append(panel('Отмена',form([reason(),confirmField()],'Отменить поручение',f=>command(f,'cancel_task',{}))));

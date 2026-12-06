@@ -165,3 +165,9 @@ test('UX-6 SOP issue fields retain stable identities and reflect the current ord
  assert.deepEqual(a.map(x=>x.field),['action','key_points','reason','duration','photo']);assert(a.every(x=>x.step_id==='73'&&x.position===2));assert.deepEqual(b,a.map(x=>({...x,position:1})));
  assert.equal(sopStepIssues([{...bad,source_id:null}])[0].step_id,null);assert(sopStepIssues([bad,bad]).every(x=>x.step_id===null));
 });
+
+import {taskRecipientLabel} from '../server/lc81/lc9-org-links.mjs';
+test('UX-6 recipient label distinguishes confirmed schedule from unavailable data',()=>{
+ assert.equal(taskRecipientLabel('Иванов И.И.','Механики','График 5/2'),'Иванов И.И. · Механики · График 5/2');
+ assert.equal(taskRecipientLabel('Иванов И.И.',null,null),'Иванов И.И. · Подразделение недоступно · График не подтверждён / недоступен');
+});

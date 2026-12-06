@@ -8,7 +8,7 @@ import {grantStatus} from './admin-commands.mjs';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {leadershipSpec,leadershipManagePolicy,leadershipUnitAllowed,leadershipGrantRecord,leadershipReportRoles,COMMERCIAL_AREA_ROLE} from './lc9-leadership-boundary.mjs';
 import {leadershipTree,leadershipCurrentEmployment,leadershipPrincipalGrants,leadershipLiveGrants} from './lc9-leadership-dashboard.mjs';
-import {changeOrgLinks,shiftUnitAt} from './lc9-org-links.mjs';
+import {changeOrgLinks,shiftUnitAt,confirmedWorkSchedule,taskRecipientLabel} from './lc9-org-links.mjs';
 import {shiftBasisRecord} from './lc9-shift-grants.mjs';
 import {personWorkResource,taskResource} from './read-policy.mjs';
 import {actionRows,actionStatus} from '../../src/modules/training/audit-domain.js';
@@ -163,15 +163,21 @@ function resultReviewerPin(db,c,tree,t,r,person,prospective=false){
  if(person!==c.personId&&!c.resultReviewerAllowed?.(person,t.id,r))return null;
  return {reviewer_id:person,reviewer_employment_id:employment};
 }
+// Caller has already checked the exact candidate, employment and leadership scope.
+function leadershipRecipientLabel(db,c,name,e){
+ const unit=e&&one(db,'SELECT name FROM org_unit WHERE id=? AND archived=0',[e.unit_id])?.name;
+ const shift=e?.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=? AND archived=0',[e.shift_id])?.name;
+ return taskRecipientLabel(name,unit,confirmedWorkSchedule(db,e,c.day,shift));
+}
 function resultReviewerChoices(db,c,tree,t,r,prospective=false){
- return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(x=>resultReviewerPin(db,c,tree,t,r,x.id,prospective));
+ return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(x=>resultReviewerPin(db,c,tree,t,r,x.id,prospective)).map(x=>({...x,label:leadershipRecipientLabel(db,c,x.name,leadershipCurrentEmployment(db,x.id,c.day))}));
 }
 function resultRecipientRows(db,c,tree){
  const id=uuid();
  return tree.first.flatMap(x=>{
   const r=prospectiveRecipient(db,c,tree,x,id,null,true);
   if(!r)return [];
-  return [{person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link),
+  return [{person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,label:leadershipRecipientLabel(db,c,x.subject.display_name,x.subject),valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link),
    reviewers:resultReviewerChoices(db,c,tree,{id,owner_id:x.subject.person_id},r,true)}];
  });
 }
@@ -195,7 +201,7 @@ function taskView(db,c,tree,v,recipients,managedRecipients){
 export function leadershipManagement(db,c,grantId,offset=0){
  const tree=selectTree(db,c,grantId);
  must(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверная страница поручений');
- const probe=uuid(),recipients=tree.first.filter(x=>!!prospectiveRecipient(db,c,tree,x,probe)).map(x=>({person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link)}));
+ const probe=uuid(),recipients=tree.first.filter(x=>!!prospectiveRecipient(db,c,tree,x,probe)).map(x=>({person_id:x.subject.person_id,employment_id:x.subject.id,grant_id:x.grant.id,name:x.subject.display_name,label:leadershipRecipientLabel(db,c,x.subject.display_name,x.subject),valid_to:reportLimit(db,c,tree,x.subject,x.grant,x.link)}));
  const result_recipients=resultRecipientRows(db,c,tree);
  const t=taskRows(db,c,tree,{recover:true}),sort=t.visible.sort((a,b)=>a.t.due_on.localeCompare(b.t.due_on)||a.t.id.localeCompare(b.t.id));
  return {day:c.day,grant_id:tree.grant.id,role:tree.spec.name,branch:tree.spec.branch,subordinate_role:tree.spec.key==='commercial_director'?'Начальник смены или руководитель подразделения':tree.spec.report==='LC81_TWI_SHIFT_HEAD'?'Начальник смены':'Начальник цеха',can_substitute:tree.spec.report==='LC81_TWI_SHIFT_HEAD',
