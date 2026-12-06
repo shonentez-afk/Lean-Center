@@ -11,7 +11,7 @@ import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {createNativeWorkBrowser} from './lc9-native-work-browser.mjs';
 import {scenarioVersion,seed,people,units,shifts,trainingPlan,operations,controlChain,tasks} from '../tools/lc9-demo-plan.mjs';
 import {pilotSql} from '../server/lc74-store.mjs';
-import {one,rows} from '../src/core/primitives.js';
+import {one as sqlOne,rows as sqlRows} from '../src/core/primitives.js';
 import {auditDetails,actionRows} from '../src/modules/training/audit-domain.js';
 import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
 const source=path.resolve(process.argv[2]||''),dir=path.resolve(process.argv[3]||'');
@@ -65,10 +65,10 @@ try{
  for(let i=1;i<=5;i++){const t=await store.createTask(...trainer.args,packet(owner.person,i));assert(t.id);ids.push(t.id)}
  const other=await store.createTask(...trainer.args,packet(foreign.person,'чужое событие'));assert(other.id);
  assert.equal(new Set([...ids,other.id]).size,6);
- const rows=a=>calendar(a).filter(x=>x.date===day);
- assert.deepEqual(new Set(rows(trainer).map(x=>x.route?.id)),new Set([...ids,other.id]));assert.equal(rows(trainer).length,6);
- assert.deepEqual(new Set(rows(owner).map(x=>x.route?.id)),new Set(ids));assert.equal(rows(owner).length,5);
- assert.equal(rows(foreign).length,1);assert.equal(rows(foreign)[0].route?.id,other.id);
+ const calendarRowsOnDay=a=>calendar(a).filter(x=>x.date===day);
+ assert.deepEqual(new Set(calendarRowsOnDay(trainer).map(x=>x.route?.id)),new Set([...ids,other.id]));assert.equal(calendarRowsOnDay(trainer).length,6);
+ assert.deepEqual(new Set(calendarRowsOnDay(owner).map(x=>x.route?.id)),new Set(ids));assert.equal(calendarRowsOnDay(owner).length,5);
+ assert.equal(calendarRowsOnDay(foreign).length,1);assert.equal(calendarRowsOnDay(foreign)[0].route?.id,other.id);
  assert.throws(()=>store.taskDetail(...owner.args,other.id),e=>e.status===404);
  const exactCalendar=await visual.inspectUx6Calendar({login:owner.login,password:owner.password,day,ids,foreignId:other.id},dir);
  assert.equal(exactCalendar.length,4);
@@ -198,7 +198,7 @@ try{
   const bytes=await fs.readFile(path.join(root,'data','secure.lc81')),magic=Buffer.from('LC81QA1\n'),off=magic.length+65;
   assert(bytes.subarray(0,magic.length).equals(magic));assert.equal(bytes.subarray(magic.length,off).toString(),createHash('sha256').update(bytes.subarray(off)).digest('hex')+'\n');
   const {SQL}=await pilotSql(),db=new SQL.Database(bytes.subarray(off));
-  try{assert(one(db,"SELECT id FROM org_unit WHERE parent_id IS NULL AND code='LC9-DEMO' AND archived=0"),'Not synthetic enterprise');return fn(db)}finally{db.close()}
+  try{assert(sqlOne(db,"SELECT id FROM org_unit WHERE parent_id IS NULL AND code='LC9-DEMO' AND archived=0"),'Not synthetic enterprise');return fn(db)}finally{db.close()}
  };
  const basis=await readFacts(db=>{
   const action=actionRows(db,task.id)[0],negative=auditDetails(db,initialId),positive=auditDetails(db,laterId);
@@ -208,13 +208,13 @@ try{
   assert.notEqual(negative.training_session_id,positive.training_session_id);assert.notEqual(negative.assignment_id,positive.assignment_id);
   const q=negative.questions.find(x=>x.id===action.criterion_id);assert.equal(q.position,taskSpec.source.criterion);assert.equal(q.response,'no');
   assert.equal(positive.questions.find(x=>x.id===q.id).response,'yes');
-  const originalFact=one(db,'SELECT * FROM training_session WHERE id=?',[negative.training_session_id]),repeatFact=one(db,'SELECT * FROM training_session WHERE id=?',[positive.training_session_id]);
+  const originalFact=sqlOne(db,'SELECT * FROM training_session WHERE id=?',[negative.training_session_id]),repeatFact=sqlOne(db,'SELECT * FROM training_session WHERE id=?',[positive.training_session_id]);
   assert(originalFact&&repeatFact&&action.implemented_at);assert.equal(originalFact.assignment_id,negative.assignment_id);assert.equal(repeatFact.assignment_id,positive.assignment_id);
   assert(originalFact.held_at.slice(0,10)<repeatFact.held_at.slice(0,10));
   // Prefer a separate pre-correction assignment if present; otherwise the
   // approved recurrence contract counts distinct actual session IDs.
   // Never create a link to a made-up session or to a later positive fact.
-  const candidates=rows(db,"SELECT s.id,s.assignment_id,s.stage_code,s.held_at FROM training_session s JOIN training_assignment t ON t.id=s.assignment_id WHERE t.mentor_id=? AND t.operation_id=? AND t.sop_revision_id=? AND t.state<>'cancelled' AND t.approval_json IS NOT NULL AND s.stage_code IS NOT NULL AND substr(s.held_at,1,10)<=? AND s.id<>? ORDER BY CASE WHEN t.id=? THEN 1 ELSE 0 END,CASE WHEN s.stage_code='try4' THEN 0 ELSE 1 END,s.held_at,s.id",[negative.mentor_id,negative.operation_id,negative.standard_revision_id,originalFact.held_at.slice(0,10),negative.training_session_id,negative.assignment_id]);
+  const candidates=sqlRows(db,"SELECT s.id,s.assignment_id,s.stage_code,s.held_at FROM training_session s JOIN training_assignment t ON t.id=s.assignment_id WHERE t.mentor_id=? AND t.operation_id=? AND t.sop_revision_id=? AND t.state<>'cancelled' AND t.approval_json IS NOT NULL AND s.stage_code IS NOT NULL AND substr(s.held_at,1,10)<=? AND s.id<>? ORDER BY CASE WHEN t.id=? THEN 1 ELSE 0 END,CASE WHEN s.stage_code='try4' THEN 0 ELSE 1 END,s.held_at,s.id",[negative.mentor_id,negative.operation_id,negative.standard_revision_id,originalFact.held_at.slice(0,10),negative.training_session_id,negative.assignment_id]);
   return {criterionId:q.id,versionId:negative.version_id,initialFact:negative.training_session_id,positiveFact:positive.training_session_id,assignmentId:negative.assignment_id,candidates};
  });
  assert.equal(initial.method,'TWI_L1_RC1');assert.equal(initial.version,1);assert.equal(subsequent.method,initial.method);assert.equal(subsequent.version,initial.version);
