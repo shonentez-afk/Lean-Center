@@ -1418,17 +1418,24 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     // corporate sticky page header. Settle the actual viewport below it
     // first, then verify the visible and hit-tested identity and skill.
     async function captureAxes(i,j,filename){
-     await sheet.evaluate(n=>{const header=document.querySelector('.corp-header'),top=(header?.getBoundingClientRect().bottom??0)+6;window.scrollBy(0,n.getBoundingClientRect().top-top)});
+     await sheet.evaluate(n=>{
+      const header=document.querySelector('.corp-header');
+      // Desktop header is sticky, mobile header is static and may already
+      // have a negative bottom. Do not scroll the sheet above the viewport.
+      const top=Math.max(0,header?.getBoundingClientRect().bottom??0)+6;
+      window.scrollBy(0,n.getBoundingClientRect().top-top);
+     });
      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
      const paint=await sheet.evaluate((n,{i,j})=>{
       const r=n.getBoundingClientRect(),header=document.querySelector('.corp-header'),top=Math.max(r.top,header?.getBoundingClientRect().bottom??0,0),bottom=Math.min(r.bottom,innerHeight);
       const table=n.querySelector('table'),rows=table.tBodies[0].rows,head=table.querySelector('.lc9-matrix-columns');
       const pin=rows[i].cells[1],skill=head.cells[j+3],pinRight=pin.getBoundingClientRect().right;
       const hit=(cell,left=r.left)=>{const a=cell.getBoundingClientRect(),l=Math.max(a.left,left,r.left,0),rr=Math.min(a.right,r.right,innerWidth),tt=Math.max(a.top,top),bb=Math.min(a.bottom,bottom);if(rr-l<2||bb-tt<2)return false;const e=document.elementFromPoint((l+rr)/2,(tt+bb)/2);return e?.closest('td,th')===cell};
-      return {clearOfHeader:r.top>=(header?.getBoundingClientRect().bottom??0)-1,identity:hit(pin),firstTwo:[hit(rows[0].cells[1]),hit(rows[1].cells[1])],skill:hit(skill,pinRight)};
+      return {clearOfHeader:r.top>=Math.max(0,header?.getBoundingClientRect().bottom??0)-1,identity:hit(pin),firstTwo:[hit(rows[0].cells[1]),hit(rows[1].cells[1])],skill:hit(skill,pinRight),cell:hit(rows[i].cells[j+3],pinRight),scrollLeft:n.scrollLeft,scrollTop:n.scrollTop,viewportTop:r.top};
      },{i,j});
-     assert(paint.clearOfHeader&&paint.identity&&paint.firstTwo.every(Boolean)&&paint.skill,'Matrix sticky axes must be visible and topmost: '+JSON.stringify(paint));
+     // Save the genuine viewport before the assertion as failure evidence.
      await page.screenshot({path:path.join(dir,filename.replace('.png','-viewport.png')),animations:'disabled'});
+     assert(paint.clearOfHeader&&paint.identity&&paint.firstTwo.every(Boolean)&&paint.skill&&paint.cell,'Matrix sticky axes and selected cell must be visible and topmost: '+JSON.stringify(paint));
      await sheet.screenshot({path:path.join(dir,filename),animations:'disabled'});
     }
     const first=cell(1,1),second=cell(0,0);

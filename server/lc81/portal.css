@@ -639,6 +639,10 @@ dialog.lc82-compact::backdrop{background:transparent}
 }
 /* Preserve the corporate worksheet widths, sticky columns and level
    colors. The reference axis overlay affects identity and header only. */
+/* Native focus/scrollIntoView must reserve the frozen identity columns,
+   including the cell's inner inset. Otherwise the skill is scrolled behind
+   the sticky employee name on a 320/390px viewport. */
+.lc9-corporate-matrix[data-ux-matrix-axes]{scroll-padding-inline-start:calc(var(--mk-no) + var(--mk-person) + 5px)}
 .lc9-full-matrix[data-ux-matrix-axes] :is(th,td).ux-axis{background:#e8ebff!important;color:#283895}
 .lc9-full-matrix [data-ux-matrix-cell][aria-pressed=true]{outline:2px solid #5762d9;outline-offset:-2px}
 .lc9-full-matrix [data-ux-matrix-cell]:focus-visible{outline:2px solid #5762d9;outline-offset:-2px}
