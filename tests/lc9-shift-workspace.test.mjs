@@ -57,6 +57,14 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   assert(d.calendar.items.some(t=>t.id===work.schedule&&t.kind==='audit'));
   assert(!d.calendar.items.some(t=>[work.foreignSchedule,x.assignment,foreign.id,daily.id,outside.id].includes(t.id)));
   assert.equal(d.totals.calendar_today,4);
+  // One-day period cannot prove a seven-day queue. The full view includes
+  // precisely the same authorized events as its seven day cells.
+  assert.equal(d.dashboard.soon,null);assert(d.dashboard.week.every(w=>w.items===null));
+  const week=get(a.id,{to:plus(day,7)}).dashboard;
+  assert.equal(week.week.length,7);assert.equal(week.week[0].date,day);assert.equal(week.week[6].date,plus(day,6));
+  assert.deepEqual(week.week.flatMap(w=>w.items),week.soon);
+  assert(week.soon.every(r=>![work.foreignSchedule,x.assignment,foreign.id,daily.id,outside.id].includes(r.id)));
+  if(week.future!==null)assert(week.future.every(r=>!r.held_on&&(r.lesson_date||r.due_on)>day&&(r.lesson_date||r.due_on).startsWith(day.slice(0,7))));
   assert.equal(d.totals.competency_gaps,1);
   assert.equal(d.totals.competency_unconfirmed,1);
   const people=d.matrix.people.items.map(p=>p.id),skills=d.matrix.skills.items.map(k=>k.id);

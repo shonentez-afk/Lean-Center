@@ -39,7 +39,7 @@ const PROFILES=Object.freeze({
  LC81_TWI_SAFETY_HEAD:profile('Дашборд охраны труда',false,['safety']),
  LC81_TWI_DIRECTOR:profile('Дашборд директора предприятия',false,['director','publish'])
 });
-const STATUS=Object.freeze({no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
+const STATUS=Object.freeze({no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',director_wait:'На утверждении',publication_wait:'Ожидает ввода',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
 const WORK=['no_assignment','no_fact','overdue','fact'];
 const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
 const route=(type,id)=>({type,id});
@@ -305,6 +305,12 @@ function build(db,c,f){
   if(choice.profile==='LC81_TWI_DIRECTOR'){
    sections.push(sec('director_approvals','Утверждение СОП','Только СОП на моём активном этапе утверждения; точная редакция и раунд.',approvals.filter(x=>x.route.stage==='director'),['no_fact','overdue','planned']));
    sections.push(sec('director_publications','Утверждены, но ещё не введены','Отдельный этап ввода, только в подтверждённом подписном контуре. Плановый серверный ввод не является личной задачей.',approvals.filter(x=>x.route.stage==='publish'),['no_fact','overdue','planned']));
+   // The director can see only his exact active signed stages. Count revisions
+   // once, and never include published revisions, review deadlines or drafts
+   // from a wider account grant. Ambiguous source is unavailable, not zero.
+   const queue=approvals.filter(x=>['director','publish'].includes(x.route.stage)),unique=new Set(queue.map(x=>x.route.id));
+   const mix=c.approval&&unique.size===queue.length?queue.map(x=>({...x,status:x.route.stage==='director'?'director_wait':'publication_wait'})):null;
+   sections.push(sec('director_queue_mix','Состав доступной очереди СОП','Только разрешённые активные этапы утверждения и ввода; действующие СОП, пересмотр и чужие этапы не входят.',mix,['director_wait','publication_wait']));
   }
  }
  if(cfg.instructors){

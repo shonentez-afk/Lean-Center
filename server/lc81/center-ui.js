@@ -735,7 +735,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }
    // Keep the two role-specific anchors at the top, then use full-width
    // paired rows for the remaining real sections. No artificial filler.
-   const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:data.choice.profile==='LC81_TWI_SAFETY_HEAD'?['sop','approvals']:mode==='leadership'?['shift_training','leadership_tasks']:data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'?['roi_confirmed','roi_forecast','instructors']:['instructors','sop'];
+   const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications','director_queue_mix']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:data.choice.profile==='LC81_TWI_SAFETY_HEAD'?['sop','approvals']:mode==='leadership'?['shift_training','leadership_tasks']:data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'?['roi_confirmed','roi_forecast','instructors']:['instructors','sop'];
    const ordered=[...new Set([...anchors.map(id=>by.get(id)).filter(Boolean),...sections])];
    const isDirector=data.choice.profile==='LC81_TWI_DIRECTOR',isOwner=data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD',isTrainer=data.choice.profile==='LC81_TWI_INTERNAL_TRAINER';
    if(isDirector)cards.classList.add('director-focus');
@@ -785,6 +785,23 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       }
       n.append(button('Исходные записи · '+section.total,()=>show(section.id),'dash-all'));
      }
+     else if(section.id==='director_queue_mix'){
+      // Original executiveSopMix, restricted to the exact two native queues.
+      const palette={director_wait:'#805bb7',publication_wait:'#278879'};
+      if(!section.total)n.append(empty('Нет открытых редакций в доступной очереди.'));
+      else{
+       const body=el('div','','tremor-donut-grid'),ring=el('div','','tremor-donut'),center=el('span','','tremor-donut-center'),list=el('div','','tremor-donut-list');
+       const categories=section.statuses.filter(x=>x.count>0);
+       let offset=0;const segments=categories.map(x=>{const begin=offset;offset+=100*x.count/section.total;return palette[x.key]+' '+begin+'% '+offset+'%'});
+       ring.style.setProperty('--ring-fill','conic-gradient('+segments.join(',')+')');ring.dataset.total=section.total;ring.setAttribute('aria-hidden','true');
+       center.append(el('strong',section.total),el('small','в работе'));ring.append(center);
+       for(const x of categories){
+        const b=button('',()=>show(section.id,x.key),'tremor-donut-row'),dot=el('i');dot.style.background=palette[x.key];dot.setAttribute('aria-hidden','true');b.dataset.stageCount=x.count;b.dataset.queueStage=x.key;
+        b.append(dot,el('span',x.label),el('strong',x.count));list.append(b);
+       }
+       body.append(ring,list);n.append(body);
+      }
+     }
      else if(section.id==='audit_quality'){
       const q=section.quality;if(!q?.observed)n.append(empty('Нет проверенных критериев'));
       else{const score=button('',()=>show(section.id),'quality-summary'),ring=el('span','','tremor-donut'),center=el('span','','tremor-donut-center');ring.style.setProperty('--ring-fill','conic-gradient(#287269 0 '+100*q.passed/q.observed+'%, #dbe7eb 0)');center.append(el('strong',q.passed+' / '+q.observed),el('small','соответствуют'));ring.append(center);score.append(ring,el('span','Проверено '+q.observed+' · соответствуют '+q.passed));n.append(score)}
@@ -816,15 +833,21 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(mode==='leadership'&&data.activity?.length){
     const analytics=panel('План и факт TWI по сменам и областям',el('p','Только подтверждённые смены и отдельные области. Текущие действия отделены от фактов выбранного периода; разрезы не суммируются между собой.','muted'));
     analytics.dataset.lc9LeadershipActivity='1';
-    for(const a of data.activity){
-     const n=el('details');n.open=true;n.dataset.lc9RoleSection=a.id;
-     n.append(el('summary',a.cohort.label+' · '+(a.cohort.kind==='shift'?'Смена · '+a.cohort.unit:'Отдельная область')),el('p',a.basis,'muted'));
+    // Keep the protected source and its metric IDs; present one exact
+    // cohort at a time instead of a document of expanded details tables.
+    const tabs=el('div','','exec-chart-tabs leadership-cohorts'),body=el('div','','leadership-cohort-body');analytics.append(tabs,body);
+    function drawCohort(a){
+     for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.cohort===a.id));
+     const n=el('section','','leadership-cohort');n.dataset.lc9RoleSection=a.id;
+     n.append(el('h3',a.cohort.label+' · '+(a.cohort.kind==='shift'?'Смена · '+a.cohort.unit:'Отдельная область')),el('p',a.basis,'muted'));
      if(a.availability==='restricted')n.append(empty('Нет полной области чтения источников. Показатели недоступны.'));
      else n.append(table(['Показатель','Значение','Основание'],a.metrics.map(m=>{
       const b=button(fmt(m.value),()=>show(a.id,m.key),'lc81-number-link');b.dataset.lc9RoleStatus=m.key;b.setAttribute('aria-label',m.label+' · '+fmt(m.value));return [m.label,b,m.basis];
      })));
-     analytics.append(n);
+     body.replaceChildren(n);
     }
+    for(const a of data.activity){const b=button(a.cohort.label+(a.cohort.kind==='shift'?' · '+a.cohort.unit:''),()=>{if(discard())drawCohort(a)},'');b.dataset.cohort=a.id;tabs.append(b)}
+    drawCohort(data.activity[0]);
     tools.prepend(button('К плану и факту TWI',()=>analytics.scrollIntoView({block:'start'}),'dash-work-action'));
     view.append(cards,tools,bottom,analytics,source,detail);
    }else view.append(cards,...(tools.childElementCount?[tools]:[]),bottom,source,detail);

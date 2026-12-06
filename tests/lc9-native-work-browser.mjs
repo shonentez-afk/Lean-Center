@@ -1276,6 +1276,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        const section=view.sections.find(x=>x.id==='director_approvals');
        if(section.availability==='available')assert.equal(await first.locator('[data-lc9-ux-record]').count(),Math.min(4,section.total));
        for(const key of ['director_approvals','director_publications'])assert.equal(await content.locator('[data-lc9-role-section="'+key+'"] .dash-segment').count(),0,'Director queue must not be repeated as a generic graph');
+       const mix=view.sections.find(x=>x.id==='director_queue_mix');
+       assert(mix);if(mix.availability==='available'){
+        assert.equal(mix.total,view.sections.find(x=>x.id==='director_approvals').total+view.sections.find(x=>x.id==='director_publications').total);
+        for(const st of mix.statuses.filter(x=>x.count))assert.equal(await content.locator('[data-queue-stage="'+st.key+'"]').getAttribute('data-stage-count'),String(st.count));
+       }
       }
       if(x.profile==='CHIEF_ENGINEER'){
        for(const title of ['Сводка главного инженера','СОП по подразделениям','Сроки пересмотра СОП'])assert.equal(await content.getByRole('heading',{name:title,exact:true}).count(),1);
@@ -1305,6 +1310,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const kpi=content.locator('[data-admin-kpi="access"]'),count=Number(await kpi.getAttribute('data-count'));await kpi.click();const evidence=content.locator('[data-admin-evidence="access"]');await evidence.waitFor();assert.equal(await evidence.locator('[data-admin-record]').count(),count);
       if(count){const first=evidence.locator('[data-admin-record]').first(),id=await first.getAttribute('data-admin-record');await first.getByRole('button',{name:'Открыть запись',exact:true}).click();await content.locator('[data-admin-request-id="'+id+'"]').waitFor();assert.equal(await content.locator('[data-admin-request-id]').count(),1)}
      }
+     if(x.profile==='SHIFT_HEAD'){
+      const week=content.locator('[data-shift-day]');assert.equal(await week.count(),7);
+      const numbers=await week.evaluateAll(xs=>xs.map(x=>x.dataset.count));
+      if(numbers.every(n=>n!=='')){const soon=content.locator('.exec-kpis button').nth(1);assert.equal(numbers.reduce((n,x)=>n+Number(x),0),Number(await soon.getAttribute('data-count')))}
+      const future=content.locator('[data-shift-future]');assert.equal(await future.count(),1);
+     }
      if(view){
       const kpi=content.locator('[data-kpi="soon"]');const soon=view.priority.find(x=>x.id==='priority_soon');
       if(soon.availability==='available'){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:'priority_soon'}),kpi.click()]);const e=await checked(r);assert.equal(e.total,soon.total);assert(e.items.every(x=>x.date>=view.day&&x.deadline_open));await ready(page)}
@@ -1313,6 +1324,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        if(chart.length){await progress.getByRole('button',{name:'Карта состояния',exact:true}).click();const map=await progress.locator('[data-map-total]').evaluateAll(xs=>xs.map(x=>[Number(x.dataset.mapTotal),Number(x.dataset.mapDone)]));assert.deepEqual(map,chart);await progress.getByRole('button',{name:'Графики',exact:true}).click()}
       }
       if(x.profile==='TWI_PORTAL_HEAD')for(const section of view.sections.filter(x=>x.id==='roi_confirmed'||x.id==='roi_forecast'))if(section.money?.length){const v=section.money[0],b=content.locator('[data-lc9-role-section="'+section.id+'"] [data-roi-currency="'+v.currency+'"]');assert.equal(await b.getAttribute('data-roi-minor'),String(v.net_minor));const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:section.id+':'+v.currency}),b.click()]);const e=await checked(r);assert.equal(e.total,v.count);assert(e.items.every(x=>x.currency===v.currency));if(e.total<=e.limit)assert.equal(e.items.reduce((n,x)=>n+x.amount_minor,0),v.net_minor);await ready(page)}
+      if(x.profile==='DIRECTOR'){
+       const mix=view.sections.find(x=>x.id==='director_queue_mix'),stage=mix.statuses.find(x=>x.count>0);
+       if(mix.availability==='available'&&stage){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:mix.id,status:stage.key}),content.locator('[data-queue-stage="'+stage.key+'"]').click()]);const e=await checked(r);assert.equal(e.total,stage.count);assert(e.items.every(x=>x.route.stage===(stage.key==='director_wait'?'director':'publish')));assert.equal(new Set(e.items.map(x=>x.route.id)).size,e.items.length);await ready(page)}
+      }
+      if(view.activity?.length){
+       const tabs=content.locator('.leadership-cohorts [data-cohort]');assert.equal(await tabs.count(),view.activity.length);assert.equal(await content.locator('.leadership-cohort-body [data-lc9-role-section]').count(),1);
+       const a=view.activity.at(-1);await tabs.last().click();assert.equal(await content.locator('.leadership-cohort-body [data-lc9-role-section]').getAttribute('data-lc9-role-section'),a.id);
+       if(a.availability==='available'){
+        const m=a.metrics.find(m=>m.value>0);if(m){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:a.id,status:m.key}),content.locator('.leadership-cohort-body [data-lc9-role-status="'+m.key+'"]').click()]);const e=await checked(r);assert.equal(e.value,m.value);assert.equal(e.total,m.records);await ready(page)}
+       }
+      }
       const people=view.sections.find(x=>x.id==='instructors');
       if(people?.availability==='available')for(const kind of ['training','submission'])if(people.history_gaps[kind]){
        const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:'instructor_gap_'+kind}),content.locator('[data-history-gap="'+kind+'"]').click()]);const e=await checked(r);assert.equal(e.total,people.history_gaps[kind]);assert(e.items.every(x=>x['last_'+kind].availability==='available'&&x['last_'+kind].date===null));await ready(page);

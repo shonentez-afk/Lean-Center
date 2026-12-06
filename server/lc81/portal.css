@@ -434,3 +434,15 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-ux-dash .tremor-waterfall{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:6px 0 8px}.lc9-ux-dash .tremor-water-step{min-width:0;display:grid;grid-template-rows:66px minmax(22px,auto) auto;align-items:center;gap:3px;text-align:center;padding:4px 2px;background:#f7fafb;border:1px solid #e3eaef;border-radius:6px;color:#2c4660;line-height:1.15;font-size:11px;overflow-wrap:anywhere}.lc9-ux-dash .tremor-water-step strong{font-size:12px;font-variant-numeric:tabular-nums}.lc9-ux-dash .tremor-water-step:hover,.lc9-ux-dash .tremor-water-step:focus-visible{outline:2px solid #5b7fa0;outline-offset:1px}.lc9-ux-dash .tremor-water-plot{position:relative;width:100%;height:100%;display:block}.lc9-ux-dash .tremor-water-zero{position:absolute;height:1px;background:#99adbb;left:1px;right:1px}.lc9-ux-dash .tremor-water-fill{position:absolute;left:23%;right:23%;background:#337f75;border-radius:3px;min-height:0}.lc9-ux-dash .tremor-water-step[data-roi=cost] .tremor-water-fill{background:#899ab8}.lc9-ux-dash .tremor-water-step[data-roi=net] .tremor-water-fill{background:#315c87}
 .lc9-ux-dash .roi-review-links{display:flex;flex-wrap:wrap;gap:4px 6px}.lc9-ux-dash .roi-review-links .dash-all{font-size:11px;min-height:32px}
 @media(max-width:620px){.lc9-ux-dash .instructor-kpi{grid-template-columns:1fr;padding:6px;gap:2px}.lc9-ux-dash .instructor-kpi-label{font-size:11px}.lc9-ux-dash .instructor-count strong{font-size:18px}.lc9-ux-dash .tremor-water-step{grid-template-rows:52px minmax(22px,auto) auto}.lc9-ux-dash .tremor-water-step strong{font-size:11px}}
+
+/* Original director queue ring: the native stage-only cohort, separate
+   from the enterprise's published-SOP chart. No inaccessible stage count. */
+.lc9-ux-dash .tremor-donut-grid{display:grid;grid-template-columns:116px minmax(0,1fr);align-items:center;gap:12px;padding:4px 0}
+.lc9-ux-dash .tremor-donut-list{display:grid;gap:4px;min-width:0}
+.lc9-ux-dash .tremor-donut-row{display:grid;grid-template-columns:9px minmax(0,1fr) max-content;gap:6px;align-items:center;text-align:left;background:#f4f7fa;border:1px solid #e0e8ee;border-radius:6px;padding:7px;min-height:36px;color:#294358;font-size:12px}
+.lc9-ux-dash .tremor-donut-row i{width:9px;height:9px;border-radius:50%}
+.lc9-ux-dash .tremor-donut-row strong{font-variant-numeric:tabular-nums}
+.lc9-ux-dash .leadership-cohorts{margin:8px 0;gap:5px}
+.lc9-ux-dash .leadership-cohort-body{min-width:0}
+.lc9-ux-dash .leadership-cohort h3{font-size:14px;margin:5px 0}
+@media(max-width:620px){.lc9-ux-dash .tremor-donut-grid{grid-template-columns:1fr;justify-items:center}.lc9-ux-dash .tremor-donut-list{width:100%}}

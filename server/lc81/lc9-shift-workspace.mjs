@@ -144,7 +144,11 @@ export function shiftWorkspace(db,c,f){
  const month=day.slice(0,7),monthCovered=from<=month+'-01'&&to>=day;
  const cut=monthCovered?training_activity.items.filter(x=>{const d=x.lesson_date||x.due_on;return x.state!=='cancelled'&&d&&d<=day&&(d.startsWith(month)||(!x.held_on&&x.state!=='completed'))}):null;
  const actual=cut?.filter(x=>x.held_on&&x.held_on<=day)??null;
- const dashboard={late,soon,cut,actual};
+ // trainingActivity already contains all allowed open assignments regardless
+ // of their eventual due date. Use its same safe labels and exclude held work.
+ const future=monthCovered?training_activity.items.filter(x=>{const d=x.lesson_date||x.due_on;return trainingOpen(x.state)&&!x.held_on&&d&&d>day&&d.startsWith(month)}):null;
+ const week=Array.from({length:7},(_,i)=>{const date=plus(day,i);return {date,items:soon?.filter(x=>x.date===date)??null}});
+ const dashboard={late,soon,cut,actual,future,week};
  const pp=page(people,f.person_page,PEOPLE),sp=page(skills,f.skill_page,SKILLS);
  return {day,from,to,scope:g,grants,totals,training_activity,dashboard,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),
   matrix:{people:{...pp,items:pp.items.map(({id,employee_code,display_name,position})=>({id,employee_code,display_name,position}))},skills:{...sp,items:sp.items.map(({id,name,category})=>({id,name,category}))},cells:pp.items.map(p=>sp.items.map(k=>cells.get(p.id+':'+k.id)||{actual:null,target:null,gap:null,state:'unconfirmed',admission:null}))}};

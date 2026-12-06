@@ -1136,7 +1136,7 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null){
   intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Моя смена · '+d.scope.unit+' · '+d.scope.shift),el('p',d.scope.basis==='substitute'?'Временное замещение':'Собственная смена'));
   const showRows=async(key,title,record=null)=>{
    if(!discard())return;
-   const fresh=await get(),list=fresh.dashboard[key];
+   const fresh=await get(),list=key.startsWith('day:')?fresh.dashboard.week.find(x=>x.date===key.slice(4))?.items:fresh.dashboard[key];
    if(!list){detail.replaceChildren(panel(title,el('p','Нет данных в выбранном периоде.')));return}
    const same=(x,y)=>['id','kind','date','time','person_id','title'].every(k=>x[k]===y[k]);
    const selected=record?list.filter(x=>same(x,record)):list;
@@ -1153,12 +1153,19 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null){
   const pending=[...(d.dashboard.late||[]).map(r=>['late',r]),...(d.dashboard.soon||[]).map(r=>['soon',r])];
   for(const [key,r] of pending.slice(0,4)){const b=button('',()=>showRows(key,r.title,r),'exec-q-row'),name=el('span','','exec-q-main'),tag=el('span','','exec-q-tag');name.append(el('strong',r.title),el('small',r.person+' · '+(types[r.kind]||r.kind)));tag.append(el('span',r.overdue?'Просрочено':'Предстоит','dash-pill '+(r.overdue?'urgent':'')),el('small',r.date));b.append(name,tag);queue.append(b)}
   if(!pending.length)queue.append(el('p',d.dashboard.late===null||d.dashboard.soon===null?'Нет полной выборки сроков.':'Нет срочных записей в доступной выборке.','muted'));
-  main.append(queue);
+  const tracker=el('section','','tremor-tracker'),days=el('div','','tremor-tracker-grid');tracker.append(el('h3','Сроки на 7 дней'),days);
+  for(const w of d.dashboard.week){
+   const b=button('',()=>showRows('day:'+w.date,'Сроки на '+w.date),'tremor-day');b.dataset.shiftDay=w.date;b.dataset.count=w.items?.length??'';b.disabled=w.items===null||w.items.length===0;b.classList.toggle('has-work',!!w.items?.length);
+   b.append(el('small',w.date===d.day?'Сегодня':w.date.slice(8)+'.'+w.date.slice(5,7)),el('strong',w.items?.length??'—'));b.setAttribute('aria-label',w.date+': '+(w.items?.length??'Нет данных'));days.append(b);
+  }
+  queue.append(tracker);
+  side.append(queue);
   const plan=panel('План и факт обучения к дате');plan.classList.add('dash-panel');
   const count=d.dashboard.cut?.length,done=d.dashboard.actual?.length;
   if(count===undefined||done===undefined)plan.append(el('p','Нет полной выборки текущего месяца.','muted'));
   else{const b=button(count?done+' из '+count:'Нет плана к дате',()=>showRows('cut','План к дате'),'exec-chart-row'),track=el('span','','exec-chart-track tremor-paired-track');if(count){const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width='100%';ff.style.width=100*done/count+'%';track.append(pp,ff);b.append(track)}plan.append(b,button('Факт · '+done,()=>showRows('actual','Проведённые занятия'),'dash-all'))}
-  plan.append(el('p','Плановая дата занятия или срок обучения. Факт — проведение вводной части.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));side.append(plan);
+  const future=d.dashboard.future?.length,b=button('Предстоит в этом месяце: '+(future??'Нет данных'),()=>showRows('future','Будущие назначения месяца'),'exec-future');b.dataset.shiftFuture='';b.dataset.count=future??'';b.disabled=future===undefined;plan.append(b);
+  plan.append(el('p','Плановая дата занятия или срок обучения. Факт — проведение вводной части.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));main.append(plan);
   root.replaceChildren(hero,grid,detail,cards,
    centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div')),
    panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':'')+(t.participation_pending?' · ожидает подтверждения участия':'')+(t.observations_open?' · наблюдений открыто '+t.observations_open:''),t.target??'—'])),
