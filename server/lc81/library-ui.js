@@ -160,12 +160,13 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   s.preview.append(panel('Проверка исходного файла',el('p',summary),el('p',unbound?'Перед сохранением свяжите черновик с реальной операцией.':'Операция: '+s.open.operation.name),unbound&&!operations.length&&!units.length?el('p','Пока нет доступных операций. Попросите управляющего центром добавить операцию. Рабочая копия не сохраняется без связи.','muted'):el('span'),ctx.origin_id?el('p','Проект из подтверждённого исходного ФРВ. Связь сохранится с черновиком.','muted'):el('span'),status,f,back));
   refresh();
  }
- async function launch(ctx,tab=null,importText=null,onSaved=null){
+ async function launch(ctx,tab=null,importText=null,onSaved=null,focus=null){
   if(!discard()||active&&!close())return;
   const opened=await api('library/open',ctx);
+  if(focus&&(ctx.kind!=='sop'||ctx.command!=='save'||opened.expected_revision!==focus.expected_revision||!['action','key_points','reason','duration','photo'].includes(focus.field)||!JSON.parse(opened.text).constructor.steps.some(x=>String(x.id)===focus.step_id)))throw Error('Черновик изменился. Обновите список замечаний СОП.');
   const host=el('section',undefined,'editor-host lc81-library-host'),bar=el('div',undefined,'editor-host-bar'),preview=el('div',undefined,'lc81-library-preview'),label=el('span','Загрузка рабочей копии…','editor-host-note');
   host.id='lc81-library-host';host.setAttribute('role','region');host.setAttribute('aria-label','Редактор документов');preview.hidden=true;
-  const session=crypto.randomUUID(),s={session,host,preview,note:label,frame:null,open:opened,loaded:false,loading:false,source:null,attempted:null,timeout:null,onSaved};
+  const session=crypto.randomUUID(),s={session,host,preview,note:label,frame:null,open:opened,loaded:false,loading:false,source:null,attempted:null,timeout:null,onSaved,focus};
   active=s;
   bar.append(el('strong',ctx.kind==='frv'?'Редактор ФРВ':tab==='twi'?'План инструктажа TWI':tab==='frv'?'ФРВ по СОП':'Конструктор СОП'),label,button('Закрыть редактор',()=>close()));
   s.cancelAI=el('button','Отменить запрос ИИ');s.cancelAI.type='button';s.cancelAI.hidden=true;bar.append(s.cancelAI);
@@ -186,6 +187,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
    s.loading=true;s.frame.contentWindow.postMessage({protocol:'lean-editor-v1',session:s.session,type:'load',text:s.open.text,defaults:{operation:s.open.operation.name,unit:s.open.operation.unit,people:s.open.people,theme:'light'}},'*');
   }else if(m.type==='loaded'&&s.loading){
    clearTimeout(s.timeout);s.loaded=true;s.loading=false;s.note.textContent='Редактор готов · рабочая копия в памяти';s.open.text=null;refresh();
+   if(s.focus)s.frame.contentWindow.postMessage({protocol:'lean-editor-v1',session:s.session,type:'focus-step',step_id:s.focus.step_id,field:s.focus.field},'*');
   }else if(m.type==='xlsx-download'&&s.loaded){
    const answer=extra=>{if(active===s&&s.frame)s.frame.contentWindow.postMessage({protocol:'lean-editor-v1',session:s.session,type:'xlsx-download-result',request:m.request,...extra},'*')};
    try{

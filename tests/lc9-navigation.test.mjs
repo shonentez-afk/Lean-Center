@@ -155,3 +155,13 @@ test('LC9 Push automatic labels are human descriptions, not identity keys',()=>{
  assert.equal(automaticPushLabel('Mozilla/5.0 (iPhone) Version/18 Safari/605'),'iPhone / iPad · Safari');
  assert.equal(automaticPushLabel('Mozilla/5.0 (Macintosh) Firefox/145'),'Mac · Firefox');
 });
+
+import {sopStepIssues,hasSopKeyMomentsAndReason} from '../src/modules/library/sop-step-quality.js';
+test('UX-6 SOP issue fields retain stable identities and reflect the current order',()=>{
+ const good={source_id:'42',action:'Проверить',key_points:['Зафиксировать'],reason:'Безопасность',seconds:10,photo:true};
+ const bad={...good,source_id:'73',action:' ',key_points:[' '],reason:'',seconds:0,photo:false};
+ assert(hasSopKeyMomentsAndReason(good));assert(!hasSopKeyMomentsAndReason(bad));assert.deepEqual(sopStepIssues([good]),[]);
+ const a=sopStepIssues([good,bad]),b=sopStepIssues([bad,good]);
+ assert.deepEqual(a.map(x=>x.field),['action','key_points','reason','duration','photo']);assert(a.every(x=>x.step_id==='73'&&x.position===2));assert.deepEqual(b,a.map(x=>({...x,position:1})));
+ assert.equal(sopStepIssues([{...bad,source_id:null}])[0].step_id,null);assert(sopStepIssues([bad,bad]).every(x=>x.step_id===null));
+});

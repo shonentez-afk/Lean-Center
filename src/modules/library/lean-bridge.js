@@ -322,8 +322,21 @@
   gen.addEventListener('click',async e=>{e.preventDefault();e.stopImmediatePropagation();if(!loaded)return;gen.disabled=true;cloud.disabled=true;try{await localTwi()}catch(err){say(err.message)}finally{gen.disabled=false;cloud.disabled=false}},true);
   cloud.onclick=async()=>{if(!loaded||gen.disabled||cloud.disabled)return;cloud.disabled=true;gen.disabled=true;try{htmlFieldToState();htmlToTwi();await generateTwiPlan()}catch(err){say(err.message)}finally{gen.disabled=false;cloud.disabled=false}};
  }
+ // Navigation only: never change contents or act on a different step after reorder.
+ function focusSopIssue(m){
+  if(kind!=='sop'||!loaded||!/^[1-9]\d*$/.test(String(m.step_id))||!['action','key_points','reason','duration','photo'].includes(m.field))return;
+  const step=state.steps.find(x=>String(x.id)===String(m.step_id));
+  if(!step){say('Указанный шаг отсутствует. Обновите проверку черновика.');return}
+  document.querySelector('[data-tab="editor"]')?.click();
+  const id=String(step.id),action=document.querySelector('[data-step-field="action"][data-id="'+id+'"]'),card=action?.closest('.step-card');
+  if(!card){say('Не удалось найти поле шага.');return}
+  const target=m.field==='key_points'?card.querySelector('[data-km="'+id+'"],[data-add-km="'+id+'"]'):m.field==='photo'?card.querySelector('[data-photo="'+id+'"]'):card.querySelector('[data-step-field="'+m.field+'"][data-id="'+id+'"]');
+  const field=target||card;if(field.tabIndex<0)field.tabIndex=-1;
+  field.scrollIntoView({block:'center'});field.focus({preventScroll:true});
+  say('Шаг '+(state.steps.indexOf(step)+1)+(target?' · исправьте указанное поле.':' · поле не найдено, проверьте шаг.'));
+ }
  send.onclick=()=>act(true);download.onclick=()=>act(false);
- window.addEventListener('message',e=>{const m=e.data;if(e.source!==host||m?.protocol!=='lean-editor-v1'||m.session!==session)return;if(m.type==='load')load(m.text,m.defaults);if(m.type==='result')say(String(m.message||''));if(m.type==='theme')applyTheme(m.theme);if(m.type==='directory'){people=Array.isArray(m.people)?m.people:[];applyTheme(m.theme);LCPeoplePicker.refreshPeopleDropdown()}});
+ window.addEventListener('message',e=>{const m=e.data;if(e.source!==host||m?.protocol!=='lean-editor-v1'||m.session!==session)return;if(m.type==='load')load(m.text,m.defaults);if(m.type==='result')say(String(m.message||''));if(m.type==='theme')applyTheme(m.theme);if(m.type==='focus-step')focusSopIssue(m);if(m.type==='directory'){people=Array.isArray(m.people)?m.people:[];applyTheme(m.theme);LCPeoplePicker.refreshPeopleDropdown()}});
  // The frame remains opaque: all network requests go through the trusted
  // parent, which verifies the current editor session and shows the exact
  // outgoing text before non-healthcheck requests. Never pass auth cookies.

@@ -845,7 +845,7 @@ function resourcePanel(items){
  }
  return content;
 }
-const approvalUI=createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,directorView:directorSopView,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved)});
+const approvalUI=createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,directorView:directorSopView,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved),openDraftIssue:(context,focus,onSaved)=>libraryUI.launch(context,null,null,onSaved,focus)});
 async function openFamiliarization(host,filter){if(discard())host.replaceChildren(await approvalUI.familiarizationPanel(filter))}
 function remarksSection(host){
  if(host!==$('content')||!user)return;

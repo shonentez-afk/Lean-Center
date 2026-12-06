@@ -336,7 +336,7 @@ function approvalAccess(db,a,d){
   effective:id=>local(a)&&!!v.read('sop.read_effective',id),reviewTitle:id=>local(a)?v.read('sop.read_effective',id)?.data.title??null:null,
   employmentFor:id=>{const e=employment(db,id,d);return activePerson(db,id)&&e.length===1?e[0].id:null},
   accountFor:id=>{const q=one(db,'SELECT id FROM lc81_account WHERE person_id=?',[id]),v=q&&account(db,q.id);return local(v)?v.id:null},
-  coordinate:id=>siteRead(id)&&(shared.ownsSop(id)||v.fullAllows('sop.edit_draft','sop.read_history',id)),eligible,remarkActor:id=>remarkReviewerAccess(db,id,d),impactActor:id=>memoRead(db,'store.impactActor',[id,d],()=>{const other=account(db,id);return local(other)?trainingAccess(db,other,d):null}),audit:(action,target)=>audit(db,a.id,action,target)};
+  coordinate:id=>siteRead(id)&&(shared.ownsSop(id)||v.fullAllows('sop.edit_draft','sop.read_history',id)),draftEditor:(id,operation)=>siteRead(id)&&v.permissions.includes('sop.read_history')&&!!v.read('operation.read',operation)&&!!v.read('sop.read_history',id)&&v.allows('sop.edit_draft','sop.read_history',id),eligible,remarkActor:id=>remarkReviewerAccess(db,id,d),impactActor:id=>memoRead(db,'store.impactActor',[id,d],()=>{const other=account(db,id);return local(other)?trainingAccess(db,other,d):null}),audit:(action,target)=>audit(db,a.id,action,target)};
 }
 // Narrow approvers may open ONLY their own derived SOP plan. This does not
 // grant calendar.read, training.read, or access to anyone else's plan.

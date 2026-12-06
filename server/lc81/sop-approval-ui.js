@@ -1,6 +1,6 @@
 import {mountSopSheet} from './sop-sheet-ui.js';
 // Same route and decisions are shown in the personal queue and SOP card.
-export function createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh,directorView=()=>false,openSop,openTraining,assignFamiliarization}){
+export function createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh,directorView=()=>false,openSop,openTraining,assignFamiliarization,openDraftIssue}){
  const url=(action,id,round=null)=>'sop-approval/'+action+'?id='+encodeURIComponent(id)+(round?'&round_id='+encodeURIComponent(round):'');
  const commandLabel={approve:'Согласовано / утверждено',return:'Возвращено',publish:'Введено в действие',cancel:'Возвращено организатором',withdraw:'Выведено'};
  const labels={description:'Описание',print_format:'Формат',changed_on:'Дата изменения',review_due:'Срок пересмотра',workplace_name:'Рабочее место (паспорт)',equipment_name:'Оборудование (паспорт)',branch:'Филиал',department:'Подразделение',workplace:'Рабочее место',operation:'Операция',sopNumber:'Номер',safety:'Безопасность',tools:'Инструменты',material:'Материалы'};
@@ -152,6 +152,23 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
    });
    const p=panel('Настройка маршрута',el('p','Все три согласования обязательны. Директор и согласующие — разные сотрудники. Ввод может выполнить директор с отдельным правом или другой назначенный сотрудник. Автор и редакторы не согласуют собственный СОП.','muted'));
    if(d.blockers.length)p.append(el('p','Перед отправкой исправьте: '+d.blockers.join('; '),'status error'));
+   if(d.step_issues?.length){
+    const issues=el('section',undefined,'ux-issues');issues.setAttribute('aria-label','Что исправить в шагах СОП');issues.append(el('h3','Что исправить в шагах СОП'));
+    for(const issue of d.step_issues){
+     const line=el('div',undefined,'row');line.append(el('span','Шаг '+issue.position+' · '+issue.message));
+     if(issue.step_id&&d.editor_context&&openDraftIssue){
+      const jump=button('К полю шага '+issue.position,async()=>{
+       const fresh=await api(url('detail',id,roundId));
+       const actual=fresh.step_issues?.find(x=>x.step_id===issue.step_id&&x.field===issue.field);
+       if(fresh.document_rev!==d.document_rev||!actual||!fresh.editor_context){if(discard()){await reload();note('Черновик или права изменились. Проверьте обновлённый список.')}return}
+       await openDraftIssue(fresh.editor_context,{step_id:actual.step_id,field:actual.field,expected_revision:fresh.document_rev},reload);
+      });
+      jump.dataset.sopIssueStep=issue.step_id;jump.dataset.sopIssueField=issue.field;jump.setAttribute('aria-label','Шаг '+issue.position+': '+issue.message);line.append(jump);
+     }
+     issues.append(line);
+    }
+    p.append(issues);
+   }
    if(missing.length)p.append(el('p','Нет действующих участников: '+missing.map(x=>x.label).join(', ')+'. Администратору необходимо проверить роли, выданные права и область, для ВТ — явное назначение роли внутреннего тренера.','status error'));
    f.querySelector('button[type=submit],button.primary').disabled=!!(d.blockers.length||missing.length);p.append(f);n.append(p);
   }
