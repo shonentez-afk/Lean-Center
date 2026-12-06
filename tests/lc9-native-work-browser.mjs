@@ -210,6 +210,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     // register an unobserved criterion rather than invent a binary mark.
     await form.getByRole('button',{name:primary,exact:true}).click();
     await content.getByText('Проверьте этап и дату. Остались без отметки критерии:',{exact:false}).waitFor();
+    const issues=content.locator('[data-lc9-audit-review] .ux-issues');await issues.waitFor();assert(await issues.evaluate(n=>n===document.activeElement));
+    const missing=await form.locator('fieldset[data-lc95-audit-question]').evaluateAll(xs=>xs.flatMap((f,i)=>f.querySelector('input[type=radio]:checked')?[]:[i+1]));
+    assert.equal(await issues.getAttribute('data-missing-count'),String(missing.length));
+    assert.deepEqual(await issues.locator('ul button').allTextContents(),missing.map(i=>'К критерию '+i));
+    if(missing.length){const prior=await form.locator('input[type=radio]:checked').evaluateAll(xs=>xs.map(n=>[n.name,n.value]));await issues.getByRole('button',{name:'К критерию '+missing[0],exact:true}).click();assert.equal(await page.evaluate(()=>document.activeElement?.name),'answer_'+(missing[0]-1));assert.deepEqual(await form.locator('input[type=radio]:checked').evaluateAll(xs=>xs.map(n=>[n.name,n.value])),prior)}
     assert.equal(await content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).count(),0);
     assert.equal(await field(form,'feedback').isVisible(),false);
     for(const [i,x] of packet.audit.responses.entries()){
@@ -929,6 +934,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       console.log('LC9_MYPLAN_OWN_TASK_EXACT_SOURCE_OK',page.viewportSize().width);
      }else{
       const row=content.locator('tbody tr').filter({hasText:title});await row.waitFor();assert.equal(await row.count(),1);
+      const event=view.items.find(x=>x.route?.id===id&&x.route?.type==='task'),dayCell=content.locator('button[data-calendar-day="'+event.date+'"]'),expected=view.items.filter(x=>x.date===event.date);
+      assert.equal(await dayCell.getAttribute('data-count'),String(expected.length));
+      assert.deepEqual(await dayCell.locator('[data-calendar-key]').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey)),expected.slice(0,2).map(x=>x.key));
+      if(expected.length>2)assert.equal(await dayCell.locator('.ux-cal-extra').textContent(),'Ещё '+(expected.length-2));
+      await dayCell.click();assert.equal(await dayCell.getAttribute('aria-pressed'),'true');
+      const agenda=content.locator('[data-calendar-agenda]');assert.equal(await agenda.getAttribute('data-calendar-day'),event.date);
+      assert.deepEqual(await agenda.locator('[data-calendar-key]').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey)),expected.map(x=>x.key));
+      const [opened]=await Promise.all([wait(page,'tasks/detail','GET',{id}),agenda.locator('tr[data-calendar-key="'+event.key+'"]').getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);assert.equal((await checked(opened)).id,id);await ready(page);
+      const [returned]=await Promise.all([wait(page,'calendar/view','GET',{mode,from:view.from,to:view.to}),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);await checked(returned);await ready(page);
+      assert.equal(await dayCell.getAttribute('aria-pressed'),'true');assert.equal(await agenda.getAttribute('data-calendar-day'),event.date);
+      await evidenceScreenshot(page,'calendar-selected-'+page.viewportSize().width);
+      await content.getByRole('button',{name:'Все события месяца',exact:true}).click();
      }
      if(mode==='calendar'){
       const date=new Date(day+'T00:00:00Z');date.setUTCDate(date.getUTCDate()-((date.getUTCDay()+6)%7));
@@ -1223,7 +1240,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  // source. Baseline-only roles are deliberately not marked transferred.
  async function inspectUxAnnualDashboards(cases,dir){
   assert(dir);await fs.mkdir(dir,{recursive:true});
-  const report={widths:[1440,1024,390,320],screens:[],analytics:[],inbox:[],issues:[]};
+  const report={widths:[1440,1024,390,320],screens:[],analytics:[],inbox:[],calendar:[],issues:[]};
   const save=()=>fs.writeFile(path.join(dir,'ux-annual-layout.json'),JSON.stringify(report,null,2)+'\n');
   try{
    for(const width of report.widths)for(const x of cases){
@@ -1479,6 +1496,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' inbox overflow');assert.deepEqual(errors,[]);
        report.inbox.push({profile:x.profile,width,geometry,unread:feed.unread,push_enabled:deviceView.enabled,back_restored:true});await save();
       }finally{page.off('request',capture)}
+     }
+     if(x.profile==='INTERNAL_TRAINER'){
+      if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+      const action=nav.locator('[data-action="calendar.read"]');if(await action.count()){
+       await openSection(action);const [opened]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar'}),action.click()]);const d=await checked(opened);await ready(page);
+       const cells=content.locator('button[data-calendar-day]'),by=new Map();for(const r of d.items){if(!by.has(r.date))by.set(r.date,[]);by.get(r.date).push(r)}
+       for(const [day,rs] of by){const cell=content.locator('button[data-calendar-day="'+day+'"]');assert.equal(await cell.getAttribute('data-count'),String(rs.length));assert.deepEqual(await cell.locator('.ux-cal-event').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey)),rs.slice(0,2).map(r=>r.key));if(rs.length>2)assert.equal(await cell.locator('.ux-cal-extra').textContent(),'Ещё '+(rs.length-2));if(width<=390&&rs.length)assert.equal(await cell.locator('.ux-cal-event').first().isVisible(),false)}
+       assert(await cells.count()>0);const busiest=[...by.entries()].sort((a,b)=>b[1].length-a[1].length)[0];
+       if(busiest){const [day,rs]=busiest;await content.locator('button[data-calendar-day="'+day+'"]').click();const agenda=content.locator('[data-calendar-agenda]');assert.deepEqual(await agenda.locator('[data-calendar-key]').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey)),rs.map(r=>r.key));assert.equal(await agenda.getAttribute('data-calendar-day'),day)}
+       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' calendar overflow');await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'calendar-'+tag+'.png'),animations:'disabled'});report.calendar.push({profile:x.profile,width,event_count:d.items.length,busiest:busiest?.[1].length??0});await save();
+      }
      }
      console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,(x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile))?'transferred-candidate':'baseline-only');
     }catch(e){report.issues.push({profile:x.profile,width,error:String(e?.message||e).replaceAll(x.password,'[REDACTED]').slice(0,250)});await save();throw Error('UX annual layout failed: '+tag+'; '+report.issues.at(-1).error)}
@@ -2093,6 +2121,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      await evidenceWorkbook(download,'matrix-'+(d.view?.person_id?'person':d.view?.shift_id?'shift':'full')+'-'+width);
     };
     await compare(view);
+    const axis=sheet.locator('[data-ux-matrix-cell]').first();if(await axis.count()){
+     await axis.focus();assert.equal(await axis.getAttribute('aria-pressed'),'true');assert.equal(await sheet.locator('.ux-axis').count(),2);assert.equal(await sheet.locator('.lc9-matrix-columns .ux-axis').count(),1);
+     assert.equal(await sheet.locator('tbody .ux-axis').innerText(),view.roster[0].name+(view.roster[0].instructor?' · И':''));
+     assert((await content.locator('.ux-matrix-status').innerText()).includes(view.columns[0].title));await evidenceElement(sheet,'matrix-axis-'+width);
+     const next=sheet.locator('[data-ux-matrix-cell]').nth(1);if(await next.count()){await next.focus();assert.equal(await axis.getAttribute('aria-pressed'),'false');assert.equal(await next.getAttribute('aria-pressed'),'true');assert.equal(await sheet.locator('.ux-axis').count(),2)}
+    }
     await evidenceScreenshot(page,'matrix-full-'+width);
     await evidenceElement(sheet,'matrix-grid-top-'+width);
     if(evidenceDir){

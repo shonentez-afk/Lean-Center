@@ -317,14 +317,16 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const openRow=native?row=>checkedSource(sub,row,{
      read:async()=>(await api(endpoint)).items.filter(predicate),current,
      match:(a,b)=>a.state===b.state&&a.date===b.date&&a.time===b.time&&a.due_on===b.due_on,
-     back:()=>draw(period),stale:()=>{if(current()){list.replaceChildren(empty('Событие или основание изменилось. Обновите выбранный период.'));sub.replaceChildren()}}
+     back:async()=>{await draw(period);if(nativeCalendar&&selectedDay)out.querySelector('[data-calendar-day="'+selectedDay+'"]')?.focus({preventScroll:true})},stale:()=>{if(current()){list.replaceChildren(empty('Событие или основание изменилось. Обновите выбранный период.'));sub.replaceChildren()}}
     }):null;
-    return agenda(items,sub,openRow);
+    const result=agenda(items,sub,openRow);
+    if(nativeCalendar)result.querySelectorAll('tbody tr').forEach((row,i)=>{row.dataset.calendarKey=items[i].key});
+    return result;
    };
    centerDay=d.day;
    const open=d.items.filter(x=>x.pending),late=d.items.filter(x=>x.overdue),periodLabel=calendarView==='week'?period.from+' — '+period.to:period.from.slice(0,7);
    const n=panel(personal?(personId?'План работы сотрудника':'Мой план работы'):(personId?'Календарь сотрудника · ':'Календарь · ')+periodLabel,el('p','Дата центра '+d.day+' · '+d.items.length+' событий · открыто '+open.length+' · просрочено '+late.length));
-   if(nativeCalendar)n.dataset.calendarView=calendarView;
+   if(nativeCalendar){n.dataset.calendarView=calendarView;n.classList.add('ux-calendar')}
    if(d.can_plan){const commands=el('div',undefined,'row');commands.append(button('Запланировать аудит',()=>scheduleEditor(sub,'audit'),'primary'),button('Запланировать оценку',()=>scheduleEditor(sub,'practical')));if(d.can_self_assign)commands.append(button('Запланировать самооценку',()=>selfAssign(sub,personId)));n.append(commands)}
    if(personal){
     if(d.can_self_plans)n.append(button('Самооценки TWI · назначения и история',()=>selfPlansPanel(sub,personId)));
@@ -344,26 +346,40 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     filter.querySelector('select').addEventListener('change',()=>{if(discard())show();else if(native)filter.querySelector('select').value=planFilter});n.append(filter);show();
    }else{
     const by=new Map();for(const item of d.items){if(!by.has(item.date))by.set(item.date,[]);by.get(item.date).push(item)}
-    const showAll=()=>{selectionToken++;selectedDay='';sub.replaceChildren();list.replaceChildren(renderAgenda(d.items,()=>true))};
+    const dayLabel=day=>day.slice(8)+'.'+day.slice(5,7)+'.'+day.slice(0,4);
+    const selectDay=(day,grid)=>{selectionToken++;selectedDay=day;sub.replaceChildren();const items=by.get(day)||[];for(const b of grid.querySelectorAll('[data-calendar-day]'))b.setAttribute('aria-pressed',String(b.dataset.calendarDay===day));const heading=el('h3',nativeCalendar?dayLabel(day)+' · Событий: '+items.length:day,nativeCalendar?'ux-cal-agenda':'');list.replaceChildren(heading,renderAgenda(items,x=>x.date===day));list.dataset.calendarDay=day};
+    const showAll=()=>{selectionToken++;selectedDay='';sub.replaceChildren();delete list.dataset.calendarDay;if(nativeCalendar)n.querySelectorAll('[data-calendar-day][aria-pressed]').forEach(b=>b.setAttribute('aria-pressed','false'));list.replaceChildren(renderAgenda(d.items,()=>true))};
     if(calendarView!=='list'){
-     const grid=el('div',undefined,'lc81-calendar');
-     for(const name of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span',name,'lc81-cal-weekday'));
+     const grid=el('div',undefined,'lc81-calendar'+(nativeCalendar?' ux-cal-grid':''));
+     for(const name of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span',name,'lc81-cal-weekday'+(nativeCalendar?' ux-cal-weekday':'')));
      const start=new Date(period.from+'T00:00:00Z'),offset=(start.getUTCDay()+6)%7;
      for(let i=0;i<offset;i++)grid.append(el('span',''));
      // Iterate civil dates, not day-of-month numbers: a week may span
      // two different months or calendar years.
      for(let day=period.from;day<=period.to;day=plus(day,1)){
-      const items=by.get(day)||[],selected=day,cell=button('',()=>{if(!discard())return;selectionToken++;selectedDay=selected;sub.replaceChildren();list.replaceChildren(el('h3',selected),renderAgenda(items,x=>x.date===selected))},'lc81-cal-day');
+      const items=by.get(day)||[],selected=day,cell=button('',()=>{if(discard())selectDay(selected,grid)},'lc81-cal-day'+(nativeCalendar?' ux-cal-day':''));
       cell.dataset.date=day;cell.setAttribute('aria-label',day+' · '+items.length+' событий');
-      cell.append(el('strong',calendarView==='week'?day.slice(8)+'.'+day.slice(5,7):Number(day.slice(8))),el('small',items.length?items.length+' событий':'—'));if(day===d.day)cell.dataset.today='1';if(items.some(x=>x.overdue))cell.dataset.late='1';grid.append(cell);
+      cell.append(el('strong',calendarView==='week'?day.slice(8)+'.'+day.slice(5,7):Number(day.slice(8))));
+      // renderCalendarPreview from the reference: the first two actual
+      // records, plus the remainder. Mobile retains only the day/count.
+      if(nativeCalendar){
+       cell.dataset.calendarDay=day;cell.dataset.count=String(items.length);cell.setAttribute('aria-pressed',String(day===selectedDay));
+       if(items.length){
+        cell.append(el('span',String(items.length),'ux-cal-count'));
+        for(const x of items.slice(0,2)){const badge=el('span',x.type+' · '+x.title,'ux-cal-event');badge.title=x.title;badge.dataset.calendarKey=x.key;cell.append(badge)}
+        if(items.length>2)cell.append(el('span','Ещё '+(items.length-2),'ux-cal-extra'));
+       }
+      }else cell.append(el('small',items.length?items.length+' событий':'—'));
+      if(day===d.day)cell.dataset.today='1';if(items.some(x=>x.overdue))cell.dataset.late='1';grid.append(cell);
      }
      n.append(grid,button(calendarView==='week'?'Все события недели':'Все события месяца',()=>{if(discard())showAll()}));
-     if(native&&selectedDay)list.replaceChildren(el('h3',selectedDay),renderAgenda(by.get(selectedDay)||[],x=>x.date===selectedDay));else showAll();
+     if(native&&selectedDay)selectDay(selectedDay,grid);else showAll();
     }else{
      n.append(el('p','Список всех доступных событий выбранного месяца. Срок обучения и дата занятия отображаются отдельными записями.','muted'));
      showAll();
     }
    }
+   if(nativeCalendar){list.classList.add('ux-cal-list');list.dataset.calendarAgenda='1'}
    n.append(list,sub);out.replaceChildren(n);
   }
   const move=n=>async()=>{if(!discard())return;const field=month.querySelector('input'),m=field.value,d=new Date(Date.UTC(Number(m.slice(0,4)),Number(m.slice(5,7))-1+n,1));field.value=iso(d).slice(0,7);await draw()};
@@ -371,11 +387,13 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const monthControls=[button('Предыдущий месяц',move(-1)),month,button('Следующий месяц',move(1))];
   const moveWeek=n=>async()=>{if(!discard())return;const f=weekDate.querySelector('input');f.value=plus(f.value,n*7);selectedDay='';await draw()};
   const weekControls=[button('Предыдущая неделя',moveWeek(-1)),weekDate,button('Следующая неделя',moveWeek(1))];
+  const goToday=button('Сегодня',async()=>{if(!discard())return;selectedDay=centerDay;month.querySelector('input').value=centerDay.slice(0,7);weekDate.querySelector('input').value=centerDay;if(calendarView==='list')calendarView='month';syncCalendarControls();await draw();out.querySelector('[data-calendar-day="'+centerDay+'"]')?.focus({preventScroll:true})});
   const syncCalendarControls=()=>{
-   periodControls.replaceChildren(...(calendarView==='week'?weekControls:monthControls));
+   periodControls.replaceChildren(...(calendarView==='week'?weekControls:monthControls),goToday);
    for(const b of modeControls.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.view===calendarView));
   };
   if(nativeCalendar){
+   root.classList.add('lc9-ux-calendar');periodControls.classList.add('ux-cal-toolbar');
    for(const [key,label] of [['month','Месяц'],['week','Неделя'],['list','Список']]){
     const b=button(label,async()=>{
      if(key===calendarView||!discard())return;

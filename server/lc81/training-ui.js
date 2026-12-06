@@ -552,6 +552,33 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    }else row.classList.add(i===d.roster.length+3?'lc9-matrix-process-needs':'lc9-matrix-process-total');
   });
  }
+ // renderMatrixPreview: highlight the exact existing row and column.
+ // Do not change values, level colors, applicability, totals or exports.
+ function bindMatrixAxes(sheet,d,offset=3,targetKey='target_level'){
+  const grid=sheet.querySelector('table'),columns=grid.querySelector('.lc9-matrix-columns')||grid.querySelector('thead tr'),body=grid.querySelector('tbody');
+  const status=el('p','Выберите ячейку, чтобы увидеть сотрудника и компетенцию.','ux-matrix-status');status.setAttribute('role','status');
+  sheet.classList.add('ux-matrix-scroll');sheet.dataset.uxMatrixAxes='1';
+  const select=(row,j,control,person,skill,x)=>{
+   grid.querySelectorAll('.ux-axis').forEach(n=>n.classList.remove('ux-axis'));
+   grid.querySelector('[data-ux-matrix-cell][aria-pressed=true]')?.setAttribute('aria-pressed','false');
+   row.cells[1].classList.add('ux-axis');columns.cells[j+offset].classList.add('ux-axis');control.setAttribute('aria-pressed','true');
+   status.textContent=person.name+' · '+skill.title+' · '+(x.applicability==='exclude'?'Не применяется':x.actual===null||x.actual===undefined?'Не оценено':'Факт '+x.actual)+' · Цель '+(x[targetKey]??'не задана');
+  };
+  d.roster.forEach((person,i)=>d.cells[i].forEach((x,j)=>{
+   const row=body.rows[i],cell=row?.cells[j+offset];let control=cell?.querySelector('.lc81-matrix-cell');
+   if(!control||!columns.cells[j+offset])return;
+   if(control.tagName!=='BUTTON'){
+    const b=el('button',control.textContent,control.className);b.type='button';b.title=control.title;
+    for(const [k,v] of Object.entries(control.dataset))b.dataset[k]=v;
+    control.replaceWith(b);control=b;
+   }
+   control.dataset.uxMatrixCell=i+':'+j;control.setAttribute('aria-pressed','false');
+   control.setAttribute('aria-label',person.name+' · '+d.columns[j].title+' · '+(x.applicability==='exclude'?'Не применяется':'факт '+(x.actual??'нет')+' · цель '+(x[targetKey]??'нет')));
+   const focus=()=>select(row,j,control,person,d.columns[j],x);
+   control.addEventListener('focus',focus);control.addEventListener('click',focus);
+  }));
+  return status;
+ }
  function corporateMatrixLegend(d){
   const legend=el('div',undefined,'lc9-matrix-legend');
   for(const [k,v] of Object.entries(d.levels)){
@@ -575,7 +602,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
   for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...keys.map(v=>v===k?total(d.totals,k):'')]);
   const sheet=table(['№','ФИО','Должность',...d.columns.map(c=>c.title),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'],lines,{wide:true});
-  sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='scoped';corporateMatrixStyle(sheet,d);n.append(corporateMatrixHeader(d,d.shift_label||(kind==='self'?'Личный разрез':'Своя смена')),sheet,corporateMatrixLegend(d),el('p','И — инструктор. Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
+  sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='scoped';corporateMatrixStyle(sheet,d);const axes=bindMatrixAxes(sheet,d);n.append(corporateMatrixHeader(d,d.shift_label||(kind==='self'?'Личный разрез':'Своя смена')),sheet,axes,corporateMatrixLegend(d),el('p','И — инструктор. Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
   if(d.export_token)n.append(button('Скачать разрешённый разрез XLSX',()=>downloadForm('matrix_scoped',{scope_kind:kind,grant_id:grantId,id,token:d.export_token})));
   setContent(host,n);
  }
@@ -646,7 +673,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(panel('Изменения состава',...(changed.length?changed:[el('p','Нет доступных изменений состава.','muted')])));
    const list=el('div');
    if(q.size_ok&&q.roster.length&&q.columns.length){
-    const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name+(r.instructor?' · И':''),r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target!==null?' / '+x.target:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');list.append(sheet);
+    const sheet=table(['№','ФИО','Должность','Смена',...q.columns.map(c=>c.title)],q.roster.map((r,i)=>[i+1,r.name+(r.instructor?' · И':''),r.position,r.shift||'Без смены',...q.cells[i].map(x=>{const cell=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target!==null?' / '+x.target:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)cell.dataset.level=String(x.actual);cell.title=x.reason+' · '+x.admission;return cell})]),{wide:true});sheet.classList.add('lc9-full-matrix');list.append(sheet,bindMatrixAxes(sheet,q,4,'target'));
    }else if(q.roster.length)list.append(table(['ФИО','Должность','Смена'],q.roster.map(r=>[r.name,r.position,r.shift||'Без смены'])));
    n.append(panel('Предпросмотр полного листа',list,el('p','Факт / цель; тире означает отсутствие подтверждённого значения.','muted')));
    const people=new Map(q.roster.map(r=>[r.person_id,r.name])),skills=new Map(q.columns.map(c=>[c.skill_id,c.title]));
@@ -782,7 +809,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
    n.append(corporateMatrixHeader(d,scopeLabel));
   }
   n.append(el('p','И — инструктор. В ячейке факт / целевой уровень; нажмите для основания. Итоги — суммы числовых значений, не число допущенных.','muted'),sheet);
-  if(d.monthly)n.append(corporateMatrixLegend(d));
+  if(d.monthly)n.append(bindMatrixAxes(sheet,d),corporateMatrixLegend(d));
   n.append(el('p',(d.monthly?'':Object.entries(d.levels).map(([k,v])=>k+' — '+v).join(' · ')+' · ')+'Цели без факта: '+d.totals.unknown+' · Н/П: '+(d.totals.excluded??0)+' · Конфликтов применимости: '+(d.totals.applicabilityConflicts??0),'muted'));
   if(d.can_develop){
    n.append(groups('Поставить персональную цель по ячейке',[pick('person_id','Сотрудник',d.roster.map(r=>[r.person_id,r.name])),pick('skill_id','Навык',d.columns.map(c=>[c.skill_id,c.title])),pick('target_level','Цель',Object.entries(d.levels)),dt('due_on','Срок',d.target_on)],'Создать план и цель',async f=>{
@@ -1051,7 +1078,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const feedbackText=d.lc9?el('textarea'):feedback.querySelector('input');let autoConclusion=null;
   if(d.lc9){feedbackText.name='feedback';feedbackText.rows=5;feedbackText.maxLength=2000;feedbackText.required=true;feedbackText.value=prior?.feedback||'';feedback.append(feedbackText);}
   const names={1:d.lc9?'Выполнено':'Да',0:d.lc9?'Не выполнено':'Нет',not_observed:'Не наблюдалось',not_applicable:'Не применимо'},sections=[],reviewActions=el('div'),legacyExclusions=prior?.responses?.some(r=>['not_observed','not_applicable'].includes(r?.value));
-  const reviewShell=el('section');reviewShell.dataset.lc9AuditReview='1';
+  const reviewShell=el('section');reviewShell.dataset.lc9AuditReview='1';if(d.lc9){review.tabIndex=-1;progress.setAttribute('role','status')}
   if(d.lc9){feedback.hidden=true;feedback.classList.add('audit-conclusion-field');reviewShell.append(review,feedback,reviewActions);}
   for(const [i,q] of m.criteria.entries()){
    if(!groups.has(q.section)){const det=el('details');det.open=groups.size===0;det.append(el('summary',q.section));groups.set(q.section,det);sections.push(det)}
@@ -1122,11 +1149,21 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const f=form([el('p',a.label),...(d.lc9?[el('p','Наблюдайте за занятием молча: не задавайте вопросов и не подсказывайте. Если критерий не удалось проверить, оставьте его без отметки, сохраните черновик и дополните наблюдение. Инструктору эта форма не отправляется.','lc81-notice'),...(legacyExclusions?[el('p','В старом черновике были исключения: они остались без оценки. Проверьте эти критерии, прежде чем завершить аудит.','lc81-notice')]:[])]:[]),session,observed,progress,...sections,...(d.lc9?[reviewShell]:[feedback,review])],d.lc9?'Проверить наблюдения':'Проверить и завершить',async f=>{
    if(pending)return;
    const x=audit(f),missing=x.responses.flatMap((r,i)=>r.value===null||!d.lc9&&r.value!==1&&!r.note.trim()?[i]:[]);
-   review.replaceChildren();reviewActions.replaceChildren();reviewShell.classList.remove('audit-review-card');reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';
+   review.replaceChildren();reviewActions.replaceChildren();review.classList.remove('ux-issues');reviewShell.classList.remove('audit-review-card');reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';
    if(!x.session_id||!x.observed_on||(!d.lc9&&!x.feedback.trim())||missing.length){
     review.append(el('p',(d.lc9?'Проверьте этап и дату. Остались без отметки критерии: ':'Проверьте фактический этап, дату, обратную связь и неотвеченные вопросы / основания: ')+missing.map(i=>i+1).join(', '),'lc81-notice'));
-    for(const i of missing)review.append(button((d.lc9?'К критерию ':'К вопросу ')+(i+1),()=>{const block=responses[i].block;block.closest('details').open=true;block.scrollIntoView({block:'center'});const checked=block.querySelector('input[type=radio]:checked');if(!d.lc9&&checked&&checked.value!=='1')block.querySelector('input[name^=note_]').focus();else block.querySelector('input[type=radio]').focus()}));
-    review.scrollIntoView({block:'nearest'});return;
+    const issues=d.lc9?el('ul'):review;
+    if(d.lc9){
+     review.classList.add('ux-issues');review.dataset.missingCount=String(missing.length);
+     review.prepend(el('h3','Проверка наблюдений'));
+     if(!x.session_id)review.append(button('К фактическому этапу',()=>session.querySelector('select').focus()));
+     if(!x.observed_on)review.append(button('К дате наблюдения',()=>observed.querySelector('input').focus()));
+    }
+    for(const i of missing){
+     const link=button((d.lc9?'К критерию ':'К вопросу ')+(i+1),()=>{const block=responses[i].block;block.closest('details').open=true;block.scrollIntoView({block:'center'});const checked=block.querySelector('input[type=radio]:checked');if(!d.lc9&&checked&&checked.value!=='1')block.querySelector('input[name^=note_]').focus();else block.querySelector('input[type=radio]').focus({preventScroll:true})});
+     if(d.lc9){const li=el('li');li.append(link);issues.append(li)}else issues.append(link);
+    }
+    if(d.lc9)review.append(issues);review.scrollIntoView({block:'nearest'});if(d.lc9)review.focus({preventScroll:true});return;
    }
    lastReview=reviewStamp(x);
    const deviations=x.responses.flatMap((r,i)=>r.value===0?[[i+1,m.criteria[i].question,m.criteria[i].recommendation]]:[]),count=x.responses.filter(r=>r.value===1).length;
@@ -1151,7 +1188,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   f.noValidate=true;
   if(d.lc9){const fieldChanges=f.lcIsDirty;f.lcIsDirty=()=>!!pending||fieldChanges()}
   const update=()=>{const x=audit(f),answered=x.responses.filter(r=>r.value!==null).length,observed=x.responses.filter(r=>r.value===1||r.value===0),yes=observed.filter(r=>r.value===1).length;progress.textContent='Заполнено '+answered+' из '+m.criteria.length+' · Наблюдалось '+observed.length+' · Балл '+(observed.length?(100*yes/observed.length).toFixed(1)+'%':'не определён');x.responses.forEach((r,i)=>responses[i].sync(r))};
-  f.addEventListener('input',e=>{if(pending)return;requestId=crypto.randomUUID();if(d.lc9&&e.target.name==='feedback'){reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';return}lastReview=null;review.replaceChildren();reviewActions.replaceChildren();if(d.lc9){feedback.hidden=true;reviewShell.classList.remove('audit-review-card')}update()});
+  f.addEventListener('input',e=>{if(pending)return;requestId=crypto.randomUUID();if(d.lc9&&e.target.name==='feedback'){reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';return}lastReview=null;review.replaceChildren();reviewActions.replaceChildren();if(d.lc9){feedback.hidden=true;review.classList.remove('ux-issues');delete review.dataset.missingCount;reviewShell.classList.remove('audit-review-card')}update()});
   const save=button('Сохранить черновик',async()=>{if(pending)return;const r=await api('quality/planned-audit/draft',envelope(f,{}));rev=r.rev;f.lcResetForm?.();note('Черновик сохранён на сервере. План не завершён.')});
   const bar=el('div',undefined,'row');bar.dataset.lc9AuditActions='1';if(!d.lc9){bar.style.position='sticky';bar.style.bottom='0';bar.style.zIndex='2'}bar.append(save,f.lastElementChild);f.append(bar);
   if(d.stale_draft)n.append(el('p','Сохранённый черновик относится к изменённому источнику. Начните повторную проверку; прежние ответы не подставлены автоматически.','lc81-notice'));

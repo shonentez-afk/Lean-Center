@@ -609,3 +609,40 @@ dialog.lc82-compact::backdrop{background:transparent}
  .lc82-compact-settings{padding:9px 10px}
  .lc82-compact-bell{min-width:30px;padding:3px 4px!important;gap:2px}
 }
+
+/* UX-6a: renderCalendarPreview / ux-review.css, scoped to native calendar.
+   Existing month/week/list controls and real agenda projection remain. */
+.lc9-ux-calendar .ux-calendar{margin:0 0 12px}
+.lc9-ux-calendar .ux-cal-toolbar{display:flex;align-items:end;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.lc9-ux-calendar .ux-cal-toolbar button{min-height:36px}
+.lc9-ux-calendar .ux-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.lc9-ux-calendar .ux-cal-weekday{font-size:.76rem;color:#475569;text-align:center;padding:3px}
+.lc9-ux-calendar .ux-cal-grid .ux-cal-day{display:grid;position:relative;grid-template-columns:minmax(0,1fr) auto;align-content:start;align-items:start;gap:2px;min-height:64px;min-width:0;text-align:left;background:#fff;border:1px solid #dfe5ec;border-radius:7px;padding:4px 5px;color:#17233b;overflow:hidden}
+.lc9-ux-calendar .ux-cal-day[aria-pressed=true]{border-color:#5b63db;background:#eef0ff;box-shadow:inset 0 0 0 1px #5b63db}
+.lc9-ux-calendar .ux-cal-day[data-today="1"]{outline:1px solid var(--brand,#c72026);outline-offset:-2px}
+.lc9-ux-calendar .ux-cal-day[data-late="1"]{border-bottom:3px solid var(--warn,#d49a3b)}
+.lc9-ux-calendar .ux-cal-count{color:#3946a2;background:#e8ebfb;padding:0 4px;border-radius:5px;font-size:.7rem;white-space:nowrap}
+.lc9-ux-calendar .ux-cal-event,.lc9-ux-calendar .ux-cal-extra{grid-column:1/-1;min-width:0;font-size:.69rem;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lc9-ux-calendar .ux-cal-event{background:#edf1f8;padding:1px 3px;border-radius:3px}
+.lc9-ux-calendar .ux-cal-extra{color:#3340a5;font-weight:600}
+.lc9-ux-calendar .ux-cal-agenda{font-size:1rem;margin:14px 0 0}
+@media(max-width:760px){
+ .lc9-ux-calendar .ux-cal-grid .ux-cal-day{min-height:39px;padding:4px;gap:0;grid-template-columns:1fr;justify-items:center}
+ .lc9-ux-calendar .ux-cal-event,.lc9-ux-calendar .ux-cal-extra{display:none}
+ .lc9-ux-calendar .ux-cal-day strong{font-size:.77rem}
+ .lc9-ux-calendar .ux-cal-count{font-size:.61rem}
+ .lc9-ux-calendar .ux-cal-grid{gap:3px}
+ .lc9-ux-calendar .ux-cal-toolbar button{min-height:34px}
+}
+/* Preserve the corporate worksheet widths, sticky columns and level
+   colors. The reference axis overlay affects identity and header only. */
+.lc9-full-matrix[data-ux-matrix-axes] :is(th,td).ux-axis{background:#e8ebff!important;color:#283895}
+.lc9-full-matrix [data-ux-matrix-cell][aria-pressed=true]{outline:2px solid #5762d9;outline-offset:-2px}
+.lc9-full-matrix [data-ux-matrix-cell]:focus-visible{outline:2px solid #5762d9;outline-offset:-2px}
+.ux-matrix-status{margin:8px 0;color:#35415c;font-size:.84rem;overflow-wrap:anywhere}
+#content [data-lc9-audit-review] .ux-issues{border:1px solid #e6b57a;background:#fff7ed;border-radius:8px;padding:10px 12px}
+#content [data-lc9-audit-review] .ux-issues h3{margin:0 0 5px;font-size:1rem}
+#content [data-lc9-audit-review] .ux-issues ul{display:flex;gap:5px 8px;flex-wrap:wrap;margin:0;padding:0;list-style:none}
+#content [data-lc9-audit-review] .ux-issues button{background:#fff;text-align:left;color:#283895}
+#content [data-lc9-audit-review] .ux-issues:focus{outline:2px solid #5b63db;border-radius:8px}
+.lc82-compact .notice-side>span:first-child{white-space:nowrap}
