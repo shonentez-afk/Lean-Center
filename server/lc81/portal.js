@@ -26,6 +26,9 @@ const $=id=>document.getElementById(id),el=(tag,text,cls)=>{const n=document.cre
 let libraryUI=null,trainingUI=null,centerUI=null,assistantUI=null,finalUI=null;
 let user=null,page='person.read_basic',busy=false,sequence=0,saving=false,checking=false,saveFailed=false,networkFailed=false;
 let authGeneration=0,statusVersion=0,accessCheck=null,accessRefreshPending=false,provisionManager=false;
+// The initial session probe owns run() until it settles. Do not expose a
+// login action that would be silently ignored while that probe is busy.
+let loginBootstrapDone=false;
 let navigationStarted=false,historyReplay=false,navAccount=null,navOpen=new Map(),activeWorkspace='';
 const assignedDashboard=(route,a=user)=>a?.lc9_navigation?.dashboard_assignments?.[route]??null;
 const rawScopedWorkspace=()=>activeWorkspace?(user?.lc9_navigation?.contexts||[]).find(x=>x.grant_id===activeWorkspace)||null:null;
@@ -68,6 +71,9 @@ const auditPending=()=>$('content').querySelector('[data-lc9-audit-pending="1"]'
 const dirty=()=>auditPending()||hasUnsavedForms($('content'))||libraryUI?.active()===true||[...document.querySelectorAll('dialog[open]')].some(hasUnsavedForms);
 const discard=()=>{if(leaveApproved)return true;if(libraryUI?.active()&&!libraryUI.close())return false;if(auditPending())return confirm('Результат регистрации аудита не подтверждён. При уходе будет потерян точный запрос для безопасного повтора. Проверьте исходный план перед новой регистрацией. Покинуть форму?');return !hasUnsavedForms($('content'))||confirm('Есть несохранённые изменения. Продолжить без сохранения?')};
 function refreshIndicator(){
+ const login=$('login'),loginLocked=!loginBootstrapDone||busy;
+ login.setAttribute('aria-busy',String(loginLocked));
+ for(const control of login.elements)if(control.disabled!==loginLocked)control.disabled=loginLocked;
  document.documentElement.classList.toggle('lc840-local-offline',!!user&&navigator.onLine===false&&document.visibilityState==='visible'&&recovery.active());
  if(!user)return;
  const value=auditPending()&&!saving?{kind:'error',text:'Результат отправки аудита не подтверждён'}:cloudSaveState({dirty:dirty(),saving,checking,offline:navigator.onLine===false||networkFailed,saveFailed});
@@ -1599,5 +1605,5 @@ function drainHash(){
  void run(async()=>{await fn();if(scannedWorkplace||scannedSop||clickedNotice)pendingHash.hidden=false});
 }
 window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();scannedWorkplace=workplaceFromHash();hashQueued=!!(clickedNotice||scannedSop||scannedWorkplace);if(!hashQueued)pendingHash.hidden=true;drainHash()});
-$('login').addEventListener('submit',e=>{e.preventDefault();run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
-run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}});
+$('login').addEventListener('submit',e=>{e.preventDefault();if(!loginBootstrapDone||busy)return;run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
+run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}}).finally(()=>{loginBootstrapDone=true;refreshIndicator()});

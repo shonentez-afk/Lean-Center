@@ -135,8 +135,28 @@ test('LC834 mobile feedback from QR and actual protected PNG endpoint',async()=>
   async function profile(name,fragment=''){
    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}}),page=await ctx.newPage();
    page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
-   await page.goto(origin+'/'+fragment);await page.locator('#login input[name=login]').fill(name);await page.locator('#login input[name=password]').fill(x.password);
-   await page.getByRole('button',{name:'Войти',exact:true}).click();await page.locator('#workspace').waitFor();
+   const login=page.locator('#login'),userField=login.locator('[name=login]'),passwordField=login.locator('[name=password]'),submit=login.getByRole('button',{name:'Войти',exact:true});
+   const isSession=r=>new URL(r.url()).pathname==='/api/lc81/session'&&r.method()==='GET';
+   if(name==='author'){
+    // Deterministically hold the genuine first session probe. Previously the
+    // visible form could submit while run() was busy and silently lose login.
+    // Do not mock session results, inject cookies, or retry an authentication.
+    let release;const gate=new Promise(resolve=>{release=resolve});
+    await page.route('**/api/lc81/session',async route=>{await gate;await route.continue()},{times:1});
+    try{
+     await Promise.all([page.waitForRequest(isSession),page.goto(origin+'/'+fragment)]);
+     assert.equal(await login.getAttribute('aria-busy'),'true');
+     assert(await userField.isDisabled());assert(await passwordField.isDisabled());assert(await submit.isDisabled());
+     assert.equal(await page.locator('#workspace').isVisible(),false);
+    }finally{release()}
+    console.log('LC834_LOGIN_INITIAL_SESSION_PENDING_CONTROLS_LOCKED_OK');
+   }else await page.goto(origin+'/'+fragment);
+   await login.locator('input[name=login]:enabled').waitFor();
+   assert.equal(await login.getAttribute('aria-busy'),'false');
+   await userField.fill(name);await passwordField.fill(x.password);
+   const [logged]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/login'&&r.request().method()==='POST'),submit.click()]);
+   assert.equal(logged.status(),200,'The real login POST must succeed exactly once');
+   await page.locator('#workspace').waitFor();
    const content=page.locator('#content'),ready=async()=>{await page.bringToFront();await page.locator('html:not(.lc81-access-check)').waitFor();await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'})};
    return {ctx,page,content,ready};
   }
