@@ -1,3 +1,4 @@
+import {automaticPushLabel} from '../server/lc81/push-ui.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan,dashboardAssignments} from '../server/lc81/lc9-navigation.mjs';
@@ -146,4 +147,11 @@ test('Assigned dashboards: one role automatically, distinct profiles only by adm
  const chosen=dashboardAssignments(all,{rev:1,grants:{'center.read':'b'}});assert.equal(chosen['center.read'].grant_id,'b');assert.deepEqual(chosen['center.read'].areas,['a','b']);
  const revoked=dashboardAssignments([a,c,d],{rev:1,grants:{'center.read':'b'}});assert.equal(revoked['center.read'].status,'unavailable');assert.deepEqual(revoked['center.read'].areas,[]);
  assert.equal(dashboardAssignments(all,{rev:1,grants:{'center.read':'d'}})['center.read'].status,'unavailable');
+});
+
+test('LC9 Push automatic labels are human descriptions, not identity keys',()=>{
+ assert.equal(automaticPushLabel('Mozilla/5.0 (Linux; Android 16) Chrome/150'),'Android · Chrome');
+ assert.equal(automaticPushLabel('Mozilla/5.0 (Windows NT 10.0) Edg/150'),'ПК · Edge');
+ assert.equal(automaticPushLabel('Mozilla/5.0 (iPhone) Version/18 Safari/605'),'iPhone / iPad · Safari');
+ assert.equal(automaticPushLabel('Mozilla/5.0 (Macintosh) Firefox/145'),'Mac · Firefox');
 });

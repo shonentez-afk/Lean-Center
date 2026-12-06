@@ -527,3 +527,85 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
  .lc9-ux-analytics .ux-analysis-footer{gap:2px}
  .lc9-ux-analytics .ux-analysis-summary>p{font-size:11px}
 }
+
+/* UX-4: preserve the server's ordered groups and exact action keys.
+   Native groups are ordinary headings, not independently collapsed menus. */
+#nav.lc9-nav-native .lc9-nav-flat{min-width:0;width:100%;margin:0 0 7px}
+#nav.lc9-nav-native .lc9-nav-flat>.navgroup{display:block;cursor:default;margin:12px 10px 4px;line-height:1.35;overflow-wrap:anywhere}
+#nav.lc9-nav-native .lc9-nav-flat:first-of-type>.navgroup{margin-top:4px}
+#nav.lc9-nav-native button.nav{width:100%;overflow-wrap:anywhere}
+@media(max-width:760px){#nav.lc9-nav-native.lc53-menu-open{display:block;max-height:70dvh;overflow:auto}#nav.lc9-nav-native .lc9-nav-flat>.navgroup{margin:8px 7px 3px}}
+/* UX-5: component and measurements from 02-combined-preview/inbox/compact.js,
+   namespaced to the native LC9 inbox. No modal scrim. The dialog stays
+   outside #content so ordinary account/access guards can close it. */
+.lc82-compact-bell{display:inline-flex!important;align-items:center;justify-content:center;gap:4px;min-width:34px;min-height:32px;padding:4px 7px!important}
+.lc82-compact-bell svg{width:20px;height:20px;flex:none;display:block}
+.lc82-bell-count{font-size:10px;font-weight:650;line-height:1.3;background:#efedff;color:#5145a6;padding:1px 5px;border-radius:5px}
+.lc82-bell-count[hidden]{display:none}
+dialog.lc82-notification-dialog.lc82-compact[open]{display:flex;flex-direction:column;position:fixed;inset:auto;margin:0;padding:0;width:min(380px,calc(100vw - 20px));height:auto;max-width:none;max-height:max(120px,calc(100dvh - var(--notice-top,60px) - 8px));overflow:hidden;border:1px solid #dddde7;border-radius:12px;background:#fff;color:#242531;box-shadow:0 12px 40px #27234328;font:13px/1.38 Inter,system-ui,sans-serif;z-index:2000;overscroll-behavior:contain}
+dialog.lc82-compact::backdrop{background:transparent}
+.lc82-compact *{box-sizing:border-box}
+.lc82-compact [hidden]{display:none!important}
+.lc82-compact .lc82-compact-head{display:flex;align-items:center;gap:7px;min-height:44px;padding:4px 11px 4px 13px;border-bottom:1px solid #efeff4;flex:none;background:#fff;color:#242531}
+.lc82-compact .lc82-compact-head h2{font-size:14px;letter-spacing:-.12px;margin:0;min-width:0;overflow-wrap:anywhere}
+.lc82-compact-total{background:#efedff;color:#5145a6;font-size:11px;font-weight:650;padding:1px 5px;border-radius:5px}
+.lc82-compact button{color:inherit;cursor:pointer;font:inherit;border:0;background:transparent;border-radius:5px;padding:5px 8px;min-height:30px}
+.lc82-compact button:focus-visible{outline:2px solid #6255bd;outline-offset:-2px}
+.lc82-compact button:hover{background:#f0eff7}
+.lc82-compact button:disabled{opacity:.52;cursor:default}
+.lc82-compact .lc82-mark-all{margin-left:auto;font-size:11px;color:#625588;min-height:32px;white-space:nowrap;padding:4px 5px}
+.lc82-compact .lc82-icon-button{display:grid;place-items:center;width:30px;height:30px;padding:4px;color:#666674;flex:none}
+.lc82-compact .lc82-back{min-height:32px;flex:none;color:#595674;padding:4px 5px;font-size:12px;white-space:nowrap}
+.lc82-compact[data-view=settings] .lc82-compact-head>.lc82-icon-button:last-child{margin-left:auto}
+.lc82-compact svg{width:16px;height:16px;display:block}
+.lc82-compact-filters{display:flex;gap:3px;padding:5px 8px 4px;border-bottom:1px solid #efeff4;flex:none}
+.lc82-compact-filters button{font-size:11px;color:#535362;min-height:28px}
+.lc82-compact-filters button[aria-pressed=true]{background:#eeedf8;color:#494284;font-weight:680}
+.lc82-compact-list{max-height:min(310px,max(86px,calc(100dvh - var(--notice-top,60px) - 92px)));overflow:auto;overscroll-behavior:contain;padding:4px;min-height:0}
+.lc82-compact-row{width:100%;position:relative;min-width:0;border:0;border-radius:5px;overflow-wrap:anywhere}
+.lc82-compact-row+.lc82-compact-row{margin-top:2px}
+.lc82-compact .lc82-compact-open{width:100%;display:grid;grid-template-columns:26px minmax(0,1fr) 44px;gap:8px;align-items:start;padding:7px;text-align:left;min-height:54px}
+.lc82-compact-row.fresh{background:#f5f3fd}
+.lc82-compact-row:hover,.lc82-compact-row.fresh:hover{background:#eeebff}
+.lc82-compact .kind{color:#625597;background:#edebf8;border-radius:6px;display:grid;place-items:center;width:26px;height:26px;margin-top:1px}
+.lc82-compact .notice-summary strong,.lc82-compact .object,.lc82-compact .hint{display:block;overflow-wrap:anywhere}
+.lc82-compact .notice-summary strong{font-size:12px;font-weight:640;line-height:1.32}
+.lc82-compact .object{font-size:11px;color:#51515f;margin-top:2px}
+.lc82-compact .hint{font-size:10px;color:#655881;margin-top:3px}
+.lc82-compact .notice-side{display:grid;grid-template-columns:1fr 8px;align-items:center;gap:4px;color:#5e5e6c;font-size:10px;justify-items:end}
+.lc82-compact .dot{width:6px;height:6px;background:#6c58d1;border-radius:100%}
+.lc82-compact .arrow{font-size:15px;line-height:1}
+.lc82-compact .empty{padding:16px;color:#59596a;margin:0}
+.lc82-compact-settings{max-height:min(480px,max(120px,calc(100dvh - var(--notice-top,60px) - 55px)));overflow:auto;overscroll-behavior:contain;padding:10px 12px;min-height:0}
+.lc82-compact-settings h3{margin:0 0 4px;font-size:12px}
+.lc82-compact-settings p{margin:4px 0 8px;font-size:11px;overflow-wrap:anywhere}
+.lc82-compact-settings section{padding:9px 0;border-bottom:1px solid #efeff4}
+.lc82-compact-settings section:first-of-type{padding-top:2px}
+.lc82-compact-settings section:last-of-type{border-bottom:0}
+.lc82-compact .push-status{display:inline-block;background:#eeedf8;color:#494284;border-radius:5px;padding:2px 6px;font-size:11px;font-weight:650}
+.lc82-compact .push-status[data-state=active]{background:#e8f5ee;color:#16543d}
+.lc82-compact .push-action,.lc82-compact .lc81-form>.primary{background:#eeeafa;color:#43328c;font-weight:650;min-height:32px;margin-top:3px}
+.lc82-compact .push-action:hover,.lc82-compact .lc81-form>.primary:hover{background:#e5ddfd}
+.lc82-compact .push-types{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px}
+.lc82-compact .push-types label,.lc82-compact .push-window label,.lc82-compact .lc81-form>label{display:flex;align-items:center;gap:4px;font-size:11px;min-width:0;overflow-wrap:anywhere;margin:0}
+.lc82-compact input[type=checkbox]{flex:none;width:15px;height:15px;margin:0}
+.lc82-compact .push-window{margin-top:7px}
+.lc82-compact .push-window input[type=time]{font:inherit;max-width:95px;min-height:29px;padding:3px}
+.lc82-compact .push-days,.lc82-compact .push-hours{display:flex;flex-wrap:wrap;gap:4px 8px;margin:6px 0}
+.lc82-compact .push-device{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0;padding:4px 0;border-bottom:1px solid #efeff4}
+.lc82-compact .push-device>div:first-child{min-width:0;overflow-wrap:anywhere}
+.lc82-compact .push-device p{margin:2px 0}
+.lc82-compact .push-msg{font-size:11px;color:#4f4578;overflow-wrap:anywhere}
+.lc82-compact .lc81-form{margin:0;gap:5px;min-width:0}
+.lc82-compact .lc81-settings-guard{padding:6px;margin:4px;flex:none;gap:3px;font-size:11px}
+.lc82-compact .lc81-notice-open-error{font-size:11px;margin:3px;padding:5px}
+@media(max-width:430px){
+ .lc82-compact .lc82-compact-head{gap:4px;padding:4px 6px 4px 9px}
+ .lc82-compact .lc82-compact-head h2{font-size:13px}
+ .lc82-compact .lc82-mark-all{font-size:10px;padding:4px 3px;min-height:36px}
+ .lc82-compact .lc82-icon-button{width:29px;height:34px;min-height:34px}
+ .lc82-compact-filters button{min-height:36px}
+ .lc82-compact .lc82-compact-open{min-height:57px;grid-template-columns:26px minmax(0,1fr) 40px;gap:6px}
+ .lc82-compact-settings{padding:9px 10px}
+ .lc82-compact-bell{min-width:30px;padding:3px 4px!important;gap:2px}
+}

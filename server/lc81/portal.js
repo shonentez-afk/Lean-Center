@@ -1,5 +1,5 @@
 import {mountSopSheet} from './sop-sheet-ui.js';
-import {renderPushDevices,leavePushDevice,reconcilePushDevice} from './push-ui.js';
+import {renderPushDevices,renderCompactPushDevices,leavePushDevice,reconcilePushDevice} from './push-ui.js';
 // Protected workspace: reuse accepted navigation, registry controls, corporate
 // CSS and unsaved-form guard. Never load SQL.js or a snapshot in the browser.
 import {createTrainingUI} from '/training-ui.js';
@@ -112,7 +112,7 @@ async function run(fn){
 }
 function closeProtectedViews(){if($('lc82-bell')){$('lc82-bell').textContent='🔔 Уведомления';$('lc82-bell').setAttribute('aria-label','Уведомления');noticeCounterAt=0}for(const d of document.querySelectorAll('dialog.lc81-password-dialog,dialog.lc72-context-dialog,dialog.lc82-notification-dialog')){if(d.open)d.close();else d.remove()}libraryUI?.clear();$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren()}
 function showLogin(){recovery.clear();remarksUI?.reset();authGeneration++;sequence++;user=null;navigationStarted=false;historyReplay=false;navAccount=null;activeWorkspace='';navOpen.clear();centerUI?.resetReports();history.replaceState(null,'');accessRefreshPending=false;maskAccess(false);closeProtectedViews();saving=false;checking=false;saveFailed=false;$('shell').classList.remove('lc9-setup-mode');$('shell').classList.add('lc81-logged-out');$('workspace').hidden=true;$('nav').hidden=true;$('nav').replaceChildren();$('menu').hidden=true;$('save-indicator').hidden=true;$('content').replaceChildren();$('issued').hidden=true;$('issued').replaceChildren();$('identity').replaceChildren();$('login-panel').hidden=false;$('login').reset()}
-function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('shell').classList.toggle('lc9-setup-mode',!!a.first_setup||!!a.password_change_required);$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;const identityName=el('span',a.display_name+' · '+a.login,'lc81-login-name');identityName.title=a.display_name+' · '+a.login;$('identity').replaceChildren(identityName,...(!a.first_setup&&!a.password_change_required?[button('Изменить пароль',ownPasswordDialog)]:[]),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{if(!user?.first_setup&&!user?.password_change_required)await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
+function showUser(a){user=a;maskAccess(false);$('shell').classList.remove('lc81-logged-out');$('shell').classList.toggle('lc9-setup-mode',!!a.first_setup||!!a.password_change_required);$('login-panel').hidden=true;$('workspace').hidden=false;$('nav').hidden=false;$('menu').hidden=false;$('save-indicator').hidden=false;const identityName=el('span',a.display_name+' · '+a.login,'lc81-login-name');identityName.title=a.display_name+' · '+a.login;$('identity').replaceChildren(identityName,...(!a.first_setup&&!a.password_change_required?[button('Изменить пароль',ownPasswordDialog)]:[]),button('Выйти',async()=>{if(!discard()||!$('issued').hidden&&!confirm('Выданный пароль ещё открыт. Завершить сеанс?'))return;let pushError=false;try{if(!user?.first_setup&&!user?.password_change_required)await leavePushDevice(api)}catch{pushError=true}await api('logout',{});showLogin();note(pushError?'Выход выполнен. Проверьте отключение уведомлений в настройках браузера.':'Выход выполнен',pushError)}));if(a.notifications_enabled){const bell=button('🔔 Уведомления',openNotifications,'lc82-bell');bell.id='lc82-bell';bell.setAttribute('aria-label','Уведомления');$('identity').prepend(bell);if(a.lc9_navigation){bell.classList.add('lc82-compact-bell');bell.setAttribute('aria-haspopup','dialog');bell.setAttribute('aria-expanded','false');setNoticeCount(null)}noticeCounterAt=0;void refreshNoticeCounter(true)}refreshIndicator()}
 function panel(title,...children){const n=el('section',undefined,'panel');n.append(el('h2',title),...children);return n}
 function table(headers,values,{wide=false}={}){
  const wrap=el('div',undefined,'tablewrap lc81-rows'),t=el('table'),h=el('thead'),tr=el('tr');
@@ -149,7 +149,10 @@ const options=items=>items.map(x=>[x.id,x.name||x.display_name||x.login||x.id]);
 function setNoticeCount(n){
  const b=$('lc82-bell');if(!b)return;
  const count=Number.isSafeInteger(n)&&n>=0?n:null;
- b.textContent='🔔 Уведомления'+(count?' · '+(count>99?'99+':count):count===null?' · ?':'');
+ if(b.classList.contains('lc82-compact-bell')){
+  const badge=el('span',count===null?'?':count>99?'99+':count||'','lc82-bell-count');badge.hidden=count===0;badge.setAttribute('aria-hidden','true');
+  b.replaceChildren(noticeIcon(['M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6','M9 17v1a3 3 0 0 0 6 0v-1']),badge);
+ }else b.textContent='🔔 Уведомления'+(count?' · '+(count>99?'99+':count):count===null?' · ?':'');
  b.setAttribute('aria-label',count===null?'Уведомления, счётчик недоступен':'Уведомления, '+count+' непрочитанных');
 }
 async function refreshNoticeCounter(force=false){
@@ -163,8 +166,142 @@ async function refreshNoticeCounter(force=false){
  noticeCounterFetch=task;
  try{await task}finally{if(noticeCounterFetch===task)noticeCounterFetch=null}
 }
+// Transferred from 02-combined-preview/inbox/compact.js. Reuse the
+// protected feed, opaque snapshots, exact resolve/read and preference
+// operations. The older compatibility shell retains its own inbox.
+function noticeIcon(paths,circle=false){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+ for(const [k,v] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+ for(const d of paths){const p=document.createElementNS(ns,'path');p.setAttribute('d',d);svg.append(p)}
+ if(circle){const c=document.createElementNS(ns,'circle');c.setAttribute('cx',12);c.setAttribute('cy',12);c.setAttribute('r',3);svg.append(c)}
+ return svg;
+}
+async function openCompactNotifications(){
+ const existing=document.querySelector('dialog.lc82-compact[open]');if(existing)return existing.lcRequestClose?.();
+ const trigger=$('lc82-bell'),d=el('dialog',undefined,'lc82-notification-dialog lc82-compact'),head=el('header',undefined,'lc82-compact-head'),tabs=el('div',undefined,'lc82-compact-filters'),list=el('div',undefined,'lc82-compact-list'),settings=el('div',undefined,'lc82-compact-settings');
+ d.setAttribute('aria-label','Личные уведомления');d.dataset.view='list';
+ list.tabIndex=0;list.setAttribute('aria-label','Список уведомлений');settings.hidden=true;
+ tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Фильтр уведомлений');
+ let filter='all',snapshot=null,savedScroll=0,mode='list',restoreFocus=true,settingsSave=null,settingsDiscard=null,pendingLeave=null;
+ const prompt=el('div',undefined,'lc81-settings-guard');prompt.hidden=true;prompt.setAttribute('role','alert');
+ const promptText=el('p','Есть несохранённые настройки уведомлений. Что сделать?');
+ function hidePrompt(){pendingLeave=null;prompt.hidden=true;refreshIndicator()}
+ function guard(next){if(!hasUnsavedForms(settings)){hidePrompt();return next()}pendingLeave=next;prompt.hidden=false;promptText.textContent='Есть несохранённые настройки уведомлений. Что сделать?';prompt.querySelector('button')?.focus();refreshIndicator()}
+ prompt.append(promptText,button('Сохранить',async()=>{const next=pendingLeave,f=settings.querySelector('form');if(!next||!settingsSave||!f?.reportValidity())return;try{await settingsSave(f)}catch(e){promptText.textContent=e.message||'Настройки не сохранены. Исправьте данные и повторите.';refreshIndicator();if(e.status===401)throw e;return}hidePrompt();await next()}),button('Не сохранять',async()=>{const next=pendingLeave;settingsDiscard?.();hidePrompt();if(next)await next()}),button('Остаться',()=>{hidePrompt();settings.querySelector('input,button')?.focus()}));
+ const close=button('',()=>guard(()=>d.close()),'lc82-icon-button');close.setAttribute('aria-label','Закрыть уведомления');close.title='Закрыть';close.append(noticeIcon(['m6 6 12 12M18 6 6 18']));
+ const heading=el('h2','Уведомления'),total=el('span','…','lc82-compact-total');total.setAttribute('role','status');
+ const mark=button('Прочитать все',()=>guard(async()=>{await api('notifications/read-all',{snapshot});await load();tabs.querySelector('[aria-pressed=true]')?.focus()}),'lc82-mark-all');mark.setAttribute('aria-label','Отметить все прочитанными');mark.disabled=true;
+ const gear=button('',()=>guard(()=>enterSettings('push')),'lc82-icon-button');gear.setAttribute('aria-label','Настройки уведомлений');gear.title='Настройки уведомлений';gear.append(noticeIcon(['M10 3h4l.6 2.4 2 .9 2.2-1.2 2 3.4-1.7 1.7v2.6l1.7 1.7-2 3.4-2.2-1.1-2 .9L14 21h-4l-.6-2.3-2-.9-2.2 1.1-2-3.4 1.7-1.7v-2.6L3.2 8.5l2-3.4 2.2 1.2 2-.9z'],true));
+ const back=button('← Назад',()=>guard(()=>mode==='push'?returnList():enterSettings('push')),'lc82-back');back.hidden=true;back.setAttribute('aria-label','Назад');
+ head.append(back,heading,total,mark,gear,close);
+ const tabButtons=[['all','Все'],['unread','Непрочитанные']].map(([key,title])=>{const b=button(title,async()=>{filter=key;await load();b.focus()});b.dataset.filter=key;tabs.append(b);return [key,b]});
+ const labels={...emailLabels,matrix:'Месячные матрицы компетенций',information:'Информационные события'};
+ const actionLabels={sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',training:'Открыть обучение',sop:'Открыть СОП',authorization:'Открыть полномочия',schedule:'Открыть плановое событие',audit:'Открыть аудит',assessment:'Открыть оценку',task:'Открыть мероприятие',remark:'Открыть замечание',matrix_period:'Открыть месячную матрицу'};
+ function settingsCapture(f,save,update=()=>{}){
+  settingsSave=save;
+  const values=[...f.elements].filter(n=>n.name&&['INPUT','SELECT','TEXTAREA'].includes(n.tagName)).map(n=>({n,value:n.value,checked:n.checked}));
+  settingsDiscard=()=>{for(const x of values){x.n.value=x.value;if(x.n.type==='checkbox'||x.n.type==='radio')x.n.checked=x.checked}update();f.lcResetForm?.();refreshIndicator()};
+  f.lcResetForm?.();refreshIndicator();
+ }
+ function displaySettings(on){
+  d.dataset.view=on?'settings':'list';heading.textContent=on?'Настройки уведомлений':'Уведомления';
+  for(const node of [total,mark,gear,tabs,list])node.hidden=on;
+  settings.hidden=back.hidden=!on;
+ }
+ function returnList(){
+  mode='list';settingsSave=settingsDiscard=null;settings.replaceChildren();displaySettings(false);list.scrollTop=savedScroll;gear.focus({preventScroll:true});refreshIndicator();
+ }
+ async function enterSettings(which){
+  if(mode==='list')savedScroll=list.scrollTop;
+  mode=which;displaySettings(true);settingsSave=settingsDiscard=null;settings.replaceChildren(el('p','Загрузка настроек…','muted'));settings.scrollTop=0;back.focus({preventScroll:true});
+  try{
+   if(which==='email'){
+    const v=await api('notifications/email');if(!d.isConnected||mode!==which)return;
+    const message=el('p','','push-msg');message.setAttribute('role','status');
+    const fields=Object.keys(emailLabels).map(k=>{const l=check('mail_'+k,emailLabels[k]+(v.allowed_categories[k]?'':' · выключено предприятием'),!!(v.available&&v.allowed_categories[k]&&v.categories[k]));l.querySelector('input').disabled=!v.available||!v.allowed_categories[k];return l});
+    const save=async f=>{try{const saved=await api('notifications/email',{expected_revision:v.rev,categories:Object.fromEntries(Object.keys(emailLabels).map(k=>[k,f.elements.namedItem('mail_'+k).checked]))});v.rev=saved.rev;settingsCapture(f,save);message.textContent='Предпочтения Email сохранены'}catch(e){message.textContent=e.message;throw e}};
+    const f=form([el('p',v.available?'Получатель: '+v.address:v.address?'Рабочий адрес: '+v.address+' · доставка пока недоступна':'Рабочий адрес не подтверждён. Обратитесь к администратору.'),el('p','Окно доставки задаётся в общих настройках Web Push и Email. Часовой пояс: '+v.zone+'. Внутренняя лента продолжает работать.'),...fields],'Сохранить предпочтения Email',async f=>{await save(f);hidePrompt()});
+    settings.replaceChildren(el('h3','Электронная почта'),f,message);settingsCapture(f,save);return;
+   }
+   const v=await api('notifications/preferences');if(!d.isConnected||mode!==which)return;
+   const message=el('p','','push-msg');message.setAttribute('role','status');
+   if(which==='internal'){
+    const rkeys=Object.keys(v.reminders),save=async f=>{try{const saved=await api('notifications/preferences',{expected_revision:v.rev,reminders:Object.fromEntries(rkeys.map(k=>[k,f.elements.namedItem('reminder_'+k).checked])),push_types:v.push_types,delivery_window:v.delivery_window});v.rev=saved.rev;settingsCapture(f,save);message.textContent='Настройки сохранены'}catch(e){message.textContent=e.message;throw e}};
+    const f=form([el('p','Необязательные внутренние напоминания. Обязательные события и рабочие поручения сохраняются.'),...rkeys.map(k=>check('reminder_'+k,(labels[k]||k)+(v.policy[k]===null?' · выключено предприятием':' · за '+v.policy[k]+' дн.'),v.reminders[k]))],'Сохранить напоминания',async f=>{await save(f);hidePrompt()});
+    settings.replaceChildren(el('h3','Дополнительные напоминания внутри портала'),f,message);settingsCapture(f,save);return;
+   }
+   const thisDevice=el('section'),types=el('section'),other=el('section'),extra=el('section'),pkeys=Object.keys(v.push_types);
+   thisDevice.append(el('h3','Это устройство'),el('p','Проверка состояния…','muted'));
+   other.append(el('h3','Другие устройства'));
+   types.append(el('h3','Что и когда присылать'),el('p','Эти категории Web Push не меняют внутренний список уведомлений.'));
+   const options=el('div',undefined,'push-types');options.append(...pkeys.map(k=>check('push_'+k,labels[k]||k,v.push_types[k])));
+   const schedule=el('div',undefined,'push-window'),enable=check('window_enabled','Ограничить время доставки',!!v.delivery_window),start=input('window_start','С','time',false),end=input('window_end','До','time',false),hours=el('div',undefined,'push-hours'),days=el('div',undefined,'push-days');
+   start.querySelector('input').value=v.delivery_window?.start??'';end.querySelector('input').value=v.delivery_window?.end??'';
+   hours.append(start,end);days.append(...['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((l,i)=>check('day_'+(i+1),l,v.delivery_window?.days.includes(i+1)??false)));
+   schedule.append(enable,hours,days,el('p','Окно применяется к Web Push и Email. Часовой пояс предприятия: '+v.zone+'. При окончании раньше начала доставка продолжается после полуночи; дни относятся к началу окна.'));
+   const save=async f=>{try{
+    const checked=k=>f.elements.namedItem(k).checked;
+    const delivery_window=checked('window_enabled')?{days:[1,2,3,4,5,6,7].filter(n=>checked('day_'+n)),start:value(f,'window_start'),end:value(f,'window_end')}:null;
+    const saved=await api('notifications/preferences',{expected_revision:v.rev,reminders:v.reminders,push_types:Object.fromEntries(pkeys.map(k=>[k,checked('push_'+k)])),delivery_window});
+    v.rev=saved.rev;settingsCapture(f,save,update);message.textContent='Настройки сохранены';
+   }catch(e){message.textContent=e.message;throw e}};
+   const f=form([options,schedule],'Сохранить настройки',async f=>{await save(f);hidePrompt()});
+   const update=()=>{const enabled=f.elements.namedItem('window_enabled').checked;hours.hidden=days.hidden=!enabled;for(const x of [...hours.querySelectorAll('input'),...days.querySelectorAll('input')])x.disabled=!enabled;for(const x of hours.querySelectorAll('input'))x.required=enabled};
+   f.elements.namedItem('window_enabled').addEventListener('change',update);update();types.append(f,message);
+   extra.append(el('h3','Другие настройки'),button('Внутренние напоминания',()=>guard(()=>enterSettings('internal'))),button('Электронная почта',()=>guard(()=>enterSettings('email'))));
+   settings.replaceChildren(thisDevice,types,other,extra);settingsCapture(f,save,update);
+   try{await renderCompactPushDevices(thisDevice,other,{api,el,button})}catch(e){if(d.isConnected){thisDevice.append(el('p','Не удалось получить состояние устройств. '+e.message,'push-msg'),button('Повторить',()=>guard(()=>enterSettings('push'))));if(e.status===401)throw e}}
+  }catch(e){if(d.isConnected){settingsSave=settingsDiscard=null;settings.replaceChildren(el('p',e.message||'Настройки недоступны','status error'),button('Повторить',()=>enterSettings(which)))}if(e.status===401)throw e}
+ }
+ function rowIcon(n){
+  const k=n.route.type,path=['training','schedule','matrix_period'].includes(k)?'M4 6h16v15H4z M8 3v6 M16 3v6 M4 11h16':k==='audit'?'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z':['sop','sop_approval','familiarization'].includes(k)?'M6 3h8l4 4v14H6z M14 3v5h5 M9 13h6 M9 17h6':'M5 5h14v14H5z M8 12l3 3 5-6';
+  const icon=el('span',undefined,'kind');icon.append(noticeIcon([path]));return icon;
+ }
+ async function load(cursor=null){
+  if(!d.isConnected)return;
+  list.replaceChildren(el('p','Загрузка…','empty'));mark.disabled=true;
+  for(const [key,b] of tabButtons)b.setAttribute('aria-pressed',String(key===filter));
+  try{
+   const q=new URLSearchParams({filter,limit:'30',...(cursor?{cursor}:{})}),v=await api('notifications?'+q);if(!d.isConnected)return;
+   snapshot=v.snapshot;setNoticeCount(v.unread);total.textContent=String(v.unread);total.setAttribute('aria-label','Непрочитанных: '+v.unread);d.dataset.unread=String(v.unread);mark.disabled=!snapshot||v.unread===0;
+   list.replaceChildren();
+   for(const n of v.items){
+    const row=el('article',undefined,'lc82-compact-row'+(!n.read_at?' fresh':''));row.dataset.noticeId=n.id;
+    const summary=el('span',undefined,'notice-summary'),side=el('span',undefined,'notice-side');
+    summary.append(el('strong',n.label),el('span',n.title,'object'));
+    const due=n.event_due_on&&!n.pending?'срок события '+n.event_due_on+(n.due_on!==n.event_due_on&&n.due_on?' · текущий '+n.due_on:''):n.due_on?'срок '+n.due_on:'';
+    summary.append(el('span',[n.overdue?'Просрочено':'',n.reason,n.state,due].filter(Boolean).join(' · '),'hint'));
+    const date=el('span',n.occurred_at.slice(8,10)+'.'+n.occurred_at.slice(5,7));date.title=n.occurred_at.replace('T',' ').slice(0,19)+' UTC';side.append(date,el('span',n.read_at?'›':'',n.read_at?'arrow':'dot'));side.setAttribute('aria-hidden','true');
+    const open=button('',async()=>{
+     try{const r=await api('notifications/resolve?id='+encodeURIComponent(n.id));if(!await openNoticeRoute(r.route))return;d.close();await api('notifications/read',{id:n.id});void refreshNoticeCounter(true)}
+     catch(e){if(d.isConnected){row.querySelector('.lc81-notice-open-error')?.remove();const error=el('p','Не удалось открыть карточку. Уведомление остаётся непрочитанным. '+e.message,'status error lc81-notice-open-error');row.append(error);error.tabIndex=-1;error.focus()}throw e}
+    },'lc82-compact-open');
+    summary.id='lc82-notice-summary-'+n.id;open.setAttribute('aria-label',actionLabels[n.route.type]||'Открыть поручение');open.setAttribute('aria-describedby',summary.id);open.append(rowIcon(n),summary,side);row.append(open);list.append(row);
+   }
+   if(!v.items.length)list.append(el('p',filter==='unread'?'Непрочитанных нет.':'Уведомлений пока нет.','empty'));
+   if(cursor)list.append(button('К началу',()=>load()));if(v.next_cursor)list.append(button('Следующая страница',()=>load(v.next_cursor)));list.scrollTop=0;
+  }catch(e){if(e.status===401){showLogin();return}if(e.name==='AbortError'||!d.isConnected)return;list.replaceChildren(el('p',e.status===409?'Лента изменилась. Обновите список.':'Не удалось получить уведомления. Проверьте связь.','status error'),button('Повторить',()=>load()));setNoticeCount(null)}
+ }
+ function place(){
+  if(!d.open)return;const b=trigger.getBoundingClientRect(),vw=document.documentElement.clientWidth,width=Math.min(380,vw-20),top=Math.max(8,Math.min(b.bottom+7,innerHeight-155));
+  d.style.width=width+'px';d.style.left=Math.max(10,Math.min(vw-width-10,b.right-width))+'px';d.style.top=top+'px';d.style.setProperty('--notice-top',top+'px');
+ }
+ const outside=e=>{
+  if(!d.open||d.contains(e.target)||trigger.contains(e.target))return;
+  if(busy||hasUnsavedForms(settings)){e.preventDefault();e.stopImmediatePropagation();if(!busy)void run(()=>guard(()=>{restoreFocus=false;d.close()}));return}
+  restoreFocus=false;d.close();
+ };
+ const keydown=e=>{if(d.open&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(!busy)void run(()=>guard(()=>d.close()))}};
+ d.lcRequestClose=()=>guard(()=>d.close());
+ d.append(head,tabs,prompt,list,settings);document.body.append(d);
+ d.addEventListener('cancel',e=>{e.preventDefault();if(!busy)void run(()=>guard(()=>d.close()))});
+ d.addEventListener('close',()=>{document.removeEventListener('click',outside,true);document.removeEventListener('keydown',keydown,true);window.removeEventListener('resize',place);window.removeEventListener('scroll',place);d.remove();trigger.setAttribute('aria-expanded','false');refreshIndicator();if(restoreFocus&&trigger.isConnected)trigger.focus({preventScroll:true})},{once:true});
+ d.show();trigger.setAttribute('aria-expanded','true');place();document.addEventListener('click',outside,true);document.addEventListener('keydown',keydown,true);window.addEventListener('resize',place);window.addEventListener('scroll',place,{passive:true});
+ await load();if(d.open)tabs.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+}
 async function openNotifications(){
  if(!user?.notifications_enabled)return;
+ if(user.lc9_navigation)return openCompactNotifications();
  const trigger=$('lc82-bell'),d=el('dialog',undefined,'lc82-notification-dialog'),head=el('div',undefined,'lc82-notice-head'),body=el('div',undefined,'lc82-notice-list'),tools=el('div',undefined,'row');
  d.setAttribute('aria-label','Личные уведомления');
  let pendingLeave=null,settingsSave=null,settingsDiscard=null;
@@ -914,7 +1051,9 @@ const assistantSections=Object.freeze({
  'person.read_basic':['person'],'person.read_directory':['person'],'mentoring.view':['person'],'training.read':['training'],'instruction.view':['training'],'journal.view':['training'],'retraining.view':['training'],'matrix.read':['matrix'],'audit.read':['audit'],'self.read':['self'],'assessment.read':['assessment'],'development.read':['development'],'task.read':['task'],'sop.read_effective':['sop'],'sop.read_history':['sop'],'sop.read_steps':['sop'],'sop.read_twi':['sop'],'sop.read_linked_frv':['sop'],'sop.constructor':['sop'],'frv.read':['frv'],'sop.evaluation.read':['sop_evaluation','weighted_sop'],'roi.read':['roi'],'plan.read':['training','task','development'],'calendar.read':['training','audit','self','assessment']
 });
 function buildNav(){
- const nav=$('nav');if(navAccount===user.id){for(const group of nav.querySelectorAll('details[data-group]'))navOpen.set(group.dataset.group,group.open)}else{navAccount=user.id;navOpen.clear()}
+ const nav=$('nav'),native=!!user.lc9_navigation,navScroll=nav.scrollTop;
+ const groupNode=(name,open)=>{const group=el(native?'section':'details',undefined,'nav-section'+(native?' lc9-nav-flat':''));group.dataset.group=name;if(native){group.setAttribute('aria-label',name);group.append(el('div',name,'navgroup'))}else{group.open=open;group.append(el('summary',name,'navgroup'))}return group};
+ nav.classList.toggle('lc9-nav-native',native);if(navAccount===user.id){for(const group of nav.querySelectorAll('details[data-group]'))navOpen.set(group.dataset.group,group.open)}else{navAccount=user.id;navOpen.clear()}
  // A revoked context must not silently fall back to another grant. Explicit
  // return to the account mode is required. Other permitted cross-page links
  // leave the scoped dashboard and return to the account's normal mode.
@@ -946,11 +1085,11 @@ function buildNav(){
  const layout=new Map([...(user.lc9_navigation?.menu||[]),...(user.lc9_menu||[])].filter(x=>available.has(x.action)).map(x=>[x.action,x]));
  const groups=user.lc9_navigation?navGroups.map(([name,keys])=>[name==='Наставники и ВТ'?'Качество обучения TWI':name,keys]):navGroups;
  if(user.admin){
-  const group=el('details',undefined,'nav-section');group.dataset.group='Администрирование';group.open=navOpen.get(group.dataset.group)??true;group.append(el('summary','Администрирование','navgroup'));
+  const group=groupNode('Администрирование',navOpen.get('Администрирование')??true);
   for(const act of Object.keys(adminPages)){available.add(act);selected.push(act);group.append(navButton(act,available))}nav.append(group);
  }
  if(!activeWorkspace&&user.lc9_admin?.access&&!user.lc9_navigation){
-  const name=user.admin?'Администрирование LC9':'Администрирование',group=el('details',undefined,'nav-section');group.dataset.group=name;group.open=navOpen.get(name)??true;group.append(el('summary',name,'navgroup'));
+  const name=user.admin?'Администрирование LC9':'Администрирование',group=groupNode(name,navOpen.get(name)??true);
   for(const act of Object.keys(lc9AdminPages))if(available.has(act)){selected.push(act);group.append(navButton(act,available))}nav.append(group);
  }
  const groupFor=act=>isAdminPage(act)||Object.hasOwn(lc9AdminPages,act)?'Администрирование':layout.get(act)?.place==='more'?'Ещё':layout.get(act)?.group||groups.find(([,keys])=>keys.some(k=>(pageActions[k]||[]).includes(act)))?.[0]||'Рабочие разделы';
@@ -961,18 +1100,19 @@ function buildNav(){
   const custom=[...layout.values()].filter(x=>x.place==='main'&&x.group===name).map(x=>x.action);
   const list=[...new Set([...custom,...keys.flatMap(k=>pageActions[k]||[]).filter(a=>!layout.has(a))])].filter(a=>available.has(a)&&!selected.includes(a));
   if(!list.length)continue;
-  const group=el('details',undefined,'nav-section');group.dataset.group=name;group.open=navOpen.get(name)??(list.includes(page)||!user.admin&&['Ежедневная работа','Люди и компетенции','Управление центром'].includes(name));group.append(el('summary',name,'navgroup'));
+  const group=groupNode(name,navOpen.get(name)??(list.includes(page)||!user.admin&&['Ежедневная работа','Люди и компетенции','Управление центром'].includes(name)));
   for(const act of list){selected.push(act);group.append(navButton(act,available))}
   nav.append(group);
  }
  const more=[...layout.values()].filter(x=>x.place==='more'&&!selected.includes(x.action));
- if(more.length){const group=el('details',undefined,'nav-section');group.dataset.group='Ещё';group.open=navOpen.get('Ещё')??more.some(x=>x.action===page);group.append(el('summary','Ещё','navgroup'));for(const x of more){selected.push(x.action);group.append(navButton(x.action,available))}nav.append(group)}
+ if(more.length){const group=groupNode('Ещё',navOpen.get('Ещё')??more.some(x=>x.action===page));for(const x of more){selected.push(x.action);group.append(navButton(x.action,available))}nav.append(group)}
  for(const act of available)if(!selected.includes(act)&&layout.get(act)?.place!=='hidden'){selected.push(act);nav.append(navButton(act,available))}
  // Keep all authorized actions in available, even hidden ones: Back/Forward,
  // plan links and notifications still reauthorize and open those sections.
  if(!available.has(page))page=activeWorkspace?(context&&available.has(context.start)?context.start:''):user.lc9_navigation?(available.has(user.lc9_navigation.start)?user.lc9_navigation.start:selected[0]||''):user.admin?'admin':selected.includes('person.read_directory')?'person.read_directory':selected.includes('sop.constructor')?'sop.constructor':selected[0]||'';
  const wait=el('p','Выполняется операция. Переходы временно недоступны.','lc81-nav-wait');wait.id='lc81-nav-wait';wait.hidden=true;nav.prepend(wait);
  const current=nav.querySelector('[data-action="'+page+'"]');if(current){current.classList.add('active');current.setAttribute('aria-current','page');if(current.closest('details'))current.closest('details').open=true}
+ if(native)nav.scrollTop=navScroll;
  const head=$('page-heading'),left=el('div');left.append(el('div',groupFor(page),'eyebrow'),el('h1',titleFor(page)));const tools=el('div',undefined,'row');if(user.permissions.includes('assistant.read')&&assistantSections[page])tools.append(button('ИИ-помощник раздела',()=>assistantUI.section(assistantSections[page])));tools.append(el('span','Подтверждение сервером','pill'));head.replaceChildren(left,tools);refreshIndicator();
 }
 // Only page keys in history, no personal identifiers or content. Back/Forward

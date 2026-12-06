@@ -201,7 +201,7 @@ try{
  assert(!s.session(created.id,1).permissions.includes('org.read'));
  console.log('LC9_ACCESS_REQUEST_MOBILE_TO_SEPARATE_ACCOUNT_AND_APPROVAL_OK');
  const expected=['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal'];
- assert.deepEqual(await access.page.locator('#nav details[data-group="Администрирование"] [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),expected);
+ assert.deepEqual(await access.page.locator('#nav [data-group="Администрирование"] [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),expected);
  await access.go('lc9.admin.overview');await access.content.getByRole('heading',{name:'Готовность и текущие задачи',exact:true}).waitFor();
  await access.go('lc9.admin.accounts');
  await access.content.locator('[name=account_search]').fill('LC9 d');

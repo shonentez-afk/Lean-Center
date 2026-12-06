@@ -1082,7 +1082,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await p.goto(origin);await p.locator('#login [name=login]').fill(learnerLogin);await p.locator('#login [name=password]').fill(fixtureSecret(learnerPassword));
     const w=wait(p,'login','POST');await p.getByRole('button',{name:'Войти',exact:true}).click();const session=(await checked(await w)).user;await ready(p);
     assert.deepEqual(await p.locator('#nav [data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action)),expected.map(x=>x.action));
-    assert.equal(await p.locator('#nav details[data-group="Ещё"] [data-action="sop.read_effective"]').count(),1);
+    assert.equal(await p.locator('#nav [data-group="Ещё"] [data-action="sop.read_effective"]').count(),1);
     assert.deepEqual(session.lc9_navigation.menu.filter(x=>x.place!=='hidden'),expected);
     return session;
    }finally{await other.close()}
@@ -1212,7 +1212,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  // source. Baseline-only roles are deliberately not marked transferred.
  async function inspectUxAnnualDashboards(cases,dir){
   assert(dir);await fs.mkdir(dir,{recursive:true});
-  const report={widths:[1440,1024,390,320],screens:[],analytics:[],issues:[]};
+  const report={widths:[1440,1024,390,320],screens:[],analytics:[],inbox:[],issues:[]};
   const save=()=>fs.writeFile(path.join(dir,'ux-annual-layout.json'),JSON.stringify(report,null,2)+'\n');
   try{
    for(const width of report.widths)for(const x of cases){
@@ -1226,6 +1226,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      await page.locator('#workspace').waitFor();await ready(page);
      const profile='LC81_TWI_'+x.profile,content=page.locator('#content'),nav=page.locator('#nav');
      assert(u.lc9_navigation.profiles.some(p=>p.code===profile),'Requested actual profile is missing');
+     assert.equal(await nav.locator('details[data-group]').count(),0,'Native menu groups must not collapse');
+     assert.equal(await nav.locator('[data-action]').evaluateAll(xs=>new Set(xs.map(x=>x.dataset.action)).size),await nav.locator('[data-action]').count());
      const expectedStart=x.start??(x.profile==='SHIFT_HEAD'?'lc9.shift.read':'center.read');
      const initialStart=u.lc9_navigation.start;
      let view=null;
@@ -1415,6 +1417,52 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        report.analytics.push({profile:x.profile,width,mode:'roi',availability:model?'available':'restricted',currencies:model?.confirmed.length??null});await save();
       }
       assert.deepEqual(errors,[]);
+     }
+     // Compact inbox uses the same annual account and actual protected feed.
+     // Screens and tests are independent of dashboard/MP visual acceptance.
+     if(['INTERNAL_TRAINER','TWI_PORTAL_HEAD'].includes(x.profile)&&u.notifications_enabled){
+      const bell=page.locator('#lc82-bell'),inbox=page.locator('dialog.lc82-compact'),reads=[];
+      const capture=r=>{if(r.method()==='POST'&&/\/notifications\/(read|read-all)$/.test(new URL(r.url()).pathname))reads.push(r.postDataJSON())};
+      page.on('request',capture);
+      try{
+       const [opened]=await Promise.all([wait(page,'notifications','GET',{filter:'all',limit:'30'}),bell.click()]);await checked(opened);await ready(page);
+       await inbox.waitFor({state:'visible'});assert.equal(await bell.getAttribute('aria-expanded'),'true');
+       const geometry=await inbox.evaluate(n=>{const b=n.getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,modal:n.matches(':modal'),viewportWidth:innerWidth,viewportHeight:innerHeight}});
+       assert(!geometry.modal&&geometry.left>=0&&geometry.right<=geometry.viewportWidth+1&&geometry.bottom<=geometry.viewportHeight+1&&geometry.width<=380,'Inbox must be compact, without backdrop or overflow');
+       const [unread]=await Promise.all([wait(page,'notifications','GET',{filter:'unread',limit:'30'}),inbox.getByRole('button',{name:'Непрочитанные',exact:true}).click()]);const feed=await checked(unread);await ready(page);
+       const list=inbox.locator('.lc82-compact-list');const offset=await list.evaluate(n=>{n.scrollTop=Math.min(100,n.scrollHeight-n.clientHeight);return n.scrollTop});
+       const count=await inbox.getAttribute('data-unread');assert.equal(count,String(feed.unread));assert.equal(await inbox.locator('[data-notice-id]').count(),feed.items.length);
+       await page.screenshot({path:path.join(dir,'inbox-'+tag+'.png'),animations:'disabled'});
+       const [pref,devices]=await Promise.all([wait(page,'notifications/preferences'),wait(page,'notifications/push'),inbox.getByRole('button',{name:'Настройки уведомлений',exact:true}).click()]);const before=await checked(pref),deviceView=await checked(devices);await ready(page);
+       assert.equal(await inbox.getAttribute('data-view'),'settings');assert.equal(await inbox.locator('[name=device_label]').count(),0);
+       await inbox.getByRole('heading',{name:'Это устройство',exact:true}).waitFor();await inbox.getByRole('heading',{name:'Другие устройства',exact:true}).waitFor();
+       if(!deviceView.enabled){assert(['disabled','unsupported'].includes(await inbox.locator('.push-status').getAttribute('data-state')));assert.equal(await inbox.getByRole('button',{name:'Включить на этом устройстве',exact:true}).count(),0)}
+       assert.equal(await inbox.locator('[name^=reminder_]').count(),0,'Push settings must not modify internal reminders');
+       await page.screenshot({path:path.join(dir,'inbox-settings-'+tag+'.png'),animations:'disabled'});
+       if(width===1440&&x.profile==='TWI_PORTAL_HEAD'){
+        await inbox.locator('[name=window_enabled]').check();await inbox.locator('[name=window_start]').fill('20:00');await inbox.locator('[name=window_end]').fill('08:00');
+        await inbox.locator('[name=day_1]').check();
+        const [save]=await Promise.all([wait(page,'notifications/preferences','POST'),inbox.getByRole('button',{name:'Сохранить настройки',exact:true}).click()]);const changed=await checked(save);await ready(page);
+        assert.equal(changed.delivery_window.start,'20:00');assert.equal(changed.delivery_window.end,'08:00');assert(changed.delivery_window.days.includes(1));assert.deepEqual(changed.reminders,before.reminders);
+        // Restore the exact previous preferences in the isolated copy. The
+        // protected endpoint must still enforce the current revision.
+        const restored=await checked(await ctx.request.post(origin+'/api/lc81/notifications/preferences',{headers:{'X-LC81-Request':'1'},data:{expected_revision:changed.rev,reminders:before.reminders,push_types:before.push_types,delivery_window:before.delivery_window}}));assert.deepEqual(restored.delivery_window,before.delivery_window);assert.deepEqual(restored.push_types,before.push_types);
+       }
+       await inbox.getByRole('button',{name:'Назад',exact:true}).click();await ready(page);
+       assert.equal(await inbox.getAttribute('data-view'),'list');assert.equal(await inbox.getAttribute('data-unread'),count);
+       assert.equal(await inbox.locator('[data-filter=unread]').getAttribute('aria-pressed'),'true');
+       assert.equal(await list.evaluate(n=>n.scrollTop),offset);
+       assert(await inbox.getByRole('button',{name:'Настройки уведомлений',exact:true}).evaluate(n=>n===document.activeElement));
+       assert.deepEqual(reads,[],'Viewing settings must not mark any notice');
+       if(width===320&&x.profile==='INTERNAL_TRAINER'&&feed.unread>0){
+        const [mark]=await Promise.all([wait(page,'notifications/read-all','POST'),inbox.getByRole('button',{name:'Отметить все прочитанными',exact:true}).click()]);await checked(mark);assert.deepEqual(mark.request().postDataJSON(),{snapshot:feed.snapshot});await ready(page);
+       }
+       await page.keyboard.press('Escape');await inbox.waitFor({state:'detached'});assert.equal(await bell.getAttribute('aria-expanded'),'false');assert(await bell.evaluate(n=>n===document.activeElement));
+       const [reopened]=await Promise.all([wait(page,'notifications','GET',{filter:'all',limit:'30'}),bell.click()]);await checked(reopened);await ready(page);
+       await bell.click();await inbox.waitFor({state:'detached'});
+       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' inbox overflow');assert.deepEqual(errors,[]);
+       report.inbox.push({profile:x.profile,width,geometry,unread:feed.unread,push_enabled:deviceView.enabled,back_restored:true});await save();
+      }finally{page.off('request',capture)}
      }
      console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,(x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile))?'transferred-candidate':'baseline-only');
     }catch(e){report.issues.push({profile:x.profile,width,error:String(e?.message||e).replaceAll(x.password,'[REDACTED]').slice(0,250)});await save();throw Error('UX annual layout failed: '+tag+'; '+report.issues.at(-1).error)}
