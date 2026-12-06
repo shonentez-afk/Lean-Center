@@ -502,3 +502,28 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-ux-analytics .ux-cohort-track i{display:block;height:6px;border-radius:3px;background:#9eafbf}.lc9-ux-analytics .ux-cohort-track i.fact{background:#2b7f75}
 @media(max-width:850px){.lc9-ux-analytics .dash-body-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:620px){.lc9-ux-analytics .ux-analysis-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.lc9-ux-analytics .ux-analysis-controls .field:first-child{grid-column:1/-1}.lc9-ux-analytics .dash-panel{padding:9px}.lc9-ux-analytics .dash-pareto{grid-template-columns:minmax(0,1fr)}.lc9-ux-analytics .dash-heat th:first-child{max-width:132px}.lc9-ux-analytics .tremor-water-step{grid-template-rows:62px minmax(22px,auto) auto}}
+
+/* UX-3b — the report is its own working screen. Keep save failures,
+   access checking and the QA contour marker visible. */
+#shell:has(#content .lc9-ux-analytics) #status[data-login-receipt=true]:not(.error){display:none}
+.lc9-ux-analytics .ux-analysis-scope{padding:9px 12px}
+.lc9-ux-analytics .ux-analysis-scope>h2,.lc9-ux-analytics .ux-analysis-summary>h2{font-size:15px;margin:0 0 6px}
+.lc9-ux-analytics .ux-analysis-controls .field{margin:0;gap:3px;font-size:12px}
+.lc9-ux-analytics .ux-analysis-controls input,.lc9-ux-analytics .ux-analysis-controls select{min-width:0;width:100%;font-size:12px;min-height:32px;padding:4px 7px}
+.lc9-ux-analytics .ux-analysis-footer{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.lc9-ux-analytics .ux-analysis-footer .ux-analysis-tabs{margin:5px 0 0}
+.lc9-ux-analytics .ux-analysis-footer>.primary{min-height:34px;padding:5px 12px;font-size:12px;margin:5px 0 0}
+.lc9-ux-analytics .ux-analysis-summary{padding:9px 12px}
+.lc9-ux-analytics .ux-analysis-summary>p{font-size:12px;margin:4px 0 6px;line-height:1.35}
+.lc9-ux-analytics .ux-return-registry{justify-self:start;min-height:34px;font-size:12px}
+.lc9-ux-analytics .dash-trend-nums button{flex:1 1 74px;min-width:74px;padding:4px;font-size:11px}
+.lc9-ux-analytics .dash-panel{margin-bottom:6px}
+#content:has(.lc9-ux-analytics) [hidden]{display:none!important}
+@media(max-width:620px){
+ .lc9-ux-analytics{gap:5px}.lc9-ux-analytics .ux-analysis-scope,.lc9-ux-analytics .ux-analysis-summary{padding:7px 8px}
+ .lc9-ux-analytics .ux-analysis-tabs{gap:3px}
+ .lc9-ux-analytics .ux-analysis-tabs button{font-size:11px;padding:4px 6px;min-height:32px}
+ .lc9-ux-analytics .ux-analysis-controls .field{font-size:11px}
+ .lc9-ux-analytics .ux-analysis-footer{gap:2px}
+ .lc9-ux-analytics .ux-analysis-summary>p{font-size:11px}
+}

@@ -1369,6 +1369,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const model=analysis.audit_insights;assert(model);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' analytics overflow');
       await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'analytics-'+tag+'.png'),animations:'disabled'});
+      await content.locator('[data-ux-audit-analytics]').evaluate(n=>n.scrollIntoView({block:'start'}));await page.screenshot({path:path.join(dir,'analytics-charts-'+tag+'.png'),animations:'disabled'});
       const group=model.groups.find(g=>g.availability==='available'&&g.method==='TWI_L1_APP13')||model.groups.find(g=>g.availability==='available');
       if(group){
        assert.equal(group.months.reduce((n,x)=>n+x.observed,0),group.observed);assert.equal(group.months.reduce((n,x)=>n+x.passed,0),group.passed);assert.equal(group.months.reduce((n,x)=>n+x.count,0),group.count);
@@ -1384,11 +1385,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       report.analytics.push({profile:x.profile,width,mode:'operational',availability:model.availability,version_count:model.groups.length,observed:group?.observed??null});await save();
       if(x.profile==='TWI_PORTAL_HEAD'&&u.workspace_actions.includes('roi.read')){
        await openPage('roi.read');await ready(page);
-       const reportRequest=wait(page,'center/view','GET',{kind:'analytics.read'});await content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).click();await checked(await reportRequest);await ready(page);
+       const [reportRequest]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).click()]);await checked(reportRequest);await ready(page);
+       assert.equal(await content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).count(),0);
        const yearRequest=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const finances=await checked(await yearRequest);await ready(page);
        assert.equal(await content.locator('[data-ux-roi-analytics]').count(),1);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),0);
        assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' ROI overflow');
        await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'roi-'+tag+'.png'),animations:'disabled'});
+       await content.locator('[data-ux-roi-analytics]').evaluate(n=>n.scrollIntoView({block:'start'}));await page.screenshot({path:path.join(dir,'roi-charts-'+tag+'.png'),animations:'disabled'});
        const model=finances.roi_insights;if(finances.currencies!==null)assert(model,'Authorized money report must not lose the projection');
        if(model){
         for(const v of finances.currencies){const group=model.confirmed.find(x=>x.currency===v.currency);assert(group);assert.equal(group.money.net_minor,v.net);assert.equal(group.money.cost_minor,v.recurring+v.investment);assert.equal(group.money.gross_minor,v.gross)}
@@ -1398,12 +1401,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
          if(q.money){assert.deepEqual(e.money,q.money);if(e.total<=50)assert.equal(e.items.reduce((n,x)=>n+x.amount_minor,0),q.money.net_minor)}
          await ready(page);
          if(q.id.startsWith('roi_ux:confirmed:')&&e.items.length){
-          const first=e.items[0];assert(first.route.fact_id);const row=content.locator('[data-ux-insight-evidence="'+q.id+'"] tbody tr').filter({has:content.getByText(first.label,{exact:true})}).filter({has:content.getByRole('button',{name:'Открыть эффект',exact:true})}).first();
-          const card=wait(page,'roi/detail','GET',{id:first.route.id});await row.getByRole('button',{name:'Открыть эффект',exact:true}).click();await checked(await card);await ready(page);
-          await content.locator('[data-money-fact="'+first.route.fact_id+'"]').waitFor();const back=wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id});await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
+          const first=e.items[0];assert(first.route.fact_id);
+          const control=content.locator('[data-ux-insight-evidence="'+q.id+'"] button[data-ux-fact-id="'+first.route.fact_id+'"][data-ux-source-key="'+first.key+'"]');
+          assert.equal(await control.count(),1);
+          const [card]=await Promise.all([wait(page,'roi/detail','GET',{id:first.route.id}),control.click()]);await checked(card);await ready(page);
+          await content.locator('[data-lc9-linked-record] [data-money-fact="'+first.route.fact_id+'"]').waitFor();
+          const [back]=await Promise.all([wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);await checked(back);await ready(page);
          }
         }
        }
+       await content.getByRole('button',{name:'← Вернуться к реестру эффекта',exact:true}).click();await ready(page);
+       await content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).waitFor();assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
        report.analytics.push({profile:x.profile,width,mode:'roi',availability:model?'available':'restricted',currencies:model?.confirmed.length??null});await save();
       }
       assert.deepEqual(errors,[]);

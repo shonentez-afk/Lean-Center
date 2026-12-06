@@ -899,7 +899,11 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(native){evidence.replaceChildren(empty('Проверка исходных записей…'));sub.replaceChildren()}
     let r;try{r=await api(endpoint)}catch(e){if(native)stale();throw e}
     if(request!==evidenceSerial||serial!==drawSerial)return;
-    const openRow=x=>native?checkedSource(sub,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.state===b.state&&a.included===b.included&&(!/^(audit|roi)_ux:/.test(id)||['reason','observed','passed','criterion_id','amount_minor','gross_minor','cost_minor'].every(k=>a[k]===b[k])),back:()=>show(id,offset,selected),stale}):route(sub,x.route);
+    const openRow=x=>{
+     const control=native?checkedSource(sub,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.state===b.state&&a.included===b.included&&(!/^(audit|roi)_ux:/.test(id)||['reason','observed','passed','criterion_id','amount_minor','gross_minor','cost_minor'].every(k=>a[k]===b[k])),back:()=>show(id,offset,selected),stale}):route(sub,x.route);
+     if(control instanceof HTMLElement){control.dataset.uxSourceKey=x.key;if(x.route?.fact_id)control.dataset.uxFactId=x.route.fact_id;if(x.route?.target_id)control.dataset.uxTargetId=x.route.target_id}
+     return control;
+    };
     const n=panel(r.label,el('p','Период основания: '+selected.from+' — '+selected.to+' · '+(d.units.find(u=>u.id===selected.unit_id)?.name||'Всё предприятие'),'muted'),el('p',metricText({...r,availability:'available'})+' · '+r.source),el('p',r.definition),el('p',r.rules,'muted'),table(['Дата','Запись','Сотрудник','Состояние','В расчёте','Основание','Источник'],r.items.map(x=>[x.date,x.label,x.person,x.state,x.included?'Числитель / факт':'Только знаменатель',x.reason,openRow(x)])));
     n.dataset.uxInsightEvidence=r.id;
     if(r.money)n.prepend(el('p','Валовой эффект: '+money(r.money.gross_minor,r.money.currency)+' · затраты: '+money(r.money.cost_minor,r.money.currency)+' · чистый: '+money(r.money.net_minor,r.money.currency),'ux-money-summary'));
@@ -908,6 +912,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     evidence.replaceChildren(n);sub.replaceChildren();if(evidence.isConnected)evidence.scrollIntoView({block:'nearest'});
    };
    const header=panel(focus==='roi'?'Отчёт по экономическому эффекту':kind==='center.read'?'Оперативный обзор':kind==='analytics.read'?'Аналитика за период':'Дерево показателей',el('p','Дата среза: '+data.day+' · '+s.from+' — '+s.to+' · '+(d.units.find(u=>u.id===s.unit_id)?.name||'Всё предприятие')),el('p','Отдельные показатели используют исходные определения LC7. Недоступные источники не заменяются нулями.','muted'));
+   if(compact)header.classList.add('ux-analysis-summary');
    const cards=el('div',undefined,'lc81-grid');
    const groups=new Map();for(const m of metrics){if(!groups.has(m.group))groups.set(m.group,[]);groups.get(m.group).push(m)}
    // dashAnalytics from 01-dashboard-original/preview/index.html.
@@ -1060,7 +1065,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    for(const [key,label] of [['month','Месяц'],['three','3 месяца'],['six','6 месяцев'],['quarter','Квартал'],['year','Год']]){
     const b=button(label,async()=>{await choosePreset(key)();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))});b.dataset.period=key;b.setAttribute('aria-pressed',String(key===preset));presets.append(b)
    }
-   controls.append(unit,from,to);root.append(panel('Область и период',el('p','Единый точный срез аналитики и подробных отчётов.','muted'),controls,presets,button('Обновить',async()=>{if(discard()){await draw();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))}},'primary')),out);
+   controls.append(unit,from,to);
+   const actions=el('div','','ux-analysis-footer');actions.append(presets,button('Обновить',async()=>{if(discard()){await draw();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))}},'primary'));
+   const filters=panel('Область и период',controls,actions);filters.classList.add('ux-analysis-scope');root.append(filters,out);
   }else root.append(panel('Область и период',el('p','Единая область для дашборда, аналитики, подробных отчётов и дерева показателей.','muted'),unit,from,to,button('Месяц',choosePreset('month')),button('Квартал',choosePreset('quarter')),button('Год',choosePreset('year')),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
   await draw();return root;
  }
@@ -1178,7 +1185,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   hostSet(host,n);
  }
  function roiPanel(items,user){
-  const host=el('div'),n=panel('Экономический эффект',el('p','Годовые сценарии, факты за закрытые периоды и денежные цели — разные сущности. Финансовые детали требуют отдельных полномочий уровня предприятия.'));
+  const host=el('div'),root=el('div'),n=panel('Экономический эффект',el('p','Годовые сценарии, факты за закрытые периоды и денежные цели — разные сущности. Финансовые детали требуют отдельных полномочий уровня предприятия.'));
   if(user.person_id&&user.permissions.includes('roi.create'))n.append(button('Создать карточку эффекта',()=>roiEditor(host),'primary'));
   if(user.lc9&&user.permissions.includes('roi.fact.save'))n.append(button('Жду проверки',()=>moneyQueue(host,'mine')));
   if(user.lc9&&user.permissions.includes('roi.fact.confirm'))n.append(button('На моей проверке',()=>moneyQueue(host,'review')));
@@ -1186,10 +1193,13 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(!discard())return;
    const r=await report('analytics.read','roi');
    if(roiDetailedReport)r.append(await roiDetailedReport(r.lc81ReportScope));
-   hostSet(host,r);
+   r.prepend(button('← Вернуться к реестру эффекта',async()=>{if(discard())await render()},'ux-return-registry'));
+   n.hidden=true;hostSet(host,r);
+   r.querySelector('.ux-return-registry')?.focus({preventScroll:true});
   }));
-  n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);
-  return n;
+  n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty());
+  if(user.lc9){root.append(n,host);return root}
+  n.append(host);return n;
  }
  return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id,focus=null)=>type==='schedule'?scheduleCard(host,id,null,focus):roiCard(host,id,focus)};
 }
