@@ -1336,7 +1336,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   centerOptions(actor,revision,kind){return read(db=>centerOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
   roleDashboardOptions(actor,revision){return read(db=>roleDashboardOptions(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
   roleDashboardView(actor,revision,scope){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope)})},
-  roleDashboardEvidence(actor,revision,scope,section,status,person,offset){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset)})},
+  roleDashboardEvidence(actor,revision,scope,section,status,person,offset,unitFilter=''){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset,unitFilter)})},
   historyOptions(actor,revision){return read(db=>historyOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   historyList(actor,revision,offset){return read(db=>historyList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),offset))},
   historyDetail(actor,revision,id){return read(db=>historyDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},

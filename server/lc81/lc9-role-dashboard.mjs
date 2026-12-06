@@ -77,7 +77,19 @@ function liveChoices(db,c){
 }
 export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
 const sec=(id,title,basis,items,states=WORK)=>({id,title,basis,items,states});
-const summarize=s=>({id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:s.states.map(k=>({key:k,label:STATUS[k],count:s.items===null?null:s.items.filter(x=>x.status===k).length}))});
+const chartSections=new Set(['sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates']);
+const counts=(s,items)=>s.states.map(k=>({key:k,label:STATUS[k],count:items===null?null:items.filter(x=>x.status===k).length}));
+function summarize(s,b){
+ const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};
+ if(!chartSections.has(s.id))return summary;
+ const units=new Map(b.choice.units.filter(u=>!b.scope.unit_id||b.scope.unit_id===u.id).map(u=>[u.id,u.name]));
+ // A partial/unattributed cohort is not a zero or an invented unit.
+ const breakdown=s.items===null||s.items.some(x=>!units.has(x.unit_id))?null:[...units].flatMap(([id,name])=>{
+  const items=s.items.filter(x=>x.unit_id===id);
+  return items.length?[{id,name,total:items.length,statuses:counts(s,items)}]:[];
+ });
+ return {...summary,unit_breakdown:breakdown};
+}
 function build(db,c,f){
  const list=liveChoices(db,c);
  must(list.length,403,'Ролевой дашборд недоступен');
@@ -198,7 +210,11 @@ function build(db,c,f){
    sop.push({key:'operation:'+op.id,label:op.code+' · '+op.name,unit_id:op.unit_id,unit:unit(op.unit_id),date:null,status:'no_fact',detail:history?'Нет действующей или открытой редакции СОП':'Нет действующей СОП; состояние черновиков не раскрывается',route:route('operation',op.id)});
   }
  }
- sections.push(sec('sop','Состояние СОП в закреплённых подразделениях',history?'Действующие и открытые редакции; срок пересмотра, ответственный и операции без СОП. Действующая и новая открытая редакция учитываются отдельно.':'Только опубликованные СОП и операции без действующей СОП. Не выводятся сведения о закрытых черновиках и подписантах.',sop,history?['no_assignment','no_fact','overdue','effective','draft','review','approved']:['no_fact','effective']));
+ sections.push(sec('sop',choice.profile==='LC81_TWI_CHIEF_ENGINEER'?'СОП по подразделениям':'Состояние СОП в закреплённых подразделениях',history?'Действующие и открытые редакции; срок пересмотра, ответственный и операции без СОП. Действующая и новая открытая редакция учитываются отдельно.':'Только опубликованные СОП и операции без действующей СОП. Не выводятся сведения о закрытых черновиках и подписантах.',sop,history?['no_assignment','no_fact','overdue','effective','draft','review','approved']:['no_fact','effective']));
+ if(choice.profile==='LC81_TWI_CHIEF_ENGINEER'){
+  const dates=history&&sop!==null?sop.filter(x=>x.route?.type==='sop'&&x.date!==null):null;
+  sections.push(sec('sop_review_dates','Сроки пересмотра СОП','Сроки действующих редакций из того же разрешённого реестра. Действующая редакция не отменяется при просрочке.',dates,['no_assignment','no_fact','overdue','effective']));
+ }
  if(cfg.stages.length){
   const list=c.approval?approvalPlanItems(db,c.approval,{mode:'plan',from:'0001-01-01',to:'9999-12-31'}):[];
   const approvals=list.flatMap(x=>{
@@ -208,6 +224,10 @@ function build(db,c,f){
    return [{key:x.key,label:x.title,unit_id:op.unit_id,unit:unit(op.unit_id),date:x.date,status:x.overdue?'overdue':x.pending?'no_fact':'planned',detail:x.type+' · '+x.state,route:x.route}];
   });
   sections.push(sec('approvals','Мои решения по СОП','Только активный этап и точный подписной грант выбранной рабочей роли.',approvals,['no_fact','overdue','planned']));
+  if(choice.profile==='LC81_TWI_DIRECTOR'){
+   sections.push(sec('director_approvals','Утверждение СОП','Только СОП на моём активном этапе утверждения; точная редакция и раунд.',approvals.filter(x=>x.route.stage==='director'),['no_fact','overdue','planned']));
+   sections.push(sec('director_publications','Утверждены, но ещё не введены','Отдельный этап ввода, только в подтверждённом подписном контуре. Плановый серверный ввод не является личной задачей.',approvals.filter(x=>x.route.stage==='publish'),['no_fact','overdue','planned']));
+  }
  }
  if(cfg.instructors){
   let tasks=rights('task.read','task.detail')?[]:null;
@@ -223,11 +243,12 @@ function build(db,c,f){
 }
 export function roleDashboardView(db,c,f){
  const b=build(db,c,f);
- return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.filter(s=>!s.measures).map(summarize),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+ return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.filter(s=>!s.measures).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
 }
-export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0){
- must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Неверный фильтр источников');
+export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter=''){
+ must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000&&(unitFilter===''||isId(unitFilter)),400,'Неверный фильтр источников');
  const b=build(db,c,f),s=b.sections.find(x=>x.id===section);
+ if(unitFilter)must(chartSections.has(section)&&b.choice.units.some(u=>u.id===unitFilter)&&(!f.unit_id||f.unit_id===unitFilter),403,'Подразделение вне выбранного среза');
  if(s?.measures){
   const m=s.measures.find(x=>x.key===status);
   must(s.items!==null&&m&&!personId,404,'Источники показателя недоступны');
@@ -236,6 +257,6 @@ export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0
  }
  must(s&&s.items!==null&&(status===''||s.states.includes(status)),404,'Источники показателя недоступны');
  if(personId)must(b.sections.find(x=>x.id==='instructors')?.items?.some(x=>x.person_id===personId),404,'Инструктор вне рабочей области');
- const items=s.items.filter(x=>(!status||x.status===status)&&(!personId||x.person_id===personId));
- return {day:b.day,section:s.id,title:s.title,basis:s.basis,status,person_id:personId,total:items.length,offset,limit:50,items:items.slice(offset,offset+50).map(x=>({...x,status_label:STATUS[x.status]}))};
+ const items=s.items.filter(x=>(!status||x.status===status)&&(!personId||x.person_id===personId)&&(!unitFilter||x.unit_id===unitFilter));
+ return {day:b.day,section:s.id,title:s.title,basis:s.basis,status,person_id:personId,...(unitFilter?{unit_filter:unitFilter}:{}),total:items.length,offset,limit:50,items:items.slice(offset,offset+50).map(x=>({...x,status_label:STATUS[x.status]}))};
 }

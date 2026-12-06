@@ -1,7 +1,7 @@
-name: LC9 - scoped My Plan transfer QA (no deployment)
+name: LC9 - UX transfer QA (no deployment)
 on:
   push:
-    branches: [feature/lc9-my-plan-transfer]
+    branches: [feature/lc9-ux-transfer]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   protected-regression:
-    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -41,7 +41,7 @@ jobs:
           node --test tests/lc9-print-layout.test.mjs tests/lc9-server-package.test.mjs
           git diff --exit-code -- package-lock.json
   annual-private:
-    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -74,7 +74,7 @@ jobs:
           node .github/qa/lc9-demo-materials.mjs "$demo"
           git diff --exit-code -- package-lock.json
   browser-regression:
-    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -116,7 +116,7 @@ jobs:
         run: git diff --exit-code -- package-lock.json
 
   foundation-regression:
-    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -363,7 +363,7 @@ jobs:
           node --test tests/lc9-native-annual.test.mjs
 
   foundation-scale-year:
-    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -388,7 +388,7 @@ jobs:
 
   release-package:
     needs: [protected-regression, annual-private, browser-regression, foundation-regression, foundation-scale-year]
-    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-my-plan-transfer'
+    if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

@@ -618,7 +618,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await nav.click();const view=await checked(await opened);
     assert.equal(view.choice.grant_id,grantId);assert.equal(view.day,day);
     const content=page.locator('#content');
-    await content.getByRole('heading',{name:mobile?'Мои инструкторы':'Дашборд внутреннего тренера',exact:true}).waitFor();
+    await content.getByRole('heading',{name:mobile?'Мои инструкторы':'Сводка внутреннего тренера',exact:true}).waitFor();
     await ready(page);
     const instructorSection=content.locator('[data-lc9-role-section="instructors"]');
     if(mobile){assert.equal(await content.getByRole('heading',{name:'Мои инструкторы',exact:true}).count(),1);await instructorSection.getByRole('heading',{name:'Состояние работы инструкторов',exact:true}).waitFor();}
@@ -627,6 +627,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal(await instructorSection.locator('[data-lc9-role-status="overdue"]').textContent(),'Просрочено · 0');
     assert.equal(await instructorSection.locator('[data-lc9-role-status="fact"]').textContent(),'Факт зарегистрирован · 1');
     if(!mobile){
+     const sopSection=view.sections.find(x=>x.id==='sop'),unit=sopSection.unit_breakdown.find(x=>x.statuses.some(t=>t.key==='effective'&&t.count));
+     assert(unit,'Expected a real SOP chart cohort');const expected=unit.statuses.find(t=>t.key==='effective').count;
+     const segment=content.locator('[data-lc9-role-section="sop"] [data-lc9-ux-unit="'+unit.id+'"][data-lc9-ux-state="effective"]');
+     assert.equal(await segment.count(),1);assert.equal(await segment.getAttribute('data-count'),String(expected));assert.equal(await segment.getAttribute('aria-label'),unit.name+' · Действует: '+expected);
+     const [unitEvidence]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'sop',status:'effective',unit_filter:unit.id}),segment.click()]);
+     const unitRows=await checked(unitEvidence);assert.equal(unitRows.total,expected);assert.equal(unitRows.unit_filter,unit.id);assert(unitRows.items.every(x=>x.unit_id===unit.id&&x.status==='effective'));
+     await ready(page);console.log('LC9_UX1_REAL_UNIT_CHART_EXACT_EVIDENCE_OK');
      const w=wait(page,'center/role-evidence','GET',{section:'sop',status:'effective'});
      await content.locator('[data-lc9-role-section="sop"] [data-lc9-role-status="effective"]').click();
      const e=await checked(await w);assert(e.items.some(x=>x.route?.id===revisionId));
@@ -697,7 +704,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);
     const view=await checked(await opened);assert.equal(view.choice.grant_id,x.grantId);assert(view.choice.leadership);
     await ready(page);const content=page.locator('#content');
-    await content.getByRole('heading',{name:x.title,exact:true}).waitFor();
+    await content.getByRole('heading',{name:({'Дашборд начальника цеха':'Сводка цеха','Дашборд директора производства':'Сводка директора производства','Дашборд коммерческого директора':'Сводка коммерческой службы'}[x.title]||x.title),exact:true}).waitFor();
     assert.equal(await page.locator('#nav [data-action="center.read"]').count(),0);
     assert.equal(await page.locator('#nav [data-action="lc9.leadership.read"]').count(),1);
     const evidence=wait(page,'center/role-evidence','GET',{section:'managed_shifts',status:'fact'});

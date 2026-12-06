@@ -380,6 +380,15 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(sectionState(await roleView(),'instructors','no_assignment'),1);
   assert.deepEqual((await roleEvidence('instructors','no_assignment')).items.map(x=>x.route),[{type:'person',id:instructor.person.id}]);
   assert((await roleEvidence('sop','no_fact')).items.some(x=>x.route?.type==='operation'&&x.route.id===nativeOperation.id));
+  const uxSop=(await roleView()).sections.find(x=>x.id==='sop');
+  assert(Array.isArray(uxSop.unit_breakdown));assert.equal(uxSop.unit_breakdown.reduce((n,x)=>n+x.total,0),uxSop.total);
+  assert(!uxSop.unit_breakdown.some(x=>x.id===foreign.id));
+  for(const u of uxSop.unit_breakdown)for(const state of u.statuses){
+   const e=await roleEvidence('sop',state.key,reviewer,{}, {unit_filter:u.id});
+   assert.equal(e.total,state.count);assert(e.items.every(x=>x.unit_id===u.id&&x.status===state.key));
+  }
+  assert.equal((await req(roleQuery('evidence',nativeDashScope,{section:'sop',status:'no_fact',unit_filter:foreign.id}),reviewer.cookie)).status,403);
+  console.log('LC9_UX1_AUTHORIZED_UNIT_BREAKDOWN_AND_FILTER_OK');
   const protectedDirectorScope={grant_id:directorGrant.grant_id,unit_id:saved.unit_id};
   const protectedSafetyScope={grant_id:safetyGrant.grant_id,unit_id:saved.unit_id};
   const protectedEngineeringScope={grant_id:engineerGrant.grant_id,unit_id:saved.unit_id};

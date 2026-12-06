@@ -497,6 +497,49 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   taskPanel.append(paging);
   n.append(taskPanel,detail);hostSet(host,n);
  }
+ // UX-1a. Transferred from 01-dashboard-original/preview/index.html:
+ // dashPanel, dashFigure, dashLine and compact-main/primary/side.
+ // Reference SHA256 d415e78d2490696c0e2ea46e4b773ecc29d4a276f101c83ef9ecc256a5dc5c34.
+ // The demo record arrays, dates, roles and showDashDetails are NOT copied.
+ function dashPanel(h,title,sub){
+  const box=el('section','','dash-panel'),head=el('header','','dash-panel-head');head.append(el('h2',title));if(sub)head.append(el('p',sub));box.append(head);h.append(box);return box;
+ }
+ const dashboardTitles={
+  LC81_TWI_INTERNAL_TRAINER:'Сводка внутреннего тренера',LC81_TWI_CHIEF_ENGINEER:'Сводка главного инженера',
+  LC81_TWI_SAFETY_HEAD:'Сводка охраны труда',LC81_TWI_UNIT_HEAD:'Сводка подразделения',
+  LC81_TWI_LINE_MANAGER:'Сводка подразделения',LC81_TWI_PRODUCTION_HEAD:'Сводка цеха',
+  LC81_TWI_PRODUCTION_DIRECTOR:'Сводка директора производства',LC81_TWI_COMMERCIAL_DIRECTOR:'Сводка коммерческой службы',
+  LC81_TWI_DIRECTOR:'Сводка предприятия',LC81_TWI_TWI_PORTAL_HEAD:'Сводка владельца центра'
+ };
+ // Original palette; translate server statuses, never infer a deadline
+ // from a missing fact. A neutral unconfirmed state is not a warning.
+ const dashStatuses={fact:'#247d69',effective:'#247d69',verified:'#247d69',open:'#527fa2',planned:'#527fa2',in_progress:'#527fa2',overdue:'#bd443c',draft:'#8a99ad',review:'#b38439',approved:'#8868a9',implemented:'#477f9d',ineffective:'#cc724a',no_assignment:'#a7b3c2',no_fact:'#8294a8',unconfirmed:'#a7b3c2',remaining:'#8294a8',cancelled:'#a7b3c2'};
+ function dashFigure(host,section,open){
+  const scopes=section.unit_breakdown;if(!scopes?.length)return;
+  const leg=el('div','','dash-legend');
+  for(const st of section.statuses.filter(st=>st.count>0)){const point=el('span',st.label),dot=el('i');dot.style.background=dashStatuses[st.key]||'#8294a8';point.prepend(dot);leg.append(point);}
+  host.append(leg);
+  const max=Math.max(1,...scopes.map(u=>u.total));
+  for(const u of scopes){
+   const entry=el('div','','dash-bar-row'),label=el('div','','dash-bar-caption');label.append(el('strong',u.name),el('span',u.total+' всего'));
+   const track=el('div','','dash-track');
+   for(const st of u.statuses){if(!st.count)continue;
+    const seg=button(String(st.count),()=>open(section.id,st.key,'',0,u.id),'dash-segment');seg.style.width=(st.count*100/max)+'%';seg.style.background=dashStatuses[st.key]||'#8294a8';seg.setAttribute('aria-label',u.name+' · '+st.label+': '+st.count);seg.dataset.lc9UxUnit=u.id;seg.dataset.lc9UxState=st.key;seg.dataset.count=String(st.count);track.append(seg);
+   }
+   entry.append(label,track);host.append(entry);
+  }
+ }
+ function dashLine(host,section,open){
+  const line=el('div','','dash-op-line'),header=el('div','','dash-op-head');header.append(el('strong','Состояние записей'),el('span',section.total+' всего'));line.append(header);
+  const track=el('div','','dash-op-meter');track.setAttribute('aria-hidden','true');
+  const list=el('div','','dash-op-counts');
+  for(const st of section.statuses){
+   if(st.count){const segment=el('i');segment.style.flex=String(st.count);segment.style.background=dashStatuses[st.key]||'#8294a8';track.append(segment);}
+   const b=button(st.label+' · '+st.count,()=>open(section.id,st.key),'lc81-number-link dash-pill '+(st.key==='overdue'&&st.count?'urgent':st.key==='fact'&&st.count?'covered':''));b.dataset.lc9RoleStatus=st.key;list.append(b);
+  }
+  if(section.total&&!section.unit_breakdown?.length)line.append(track);else if(!section.total)list.append(el('span','Нет записей','dash-eyebrow'));
+  line.append(list);host.append(line);return line;
+ }
  async function roleDashboard(mode='dashboard',fixedGrantId=null){
   const d=await api('center/role-options'),choices=d.choices.filter(x=>(!fixedGrantId||x.grant_id===fixedGrantId)&&(mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors))),root=el('div'),out=el('div'),common=el('div');
   if(!choices.length)return panel('Ролевой дашборд',empty(fixedGrantId?'Выбранное полномочие больше недоступно. Выберите другое рабочее пространство.':'Нет действующего полномочия для этого рабочего пространства.'));
@@ -514,16 +557,19 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   async function draw(reopenLeadership=false){
    const token=++serial,s=scope();out.replaceChildren(empty('Проверка выбранной области и периода…'));
    const data=await api(query('center/role-view',s));if(token!==serial)return;
-   const source=el('div'),detail=el('div'),cards=el('div',undefined,'lc81-grid'),sections=data.sections.filter(x=>mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id));
+   const source=el('div'),detail=el('div'),cards=el('div',undefined,'compact-main'),sections=data.sections.filter(x=>(mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id))&&(data.choice.profile!=='LC81_TWI_DIRECTOR'||x.id!=='approvals'));
    const by=new Map(sections.map(x=>[x.id,x]));
-   const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):data.choice.title;
-   const view=panel(title,el('p','На '+data.day+' · '+(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+(data.choice.leadership?' · подтверждённые области и смены':' и доступные дочерние подразделения'))+' · '+s.from+' — '+s.to),
-    el('p','Только один выбранный рабочий грант. Состояние на сегодня; период применяется к фактам и завершённым работам. Ограниченные данные не считаются нулями.','muted'));
-   view.dataset.lc9RoleDashboard='1';
+   const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):(dashboardTitles[data.choice.profile]||data.choice.title);
+   const view=el('section',undefined,'lc9-ux-dashboard-content');view.dataset.lc9RoleDashboard='1';
+   view.dataset.dashRole=data.choice.profile;
+   heroTitle.textContent=title;
+   heroDay.textContent='Состояние на '+data.day;
+   heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+(data.choice.leadership?' · подтверждённые области и смены':' и доступные дочерние подразделения'))+' · '+s.from+' — '+s.to;
+   const main=el('div','','compact-primary'),side=el('div','','compact-side'),bottom=el('div','','compact-bottom');cards.append(main,side);
    let sourceSerial=0;
-   async function show(id,status='',personId='',offset=0){
+   async function show(id,status='',personId='',offset=0,unitFilter=''){
     if(!discard()||token!==serial)return;
-    const seq=++sourceSerial,request=query('center/role-evidence',{...s,section:id,status,person_id:personId,offset});
+    const seq=++sourceSerial,request=query('center/role-evidence',{...s,section:id,status,person_id:personId,offset,...(unitFilter?{unit_filter:unitFilter}:{})});
     const sameView=()=>seq===sourceSerial&&token===serial;
     const invalidate=(message='Запись или основание изменились. Обновите ролевой дашборд.')=>{
      if(sameView()){source.replaceChildren(empty(message));detail.replaceChildren()}
@@ -534,6 +580,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(!sameView())return;
     const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',(Object.hasOwn(v,'value')?'Значение: '+fmt(v.value)+' · ':'')+v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
     n.dataset.lc9RoleEvidence=id;
+    if(unitFilter)n.prepend(el('p',data.choice.units.find(x=>x.id===unitFilter)?.name||'Подразделение','dash-eyebrow'));
     const showPerson=(target,p,label)=>by.get(target)?.availability==='available'?button(label,()=>show(target,'',p)):null;
     // Account-wide read permission for the destination is insufficient
     // to prove membership of a row in this exact role/period/status page.
@@ -553,7 +600,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      const current=await recheck(r,x=>sameEvidenceRoute(x[key],r[key]));
      if(!current)return;
      const record=el('div');record.dataset.lc9LinkedRecord='1';
-     const back=button('Вернуться к исходным записям',()=>show(id,status,personId,offset));
+     const back=button('Вернуться к исходным записям',()=>show(id,status,personId,offset,unitFilter));
      detail.replaceChildren(back,record);
      try{
       const opened=await openLinked(record,current[key]);
@@ -583,23 +630,27 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     });
     n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
     const paging=el('div',undefined,'row');
-    if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit))));
-    if(v.offset+v.limit<v.total)paging.append(button('Следующие записи',()=>show(id,status,personId,offset+v.limit)));
+    if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit),unitFilter)));
+    if(v.offset+v.limit<v.total)paging.append(button('Следующие записи',()=>show(id,status,personId,offset+v.limit,unitFilter)));
     n.append(paging);source.replaceChildren(n);detail.replaceChildren();if(source.isConnected)source.scrollIntoView({block:'nearest'});
    }
-   for(const section of sections){
-    const n=panel(mode==='instructors'&&section.id==='instructors'?'Состояние работы инструкторов':section.title,el('p',section.basis,'muted'));n.dataset.lc9RoleSection=section.id;
-    if(section.availability==='restricted'){n.append(empty('Нет полной области чтения источников. Показатель недоступен.'));}
+   // Keep the two role-specific anchors at the top, then use full-width
+   // paired rows for the remaining real sections. No artificial filler.
+   const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:mode==='leadership'?['shift_training','leadership_tasks']:['instructors','sop'];
+   const ordered=[...new Set([...anchors.map(id=>by.get(id)).filter(Boolean),...sections])];
+   let secondary=null;
+   for(const [index,section] of ordered.entries()){
+    if(index>=2&&index%2===0){secondary=el('div','','compact-secondary');bottom.append(secondary)}
+    const column=index===0?main:index===1?side:secondary;
+    const n=dashPanel(column,mode==='instructors'&&section.id==='instructors'?'Состояние работы инструкторов':section.title,section.basis);n.dataset.lc9RoleSection=section.id;
+    if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
     else{
-     const controls=el('div',undefined,'row');
-     for(const st of section.statuses){
-      const b=button(st.label+' · '+st.count,()=>show(section.id,st.key),'lc81-number-link');
-      b.dataset.lc9RoleStatus=st.key;controls.append(b);
-     }
-     n.append(controls,button('Все записи · '+section.total,()=>show(section.id)));
+     if(section.unit_breakdown?.length)dashFigure(n,section,show);
+     dashLine(n,section,show);
+     n.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
     }
-    cards.append(n);
    }
+   if(ordered.length===1)cards.classList.add('lc9-ux-one-column');
    if(mode==='leadership'&&data.choice.can_manage){
     const editor=el('div');let openEditor=false;
     const refresh=async()=>{if(token!==serial)return;await draw(true)};
@@ -618,8 +669,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      })));
      analytics.append(n);
     }
-    view.append(button('К плану и факту TWI',()=>analytics.scrollIntoView({block:'start'})),cards,analytics,source,detail);
-   }else view.append(cards,source,detail);
+    view.append(button('К плану и факту TWI',()=>analytics.scrollIntoView({block:'start'})),cards,bottom,analytics,source,detail);
+   }else view.append(cards,bottom,source,detail);
    out.replaceChildren(view);
    if(reopenLeadership&&view.lcOpenLeadership)await view.lcOpenLeadership();
    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
@@ -627,8 +678,12 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const changed=()=>{serial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
   roleField.addEventListener('change',()=>{setUnits();changed()});
   for(const field of [unitField,from.querySelector('input'),to.querySelector('input')])field.addEventListener('change',changed);
-  const controls=panel('Ролевая область и период',role,unit,from,to,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary'));
-  root.append(controls,out);
+  // drawDashHead: original two-part header, wired to real server filters.
+  root.classList.add('exec-dash','compact-dash','lc9-ux-dash');
+  const hero=el('section','','dash-top exec-hero'),intro=el('div'),heroDay=el('span','Состояние на '+d.day,'dash-eyebrow'),heroTitle=el('h2','Ролевой дашборд'),heroScope=el('p');
+  intro.append(heroDay,heroTitle,heroScope);
+  const controls=el('div','','dash-controls');controls.append(role,unit,from,to,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary'));
+  hero.append(intro,controls);root.append(hero,out);
   if(mode==='dashboard'&&!fixedGrantId){
    const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),
     button('Открыть общие показатели',async()=>{if(discard())common.replaceChildren(await report('center.read'))}),common);
