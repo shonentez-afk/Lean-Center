@@ -398,6 +398,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  const resetReports=()=>{reportSelection=null;pendingMetric=null};
  const focusMetric=(id,scope)=>{pendingMetric={id,scope};const prior=reportSelection;reportSelection={...scope,preset:prior&&prior.from===scope.from&&prior.to===scope.to&&prior.unit_id===scope.unit_id?prior.preset:'custom'}};
  const presetBounds=(day,preset)=>{
+  if(preset==='three'||preset==='six'){const n=preset==='three'?3:6;return {from:iso(new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7))-n,1))),to:day}}
   const month=Number(day.slice(5,7)),start=preset==='year'?1:preset==='quarter'?Math.floor((month-1)/3)*3+1:month;
   return {from:day.slice(0,4)+'-'+String(start).padStart(2,'0')+'-01',to:day};
  };
@@ -875,6 +876,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  }
  async function report(kind,focus=null){
   const d=await api(query('center/options',{kind})),unit=select('unit_id','Подразделение (точное)',[...(d.all?[['','Всё предприятие']]:[]),...opts(d.units)]),from=date('from','С даты',d.day.slice(0,7)+'-01'),to=date('to','По дату',d.day),out=el('div'),root=el('div');
+  const compact=nativeLinks()&&kind==='analytics.read';if(compact)root.classList.add('lc9-ux-analytics');
   let preset=reportSelection?.preset||'month';
   const unitId=reportSelection?.unit_id;
   unit.querySelector('select').value=(unitId===''&&d.all||d.units.some(x=>x.id===unitId))?unitId:d.default_unit;
@@ -897,14 +899,98 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(native){evidence.replaceChildren(empty('Проверка исходных записей…'));sub.replaceChildren()}
     let r;try{r=await api(endpoint)}catch(e){if(native)stale();throw e}
     if(request!==evidenceSerial||serial!==drawSerial)return;
-    const openRow=x=>native?checkedSource(sub,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.state===b.state&&a.included===b.included,back:()=>show(id,offset,selected),stale}):route(sub,x.route);
+    const openRow=x=>native?checkedSource(sub,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.state===b.state&&a.included===b.included&&(!/^(audit|roi)_ux:/.test(id)||['reason','observed','passed','criterion_id','amount_minor','gross_minor','cost_minor'].every(k=>a[k]===b[k])),back:()=>show(id,offset,selected),stale}):route(sub,x.route);
     const n=panel(r.label,el('p','Период основания: '+selected.from+' — '+selected.to+' · '+(d.units.find(u=>u.id===selected.unit_id)?.name||'Всё предприятие'),'muted'),el('p',metricText({...r,availability:'available'})+' · '+r.source),el('p',r.definition),el('p',r.rules,'muted'),table(['Дата','Запись','Сотрудник','Состояние','В расчёте','Основание','Источник'],r.items.map(x=>[x.date,x.label,x.person,x.state,x.included?'Числитель / факт':'Только знаменатель',x.reason,openRow(x)])));
+    n.dataset.uxInsightEvidence=r.id;
+    if(r.money)n.prepend(el('p','Валовой эффект: '+money(r.money.gross_minor,r.money.currency)+' · затраты: '+money(r.money.cost_minor,r.money.currency)+' · чистый: '+money(r.money.net_minor,r.money.currency),'ux-money-summary'));
+    if(r.items.some(x=>Object.hasOwn(x,'amount_minor')))n.append(table(['Запись','Валовой эффект','Затраты','Чистый эффект'],r.items.map(x=>[x.label,money(x.gross_minor,x.currency),money(x.cost_minor,x.currency),money(x.amount_minor,x.currency)])));
     if(r.total>50)n.append(button('Предыдущая страница',()=>show(id,Math.max(0,offset-50),selected)),el('p',(offset+1)+'–'+Math.min(offset+50,r.total)+' из '+r.total),button('Следующая страница',()=>show(id,Math.min(Math.max(0,r.total-1),offset+50),selected)));
     evidence.replaceChildren(n);sub.replaceChildren();if(evidence.isConnected)evidence.scrollIntoView({block:'nearest'});
    };
    const header=panel(focus==='roi'?'Отчёт по экономическому эффекту':kind==='center.read'?'Оперативный обзор':kind==='analytics.read'?'Аналитика за период':'Дерево показателей',el('p','Дата среза: '+data.day+' · '+s.from+' — '+s.to+' · '+(d.units.find(u=>u.id===s.unit_id)?.name||'Всё предприятие')),el('p','Отдельные показатели используют исходные определения LC7. Недоступные источники не заменяются нулями.','muted'));
    const cards=el('div',undefined,'lc81-grid');
    const groups=new Map();for(const m of metrics){if(!groups.has(m.group))groups.set(m.group,[]);groups.get(m.group).push(m)}
+   // dashAnalytics from 01-dashboard-original/preview/index.html.
+   // Fixed months, teaching records and simulated popups are replaced by
+   // the actual protected center/view and center/evidence projections.
+   function insightButton(label,x,cls=''){
+    const b=button(label,()=>show(x.id),cls);b.dataset.uxInsightId=x.id;b.dataset.count=x.count;b.dataset.value=x.value??'';b.dataset.denominator=x.denominator??'';return b;
+   }
+   function dashAnalytics(host,model){
+    const block=el('div','','ux-audit-analytics');block.dataset.uxAuditAnalytics='';host.append(block);
+    if(!model||model.availability!=='available'){dashPanel(block,'Динамика аудита первого уровня',model?.reason||'Нет данных в разрешённой проекции.');return}
+    if(!model.groups.length){dashPanel(block,'Динамика аудита первого уровня','За выбранный период нет завершённых аудитов в разрешённой области.');return}
+    const tabs=el('div','','ux-analysis-tabs'),body=el('div');block.append(tabs,body);
+    function drawGroup(v){
+     body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.version===v.version_id));
+     if(v.availability!=='available'){dashPanel(body,'Методика '+v.method+' · версия '+v.version,'Нет полной разрешённой проекции ответов этой версии.');return}
+     const grid=el('div','','dash-body-grid');body.append(grid);
+     const trend=dashPanel(grid,'Динамика аудита первого уровня','Доля соответствующих критериев среди всех реально проверенных. Версии не смешиваются; порог не задан.');
+     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 540 175');svg.setAttribute('role','img');svg.setAttribute('aria-label','Динамика выполнения критериев. Точные значения в строке ниже.');
+     const svgNode=(tag,attrs,txt)=>{const a=document.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([k,v])=>a.setAttribute(k,v));if(txt)a.textContent=txt;svg.append(a);return a};
+     const points=v.months,sx=i=>51+i*466/Math.max(1,points.length-1),sy=score=>145-score*1.22;
+     for(const q of [0,50,100]){svgNode('line',{x1:49,x2:519,y1:sy(q),y2:sy(q),stroke:'#dfe7ed'});svgNode('text',{x:3,y:sy(q)+4,fill:'#53657b','font-size':15},q+'%')}
+     points.forEach((v,i)=>{if(v.score===null)return;const prev=points[i-1];if(prev?.score!=null)svgNode('line',{x1:sx(i-1),y1:sy(prev.score),x2:sx(i),y2:sy(v.score),stroke:'#24766b','stroke-width':3});svgNode('circle',{cx:sx(i),cy:sy(v.score),r:5,fill:'#24766b'})});
+     trend.append(svg);
+     const nums=el('div','','dash-trend-nums'),monthLabel=m=>m.slice(5)+'.'+m.slice(0,4);
+     for(const q of points){const b=insightButton('',q);b.append(el('strong',monthLabel(q.month)),el('span',q.score===null?'Нет данных':fmt(q.score)+'% · '+q.passed+'/'+q.observed),el('small',q.count+' аудитов'));nums.append(b)}
+     trend.append(nums,el('p','Аудитов с бинарными наблюдениями: '+v.count+' из '+v.total+' · соответствуют '+v.passed+' из '+v.observed+' критериев.','ux-insight-note'));
+     const pareto=dashPanel(grid,'Частые отклонения','Количество аудитов с ответом «Нет» на критерий; один аудит может содержать несколько отклонений.');
+     for(const q of v.pareto){const b=insightButton('',q,'dash-pareto'),rail=el('i');b.append(el('strong',q.label),el('span',q.count+' из '+q.total));rail.style.width=q.count*100/Math.max(1,q.total)+'%';b.append(rail);pareto.append(b)}
+     if(!v.pareto.length)pareto.append(empty(v.count?'В выбранном срезе нет зарегистрированных отклонений.':'Нет фактических наблюдений.'));
+     const heat=dashPanel(body,'Аудиты по инструкторам','В клетке число завершённых аудитов с бинарными наблюдениями, не число инструктажей. Нажмите клетку для списка.');
+     if(v.people===null)heat.append(empty('Нет разрешённого поимённого среза.'));
+     else if(!v.people.length)heat.append(empty('Нет фактических наблюдений.'));
+     else{
+      const t=el('table','','dash-table dash-heat'),head=el('thead'),h=el('tr');for(const label of ['Инструктор',...points.map(q=>monthLabel(q.month))])h.append(el('th',label));head.append(h);t.append(head);
+      const tb=el('tbody');for(const person of v.people){const tr=el('tr');tr.append(el('th',person.label));for(const q of person.months){const cell=el('td');if(q.count){const b=insightButton(String(q.count),q,'heat-cell');b.style.background=['#e2eeee','#c7e4dc','#9ecfc4'][Math.min(2,q.count-1)];b.setAttribute('aria-label',person.label+' · '+monthLabel(q.month)+' · '+q.count+' аудитов');cell.append(b)}else cell.append(el('span','—'));tr.append(cell)}tb.append(tr)}t.append(tb);const scroll=el('div','','dash-scroll');scroll.tabIndex=0;scroll.setAttribute('aria-label','Аудиты по инструкторам и месяцам');scroll.append(t);heat.append(scroll);
+     }
+     const repeats=dashPanel(body,'Повторные отклонения','Одинаковый критерий у инструктора, по той же операции и редакции, минимум в двух разных связанных фактах инструктажа.');
+     if(v.repeated===null)repeats.append(empty('Нет разрешённого поимённого среза.'));
+     else if(!v.repeated.length)repeats.append(empty(v.count?'Подтверждённых повторений по связанным фактам не зафиксировано.':'Нет фактических наблюдений.'));
+     else for(const q of v.repeated){const b=insightButton('',q,'ux-repeat-row');b.append(el('strong',q.person),el('span',q.criterion),el('small',q.context+' · '+q.fact_count+' разных фактов · '+q.count+' аудитов'+(q.unlinked?' · без связи: '+q.unlinked:'')));repeats.append(b)}
+    }
+    for(const v of model.groups){const b=button(v.method+' · версия '+v.version,()=>drawGroup(v));b.dataset.version=v.version_id;tabs.append(b)}
+    drawGroup(model.groups.find(v=>v.availability==='available'&&v.method==='TWI_L1_APP13')||model.groups.find(v=>v.availability==='available')||model.groups[0]);
+   }
+   function dashRoiBlock(host,model){
+    const block=el('div','','ux-roi-analytics');block.dataset.uxRoiAnalytics='';host.append(block);
+    if(!model){dashPanel(block,'Подтверждённые денежные факты','Нет полной подтверждённой области доступа к денежным источникам.');return}
+    const actual=dashPanel(block,'Подтверждённые денежные факты · валюты не суммируются','Только действующие независимо подтверждённые факты за завершённые периоды целиком в фильтре.');
+    const grid=el('div','','ux-money-grid');actual.append(grid);
+    if(!model.confirmed.length)grid.append(empty('Нет подтверждённых сумм за выбранный период.'));
+    for(const x of model.confirmed){
+     const v=x.money,card=el('div','','ux-money-card'),summary=insightButton('',x,'ux-money-total');
+     summary.append(el('small',v.currency+' · подтверждённых записей: '+v.count),el('strong',money(v.net_minor,v.currency)),el('span','Отрицательных фактов: '+v.negative_count));card.append(summary);
+     const benefit=v.gross_minor,cost=v.cost_minor,net=v.net_minor,min=Math.min(0,benefit,net),max=Math.max(0,benefit,net),range=Math.max(max-min,1),y=n=>100*(n-min)/range;
+     const chart=el('div','','tremor-waterfall');
+     for(const [label,amount,key,from,to] of [['Валовой эффект',benefit,'effect',0,benefit],['Затраты',-cost,'cost',benefit,net],['Чистый эффект',net,'net',0,net]]){
+      const step=button('',()=>show(x.id),'tremor-water-step');step.dataset.roi=key;step.dataset.value=amount;step.dataset.currency=v.currency;
+      const plot=el('span','','tremor-water-plot'),base=el('i','','tremor-water-zero'),fill=el('i','','tremor-water-fill');base.style.bottom=y(0)+'%';fill.style.bottom=y(Math.min(from,to))+'%';fill.style.height=100*Math.abs(to-from)/range+'%';plot.append(base,fill);plot.setAttribute('aria-hidden','true');step.append(plot,el('span',label),el('strong',money(amount,v.currency)));chart.append(step);
+     }card.append(chart);grid.append(card)
+    }
+    const separate=el('div','','dash-body-grid');block.append(separate);
+    for(const [key,title,desc] of [['forecast','Ожидаемый эффект первого года','Текущие годовые сценарии, не сумма за выбранный закрытый период.'],['drafts','Денежные суммы на проверке · не подтверждённый эффект','Черновики фактов полностью в фильтре; не складываются с подтверждённым эффектом.']]){
+     const p=dashPanel(separate,title,desc),xs=model[key];
+     if(xs===null)p.append(empty('Нет надёжной суммы.'));else if(!xs.length)p.append(empty('Нет записей.'));else for(const x of xs){const v=x.money,b=insightButton('',x,'ux-money-total');b.append(el('small',v.currency+' · '+v.count+' записей'),el('strong',money(v.net_minor,v.currency)),el('span','Валовой: '+money(v.gross_minor,v.currency)+' · затраты: '+money(v.cost_minor,v.currency)));p.append(b)}
+    }
+    const comparisons=el('div','','dash-body-grid');block.append(comparisons);
+    function signedRows(title,basis,xs){
+     const p=dashPanel(comparisons,title,basis);if(xs===null){p.append(empty('Нет данных.'));return}if(!xs.length){p.append(empty('Нет подтверждённых фактов.'));return}
+     for(const c of new Set(xs.map(x=>x.currency))){
+      const group=xs.filter(x=>x.currency===c),max=Math.max(1,...group.map(x=>Math.abs(x.money.net_minor)));p.append(el('h3',c));
+      for(const x of group){const b=insightButton('',x,'ux-signed-row'),rail=el('span','','ux-signed-track'),fill=el('i'),v=x.money.net_minor;fill.style.width=50*Math.abs(v)/max+'%';fill.className=v<0?'negative':'positive';rail.append(fill);rail.setAttribute('aria-hidden','true');const title=el('span','','ux-value-line');title.append(el('strong',x.label),el('span',money(v,c)));b.append(title,rail,el('small',x.count+' фактов'));p.append(b)}
+     }
+    }
+    signedRows('Динамика чистого факта','По месяцу окончания подтверждённого периода; пропуск не означает нулевую экономию.',model.timeline);
+    signedRows('Сравнение подразделений','Единая шкала в пределах каждой валюты.',model.units);
+    const causes=dashPanel(block,'Причины недостижения денежной цели','Только сопоставимые цели с зафиксированным недостижением; неразобранная причина отдельно.');
+    if(!model.causes.length)causes.append(empty('Нет таких целей в выбранном периоде.'));
+    for(const c of new Set(model.causes.map(x=>x.currency))){
+     const xs=model.causes.filter(x=>x.currency===c),max=Math.max(1,...xs.map(x=>x.shortfall_minor));causes.append(el('h3',c));
+     for(const x of xs){const b=insightButton('',x,'dash-pareto'),rail=el('i');b.append(el('strong',x.label),el('span',money(x.shortfall_minor,c)+' · '+x.count+' целей'));rail.style.width=100*x.shortfall_minor/max+'%';b.append(rail);causes.append(b)}
+    }
+   }
    const addMonthlyCharts=()=>{
      const openMonth=(month,id)=>{
       const b=bounds(month),selected={...s,from:b.from>s.from?b.from:s.from,to:b.to<s.to?b.to:s.to};
@@ -916,9 +1002,15 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       requestAnimationFrame(()=>{if(h.isConnected)localChart(h,labels,series,{onClick:(i,j)=>{if(h.isConnected)void run(()=>drill(i,j))}})});
      };
      if(Array.isArray(data.cohortMonths)&&!data.cohortMonths.length)header.append(panel('Назначения обучения по месяцам когорты',empty('За выбранный период нет назначений обучения.')));
-     if(data.cohortMonths?.length){const x=data.cohortMonths;addChart('Назначения обучения по месяцам когорты',x.map(r=>r.id),[{name:'Назначено',data:x.map(r=>r.assignments)},{name:'Завершено из назначенных',data:x.map(r=>r.completed)}],['Месяц','Назначено','Завершено'],x.map(r=>[r.id,r.assignments,r.completed]),['training_assigned','training_completed'])}
-     if(Array.isArray(data.auditMonths)&&!data.auditMonths.length)header.append(panel('Факты аудита L1',empty('За выбранный период нет фактических аудитов L1.')));
-     if(data.auditMonths?.length){const x=data.auditMonths;addChart('Факты аудита L1',x.map(r=>r.id),[{name:'Аудиты',data:x.map(r=>r.count)}],['Месяц','Аудиты'],x.map(r=>[r.id,r.count]),['audit_count'])}
+     if(data.cohortMonths?.length){const x=data.cohortMonths;
+      if(compact&&focus!=='roi'){
+       const p=dashPanel(header,'Назначения обучения по месяцам когорты','Назначено и завершено из назначенных: текущий статус когорты, не исторический срез факта. Общая количественная шкала.'),max=Math.max(1,...x.map(r=>r.assignments));
+       for(const r of x){const line=el('div','','ux-cohort-line'),label=el('div','','ux-value-line'),track=el('span','','ux-cohort-track'),a=button('Назначено · '+r.assignments,()=>openMonth(r.id,'training_assigned'),'ux-cohort-number'),b=button('Завершено · '+r.completed,()=>openMonth(r.id,'training_completed'),'ux-cohort-number');label.append(el('strong',r.id),a,b);
+        for(const [n,k] of [[r.assignments,'plan'],[r.completed,'fact']]){const i=el('i',undefined,k);i.style.width=100*n/max+'%';track.append(i)}track.setAttribute('aria-hidden','true');line.append(label,track);p.append(line)}
+      }else addChart('Назначения обучения по месяцам когорты',x.map(r=>r.id),[{name:'Назначено',data:x.map(r=>r.assignments)},{name:'Завершено из назначенных',data:x.map(r=>r.completed)}],['Месяц','Назначено','Завершено'],x.map(r=>[r.id,r.assignments,r.completed]),['training_assigned','training_completed'])
+     }
+     if(Array.isArray(data.auditMonths)&&!data.auditMonths.length&&!(compact&&data.audit_insights))header.append(panel('Факты аудита L1',empty('За выбранный период нет фактических аудитов L1.')));
+     if(data.auditMonths?.length&&!(compact&&data.audit_insights?.groups?.some(g=>g.availability==='available'))){const x=data.auditMonths;addChart('Факты аудита L1',x.map(r=>r.id),[{name:'Аудиты',data:x.map(r=>r.count)}],['Месяц','Аудиты'],x.map(r=>[r.id,r.count]),['audit_count'])}
    };
    if(kind==='center.read'){
     const primary=['twi_first','training_overdue','skill_coverage','audit_count','actions_overdue','effect_pending','lc83_familiarization_coverage','lc83_familiarization_overdue'];
@@ -938,12 +1030,13 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     header.append(attention);addMonthlyCharts();
    }else{
     if(kind==='analytics.read'){
-     if(focus!=='roi')addMonthlyCharts();
+     if(focus!=='roi'){if(compact)dashAnalytics(header,data.audit_insights);addMonthlyCharts()}
      if(focus!=='roi'&&data.auditGroups?.length)header.append(panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—']))));
-     if(data.currencies!==null&&(!nativeLinks()||focus==='roi'))header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
+     if(compact&&focus==='roi')dashRoiBlock(header,data.roi_insights);
+     if(!(compact&&focus==='roi')&&data.currencies!==null&&(!nativeLinks()||focus==='roi'))header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
     }
-    if(focus==='roi'&&Array.isArray(data.draft_currencies))header.append(panel('Денежные суммы на проверке · не подтверждённый эффект',data.draft_currencies.length?table(['Валюта','Черновиков','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.draft_currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За выбранный период нет денежных фактов на проверке')));
-    if(focus==='roi'&&data.currencies===null)header.append(panel('Подтверждённые денежные факты',empty('Итоги недоступны: нет полного подтверждённого доступа к источникам. Не заменяются нулём.')));
+    if(focus==='roi'&&!compact&&Array.isArray(data.draft_currencies))header.append(panel('Денежные суммы на проверке · не подтверждённый эффект',data.draft_currencies.length?table(['Валюта','Черновиков','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.draft_currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За выбранный период нет денежных фактов на проверке')));
+    if(focus==='roi'&&!compact&&data.currencies===null)header.append(panel('Подтверждённые денежные факты',empty('Итоги недоступны: нет полного подтверждённого доступа к источникам. Не заменяются нулём.')));
     if(focus==='roi')header.append(el('p','Годовой сценарий и техническая проверка не являются денежным фактом. Итоги включают только действующие независимо подтверждённые факты за закрытые периоды.','muted'));
     for(const [name,items] of groups)header.append(panel(name,metricTable(items,show)));
     if(kind==='metrics.read'){
@@ -962,7 +1055,13 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   }
   const choosePreset=key=>async()=>{if(!discard())return;preset=key;const b=presetBounds(d.day,key);from.querySelector('input').value=b.from;to.querySelector('input').value=b.to;await draw()};
   for(const field of [unit,from,to])field.querySelector('input,select').addEventListener('change',()=>{if(!discard()){const saved=reportSelection;if(saved){unit.querySelector('select').value=saved.unit_id;from.querySelector('input').value=saved.from;to.querySelector('input').value=saved.to}return}if(field!==unit)preset='custom';drawSerial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить» для общего обзора.'));saveSelection()});
-  root.append(panel('Область и период',el('p','Единая область для дашборда, аналитики, подробных отчётов и дерева показателей.','muted'),unit,from,to,button('Месяц',choosePreset('month')),button('Квартал',choosePreset('quarter')),button('Год',choosePreset('year')),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
+  if(compact){
+   const controls=el('div','','ux-analysis-controls'),presets=el('div','','ux-analysis-tabs');
+   for(const [key,label] of [['month','Месяц'],['three','3 месяца'],['six','6 месяцев'],['quarter','Квартал'],['year','Год']]){
+    const b=button(label,async()=>{await choosePreset(key)();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))});b.dataset.period=key;b.setAttribute('aria-pressed',String(key===preset));presets.append(b)
+   }
+   controls.append(unit,from,to);root.append(panel('Область и период',el('p','Единый точный срез аналитики и подробных отчётов.','muted'),controls,presets,button('Обновить',async()=>{if(discard()){await draw();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))}},'primary')),out);
+  }else root.append(panel('Область и период',el('p','Единая область для дашборда, аналитики, подробных отчётов и дерева показателей.','muted'),unit,from,to,button('Месяц',choosePreset('month')),button('Квартал',choosePreset('quarter')),button('Год',choosePreset('year')),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
   await draw();return root;
  }
 
@@ -1014,11 +1113,12 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  }
  async function roiCard(host,id,focus=null,back=null){
   if(!discard())return;const d=await api(query('roi/detail',{id}));
-  const chosen=focus?.fact_id?d.facts.find(x=>x.id===focus.fact_id):null;
+  const chosen=focus?.fact_id?d.facts.find(x=>x.id===focus.fact_id):null,chosenTarget=focus?.target_id?d.targets.find(x=>x.id===focus.target_id):null;
+  if(focus?.target_id&&!chosenTarget)throw Error('Денежная цель изменилась. Обновите отчёт.');
   if(focus?.fact_id&&(!chosen||focus.fact_rev!==undefined&&chosen.rev!==focus.fact_rev||focus.effect_rev!==undefined&&d.rev!==focus.effect_rev||focus.mode==='review'&&!chosen.cap.confirm||focus.mode==='mine'&&chosen.state!=='draft'))throw Error('Денежный факт изменился. Обновите очередь или отчёт.');
   const sub=el('div'),n=panel(d.title,el('p',d.status+' · '+d.currency+' · '+(d.owner||'—')+' · контроль '+d.review_due),route(sub,d.source,'Открыть исходный документ / мероприятие'));
   if(back)n.append(button('Вернуться к очереди',back));
-  const factLinks=new Map();
+  const factLinks=new Map(),targetLinks=new Map();
   const command=(command,fields)=>save('roi/change',{id:d.id,expected_revision:d.rev,command,fields},'Карточка / факт обновлены');
   n.append(panel('Исходный годовой сценарий',el('p',d.plan.basis),resultTable(d.plan.result,d.currency)));
   if(d.actual)n.append(panel(d.actual.current?'Проверенный годовой сценарий':'Прежняя проверка · основания утратили актуальность',el('p',(d.actual.reviewer||'—')+' · '+d.actual.evidence),resultTable(d.actual.result,d.currency),...(d.actual.measurement?[el('p','ФРВ: до '+fmt(d.actual.measurement.before)+' с · после '+fmt(d.actual.measurement.after)+' с · полных циклов '+d.actual.measurement.baselineCount+' / '+d.actual.measurement.improvedCount)]:[])));
@@ -1047,13 +1147,15 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(d.cap.target)targets.append(section('Добавить денежную цель',[date('from','Начало',d.day),date('to','Окончание',d.day),num('target','Чистая цель, '+d.currency,0,0.01),input('basis','Основание')],'Создать цель',f=>command('target',{from:value(f,'from'),to:value(f,'to'),target_minor:Math.round(Number(value(f,'target'))*100),basis:value(f,'basis')})));
   targets.append(d.targets.length?table(['Период','Цель','Полный факт','Отклонение','Состояние','Действия'],d.targets.map(t=>{
    const a=el('div');
-   a.append(button('Подробности',()=>{if(!discard())return;const p=panel('Цель '+t.from+' — '+t.to,el('p',t.basis),el('p',t.complete?'Период полностью покрыт фактами':'Полный факт не сформирован · частично подтверждено '+money(t.partial_minor,d.currency)));if(t.review){p.append(el('p',t.review.cause+' · '+t.review.note+(t.review.current?'':' · основание устарело')));if(t.review.route)p.append(route(sub,t.review.route))}hostSet(sub,p)}));
+   const details=()=>{if(!discard())return;const p=panel('Цель '+t.from+' — '+t.to,el('p',t.basis),el('p',t.complete?'Период полностью покрыт фактами':'Полный факт не сформирован · частично подтверждено '+money(t.partial_minor,d.currency)));if(t.review){p.append(el('p',t.review.cause+' · '+t.review.note+(t.review.current?'':' · основание устарело')));if(t.review.route)p.append(route(sub,t.review.route))}hostSet(sub,p)};
+   a.dataset.moneyTarget=t.id;targetLinks.set(t.id,{a,details});a.append(button('Подробности',details));
    if(t.cap.cancel)a.append(button('Отменить цель',()=>{if(discard())hostSet(sub,panel('Отмена цели',form([input('reason','Основание')],'Отменить',f=>command('target.cancel',{target_id:t.id,reason:value(f,'reason')}))))}));
    if(t.cap.review)a.append(button('Разобрать отклонение',()=>{if(discard())hostSet(sub,panel('Разбор отклонения',form([pick('cause','Причина',Object.entries(d.causes)),input('note','Решение'),pick('action_id','Связанное мероприятие',opts(d.target_actions,'label'),'',false)],'Зарегистрировать разбор',f=>command('target.review',{target_id:t.id,signature:t.signature,cause:value(f,'cause'),note:value(f,'note'),action_id:value(f,'action_id')||null}))))}));
    return [t.from+' — '+t.to,money(t.target_minor,d.currency),money(t.actual_minor,d.currency),money(t.delta_minor,d.currency),t.status,a];
   })):empty());
   n.append(facts,targets,assistant({type:'roi',id}),sub);hostSet(host,n);
   if(chosen){const selected=factLinks.get(chosen.id);selected?.basis();selected?.a.scrollIntoView({block:'nearest'});}
+  if(chosenTarget){const selected=targetLinks.get(chosenTarget.id);selected?.details();selected?.a.scrollIntoView({block:'nearest'});}
  }
  async function moneyQueue(host,mode,offset=0){
   if(!discard())return;
@@ -1083,7 +1185,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(user.lc9&&user.permissions.includes('roi.detail')&&user.permissions.includes('analytics.read'))n.append(button('Отчёт по экономическому эффекту',async()=>{
    if(!discard())return;
    const r=await report('analytics.read','roi');
-   if(roiDetailedReport)r.firstElementChild.after(await roiDetailedReport(r.lc81ReportScope));
+   if(roiDetailedReport)r.append(await roiDetailedReport(r.lc81ReportScope));
    hostSet(host,r);
   }));
   n.append(items.length?table(['Карточка','Валюта','Метод','Срок проверки','Состояние','Действия'],items.map(r=>[r.title,r.currency,r.method==='time'?'По времени':'Прямой',r.review_due,r.display_state||state[r.state]||r.state,r.can_detail?button('Открыть эффект',()=>roiCard(host,r.id)):'Только реестр'])):empty(),host);

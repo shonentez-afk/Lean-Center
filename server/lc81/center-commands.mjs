@@ -16,13 +16,13 @@ import {matchesRoleKind} from '../../src/modules/master-data/role-matching.js';
 import {centerProjection,personUnit} from '../../src/modules/training/center-overview.js';
 import {centerAttention,scopedAttention} from '../../src/modules/training/center-attention.js';
 import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modules/training/metric-catalog.js';
-import {annualAuditCoverage} from '../../src/modules/training/audit-analytics.js';
+import {annualAuditCoverage,auditRegistry,summarizeAudits} from '../../src/modules/training/audit-analytics.js';
 import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
 import {isCurrentStandard,practicalMethods} from '../../src/modules/training/domain.js';
 import {qualityOptions,taskReviewCanDecide,taskReviewReviewerAuthorized} from './quality-commands.mjs';
 import {taskResultReview,reviewedTaskIds} from '../../src/modules/training/task-ownership.js';
-import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus} from '../../src/modules/effect/domain.js';
-import {draftCurrencyTotals} from '../../src/modules/effect/reporting.js';
+import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus,calculateEffect,factNet} from '../../src/modules/effect/domain.js';
+import {draftCurrencyTotals,economicReport} from '../../src/modules/effect/reporting.js';
 import {historyAllowed,isHistoricalRC1} from './rc1-history.mjs';
 import {evaluationAccess} from './sop-evaluation-commands.mjs';
 import {programResource,personWorkResource,scheduleResource,trainingAssignmentResource,assessmentResource,auditResource,selfResource,developmentResource,taskResource} from './read-policy.mjs';
@@ -433,9 +433,128 @@ function buildProjection(db,a,k,scope){
  });
  return {options,p,metrics,can,full,scope};
 }
+// UX-3: visual reports are projections of the existing authorized cohort.
+// Evidence keys are rebuilt from live groups on every drill-down.
+const insightKey=(prefix,...parts)=>prefix+':'+parts.map(x=>encodeURIComponent(String(x??''))).join(':');
+function insightDetail(catalog,id,label,definition,source,evidence,extra={}){
+ const row={id,label,definition,rules:definition,basis:'event',source,value:evidence.length,denominator:null,evidence,...extra};
+ catalog.set(id,row);
+ return {id,count:evidence.length,value:row.value,denominator:row.denominator,...(row.money?{money:row.money}:{})};
+}
+function monthKeys(from,to){
+ const start=Number(from.slice(0,4))*12+Number(from.slice(5,7))-1,end=Number(to.slice(0,4))*12+Number(to.slice(5,7))-1;
+ if(end-start>=24)return null;
+ return Array.from({length:end-start+1},(_,i)=>{const n=start+i;return String(Math.floor(n/12)).padStart(4,'0')+'-'+String(n%12+1).padStart(2,'0')});
+}
+function auditInsightProjection(db,a,b){
+ const details=new Map(),unavailable=(availability,reason)=>({view:{availability,reason,groups:[]},details});
+ const metric=b.metrics.find(x=>x.id==='audit_count');
+ if(!metric||metric.availability==='restricted')return unavailable('restricted','Нет полной области чтения источников аудитов.');
+ const months=monthKeys(b.scope.from,b.scope.to);if(!months)return unavailable('range','Для графика выберите период не более 24 календарных месяцев. Полный отчёт остаётся доступен.');
+ const source=new Map(metric.evidence.map(e=>[e.options?.auditId,e]));
+ const registry=auditRegistry(db).filter(r=>source.has(r.id));
+ if(source.size!==metric.value||registry.length!==source.size)return unavailable('restricted','Состав исходной выборки не подтверждён.');
+ const groups=[];
+ for(const versionId of new Set(registry.map(x=>x.version_id))){
+  const audits=registry.filter(x=>x.version_id===versionId),method=audits[0].method_code,version=audits[0].version_no;
+  const group={version_id:versionId,method,version,availability:'restricted'};groups.push(group);
+  // A legacy archive route does not authorize the native response register.
+  if(audits.some(x=>recordAccess(db,a,'audit',x.id)?.type!=='audit'))continue;
+  const result=summarizeAudits(db,{versionId,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id});
+  const ids=new Set(audits.map(x=>x.id));
+  if(result.audits.length!==ids.size||result.audits.some(x=>!ids.has(x.id)))continue;
+  const scores=new Map(audits.map(r=>[r.id,{observed:Number(r.observed??0),passed:Number(r.passed??0)}]));
+  if([...scores.values()].some(q=>!Number.isSafeInteger(q.observed)||!Number.isSafeInteger(q.passed)||q.observed<0||q.passed<0||q.passed>q.observed))continue;
+  const sum=(rs,k)=>rs.reduce((n,r)=>n+scores.get(r.id)[k],0);
+  if(sum(audits,'observed')!==result.stats.observed||sum(audits,'passed')!==result.stats.yes)continue;
+  const checked=audits.filter(x=>scores.get(x.id).observed>0),byId=new Map(checked.map(r=>[r.id,r]));
+  const criteria=new Map(result.criteria.map(q=>[q.id,q]));
+  const negative=rows(db,`SELECT r.audit_id,r.criterion_id FROM audit_response r JOIN audit_session a ON a.id=r.audit_id WHERE a.state='final' AND a.version_id=? AND substr(a.observed_at,1,10) BETWEEN ? AND ? AND r.response='no'`,[versionId,b.scope.from,b.scope.to]).filter(q=>byId.has(q.audit_id)&&criteria.has(q.criterion_id));
+  const evidenceFor=(rs,criterion=null)=>rs.map(r=>{const q=scores.get(r.id);return {...source.get(r.id),observed:q.observed,passed:q.passed,criterion_id:criterion,reason:(criterion?'Не выполнен критерий: '+criteria.get(criterion).question+' · ':'')+'Соответствуют '+q.passed+' из '+q.observed+' проверенных критериев'}});
+  const item=(kind,key,label,rs,definition,extra={},criterion=null)=>insightDetail(details,insightKey('audit_ux',versionId,kind,key),label,definition,'auditRegistry → summarizeAudits',evidenceFor(rs,criterion),extra);
+  const monthly=months.map(month=>{
+   const rs=checked.filter(r=>r.observed_at.slice(0,7)===month),observed=sum(rs,'observed'),passed=sum(rs,'passed');
+   return {month,observed,passed,score:observed?100*passed/observed:null,...item('month',month,'Аудиты L1 · '+month,rs,'Числитель — соответствующие критерии, знаменатель — все фактически проверенные критерии той же версии.',{value:passed,denominator:observed})};
+  });
+  const forCriterion=id=>[...new Set(negative.filter(q=>q.criterion_id===id).map(q=>q.audit_id))].map(id=>byId.get(id));
+  const pareto=result.criteria.map(q=>({criterion_id:q.id,position:q.position,label:q.question,rs:forCriterion(q.id)})).filter(q=>q.rs.length).sort((a,b)=>b.rs.length-a.rs.length||a.position-b.position).slice(0,5).map(q=>({criterion_id:q.criterion_id,label:q.label,position:q.position,total:checked.length,...item('criterion',q.criterion_id,q.label,q.rs,'Число отдельных завершённых аудитов с ответом «Нет» на этот критерий, из '+checked.length+' аудитов с бинарными наблюдениями.',{},q.criterion_id)}));
+  const names=new Map([...new Set(checked.map(r=>r.mentor_id))].map(id=>[id,name(a,id)])),readableNames=[...names.values()].every(Boolean);
+  const people=readableNames?[...names].sort((a,b)=>a[1].localeCompare(b[1],'ru')||a[0].localeCompare(b[0])).map(([person_id,label])=>({person_id,label,months:months.map(month=>{
+   const rs=checked.filter(r=>r.mentor_id===person_id&&r.observed_at.slice(0,7)===month);
+   return {month,...item('person_month',person_id+':'+month,label+' · '+month,rs,'Завершённые аудиты с зарегистрированными бинарными наблюдениями, не число проведённых инструктажей.')};
+  })})):null;
+  // Preserve the approved recurrence definition, at least two DIFFERENT
+  // linked instruction facts, same mentor/operation/revision/criterion.
+  const repeated=readableNames?result.repeated.slice(0,6).map(x=>{
+   const [personId,operationId,revisionId,criterionId]=x.context;
+   const rs=forCriterion(criterionId).filter(r=>r.mentor_id===personId&&r.operation_id===operationId&&r.standard_revision_id===revisionId);
+   if(!criteria.has(criterionId)||!names.has(personId)||rs.length!==x.negativeReports)return null;
+   const label=names.get(personId)+' · '+criteria.get(criterionId).question;
+   return {label,person:names.get(personId),criterion:criteria.get(criterionId).question,context:rs[0]?.sop_title||'СОП',fact_count:x.factCount,unlinked:x.unlinked,...item('repeat',x.key,label,rs,'Повтор по одному инструктору, операции, редакции и критерию: '+x.factCount+' разных связанных фактов инструктажа. Отчётов: '+rs.length+'; без точной связи: '+x.unlinked+'.',{},criterionId)};
+  }).filter(Boolean):null;
+  Object.assign(group,{availability:'available',count:checked.length,total:audits.length,observed:result.stats.observed,passed:result.stats.yes,months:monthly,pareto,people,repeated});
+ }
+ return {view:{availability:'available',groups},details};
+}
+const safeMinor=n=>Number.isSafeInteger(n);
+function moneyGroup(entries,currency){
+ const total={currency,count:entries.length,gross_minor:0,cost_minor:0,net_minor:0,negative_count:0};
+ for(const r of entries){if(r.currency!==currency||![r.gross_minor,r.cost_minor,r.amount_minor].every(safeMinor)||r.gross_minor-r.cost_minor!==r.amount_minor)return null;
+  total.gross_minor+=r.gross_minor;total.cost_minor+=r.cost_minor;total.net_minor+=r.amount_minor;if(r.amount_minor<0)total.negative_count++;
+  if(![total.gross_minor,total.cost_minor,total.net_minor].every(safeMinor))return null;
+ }
+ return total;
+}
+function roiInsightProjection(db,a,b,economics=null){
+ const details=new Map(),unavailable=()=>({view:null,details:new Map()});
+ const permitted=id=>b.metrics.some(m=>m.id===id&&m.availability!=='restricted');
+ if(!b.full(PER_SOURCE.roi)||!['effect_facts','effect_pending','effect_drafts'].every(permitted))return unavailable();
+ economics=economics||effectOverview(db,{day:a.day,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id});
+ if(!economics.effects.every(e=>recordAccess(db,a,'roi',e.id)))return unavailable();
+ const byMetric=id=>new Map(b.metrics.find(m=>m.id===id).evidence.map(e=>[e.key,e]));
+ const confirmedSource=byMetric('effect_facts'),draftSource=byMetric('effect_drafts');
+ const facts=economics.facts.filter(f=>f.eligible),drafts=economics.draftRows.filter(f=>f.period_from>=b.scope.from&&f.period_to<=b.scope.to);
+ const exactFact=(f,source)=>source.get(f.id)?.options?.id===f.effect.id;
+ if(facts.length!==confirmedSource.size||facts.some(f=>!exactFact(f,confirmedSource))||drafts.some(f=>!exactFact(f,draftSource)))return unavailable();
+ const factRow=(f,source)=>({...source.get(f.id),currency:f.effect.currency,gross_minor:f.gross_minor,cost_minor:f.recurring_minor+f.investment_minor,amount_minor:factNet(f),reason:'Денежный факт · '+f.period_from+' — '+f.period_to});
+ const confirmed=facts.map(f=>factRow(f,confirmedSource)),pending=drafts.map(f=>factRow(f,draftSource));
+ const forecast=economics.effects.filter(e=>e.state==='active').map(e=>{
+  const input=JSON.parse(e.plan_json),plan=calculateEffect(e.method,input),gross=Math.round(plan.annualBenefit*100),cost=Math.round((input.annualCost+input.investment)*100);
+  return {key:e.id,label:e.title,unitId:e.unit_id,personId:e.owner_id,date:e.review_due,state:'Плановый сценарий',included:true,page:'roi',options:{id:e.id},currency:e.currency,gross_minor:gross,cost_minor:cost,amount_minor:gross-cost,reason:'Сценарий первого года, не денежный факт'};
+ });
+ const groups=(entries,kind,label,definition,keyFn=()=>'',labelFn=()=>label)=>{
+  const by=new Map();
+  for(const r of entries){const key=JSON.stringify([r.currency,keyFn(r)]);if(!by.has(key))by.set(key,[]);by.get(key).push(r)}
+  const out=[],local=new Map();
+  for(const [key,rs] of by){
+   const [currency,k]=JSON.parse(key),money=moneyGroup(rs,currency),title=labelFn(k);
+   if(!money||!title||rs.some(r=>!evidenceOK(db,a,r)))return null;
+   out.push({currency,key:k,label:title,...insightDetail(local,insightKey('roi_ux',kind,currency,k),title+' · '+currency,definition,'effectOverview → '+kind,rs,{money})});
+  }
+  for(const [id,value] of local)details.set(id,value);
+  return out.sort((a,b)=>a.currency.localeCompare(b.currency)||a.key.localeCompare(b.key));
+ };
+ const actual=groups(confirmed,'confirmed','Подтверждённые денежные факты','Действующие независимо подтверждённые факты целиком в выбранном завершённом периоде. Валюты не суммируются.');
+ const waiting=groups(pending,'draft','Денежные факты на подтверждении','Черновики денежных фактов целиком в фильтре. Не входят в подтверждённый итог.');
+ const planned=groups(forecast,'forecast','Ожидаемый эффект первого года','Текущие действующие годовые сценарии; суммы округлены до сотых долей валюты. Это не прогноз на выбранный закрытый период и не подтверждённая экономия.');
+ const reconciles=(xs,ys)=>xs!==null&&xs.length===ys.length&&ys.every(v=>xs.some(x=>x.currency===v.currency&&x.money.count===v.count&&x.money.gross_minor===v.gross&&x.money.cost_minor===v.recurring+v.investment&&x.money.net_minor===v.net));
+ if(!reconciles(actual,economics.currencies)||!reconciles(waiting,draftCurrencyTotals(economics,b.scope)))return unavailable();
+ const timeline=groups(confirmed,'month','Динамика чистого факта','Факты группируются по последнему дню их закрытого периода; не распределяются между месяцами.',r=>r.date.slice(0,7),k=>k);
+ const units=groups(confirmed,'unit','Чистый факт по подразделениям','Точные подразделения карточек подтверждённых фактов.',r=>r.unitId,k=>a.read('org.read',k)?.data?.name??null);
+ const canonical=economicReport(economics),causes=[];
+ for(const v of canonical.causes){
+  const targets=economics.targets.filter(t=>!t.cancel&&t.record.state==='active'&&t.shortfall&&t.record.currency===v.currency&&(t.currentReview?t.review.p.cause:'unreviewed')===v.cause);
+  if(targets.length!==v.count||targets.reduce((n,t)=>n-t.delta,0)!==v.shortfall)return unavailable();
+  const rs=targets.map(t=>({key:t.id,label:t.record.title,unitId:t.record.unit_id,personId:t.record.owner_id,date:t.to,state:t.status,included:true,page:'roi',options:{id:t.record.id,targetId:t.id},reason:v.label+' · период '+t.from+' — '+t.to+' · недостижение '+(-t.delta/100).toLocaleString('ru-RU')+' '+v.currency}));
+  if(rs.some(r=>!evidenceOK(db,a,r)))return unavailable();
+  causes.push({currency:v.currency,label:v.label,shortfall_minor:v.shortfall,...insightDetail(details,insightKey('roi_ux','cause',v.currency,v.cause),v.label+' · '+v.currency,'Только сопоставимые цели с установленным недостижением; неразобранные причины отдельно.','economicReport → periodTargets',rs)});
+ }
+ return {view:{confirmed:actual,drafts:waiting,forecast:planned,timeline,units,causes},details};
+}
 export function centerWorkspace(db,a,k,scope){
  const b=buildProjection(db,a,k,scope),{p,metrics,can,full}=b,available=id=>metrics.some(m=>m.id===id&&m.availability!=='restricted');
  const out={day:a.day,scope,metrics:metrics.map(({evidence,...m})=>m),relations:METRIC_RELATIONS.filter(([from,to])=>metrics.some(m=>m.id===from)&&metrics.some(m=>m.id===to)).map(([from,to,kind])=>({from,to,kind,label:RELATION_LABELS[kind]})),cohortMonths:available('training_assigned')&&available('training_completed')?p.cohortMonths:null,auditMonths:available('audit_count')?p.auditMonths:null,auditGroups:available('audit_count')?p.auditGroups:null,currencies:null,draft_currencies:null,annual:null,attention:[]};
+ if(k==='analytics.read'&&isCleanLc9(db))out.audit_insights=auditInsightProjection(db,a,b).view;
  if(k!=='metrics.read'&&can(PER_SOURCE.training)){
   const candidates=activityAssignments(db,scope.unit_id?'o.unit_id=?':'',scope.unit_id?[scope.unit_id]:[]);
   out.training_activity=nativeActivity(db,a,scope.from,scope.to,candidates,true);
@@ -446,7 +565,7 @@ export function centerWorkspace(db,a,k,scope){
   const economics=effectOverview(db,{day:a.day,from:scope.from,to:scope.to,unitId:scope.unit_id});
   if(economics.effects.every(e=>recordAccess(db,a,'roi',e.id))){
    out.currencies=p.currencies;
-   try{out.draft_currencies=draftCurrencyTotals(economics,scope)}catch(e){throw new PilotError(422,String(e.message))}
+   try{out.draft_currencies=draftCurrencyTotals(economics,scope);if(k==='analytics.read'&&isCleanLc9(db))out.roi_insights=roiInsightProjection(db,a,b,economics).view}catch(e){throw new PilotError(422,String(e.message))}
   }
  }
  if(can(['authorization.read','audit.read','audit.detail','person.read_basic'])){
@@ -476,7 +595,19 @@ export function centerWorkspace(db,a,k,scope){
 }
 export function metricEvidence(db,a,k,scope,id,offset=0){
  must(Number.isSafeInteger(offset)&&offset>=0,400,'Неверная страница');
- const b=buildProjection(db,a,k,scope),m=b.metrics.find(x=>x.id===id);
+ const b=buildProjection(db,a,k,scope);
+ if(k==='analytics.read'&&isCleanLc9(db)&&typeof id==='string'&&(id.startsWith('audit_ux:')||id.startsWith('roi_ux:'))){
+  const p=id.startsWith('audit_ux:')?auditInsightProjection(db,a,b):roiInsightProjection(db,a,b),m=p.details.get(id);
+  must(p.view&&m,404,'Источники показателя недоступны');
+  const {evidence,...meta}=m;
+  return {...meta,total:evidence.length,offset,items:evidence.slice(offset,offset+50).map(e=>{
+   const row=safeEvidence(db,a,e);
+   if(row.route?.type==='roi'&&e.options.factId)row.route={...row.route,fact_id:e.options.factId};
+   if(row.route?.type==='roi'&&e.options.targetId)row.route={...row.route,target_id:e.options.targetId};
+   return {...row,...(Object.hasOwn(e,'observed')?{observed:e.observed,passed:e.passed,criterion_id:e.criterion_id}:{}),...(e.currency&&Object.hasOwn(e,'amount_minor')?{currency:e.currency,gross_minor:e.gross_minor,cost_minor:e.cost_minor,amount_minor:e.amount_minor}:{})};
+  })};
+ }
+ const m=b.metrics.find(x=>x.id===id);
  must(m&&m.availability!=='restricted',404,'Показатель недоступен');
  return {id:m.id,label:m.label,definition:m.definition,rules:m.rules,basis:m.basis,source:m.source,value:m.value,denominator:m.denominator,total:m.evidence.length,offset,items:m.evidence.slice(offset,offset+50).map(e=>safeEvidence(db,a,e))};
 }

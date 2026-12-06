@@ -1150,6 +1150,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const [loaded]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);
    const operational=await checked(loaded);await ready(page);
    await content.getByRole('heading',{name:'Аналитика за период',exact:true}).waitFor();
+   assert(operational.audit_insights);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
    // LC9 financial detail has exactly one entry point, ROI. The protected
    // shared projection may still serve authorized aggregates and ROI,
    // but the general analytics UI must not expose the financial report.
@@ -1211,7 +1212,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  // source. Baseline-only roles are deliberately not marked transferred.
  async function inspectUxAnnualDashboards(cases,dir){
   assert(dir);await fs.mkdir(dir,{recursive:true});
-  const report={widths:[1440,1024,390,320],screens:[],issues:[]};
+  const report={widths:[1440,1024,390,320],screens:[],analytics:[],issues:[]};
   const save=()=>fs.writeFile(path.join(dir,'ux-annual-layout.json'),JSON.stringify(report,null,2)+'\n');
   try{
    for(const width of report.widths)for(const x of cases){
@@ -1358,6 +1359,55 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       }
      }
      report.screens.push({profile:x.profile,width,transferred:!!x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile),initialStart,layout});await save();
+     // UX-3: exercise the transferred analytics against the same annual
+     // fixture, separately from the 60 dashboard screens and MP baselines.
+     if(['INTERNAL_TRAINER','TWI_PORTAL_HEAD'].includes(x.profile)&&u.workspace_actions.includes('analytics.read')){
+      const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
+      const openPage=async route=>{await showNav();const action=nav.locator('[data-action="'+route+'"]');await openSection(action);await action.click()};
+      const openReport=wait(page,'center/view','GET',{kind:'analytics.read'});await openPage('analytics.read');await checked(await openReport);await ready(page);
+      const load=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
+      const model=analysis.audit_insights;assert(model);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
+      assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' analytics overflow');
+      await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'analytics-'+tag+'.png'),animations:'disabled'});
+      const group=model.groups.find(g=>g.availability==='available'&&g.method==='TWI_L1_APP13')||model.groups.find(g=>g.availability==='available');
+      if(group){
+       assert.equal(group.months.reduce((n,x)=>n+x.observed,0),group.observed);assert.equal(group.months.reduce((n,x)=>n+x.passed,0),group.passed);assert.equal(group.months.reduce((n,x)=>n+x.count,0),group.count);
+       if(group.people)for(const m of group.months)assert.equal(group.people.reduce((n,p)=>n+(p.months.find(q=>q.month===m.month)?.count||0),0),m.count);
+       const selected=[group.months.find(q=>q.count),group.pareto[0],group.people?.flatMap(p=>p.months).find(q=>q.count),group.repeated?.[0]].filter(Boolean);
+       for(const q of selected){
+        const b=content.locator('[data-ux-insight-id="'+q.id+'"]');assert.equal(await b.getAttribute('data-count'),String(q.count));
+        const [r]=await Promise.all([wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);assert.equal(e.value,q.value);assert.equal(e.denominator,q.denominator);
+        if(e.total<=50&&q.denominator!==null){assert.equal(e.items.reduce((n,x)=>n+x.observed,0),q.denominator);assert.equal(e.items.reduce((n,x)=>n+x.passed,0),q.value)}
+        if(q.criterion_id)assert(e.items.every(r=>r.criterion_id===q.criterion_id));await ready(page);
+       }
+      }
+      report.analytics.push({profile:x.profile,width,mode:'operational',availability:model.availability,version_count:model.groups.length,observed:group?.observed??null});await save();
+      if(x.profile==='TWI_PORTAL_HEAD'&&u.workspace_actions.includes('roi.read')){
+       await openPage('roi.read');await ready(page);
+       const reportRequest=wait(page,'center/view','GET',{kind:'analytics.read'});await content.getByRole('button',{name:'Отчёт по экономическому эффекту',exact:true}).click();await checked(await reportRequest);await ready(page);
+       const yearRequest=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const finances=await checked(await yearRequest);await ready(page);
+       assert.equal(await content.locator('[data-ux-roi-analytics]').count(),1);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),0);
+       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' ROI overflow');
+       await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'roi-'+tag+'.png'),animations:'disabled'});
+       const model=finances.roi_insights;if(finances.currencies!==null)assert(model,'Authorized money report must not lose the projection');
+       if(model){
+        for(const v of finances.currencies){const group=model.confirmed.find(x=>x.currency===v.currency);assert(group);assert.equal(group.money.net_minor,v.net);assert.equal(group.money.cost_minor,v.recurring+v.investment);assert.equal(group.money.gross_minor,v.gross)}
+        for(const q of [model.confirmed[0],model.forecast?.[0],model.drafts[0],model.timeline?.[0],model.units?.[0],model.causes[0]].filter(Boolean)){
+         const b=content.locator('[data-ux-insight-id="'+q.id+'"]');assert.equal(await b.getAttribute('data-count'),String(q.count));
+         const [r]=await Promise.all([wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);
+         if(q.money){assert.deepEqual(e.money,q.money);if(e.total<=50)assert.equal(e.items.reduce((n,x)=>n+x.amount_minor,0),q.money.net_minor)}
+         await ready(page);
+         if(q.id.startsWith('roi_ux:confirmed:')&&e.items.length){
+          const first=e.items[0];assert(first.route.fact_id);const row=content.locator('[data-ux-insight-evidence="'+q.id+'"] tbody tr').filter({has:content.getByText(first.label,{exact:true})}).filter({has:content.getByRole('button',{name:'Открыть эффект',exact:true})}).first();
+          const card=wait(page,'roi/detail','GET',{id:first.route.id});await row.getByRole('button',{name:'Открыть эффект',exact:true}).click();await checked(await card);await ready(page);
+          await content.locator('[data-money-fact="'+first.route.fact_id+'"]').waitFor();const back=wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id});await content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click();await checked(await back);await ready(page);
+         }
+        }
+       }
+       report.analytics.push({profile:x.profile,width,mode:'roi',availability:model?'available':'restricted',currencies:model?.confirmed.length??null});await save();
+      }
+      assert.deepEqual(errors,[]);
+     }
      console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,(x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile))?'transferred-candidate':'baseline-only');
     }catch(e){report.issues.push({profile:x.profile,width,error:String(e?.message||e).replaceAll(x.password,'[REDACTED]').slice(0,250)});await save();throw Error('UX annual layout failed: '+tag+'; '+report.issues.at(-1).error)}
     finally{await ctx.close()}

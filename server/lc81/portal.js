@@ -883,7 +883,7 @@ async function openLinkedRecord(host,r,focus=null){
  if(r.type==='rc1_history')return finalUI.historyDetail(host,r.id);
  if(r.type==='frv_report')return finalUI.frvDetail(host,r.id);
  if(['sop_evaluation','weighted_sop'].includes(r.type))return trainingUI.sopEvaluationCard(host,r.type,r.id);
- if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id,r.type==='roi'&&r.fact_id?{fact_id:r.fact_id}:r.type==='schedule'?focus:null);
+ if(['schedule','roi'].includes(r.type))return centerUI.open(host,r.type,r.id,r.type==='roi'&&(r.fact_id||r.target_id)?{fact_id:r.fact_id,target_id:r.target_id}:r.type==='schedule'?focus:null);
  if(r.type==='sop'&&focus?.documentView)return mountSopSheet(host,{mode:'library',id:r.id},{el,button});
  if(r.type==='sop'&&r.review_cycle)return libraryUI.card(host,r.id,'passport',[],false,null,false,r.review_cycle,focus?.onSaved??null,r.review_source_revision??null);
  if(r.type==='sop')return libraryUI.card(host,r.id);
@@ -1239,7 +1239,7 @@ async function render(){
    const data=await api('resources?action=sop.read_effective');if(serial===sequence)$('content').replaceChildren(libraryUI.linked(data.items,page));return;
   }
   if(['center.read','analytics.read','metrics.read'].includes(page)){
-   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read')content.firstElementChild.after(await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9));
+   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read'){const detailed=await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9);if(user.lc9)content.append(detailed);else content.firstElementChild.after(detailed)}
    if(page==='center.read'&&user.permissions.includes('operation.create')&&user.workspace_actions.includes('sop.constructor')){
     const info=await api('library/info?kind=sop');
     if(!info.operations.length){
