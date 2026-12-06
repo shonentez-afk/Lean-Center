@@ -57,6 +57,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
+          npx playwright install --with-deps chromium
           umask 077
           temp="$(mktemp -d "$RUNNER_TEMP/lc9-myplan-XXXXXXXX")"
           trap 'rm -rf -- "$temp"' EXIT
@@ -72,7 +73,18 @@ jobs:
           node --test tests/lc9-demo-matrix-materials.test.mjs
           node .github/qa/lc9-demo-approval-queues.mjs "$demo" "$demo/approval-qa-result.json"
           node .github/qa/lc9-demo-materials.mjs "$demo"
+          node tests/lc9-ux-annual-layout.mjs "$demo" "$RUNNER_TEMP/lc9-ux-evidence"
           git diff --exit-code -- package-lock.json
+      - name: Annual synthetic UX layout evidence (no database or secrets)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LC9-UX1-annual-layout-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/lc9-ux-evidence/*.png
+            ${{ runner.temp }}/lc9-ux-evidence/ux-annual-layout.json
+          if-no-files-found: warn
+          retention-days: 14
   browser-regression:
     if: github.repository == 'shonentez-afk/Lean-Center' && github.ref == 'refs/heads/feature/lc9-ux-transfer'
     runs-on: ubuntu-24.04
@@ -424,7 +436,7 @@ jobs:
       - name: Publish only verified code-only server package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: LC9-MY-PLAN-MP6-linux-x64-${{ github.sha }}
+          name: LC9-UX-candidate-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}/lc9-myplan-delivery/
           if-no-files-found: error
           retention-days: 30

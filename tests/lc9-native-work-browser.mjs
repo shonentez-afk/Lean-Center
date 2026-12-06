@@ -1205,6 +1205,98 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN5_TEMPORARY_PASSWORD_BROWSER_OK',width);
   }finally{await ctx.close()}
  }
+ // UX-1a: separate annual-fixture visual evidence, with live login,
+ // actual exact grant selection and every chart value reconciled to its
+ // source. Baseline-only roles are deliberately not marked transferred.
+ async function inspectUxAnnualDashboards(cases,dir){
+  assert(dir);await fs.mkdir(dir,{recursive:true});
+  const report={widths:[1440,1024,390,320],screens:[],issues:[]};
+  const save=()=>fs.writeFile(path.join(dir,'ux-annual-layout.json'),JSON.stringify(report,null,2)+'\n');
+  try{
+   for(const width of report.widths)for(const x of cases){
+    const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width<=390?844:900}}),page=await ctx.newPage(),errors=[];
+    const tag=x.profile.toLowerCase()+'-'+width;
+    // Do not save failure images of the login form or raw HTTP bodies.
+    page.on('pageerror',e=>errors.push(String(e.message||e).slice(0,200)));page.on('dialog',d=>d.dismiss());
+    try{
+     await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(fixtureSecret(x.password));
+     const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);const {user:u}=await checked(logged);
+     await page.locator('#workspace').waitFor();await ready(page);
+     const profile='LC81_TWI_'+x.profile,content=page.locator('#content'),nav=page.locator('#nav');
+     assert(u.lc9_navigation.profiles.some(p=>p.code===profile),'Requested actual profile is missing');
+     const expectedStart=x.start??(x.profile==='SHIFT_HEAD'?'lc9.shift.read':'center.read');
+     const initialStart=u.lc9_navigation.start;
+     let view=null;
+     if(x.transferred){
+      const choice=u.role_dashboards.find(d=>d.profile===profile);assert(choice,'Live dashboard grant missing');
+      const picker=nav.locator('#lc9-workspace-choice');
+      const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
+      // Use the ordinary menu or the exact workspace switcher for combined
+      // roles; never fabricate the account mode or grant.
+      await showNav();
+      if(await picker.count()&&await picker.locator('option[value="'+choice.grant_id+'"]').count()){
+       await picker.selectOption(choice.grant_id);
+       const opened=wait(page,'center/role-view','GET',{grant_id:choice.grant_id});
+       await nav.getByRole('button',{name:'Открыть пространство',exact:true}).click();view=await checked(await opened);
+      }else{
+       const route=choice.leadership?'lc9.leadership.read':'center.read',action=nav.locator('[data-action="'+route+'"]');
+       await openSection(action);
+       const opened=wait(page,'center/role-view','GET',{grant_id:choice.grant_id});
+       await action.click();view=await checked(await opened);
+      }
+      assert.equal(view.choice.grant_id,choice.grant_id);assert.equal(view.choice.profile,profile);
+      await content.locator('.lc9-ux-dash [data-lc9-role-dashboard]').waitFor();await ready(page);
+      assert.equal(await content.locator('[data-dash-role="'+profile+'"]').count(),1);
+      const chartRows=view.sections.filter(s=>s.unit_breakdown!==undefined&&s.unit_breakdown!==null);
+      for(const section of chartRows){
+       assert.equal(section.unit_breakdown.reduce((n,r)=>n+r.total,0),section.total);
+       for(const st of section.statuses)assert.equal(section.unit_breakdown.reduce((n,r)=>n+r.statuses.find(t=>t.key===st.key).count,0),st.count);
+      }
+      // Reconcile one actual plotted nonzero segment per dashboard.
+      const candidate=chartRows.flatMap(s=>s.unit_breakdown.flatMap(u=>u.statuses.filter(t=>t.count>0).map(t=>({section:s.id,unit:u.id,state:t.key,count:t.count})))).find(r=>r.section!=='approvals');
+      if(candidate){
+       const seg=content.locator('[data-lc9-role-section="'+candidate.section+'"] [data-lc9-ux-unit="'+candidate.unit+'"][data-lc9-ux-state="'+candidate.state+'"]');
+       assert.equal(await seg.count(),1);assert.equal(await seg.getAttribute('data-count'),String(candidate.count));
+      }
+      if(x.profile==='DIRECTOR'){
+       const first=content.locator('.compact-main .compact-primary [data-lc9-role-section]').first();assert.equal(await first.getAttribute('data-lc9-role-section'),'director_approvals');
+       assert.equal(await content.getByRole('heading',{name:'Утверждены, но ещё не введены',exact:true}).count(),1);
+      }
+      if(x.profile==='CHIEF_ENGINEER'){
+       for(const title of ['Сводка главного инженера','СОП по подразделениям','Сроки пересмотра СОП'])assert.equal(await content.getByRole('heading',{name:title,exact:true}).count(),1);
+      }
+     }else{
+      assert.equal(initialStart,expectedStart);
+      await nav.locator('[data-action="'+expectedStart+'"][aria-current="page"]').waitFor({state:'attached'});
+      await content.locator(':scope > *').first().waitFor({state:'visible'});
+     }
+     await ready(page);
+     const layout=await page.evaluate(()=>{
+      const r=document.documentElement,c=document.querySelector('#content'),bounds=c.getBoundingClientRect();
+      return {overflow:Math.max(0,r.scrollWidth-innerWidth),contentWidth:Math.round(bounds.width),documentHeight:r.scrollHeight,heading:document.querySelector('#page-heading h1')?.textContent?.trim()??'',panels:c.querySelectorAll('.dash-panel').length};
+     });
+     assert(layout.overflow<=2,'Page overflow: '+tag);assert(layout.contentWidth>0);assert(layout.heading);
+     assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
+     if(x.transferred)assert(layout.panels>0);
+     await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'top-'+tag+'.png'),animations:'disabled'});
+     await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));await page.screenshot({path:path.join(dir,'bottom-'+tag+'.png'),animations:'disabled'});
+     if(view){
+      const seg=content.locator('[data-lc9-ux-unit][data-lc9-ux-state]').first();
+      if(await seg.count()){
+       const unit=await seg.getAttribute('data-lc9-ux-unit'),state=await seg.getAttribute('data-lc9-ux-state'),count=Number(await seg.getAttribute('data-count')),section=await seg.locator('xpath=ancestor::section[@data-lc9-role-section]').getAttribute('data-lc9-role-section');
+       const [opened]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section,status:state,unit_filter:unit}),seg.click()]);
+       const e=await checked(opened);assert.equal(e.total,count);assert.equal(e.unit_filter,unit);assert(e.items.every(r=>r.unit_id===unit&&r.status===state));
+       await content.locator('[data-lc9-role-evidence="'+section+'"]').waitFor();await ready(page);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
+      }
+     }
+     report.screens.push({profile:x.profile,width,transferred:!!x.transferred,initialStart,layout});await save();
+     console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,x.transferred?'transferred-shell':'baseline-only');
+    }catch(e){report.issues.push({profile:x.profile,width,error:String(e?.message||e).replaceAll(x.password,'[REDACTED]').slice(0,250)});await save();throw Error('UX annual layout failed: '+tag+'; '+report.issues.at(-1).error)}
+    finally{await ctx.close()}
+   }
+   assert.equal(report.screens.length,cases.length*report.widths.length);assert.equal(report.issues.length,0);
+  }finally{await save()}
+ }
  async function inspectRoleMatrix(cases){
   for(const width of [1440,390]){
    const covered=new Set();
@@ -2194,5 +2286,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
