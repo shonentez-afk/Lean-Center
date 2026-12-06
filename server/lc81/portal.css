@@ -396,7 +396,12 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-ux-dash .dash-all{max-width:100%;white-space:normal}
 #shell:has(#content .lc9-ux-dash) .main>.lc81-notice{display:none}
 #shell:has(#content .lc9-ux-dash) #status[data-login-receipt=true]:not(.error){display:none}
-#shell:has(#content .lc9-ux-dash):has(#nav[aria-busy=false]) #save-indicator[data-kind=saved]{display:none}
+/* Keep the actual cloud-save status visible; compact presentation must
+   not remove the confirmation or hide a later failure. */
+#shell:has(#content .lc9-ux-dash) #save-indicator[data-kind=saved]{font-size:11px;line-height:1.2;padding:2px 6px;max-width:100%}
+@media(max-width:620px){
+ #shell:has(#content .lc9-ux-dash) .header-meta #save-indicator[data-kind=saved]{font-size:10px;padding:2px 5px}
+}
 @media(max-width:850px){
  .lc9-ux-dash .exec-hero{grid-template-columns:minmax(0,1fr)}
  .lc9-ux-dash .compact-side>[data-dash-attention]{order:-2}
