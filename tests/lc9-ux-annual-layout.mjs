@@ -9,7 +9,10 @@ import {randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {createNativeWorkBrowser} from './lc9-native-work-browser.mjs';
-import {scenarioVersion,seed,people,units,shifts,trainingPlan,operations} from '../tools/lc9-demo-plan.mjs';
+import {scenarioVersion,seed,people,units,shifts,trainingPlan,operations,controlChain,tasks} from '../tools/lc9-demo-plan.mjs';
+import {pilotSql} from '../server/lc74-store.mjs';
+import {one,rows} from '../src/core/primitives.js';
+import {auditDetails,actionRows} from '../src/modules/training/audit-domain.js';
 import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
 const source=path.resolve(process.argv[2]||''),dir=path.resolve(process.argv[3]||'');
 assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&await fs.realpath(source)===source);
@@ -178,6 +181,97 @@ try{
  const combinedCases=[['demo.head-learner',['LINE_MANAGER','TRAINEE']],['demo.mech-05',['INSTRUCTOR','TRAINEE','SOP_AUTHOR']]].map(([login,profiles])=>{const x=auth(login);return {login:x.login,password:x.password,profiles}});
  const combinedChecks=await visual.inspectUx7CombinedAccounts(combinedCases,dir);
  assert.equal(combinedChecks.length,8);summary.ux7_combined_accounts=combinedChecks;
+ await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
+ // UX-7: use the actual native annual corrective measure whose independent
+ // verification names the exact later positive L1 report. Read the persisted
+ // checkpoint independently to prove criterion and actual session identities.
+ const engineeringTrainer=auth('demo.trainer-engineering'),taskSpec=tasks.find(t=>t.key===controlChain.action);
+ assert(taskSpec&&taskSpec.creator===engineeringTrainer.login&&taskSpec.state==='verified'&&taskSpec.repeatEvidence===controlChain.positiveAudit);
+ const measureRows=store.listResources(engineeringTrainer.args[0],'task.read').filter(t=>t.title==='DEMO '+taskSpec.key);
+ assert.equal(measureRows.length,1);
+ const task=store.taskDetail(...engineeringTrainer.args,measureRows[0].id);
+ assert.equal(task.kind,'corrective');assert.equal(task.state,'verified');assert.equal(task.source_link?.type,'audit');
+ const verifications=task.verification.filter(v=>v.outcome==='effective'&&v.evidence_link?.type==='audit');assert.equal(verifications.length,1);
+ const initialId=task.source_link.id,laterId=verifications[0].evidence_link.id;assert.notEqual(initialId,laterId);
+ const initial=store.qualityDetail(...engineeringTrainer.args,'audit',initialId),subsequent=store.qualityDetail(...engineeringTrainer.args,'audit',laterId);
+ const readFacts=async fn=>{
+  const bytes=await fs.readFile(path.join(root,'data','secure.lc81')),magic=Buffer.from('LC81QA1\n'),off=magic.length+65;
+  assert(bytes.subarray(0,magic.length).equals(magic));assert.equal(bytes.subarray(magic.length,off).toString(),createHash('sha256').update(bytes.subarray(off)).digest('hex')+'\n');
+  const {SQL}=await pilotSql(),db=new SQL.Database(bytes.subarray(off));
+  try{assert(one(db,"SELECT id FROM org_unit WHERE parent_id IS NULL AND code='LC9-DEMO' AND archived=0"),'Not synthetic enterprise');return fn(db)}finally{db.close()}
+ };
+ const basis=await readFacts(db=>{
+  const action=actionRows(db,task.id)[0],negative=auditDetails(db,initialId),positive=auditDetails(db,laterId);
+  assert.equal(action.audit_id,initialId);assert.equal(action.kind,'corrective');assert.equal(action.response,'no');
+  assert(negative&&positive&&action.criterion_id&&negative.training_session_id&&positive.training_session_id);
+  for(const key of ['mentor_id','operation_id','standard_revision_id','version_id'])assert.equal(negative[key],positive[key],key);
+  assert.notEqual(negative.training_session_id,positive.training_session_id);assert.notEqual(negative.assignment_id,positive.assignment_id);
+  const q=negative.questions.find(x=>x.id===action.criterion_id);assert.equal(q.position,taskSpec.source.criterion);assert.equal(q.response,'no');
+  assert.equal(positive.questions.find(x=>x.id===q.id).response,'yes');
+  const originalFact=one(db,'SELECT * FROM training_session WHERE id=?',[negative.training_session_id]),repeatFact=one(db,'SELECT * FROM training_session WHERE id=?',[positive.training_session_id]);
+  assert(originalFact&&repeatFact&&action.implemented_at);assert.equal(originalFact.assignment_id,negative.assignment_id);assert.equal(repeatFact.assignment_id,positive.assignment_id);
+  assert(originalFact.held_at.slice(0,10)<repeatFact.held_at.slice(0,10));
+  // Prefer a separate pre-correction assignment if present; otherwise the
+  // approved recurrence contract counts distinct actual session IDs.
+  // Never create a link to a made-up session or to a later positive fact.
+  const candidates=rows(db,"SELECT s.id,s.assignment_id,s.stage_code,s.held_at FROM training_session s JOIN training_assignment t ON t.id=s.assignment_id WHERE t.mentor_id=? AND t.operation_id=? AND t.sop_revision_id=? AND t.state<>'cancelled' AND t.approval_json IS NOT NULL AND s.stage_code IS NOT NULL AND substr(s.held_at,1,10)<=? AND s.id<>? ORDER BY CASE WHEN t.id=? THEN 1 ELSE 0 END,CASE WHEN s.stage_code='try4' THEN 0 ELSE 1 END,s.held_at,s.id",[negative.mentor_id,negative.operation_id,negative.standard_revision_id,originalFact.held_at.slice(0,10),negative.training_session_id,negative.assignment_id]);
+  return {criterionId:q.id,versionId:negative.version_id,initialFact:negative.training_session_id,positiveFact:positive.training_session_id,assignmentId:negative.assignment_id,candidates};
+ });
+ assert.equal(initial.method,'TWI_L1_RC1');assert.equal(initial.version,1);assert.equal(subsequent.method,initial.method);assert.equal(subsequent.version,initial.version);
+ const repeatScope={unit_id:matrixUnit.id,from:initial.date.slice(0,10),to:'2026-12-02'};
+ const findRepeat=()=>{
+  const model=store.centerWorkspace(...engineeringTrainer.args,'analytics.read',repeatScope).audit_insights;
+  assert.equal(model.availability,'available');const group=model.groups.find(g=>g.version_id===basis.versionId);assert(group?.availability==='available');
+  const matches=(group.repeated||[]).flatMap(repeat=>{
+   const evidence=store.metricEvidence(...engineeringTrainer.args,'analytics.read',repeatScope,repeat.id,0);
+   assert.equal(evidence.items.length,evidence.total,'Unexpected recurrence pagination in the exact QA scope');
+   return evidence.items.some(x=>x.route?.type==='audit'&&x.route.id===initialId&&x.criterion_id===basis.criterionId)?[{repeat,evidence}]:[];
+  });
+  assert(matches.length<=1);return matches[0]||null;
+ };
+ let recurrence=findRepeat(),addedObservation=false,separateAssignment=false;
+ if(!recurrence){
+  // The annual baseline has a negative and a later successful audit; it
+  // need not have a second negative for this exact criterion/context.
+  // On the disposable copy only, record one explicit QA observation of
+  // another pre-correction instruction fact with ordinary native commands.
+  const options=store.calendarOptions(...engineeringTrainer.args,'audit'),candidate=basis.candidates.find(x=>options.sources.some(s=>s.id===x.assignment_id));
+  assert(candidate,'No genuine additional pre-correction instruction fact available');assert.notEqual(candidate.id,basis.initialFact);assert.notEqual(candidate.id,basis.positiveFact);
+  const source=options.sources.find(x=>x.id===candidate.assignment_id),owners=store.calendarOptions(...engineeringTrainer.args,'audit',source.id).owners;
+  assert(owners.some(x=>x.id===engineeringTrainer.person));
+  const planned=await store.createSchedule(...engineeringTrainer.args,{type:'audit',source_id:source.id,source_rev:source.rev,owner_id:engineeringTrainer.person,due_on:options.day});
+  const form=store.plannedAuditOptions(...engineeringTrainer.args,planned.id);
+  assert.equal(form.assignment.id,source.id);assert.equal(form.method.id,basis.versionId);assert.equal(form.method.criteria.length,20);
+  assert(form.assignment.sessions.some(x=>x.id===candidate.id&&x.held_at===candidate.held_at));
+  const feedback='UX-7 QA: отдельное синтетическое наблюдение ранее зарегистрированного факта; не производственная запись';
+  const payload={schedule_id:planned.id,expected_revision:form.plan.rev,workplace_id:null,expected_draft_revision:form.draft_revision,audit:{assignment_id:form.assignment.id,assignment_rev:form.assignment.rev,method_id:form.method.id,session_id:candidate.id,observed_on:form.day,responses:form.method.criteria.map(q=>({criterion_id:q.id,value:q.id===basis.criterionId?0:1,note:''})),feedback}};
+  const draft=await store.savePlannedAuditDraft(...engineeringTrainer.args,payload);
+  const recorded=await store.submitPlannedAudit(...engineeringTrainer.args,{...payload,expected_draft_revision:draft.rev,request_id:randomUUID()});
+  assert.equal(recorded.state,'done');assert(recorded.audit_id);
+  assert.equal(store.qualityDetail(...engineeringTrainer.args,'audit',recorded.audit_id).questions.find(q=>q.id===basis.criterionId).response,'no');
+  recurrence=findRepeat();assert(recurrence,'Exact original audit must now be in the recurrence group');
+  assert(recurrence.evidence.items.some(x=>x.route?.id===recorded.audit_id&&x.criterion_id===basis.criterionId));
+  addedObservation=true;separateAssignment=candidate.assignment_id!==basis.assignmentId;
+ }
+ assert(recurrence&&recurrence.repeat.fact_count>=2&&recurrence.repeat.count===recurrence.evidence.total);
+ const facts=await readFacts(db=>{
+  const original=auditDetails(db,initialId),selected=recurrence.evidence.items.map(x=>{
+   assert.equal(x.route?.type,'audit');assert.equal(x.criterion_id,basis.criterionId);
+   const audit=auditDetails(db,x.route.id);assert(audit&&audit.state==='final');
+   for(const key of ['mentor_id','operation_id','standard_revision_id','version_id'])assert.equal(audit[key],original[key],key);
+   assert.equal(audit.questions.find(q=>q.id===basis.criterionId).response,'no');
+   return audit.training_session_id;
+  });
+  return new Set(selected.filter(Boolean)).size;
+ });
+ assert.equal(facts,recurrence.repeat.fact_count);assert(facts>=2);
+ assert.deepEqual(store.taskDetail(...engineeringTrainer.args,task.id),task,'Earlier held QA fact must not replace the independently verified later result');
+ assert.deepEqual(store.qualityDetail(...engineeringTrainer.args,'audit',initialId),initial);
+ assert.deepEqual(store.qualityDetail(...engineeringTrainer.args,'audit',laterId),subsequent);
+ const chainChecks=await visual.inspectUx7RepeatChain({login:engineeringTrainer.login,password:engineeringTrainer.password,scope:repeatScope,versionId:basis.versionId,repeat:recurrence.repeat,evidence:recurrence.evidence,initial,task,subsequent,criterionId:basis.criterionId},dir);
+ assert.equal(chainChecks.length,4);assert.deepEqual(store.taskDetail(...engineeringTrainer.args,task.id),task);
+ assert.deepEqual(store.qualityDetail(...engineeringTrainer.args,'audit',initialId),initial);assert.deepEqual(store.qualityDetail(...engineeringTrainer.args,'audit',laterId),subsequent);
+ summary.ux7_repeat_chain={checks:chainChecks,distinctNegativeFacts:facts,addedSyntheticObservation:addedObservation,addedOnSeparateAssignment:addedObservation?separateAssignment:null};
  await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
  console.log('LC9_UX1_ANNUAL_FOUR_WIDTHS_LAYOUT_OK',cases.length,60);
 }finally{

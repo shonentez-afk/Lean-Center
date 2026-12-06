@@ -1343,6 +1343,79 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  // UX-6 annual checkpoint: use the real, already confirmed monthly sheet.
  // Verify two distinct row/column selections, not just class counts.
  // UX-7: real combined annual accounts; no fabricated role/grant switch.
+ // UX-7: one exact recurrence -> original audit -> existing corrective
+ // action -> actual verified subsequent audit, through ordinary controls.
+ // The fixture is fixed by server-issued identities, not labels or guesses.
+ async function inspectUx7RepeatChain({login,password,scope,versionId,repeat,evidence,initial,task,subsequent,criterionId},dir){
+  const results=[],source=evidence.items.find(x=>x.route?.type==='audit'&&x.route.id===initial.id);
+  assert(source&&source.criterion_id===criterionId);
+  const initialQuestion=initial.questions.find(q=>q.id===criterionId),laterQuestion=subsequent.questions.find(q=>q.id===criterionId);
+  assert.equal(initialQuestion.response,'no');assert.equal(laterQuestion.response,'yes');
+  for(const width of [1440,1024,390,320]){
+   await withLibraryProfile({login,password,width},async({page,content,go})=>{
+    const writes=[];
+    page.on('request',r=>{if(r.method()==='POST'&&/\/(?:tasks\/(?:create|change|implement)|quality\/(?:planned-audit\/(?:draft|submit)|void))$/.test(new URL(r.url()).pathname))writes.push(new URL(r.url()).pathname)});
+    const snap=async(locator,step)=>{
+     await locator.scrollIntoViewIfNeeded();await ready(page);
+     await page.screenshot({path:path.join(dir,'ux7-repeat-'+step+'-'+width+'.png'),animations:'disabled'});
+    };
+    await go('analytics.read','center/view',{kind:'analytics.read'});
+    const filters=content.locator('.ux-analysis-scope');await filters.waitFor();
+    await field(filters,'unit_id').selectOption(scope.unit_id);
+    await field(filters,'from').fill(scope.from);await field(filters,'to').fill(scope.to);
+    const [filtered]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read',...scope}),filters.getByRole('button',{name:'Обновить',exact:true}).click()]);
+    const analysis=await checked(filtered);await ready(page);assert.deepEqual(analysis.scope,scope);
+    const group=analysis.audit_insights.groups.find(x=>x.version_id===versionId);assert(group?.availability==='available');
+    const chart=content.locator('[data-ux-audit-analytics]'),tab=chart.locator('button[data-version="'+versionId+'"]');
+    assert.equal(await tab.innerText(),'Аудит первого уровня · версия '+group.version);
+    if(await tab.getAttribute('aria-pressed')!=='true')await tab.click();
+    await ready(page);
+    const row=group.repeated.find(x=>x.id===repeat.id);assert.deepEqual(row,repeat);assert(row.fact_count>=2);
+    const repeatControl=chart.locator('button[data-ux-insight-id="'+row.id+'"]');
+    assert.equal(await repeatControl.count(),1);assert.equal(await repeatControl.getAttribute('data-count'),String(evidence.total));
+    await snap(repeatControl,'recurrence');
+    const query={kind:'analytics.read',...scope,id:row.id};
+    const [loaded]=await Promise.all([wait(page,'center/evidence','GET',query),repeatControl.click()]);
+    assert.deepEqual(await checked(loaded),evidence);await ready(page);
+    const list=content.locator('[data-ux-insight-evidence="'+row.id+'"]');await list.waitFor();
+    const sourceControl=list.locator('button[data-ux-source-key="'+source.key+'"]');
+    assert.equal(await sourceControl.count(),1);assert.equal(await sourceControl.innerText(),'Открыть аудит');
+    await snap(sourceControl,'evidence');
+    const [refreshed,opened]=await Promise.all([wait(page,'center/evidence','GET',query),wait(page,'quality/detail','GET',{kind:'audit',id:initial.id}),sourceControl.click()]);
+    assert.deepEqual(await checked(refreshed),evidence);assert.deepEqual(await checked(opened),initial);await ready(page);
+    const record=content.locator('[data-lc9-linked-record]');await record.waitFor();
+    const originCard=record.getByRole('heading',{name:'Аудит · '+initial.mentor,exact:true}).locator('xpath=..');
+    await originCard.waitFor();assert.equal(initial.related_tasks.filter(x=>x.id===task.id&&x.relation==='source'&&x.state==='verified').length,1);
+    const related=originCard.getByRole('heading',{name:'Связанные мероприятия',exact:true}).locator('xpath=..');
+    const taskRow=related.locator('tbody tr').filter({has:page.getByText(task.title,{exact:true})});assert.equal(await taskRow.count(),1);
+    assert.equal(await taskRow.getByText('Исходное отклонение',{exact:true}).count(),1);
+    await snap(taskRow,'original-audit');
+    const [taskOpened]=await Promise.all([wait(page,'tasks/detail','GET',{id:task.id}),taskRow.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
+    const actualTask=await checked(taskOpened);assert.deepEqual(actualTask,task);await ready(page);
+    assert.equal(actualTask.state,'verified');assert.deepEqual(actualTask.source_link,{type:'audit',id:initial.id});
+    const taskCard=record.getByRole('heading',{name:task.title,exact:true}).locator('xpath=..');await taskCard.waitFor();
+    const verified=actualTask.verification.filter(x=>x.outcome==='effective'&&x.evidence_link?.type==='audit'&&x.evidence_link.id===subsequent.id);assert.equal(verified.length,1);
+    const verificationRow=taskCard.locator('tbody tr').filter({has:page.getByRole('button',{name:'Открыть повторный аудит',exact:true})}).filter({has:page.getByText(verified[0].checked_at,{exact:true})});
+    assert.equal(await verificationRow.count(),1);assert.equal(await verificationRow.getByText('Эффект подтверждён',{exact:true}).count(),1);
+    await snap(verificationRow,'corrective-action');
+    const [auditOpened]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:subsequent.id}),verificationRow.getByRole('button',{name:'Открыть повторный аудит',exact:true}).click()]);
+    const after=await checked(auditOpened);assert.deepEqual(after,subsequent);assert.equal(after.state,'final');await ready(page);
+    const followup=taskCard.getByRole('heading',{name:'Аудит · '+subsequent.mentor,exact:true}).locator('xpath=..');await followup.waitFor();
+    assert.equal(after.related_tasks.filter(x=>x.id===task.id&&x.relation==='verification').length,1);
+    const questionRow=followup.locator('tbody tr').filter({has:page.getByText(laterQuestion.question,{exact:true})});
+    assert.equal(await questionRow.count(),1);assert.equal(await questionRow.getByText('Выполнено',{exact:true}).count(),1);
+    await snap(questionRow,'subsequent-audit');
+    const [returned]=await Promise.all([wait(page,'center/evidence','GET',query),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
+    assert.deepEqual(await checked(returned),evidence);await ready(page);
+    await list.waitFor();assert.equal(await record.count(),0);assert.equal(await sourceControl.count(),1);assert.deepEqual(writes,[]);
+    const still=await checked(await qaRead(page.request,origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(task.id)));assert.deepEqual(still,task);
+    await snap(sourceControl,'returned');
+    results.push({width,negativeFacts:row.fact_count,sourceResponse:'no',outcome:'effective',subsequentResponse:'yes',returned:true,unchanged:true});
+    console.log('LC9_UX7_REPEAT_DEVIATION_CORRECTION_VERIFIED_AUDIT_OK',width,row.fact_count);
+   });
+  }
+  return results;
+ }
  async function inspectUx7CombinedAccounts(cases,dir){
   const results=[];
   for(const width of [1440,1024,390,320])for(const x of cases){
@@ -2935,5 +3008,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
