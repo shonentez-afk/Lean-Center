@@ -1444,9 +1444,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
         await inbox.locator('[name=day_1]').check();
         const [save]=await Promise.all([wait(page,'notifications/preferences','POST'),inbox.getByRole('button',{name:'Сохранить настройки',exact:true}).click()]);const changed=await checked(save);await ready(page);
         assert.equal(changed.delivery_window.start,'20:00');assert.equal(changed.delivery_window.end,'08:00');assert(changed.delivery_window.days.includes(1));assert.deepEqual(changed.reminders,before.reminders);
-        // Restore the exact previous preferences in the isolated copy. The
-        // protected endpoint must still enforce the current revision.
-        const restored=await checked(await ctx.request.post(origin+'/api/lc81/notifications/preferences',{headers:{'X-LC81-Request':'1'},data:{expected_revision:changed.rev,reminders:before.reminders,push_types:before.push_types,delivery_window:before.delivery_window}}));assert.deepEqual(restored.delivery_window,before.delivery_window);assert.deepEqual(restored.push_types,before.push_types);
+        // APIRequestContext does not automatically attach the browser Origin.
+        // Keep the production same-origin guard: an untrusted request must
+        // fail, then restore the exact previous settings on the isolated copy.
+        const preferencesUrl=origin+'/api/lc81/notifications/preferences',restorePayload={expected_revision:changed.rev,reminders:before.reminders,push_types:before.push_types,delivery_window:before.delivery_window};
+        const denied=await ctx.request.post(preferencesUrl,{headers:{Origin:'https://invalid.example','X-LC81-Request':'1'},data:restorePayload});
+        assert.equal(denied.status(),403,'Foreign-origin preference write must be rejected');
+        const restored=await checked(await ctx.request.post(preferencesUrl,{headers:{Origin:origin,'X-LC81-Request':'1'},data:restorePayload}));
+        assert.equal(restored.rev,changed.rev+1);assert.deepEqual(restored.delivery_window,before.delivery_window);assert.deepEqual(restored.push_types,before.push_types);assert.deepEqual(restored.reminders,before.reminders);
        }
        await inbox.getByRole('button',{name:'Назад',exact:true}).click();await ready(page);
        assert.equal(await inbox.getAttribute('data-view'),'list');assert.equal(await inbox.getAttribute('data-unread'),count);
