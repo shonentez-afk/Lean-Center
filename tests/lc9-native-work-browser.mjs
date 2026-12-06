@@ -1340,6 +1340,106 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   }finally{release()}
   await ready(page);
  }
+ // UX-6 annual checkpoint: use the real, already confirmed monthly sheet.
+ // Verify two distinct row/column selections, not just class counts.
+ async function inspectUx6AnnualMatrix({login,password,unitId,month,view},dir){
+  assert(view.roster.length>=2&&view.columns.length>=2&&view.monthly===month&&!view.view.filtered);
+  const results=[];
+  for(const width of [1440,1024,390,320]){
+   await withLibraryProfile({login,password,width},async({page,content,go,valueRow})=>{
+    await go('matrix.read','resources',{action:'matrix.read'});
+    const [index]=await Promise.all([wait(page,'matrix/periods'),content.getByRole('button',{name:'Месячные периоды матриц',exact:true}).click()]);
+    const list=await checked(index);await ready(page);
+    assert.equal(list.current_month,month);assert(list.units.some(x=>x.id===unitId&&x.current?.state==='active'));
+    const row=await valueRow('Подразделение',view.unit);
+    const [period,opened]=await Promise.all([wait(page,'matrix/periods','GET',{unit_id:unitId,month}),wait(page,'matrix/detail','GET',{id:view.id}),row.locator('td[data-label="'+month+'"]').getByRole('button',{name:'Подтверждён',exact:true}).click()]);
+    assert.equal((await checked(period)).period.matrix_id,view.id);
+    const actual=await checked(opened);assert.equal(actual.id,view.id);assert.equal(actual.monthly,month);assert(!actual.view.filtered);
+    assert.deepEqual(actual.roster,view.roster);assert.deepEqual(actual.columns,view.columns);assert.deepEqual(actual.cells,view.cells);
+    const sheet=content.locator('[data-matrix-sheet="full"]');await sheet.waitFor();await ready(page);
+    assert.equal(await sheet.locator('tbody tr').count(),view.roster.length+4);
+    const controls=sheet.locator('[data-ux-matrix-cell]');
+    assert.equal(await controls.count(),view.roster.length*view.columns.length);
+    const values=()=>controls.evaluateAll(xs=>xs.map(n=>[n.dataset.uxMatrixCell,n.textContent.trim(),n.getAttribute('data-level'),n.getAttribute('data-gap')]));
+    const before=await values();
+    const cell=(i,j)=>sheet.locator('[data-ux-matrix-cell="'+i+':'+j+'"]');
+    const verify=async(i,j)=>{
+     const p=view.roster[i],k=view.columns[j],x=view.cells[i][j],selected=cell(i,j);
+     assert.equal(await selected.getAttribute('aria-pressed'),'true');
+     assert.equal(await controls.and(sheet.locator('[aria-pressed="true"]')).count(),1);
+     assert.equal(await sheet.locator('.ux-axis').count(),2);
+     const name=sheet.locator('tbody tr').nth(i).locator('td').nth(1),header=sheet.locator('.lc9-matrix-columns th').nth(j+3);
+     assert(await name.evaluate(n=>n.classList.contains('ux-axis')));
+     assert(await header.evaluate(n=>n.classList.contains('ux-axis')));
+     assert.equal((await name.innerText()).trim(),p.name+(p.instructor?' · И':''));
+     assert.equal((await header.innerText()).trim(),k.title+(k.revision_no?' · ред. '+k.revision_no:''));
+     assert.equal((await selected.innerText()).trim(),matrixCellText(x));
+     const status=p.name+' · '+k.title+' · '+(x.applicability==='exclude'?'Не применяется':x.actual===null||x.actual===undefined?'Не оценено':'Факт '+x.actual)+' · Цель '+(x.target_level??'не задана');
+     assert.equal(await content.locator('.ux-matrix-status').innerText(),status);
+     assert.deepEqual(await values(),before,'Axis selection must not change matrix values or level/gap attributes');
+    };
+    const first=cell(1,1),second=cell(0,0);
+    await first.scrollIntoViewIfNeeded();await first.focus();
+    await verify(1,1);assert(await first.evaluate(n=>n===document.activeElement));
+    await sheet.screenshot({path:path.join(dir,'ux6-annual-matrix-axis-first-'+width+'.png'),animations:'disabled'});
+    await ready(page);await second.scrollIntoViewIfNeeded();await second.click();await ready(page);
+    await verify(0,0);assert.equal(await first.getAttribute('aria-pressed'),'false');
+    await sheet.screenshot({path:path.join(dir,'ux6-annual-matrix-axis-second-'+width+'.png'),animations:'disabled'});
+    results.push({width,rows:view.roster.length,columns:view.columns.length,first:[1,1],second:[0,0],unchanged:true});
+    console.log('LC9_UX6_ANNUAL_MATRIX_EXACT_AXES_OK',width,view.roster.length,view.columns.length);
+   });
+  }
+  return results;
+ }
+ // UX-6 annual checkpoint: one exact native scheduled audit with a real
+ // persisted incomplete draft. Check all twenty criteria and both answers.
+ // The jump is presentation-only; never fill the missing criterion or submit.
+ async function inspectUx6AnnualAudit({login,password,options,missing},dir){
+  const results=[],draft=options.draft.audit;
+  assert.equal(options.method.criteria.length,20);
+  assert.equal(draft.responses.filter(x=>x.value===null).length,1);assert.equal(draft.responses[missing].value,null);
+  for(const width of [1440,1024,390,320]){
+   await withLibraryProfile({login,password,width},async({page,content,go})=>{
+    const writes=[];page.on('request',r=>{if(r.method()==='POST'&&/\/quality\/planned-audit\/(?:draft|submit)$/.test(new URL(r.url()).pathname))writes.push(new URL(r.url()).pathname)});
+    await go('audit.read','resources',{action:'audit.read'});
+    const [listed]=await Promise.all([wait(page,'quality/planned-audits'),content.getByRole('button',{name:'Запланировано',exact:true}).click()]);
+    const list=await checked(listed);await ready(page);
+    const entry=list.items.find(x=>x.id===options.plan.id);assert(entry?.can_conduct);
+    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Источник"]').filter({has:page.getByText(entry.title,{exact:true})})}).filter({has:page.locator('td[data-label="Срок"]').filter({has:page.getByText(entry.date,{exact:true})})});
+    assert.equal(await row.count(),1,'Exact scheduled audit must be uniquely reachable');
+    const [opened]=await Promise.all([wait(page,'quality/planned-audit','GET',{id:options.plan.id}),row.getByRole('button',{name:'Провести аудит',exact:true}).click()]);
+    const actual=await checked(opened);await ready(page);
+    assert.equal(actual.plan.id,options.plan.id);assert.equal(actual.plan.rev,options.plan.rev);assert.equal(actual.draft_revision,options.draft_revision);assert.deepEqual(actual.draft.audit,draft);assert.deepEqual(actual.method.criteria,options.method.criteria);
+    const primary='Проверить наблюдения',form=content.locator('form').filter({has:page.getByRole('button',{name:primary,exact:true})});
+    await form.waitFor();assert.equal(await form.count(),1);
+    const blocks=form.locator('fieldset[data-lc95-audit-question]');assert.equal(await blocks.count(),20);
+    for(const [i,q] of actual.method.criteria.entries()){
+     const block=blocks.nth(i);
+     assert.equal(await block.getAttribute('data-lc95-audit-question'),String(i+1));
+     assert.equal(await block.locator('legend').innerText(),q.position+'. '+q.question);
+     assert.deepEqual(await block.locator('input[type="radio"]').evaluateAll(xs=>xs.map(n=>[n.name,n.value,n.closest('label').textContent.trim()])),[['answer_'+i,'1','Выполнено'],['answer_'+i,'0','Не выполнено']]);
+     assert.equal(await block.locator('input[type="hidden"][name="note_'+i+'"]').count(),1);
+    }
+    const marks=()=>form.locator('input[type="radio"]:checked').evaluateAll(xs=>xs.map(n=>[n.name,n.value]));
+    const expected=draft.responses.flatMap((x,i)=>x.value===null?[]:[['answer_'+i,String(x.value)]]);
+    assert.deepEqual(await marks(),expected);assert.equal(await field(form,'session_id').inputValue(),draft.session_id);assert.equal(await field(form,'observed_on').inputValue(),draft.observed_on);
+    assert.equal(await form.getByRole('button',{name:'Исключение',exact:true}).count(),0);
+    await form.getByRole('button',{name:primary,exact:true}).click();
+    const issues=content.locator('[data-lc9-audit-review] .ux-issues');await issues.waitFor();await ready(page);
+    assert.equal(await issues.getAttribute('data-missing-count'),'1');assert.deepEqual(await issues.locator('ul button').allTextContents(),['К критерию '+(missing+1)]);
+    assert(await issues.evaluate(n=>n===document.activeElement));assert.equal(await content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).count(),0);assert.equal(await field(form,'feedback').isVisible(),false);
+    await issues.screenshot({path:path.join(dir,'ux6-annual-audit-missing-'+width+'.png'),animations:'disabled'});
+    await issues.getByRole('button',{name:'К критерию '+(missing+1),exact:true}).click();
+    const target=blocks.nth(missing).locator('input[type="radio"][value="1"]:focus');await target.waitFor({state:'visible'});await ready(page);
+    assert.equal(await target.count(),1);assert(await target.evaluate(n=>n===document.activeElement&&n.closest('details').open));
+    assert.deepEqual(await marks(),expected);assert.equal(await blocks.nth(missing).locator('input:checked').count(),0);assert.deepEqual(writes,[]);
+    await blocks.nth(missing).screenshot({path:path.join(dir,'ux6-annual-audit-target-'+width+'.png'),animations:'disabled'});
+    results.push({width,criteria:20,answersPerCriterion:2,missing:missing+1,previousMarksUnchanged:true,submitted:false});
+    console.log('LC9_UX6_ANNUAL_AUDIT_EXACT_MISSING_CRITERION_OK',width,missing+1);
+   });
+  }
+  return results;
+ }
  // UX-6: real issue controls, the protected isolated editor and persistent
  // source-step identities, before and after the normal reorder/save operation.
  async function inspectUx6SopFields({login,password,doc,code,stepId,goodId},dir){
@@ -2740,5 +2840,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
