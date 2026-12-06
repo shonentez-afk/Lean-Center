@@ -1379,8 +1379,10 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await form.screenshot({path:path.join(dir,'ux6-recipient-create-1440.png'),animations:'disabled'});
    const [review]=await Promise.all([wait(page,'tasks/options','POST'),form.getByText('Назначить отдельную приёмку результата',{exact:true}).click()]);
    const rd=await checked(review);assert.deepEqual(review.request().postDataJSON(),{source:null,owner_id:ownerId});
-   const reviewer=field(form,'reviewer_id');await reviewer.locator('option[value!=""]').first().waitFor({state:'attached'});
-   assert(rd.reviewers.length>0);assert.deepEqual(await selectRows(reviewer),expected(rd.reviewers));assert(!rd.reviewers.some(x=>x.id===ownerId||x.id===outsiderId));
+   const reviewer=field(form,'reviewer_id');assert(rd.reviewers.length>0);
+   await form.locator('select[name="reviewer_id"]:enabled').waitFor({state:'visible'});
+   await reviewer.locator('option[value]:not([value=""])').first().waitFor({state:'attached'});
+   assert.deepEqual(await selectRows(reviewer),expected(rd.reviewers));assert(!rd.reviewers.some(x=>x.id===ownerId||x.id===outsiderId));
    await form.screenshot({path:path.join(dir,'ux6-recipient-reviewer-1440.png'),animations:'disabled'});
   });
   const result=await withLibraryProfile({...transfer,width:390},async({page,content,go})=>{
