@@ -136,7 +136,16 @@ export function shiftWorkspace(db,c,f){
  const skills=native.skills.filter(k=>usedSkills.has(k.id));
  const totals={people:people.length,training:trainingRows.length,training_completed:trainingRows.filter(x=>x.state==='completed').length,training_open:trainingRows.filter(x=>trainingOpen(x.state)).length,training_overdue:trainingRows.filter(x=>x.overdue).length,participation_pending:trainingRows.filter(x=>x.participation_pending>0).length,observations_open:observations.filter(x=>x.state==='planned').length,observations_overdue:observations.filter(x=>x.overdue).length,observations_need_help:observations.filter(x=>x.needs_help).length,tasks_open:taskRows.filter(x=>taskOpen(x.state)).length,tasks_overdue:taskRows.filter(x=>x.overdue).length,calendar_today:calendar.filter(x=>x.date===day).length,competency_gaps:[...cells.values()].filter(x=>x.gap===true).length,competency_unconfirmed:[...cells.values()].filter(x=>x.target!==null&&x.actual===null).length};
  function page(list,n,size){const index=Math.min(n,Math.max(0,Math.ceil(list.length/size)-1));return {page:index,total:list.length,items:list.slice(index*size,index*size+size),size}}
+ // The compact dashboard uses the same restricted shift projection, never
+ // the broad calendar/detail endpoints. A truncated time window is not zero.
+ const openCalendar=calendar.filter(x=>x.kind==='training'?trainingOpen(x.state):x.kind==='task'?taskOpen(x.state):['planned','needs_replan'].includes(x.state));
+ const horizon=plus(day,6),covered=from<=day&&to>=horizon;
+ const late=to>=day?openCalendar.filter(x=>x.overdue):null,soon=covered?openCalendar.filter(x=>x.date>=day&&x.date<=horizon):null;
+ const month=day.slice(0,7),monthCovered=from<=month+'-01'&&to>=day;
+ const cut=monthCovered?training_activity.items.filter(x=>{const d=x.lesson_date||x.due_on;return x.state!=='cancelled'&&d&&d<=day&&(d.startsWith(month)||(!x.held_on&&x.state!=='completed'))}):null;
+ const actual=cut?.filter(x=>x.held_on&&x.held_on<=day)??null;
+ const dashboard={late,soon,cut,actual};
  const pp=page(people,f.person_page,PEOPLE),sp=page(skills,f.skill_page,SKILLS);
- return {day,from,to,scope:g,grants,totals,training_activity,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),
+ return {day,from,to,scope:g,grants,totals,training_activity,dashboard,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),
   matrix:{people:{...pp,items:pp.items.map(({id,employee_code,display_name,position})=>({id,employee_code,display_name,position}))},skills:{...sp,items:sp.items.map(({id,name,category})=>({id,name,category}))},cells:pp.items.map(p=>sp.items.map(k=>cells.get(p.id+':'+k.id)||{actual:null,target:null,gap:null,state:'unconfirmed',admission:null}))}};
 }

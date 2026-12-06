@@ -1127,7 +1127,35 @@ async function shiftWorkspacePanel(fixedGrantId=null){
    if(c.admission)n.append(el('p','Допуск: '+c.admission));return n;
   })]);
   const planButton=d.scope.can_plan?button('Подготовить / согласовать план смены',async()=>{if(!discard())return;const p=await shiftProductionPlansPanel(d.scope.grant_id,d.from,d.to,async()=>{if(discard())await reload()});root.replaceChildren(p)},'primary'):el('span');
-  root.replaceChildren(panel('Моя смена · '+d.scope.unit+' · '+d.scope.shift,el('p',(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')+' · '+(d.scope.valid_to?'до '+d.scope.valid_to:'без срока')+' · рабочая дата '+d.day),filter,el('p','Сводка по доступным данным этой смены. Сроки за выбранный период и более ранние незакрытые записи; компетенции на текущую дату. Полномочие согласовать конкретный состав проверяется отдельно.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())),cards),
+  root.classList.add('lc9-ux-dash','exec-dash','compact-dash');root.dataset.uxShift='';
+  const hero=el('section','','dash-top exec-hero'),intro=el('div'),stats=el('div','','exec-kpis'),detail=el('div'),filters=el('div');
+  intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Моя смена'),el('p',d.scope.unit+' · '+d.scope.shift+' · '+(d.scope.basis==='substitute'?'Временное замещение':'Собственная смена')));
+  const showRows=async(key,title,record=null)=>{
+   if(!discard())return;
+   const fresh=await get(),list=fresh.dashboard[key];
+   if(!list){detail.replaceChildren(panel(title,el('p','Нет данных в выбранном периоде.')));return}
+   const same=(x,y)=>['id','kind','date','time','person_id','title'].every(k=>x[k]===y[k]);
+   const selected=record?list.filter(x=>same(x,record)):list;
+   detail.replaceChildren(panel(title,selected.length?table(['Сотрудник','Запись','Дата','Состояние'],selected.map(x=>[x.person,x.title||x.operation,x.date||x.lesson_date||x.due_on,label(x.state)+(x.overdue?' · просрочено':'')])):el('p',record?'Исходная запись изменилась. Обновите сводку.':'Нет записей.')));
+   if(detail.isConnected)detail.scrollIntoView({block:'nearest'});
+  };
+  for(const [key,title] of [['late','Просрочено'],['soon','В ближайшие 7 дней'],['actual','Проведено к дате']]){
+   const rows=d.dashboard[key],b=button('',()=>showRows(key,title),'exec-kpi');b.disabled=rows===null;b.dataset.count=rows?.length??'';b.append(el('span',title,'exec-kpi-label'),el('strong',rows?.length??'—'));stats.append(b);
+  }
+  filters.hidden=true;filters.append(filter);const toggle=button('Область и период',()=>{filters.hidden=!filters.hidden;toggle.setAttribute('aria-expanded',String(!filters.hidden))},'dash-filter-toggle');toggle.setAttribute('aria-expanded','false');
+  hero.append(intro,toggle,filters,stats);
+  const grid=el('div','','compact-main'),main=el('div','','compact-primary'),side=el('div','','compact-side');grid.append(main,side);
+  const queue=panel('Что требует внимания');queue.classList.add('dash-panel','exec-queue');
+  const pending=[...(d.dashboard.late||[]).map(r=>['late',r]),...(d.dashboard.soon||[]).map(r=>['soon',r])];
+  for(const [key,r] of pending.slice(0,4)){const b=button('',()=>showRows(key,r.title,r),'exec-q-row'),name=el('span','','exec-q-main'),tag=el('span','','exec-q-tag');name.append(el('strong',r.title),el('small',r.person+' · '+(types[r.kind]||r.kind)));tag.append(el('span',r.overdue?'Просрочено':'Предстоит','dash-pill '+(r.overdue?'urgent':'')),el('small',r.date));b.append(name,tag);queue.append(b)}
+  if(!pending.length)queue.append(el('p',d.dashboard.late===null||d.dashboard.soon===null?'Нет полной выборки сроков.':'Нет срочных записей в доступной выборке.','muted'));
+  main.append(queue);
+  const plan=panel('План и факт обучения к дате');plan.classList.add('dash-panel');
+  const count=d.dashboard.cut?.length,done=d.dashboard.actual?.length;
+  if(count===undefined||done===undefined)plan.append(el('p','Нет полной выборки текущего месяца.','muted'));
+  else{const b=button(count?done+' из '+count:'Нет плана к дате',()=>showRows('cut','План к дате'),'exec-chart-row'),track=el('span','','exec-chart-track tremor-paired-track');if(count){const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width='100%';ff.style.width=100*done/count+'%';track.append(pp,ff);b.append(track)}plan.append(b,button('Факт · '+done,()=>showRows('actual','Проведённые занятия'),'dash-all'))}
+  plan.append(el('p','Плановая дата занятия или срок обучения. Факт — проведение вводной части.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));side.append(plan);
+  root.replaceChildren(hero,grid,detail,cards,
    centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div')),
    panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':'')+(t.participation_pending?' · ожидает подтверждения участия':'')+(t.observations_open?' · наблюдений открыто '+t.observations_open:''),t.target??'—'])),
    panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')])),
@@ -1135,6 +1163,24 @@ async function shiftWorkspacePanel(fixedGrantId=null){
    panel('Матрица компетенций смены',el('p','В ячейке: подтверждённый факт / требуемый уровень. Пустая ячейка не равна нулю. Допуск показан отдельно при доступном действующем основании.','muted'),matrix.skills.total?table(['Сотрудник','Должность',...matrix.skills.items.map(s=>s.name)],rows,{wide:true}):el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page')));
  }
  draw();return root;
+}
+// Original admin summary layout; reference scope excludes staff and workplaces.
+function referenceDashboard(d,directory){
+ const root=el('div','','lc9-ux-dash exec-dash compact-dash admin-dash');root.dataset.adminKind='referenceAdmin';
+ const hero=el('section','','dash-top exec-hero'),intro=el('div'),stats=el('div','','exec-kpis');
+ intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Качество справочников'),el('p','Подразделения, смены и организационные связи'));
+ for(const title of ['Мешают назначениям','Возможные дубли','Строки импорта на разборе']){const b=button('',()=>{},'exec-kpi');b.disabled=true;b.append(el('span',title,'exec-kpi-label'),el('strong','—'));b.setAttribute('aria-label',title+': нет данных в разрешённой проекции');stats.append(b)}
+ hero.append(intro,stats);
+ const grid=el('div','','admin-grid'),queue=panel('Что проверить в справочниках'),context=panel('Состояние справочников'),editor=el('div');queue.classList.add('dash-panel');context.classList.add('dash-panel');
+ const unclassified=d.units.filter(x=>x.parent_id&&!x.branch);
+ for(const u of unclassified.slice(0,4)){const b=button('',()=>organisationUI.open(editor,{tab:'branches',unit_id:u.id}),'admin-queue-row'),name=el('span','','admin-record-name');name.append(el('strong',u.name),el('small','Нет подтверждённой классификации ветки'));b.append(name,el('span','Проверить','dash-pill'));queue.append(b)}
+ if(!unclassified.length)queue.append(el('p','В доступных подразделениях нет записей без классификации ветки.','muted'));
+ queue.append(el('p','Ошибки назначений, дубли и импорт: нет подтверждённого источника в этом кабинете.','muted'));
+ for(const [title,count,tab] of [['Подразделения',d.units.length,'branches'],['Смены',d.shifts.length,'shifts'],['Связи подразделений и смен',d.shift_units.length,'shifts']]){const b=button('',()=>organisationUI.open(editor,{tab}),'admin-context-row');b.append(el('strong',title),el('span',count,'dash-pill'));context.append(b)}
+ context.append(el('p','Журнал изменений и качество кадровых данных: нет данных в разрешённой проекции.','muted'));
+ grid.append(queue,context);
+ const links=panel('Быстрые переходы');links.classList.add('dash-panel');const bar=el('div','','admin-links');bar.append(button('Подразделения и смены',()=>organisationUI.open(editor,{tab:'shifts'}),'admin-link'),button('Классификация веток',()=>organisationUI.open(editor,{tab:'branches'}),'admin-link'),button('Справочник подразделений',()=>directory.scrollIntoView({block:'start'}),'admin-link'));links.append(bar);
+ root.append(hero,grid,links,editor,directory);return root;
 }
 async function render(){
  const serial=++sequence,oldStatus=statusVersion,clearOldError=$('status').classList.contains('error')&&!saveFailed;let succeeded=false;checking=true;refreshIndicator();
@@ -1240,7 +1286,9 @@ async function render(){
   }
   if(directoryActions[page]){
    const info=await api('directory/info?type='+encodeURIComponent(directoryActions[page]));if(serial!==sequence)return;
-   $('content').replaceChildren(directoryPanel(info,data.items,page==='person.read_directory'?data:null));return;
+   const directory=directoryPanel(info,data.items,page==='person.read_directory'?data:null);
+   if(page==='org.read'&&user.lc9_admin?.reference&&!user.lc9_admin?.access&&!user.admin){const model=await api('admin/lc9-organisation');if(serial!==sequence)return;$('content').replaceChildren(referenceDashboard(model,directory));return}
+   $('content').replaceChildren(directory);return;
   }
   $('content').replaceChildren(resourcePanel(data.items));
  }catch(e){succeeded=false;if(serial===sequence)$('content').replaceChildren();throw e}finally{if(serial===sequence){checking=false;if(succeeded&&clearOldError&&oldStatus===statusVersion&&!saveFailed)note('');refreshIndicator()}}

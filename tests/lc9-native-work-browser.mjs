@@ -1277,6 +1277,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       assert.equal(initialStart,expectedStart);
       await nav.locator('[data-action="'+expectedStart+'"][aria-current="page"]').waitFor({state:'attached'});
       await content.locator(':scope > *').first().waitFor({state:'visible'});
+      if(x.profile==='SHIFT_HEAD')await content.locator('[data-ux-shift] .exec-kpis').waitFor();
+      if(x.profile==='REFERENCE_ADMIN')await content.locator('[data-admin-kind="referenceAdmin"] .exec-kpis').waitFor();
+      if(x.profile==='ACCESS_ADMIN')await content.locator('[data-admin-kind="sysAdmin"] .exec-kpis').waitFor();
      }
      await ready(page);
      const layout=await page.evaluate(()=>{
@@ -1297,8 +1300,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        await content.locator('[data-lc9-role-evidence="'+section+'"]').waitFor();await ready(page);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
       }
      }
-     report.screens.push({profile:x.profile,width,transferred:!!x.transferred,initialStart,layout});await save();
-     console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,x.transferred?'transferred-shell':'baseline-only');
+     report.screens.push({profile:x.profile,width,transferred:!!x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile),initialStart,layout});await save();
+     console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,(x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile))?'transferred-candidate':'baseline-only');
     }catch(e){report.issues.push({profile:x.profile,width,error:String(e?.message||e).replaceAll(x.password,'[REDACTED]').slice(0,250)});await save();throw Error('UX annual layout failed: '+tag+'; '+report.issues.at(-1).error)}
     finally{await ctx.close()}
    }

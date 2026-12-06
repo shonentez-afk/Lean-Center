@@ -15,11 +15,42 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   const f=form([...fields,reason(),confirmField()],submit,async f=>{verified(f);await fn(f)});f.append(button('Отмена',()=>{if(discard()){host.replaceChildren();refresh()}}));host.replaceChildren(panel(title,el('p',summary),f));refresh();host.scrollIntoView({block:'nearest'});
  }
  async function overview(){
-  const [d,i]=await Promise.all([api('lc9/admin-console'),api('lc9/admin-integrations')]);
-  const active=d.accounts.filter(x=>x.account?.state==='active').length;
-  return panel('Готовность и текущие задачи',table(['Проверка','Состояние'],[
-   ['Предприятие',d.site?.name||'Не настроено'],['Часовой пояс',d.clock.configured?d.clock.zone:'Требуется настройка системным администратором'],['Сотрудники с кадровым основанием',d.accounts.length],['Активные учётные записи',active],['Доступы к подтверждению',d.pending],['Истекают в течение 30 дней',d.expiring],['Ошибки доставки почты',(i.email.counts.failed||0)+(i.email.counts.uncertain||0)],['ИИ помощника / конструктора',[i.ai.center.effective,i.ai.editor.effective].map(x=>x?'Включён':'Отключён').join(' / ')]
-  ]),el('p','Рабочие данные и кадровые справочники не редактируются здесь.','muted'),button('Учётные записи',openPage('lc9.admin.accounts')),button('Доступ',openPage('lc9.access.manage')),button('Интеграции',openPage('lc9.admin.integrations')));
+  const load=async()=>{const [d,i,r]=await Promise.all([api('lc9/admin-console'),api('lc9/admin-integrations'),api('lc9/access-requests?mode=manage')]);return {d,i,r}};
+  const groups=({d,i,r})=>{
+   const end=new Date(Date.parse(d.day+'T00:00:00Z')+6*86400000).toISOString().slice(0,10);
+   return {
+    access:r.items.filter(x=>x.state==='pending').map(x=>({id:x.id,name:x.person_name,scope:[x.unit,x.role].filter(Boolean).join(' · '),date:x.requested_on,action:'lc9.access.manage',impact:'Заявка на доступ'})),
+    expiry:d.grants.filter(x=>x.status==='effective'&&x.valid_to&&x.valid_to>=d.day&&x.valid_to<=end).map(x=>({id:x.id,name:x.person_name,scope:[x.unit,x.role].filter(Boolean).join(' · '),date:x.valid_to,action:'lc9.access.manage',impact:'Срок полномочия'})),
+    failure:i.email.journal.filter(x=>['failed','uncertain'].includes(x.state)).map(x=>({id:x.id,name:x.person||'Задание доставки',scope:x.category,date:x.created_at?.slice(0,10),action:'lc9.admin.integrations',impact:'Почта · '+x.state}))
+   };
+  };
+  const initial=await load(),{d,i}=initial,g=groups(initial),root=el('div','','lc9-ux-dash exec-dash compact-dash admin-dash');root.dataset.adminKind='sysAdmin';
+  const hero=el('section','','dash-top exec-hero'),intro=el('div'),stats=el('div','','exec-kpis'),detail=el('div');
+  intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Состояние учётных записей'),el('p',d.site?.name||'Предприятие не настроено'));
+  async function show(kind,title,id=null){
+   if(!discard())return;
+   const fresh=groups(await load())[kind],rows=id?fresh.filter(x=>x.id===id):fresh;
+   const box=panel(title);for(const r of rows)box.append(el('h3',r.name),el('p',[r.scope,r.impact,r.date].filter(Boolean).join(' · ')),button('Рабочий раздел',openPage(r.action)));
+   if(!rows.length)box.append(el('p',id?'Запись изменилась или недоступна.':'Нет записей.'));
+   detail.replaceChildren(box);if(detail.isConnected)detail.scrollIntoView({block:'nearest'});
+  }
+  const labels=[['access','Заявки на доступ'],['expiry','Истекает за 7 дней'],['failure','Сбои доставки']];
+  for(const [k,title] of labels){const b=button('',()=>show(k,title),'exec-kpi');b.dataset.adminKpi=k;b.dataset.count=g[k].length;b.append(el('span',title,'exec-kpi-label'),el('strong',g[k].length));stats.append(b)}
+  hero.append(intro,stats);
+  const grid=el('div','','admin-grid'),queue=panel('Что требует внимания'),health=panel('Состояние портала');queue.classList.add('dash-panel');health.classList.add('dash-panel');queue.dataset.adminQueue='';health.dataset.adminContext='';
+  for(const k of ['failure','access','expiry'])for(const r of g[k].slice(0,4)){const b=button('',()=>show(k,r.impact,r.id),'admin-queue-row'),name=el('span','','admin-record-name'),meta=el('span','','admin-record-meta');name.append(el('strong',r.name),el('small',r.scope+' · '+r.impact));meta.append(el('span',labels.find(x=>x[0]===k)[1],'dash-pill'),el('small',r.date||'—'));b.append(name,meta);queue.append(b)}
+  if(!Object.values(g).some(x=>x.length))queue.append(el('p','Нет записей в доступных очередях.','muted'));
+  const line=(title,state,desc,action)=>{const b=action?button('',openPage(action),'admin-context-row'):el('div','','admin-context-row'),name=el('span','','admin-record-name');name.append(el('strong',title),el('small',desc));b.append(name,el('span',state,'dash-pill'));health.append(b)};
+  line('Доступность для пользователей','Нет данных','Независимая проверка не подключена.');
+  line('Внутренние уведомления',i.notifications.enabled&&!i.notifications.worker_disabled?'Включены':'Отключены','Последнее завершение: '+(i.notifications.last_finished||'нет данных'),'lc9.admin.integrations');
+  line('Внешняя почта',i.email.policy.enabled&&!i.email.worker_disabled?'Включена':'Отключена','Отключение настройкой не является сбоем.','lc9.admin.integrations');
+  line('Последняя резервная копия','Нет данных','Источник в разрешённом API отсутствует.');
+  line('Проверка восстановления','Нет данных','Подтверждение восстановления не предоставлено.');
+  line('Активные учётные записи',String(d.accounts.filter(x=>x.account?.state==='active').length),'По доступному реестру.','lc9.admin.accounts');
+  grid.append(queue,health);
+  const links=panel('Быстрые переходы');links.classList.add('dash-panel');const bar=el('div','','admin-links');
+  for(const [name,action] of [['Учётные записи','lc9.admin.accounts'],['Заявки и полномочия','lc9.access.manage'],['Журнал безопасности','lc9.admin.journal'],['Фоновые задания','lc9.admin.integrations']])bar.append(button(name,openPage(action),'admin-link'));links.append(bar);
+  root.append(hero,grid,links,detail);return root;
  }
  async function accounts(){
   const d=await api('lc9/admin-console'),root=panel('Учётные записи',el('p','Одна учётная запись на существующую карточку сотрудника. Создание входа не выдаёт роль. Кадровые назначения здесь только для проверки.','muted')),editor=el('div'),out=el('div');

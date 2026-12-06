@@ -11,7 +11,9 @@ import {metricScopeValid} from '../../src/modules/training/metric-catalog.js';
 import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {readAuthorized,canReadPersonCard,canUseTrainingResource,trainingAssignmentResource} from './read-policy.mjs';
 import {grantStatus} from './admin-commands.mjs';
-import {recordAccess} from './center-commands.mjs';
+import {recordAccess,financialScope} from './center-commands.mjs';
+import {effectFacts,effectRows,factCurrent,factNet,calculateEffect} from '../../src/modules/effect/domain.js';
+import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
 import {annualCohort,annualReadable,annualRow} from './lc9-annual-coverage.mjs';
 import {currentSopReviewRows,sopReviewOwner} from './sop-review-owner.mjs';
 import {approvalPlanItems} from './sop-approval.mjs';
@@ -82,7 +84,8 @@ const chartSections=new Set(['sop','training','audit','practical','tasks','shift
 const counts=(s,items)=>s.states.map(k=>({key:k,label:STATUS[k],count:items===null?null:items.filter(x=>x.status===k).length}));
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};
- if(s.items!==null&&(['instructors','director_approvals','director_publications'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,s.id==='instructors'?4:4).map(x=>({...x,status_label:STATUS[x.status]}));
+ if(s.items!==null&&(['instructors','director_approvals','director_publications','trainer_audit_watch'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,4).map(x=>({...x,status_label:STATUS[x.status]}));
+ if(s.money)summary.money=s.items===null?null:s.items.reduce((m,x)=>{m[x.currency]=(m[x.currency]??0)+x.amount;return m},{});
  if(!chartSections.has(s.id))return summary;
  const units=new Map(b.choice.units.filter(u=>!b.scope.unit_id||b.scope.unit_id===u.id).map(u=>[u.id,u.name]));
  // A partial/unattributed cohort is not a zero or an invented unit.
@@ -277,6 +280,50 @@ function build(db,c,f){
    tasks.push({key:t.id,label:t.title,person:p.display_name,person_id:t.owner_id,unit_id:e[0].unit_id,unit:unit(e[0].unit_id),date:t.due_on,deadline_open:true,status:t.due_on&&t.due_on<a.day?'overdue':'open',detail:actionStatus(db,t),route:scopedRoute(v)});
   }
   sections.push(sec('tasks','Открытые мероприятия','Ответственные по текущим кадровым назначениям выбранных подразделений; без скрытых источников.',tasks,['open','overdue']));
+ }
+ // L1 fact age is grouped by the registered auditor and exact operation unit,
+ // never by the employee being audited. Only current readable trainer roles.
+ if(['LC81_TWI_UNIT_HEAD','LC81_TWI_LINE_MANAGER','LC81_TWI_TWI_PORTAL_HEAD','LC81_TWI_CHIEF_ENGINEER'].includes(choice.profile)){
+  let roster=rights('person.read_directory','role_assignment.read','audit.read','audit.detail')&&opsOK?[]:null,history=roster?[]:null;
+  if(roster){
+   const roles=rows(db,"SELECT r.id,r.person_id FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE b.code='LC81_TWI_INTERNAL_TRAINER' AND b.archived=0 AND r.valid_from<=? AND (r.valid_to IS NULL OR r.valid_to>=?)",[a.day,a.day]);
+   for(const r of roles){
+    const e=rows(db,'SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[r.person_id,a.day,a.day]);
+    if(e.length!==1||!units.has(e[0].unit_id))continue;
+    const who=person(r.person_id);if(!who||!a.read('role_assignment.read',r.id)){roster=null;history=null;break}
+    if(!roster.some(x=>x.person_id===r.person_id))roster.push({person_id:r.person_id,person:who.display_name});
+   }
+   if(roster){
+    const trainers=new Map(roster.map(x=>[x.person_id,x.person]));
+    for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&trainers.has(x.auditor_id)&&units.has(x.unit_id)&&x.observed_at.slice(0,10)<=a.day)){
+     const v=recordAccess(db,a,'audit',q.id);
+     if(v?.type!=='audit'){history=null;break}
+     history.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит первого уровня',person_id:q.auditor_id,person:trainers.get(q.auditor_id),unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',detail:'Завершённый аудит L1 · зарегистрированный аудитор',route:scopedRoute(v)});
+    }
+   }
+  }
+  if(history)history.sort((x,y)=>y.date.localeCompare(x.date)||x.key.localeCompare(y.key));
+  const watch=roster&&history?roster.map(r=>{
+   const last=history.find(x=>x.person_id===r.person_id);
+   return {key:r.person_id,label:r.person,person:r.person,person_id:r.person_id,unit_id:last?.unit_id??null,unit:last?.unit??null,date:last?.date??null,status:last?'fact':'no_fact',detail:last?'Последний доступный L1 · '+Math.round((Date.parse(a.day)-Date.parse(last.date))/86400000)+' дн. назад':'Нет зарегистрированного факта в доступной истории; это не просрочка.',route:last?.route??null};
+  }).sort((x,y)=>(x.date||'').localeCompare(y.date||'')||x.label.localeCompare(y.label,'ru')):null;
+  sections.push(sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Только действующие тренеры с читаемым кадровым назначением и завершённые L1 в выбранной области. Нет порога просрочки.',watch,['no_fact','fact']));
+ }
+ if(choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'){
+  const effects=financialScope(db,a)?effectRows(db).filter(x=>units.has(x.unit_id)&&x.state==='active'):null;
+  let actual=effects?[]:null,forecast=effects?[]:null;
+  if(effects)for(const e of effects){
+   const v=recordAccess(db,a,'roi',e.id),who=person(e.owner_id);
+   if(!v||!who){actual=null;forecast=null;break}
+   const base={label:e.title,unit_id:e.unit_id,unit:unit(e.unit_id),person:who.display_name,person_id:e.owner_id,currency:e.currency,route:scopedRoute(v)};
+   const plan=calculateEffect(e.method,JSON.parse(e.plan_json));
+   forecast.push({...base,key:e.id,date:null,status:'planned',amount:plan.yearOne,detail:'Годовой сценарий · чистый эффект первого года: '+plan.yearOne.toLocaleString('ru-RU')+' '+e.currency});
+   for(const q of effectFacts(db,e.id))if(q.state==='confirmed'&&q.period_from>=a.day.slice(0,4)+'-01-01'&&q.period_to<a.day&&factCurrent(db,e,q)){
+    const net=factNet(q)/100;actual.push({...base,key:q.id,date:q.period_to,status:'fact',amount:net,detail:'Подтверждённый чистый факт · '+q.period_from+' — '+q.period_to+' · '+net.toLocaleString('ru-RU')+' '+e.currency});
+   }
+  }
+  sections.push({...sec('roi_confirmed','Подтверждённый экономический эффект','Только действующие подтверждённые денежные факты завершённых периодов текущего года; чистый факт, без прогнозов.',actual,['fact']),money:true});
+  sections.push({...sec('roi_forecast','Ожидаемый экономический эффект','Плановый чистый эффект первого года по действующим карточкам; сценарий, не подтверждённая экономия.',forecast,['planned']),money:true});
  }
  return {day:a.day,choice,scope:f,sections};
 }

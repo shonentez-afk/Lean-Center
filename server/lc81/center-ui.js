@@ -717,13 +717,18 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    let secondary=null;
    for(const [index,section] of ordered.entries()){
     const column=index===0?main:index===1?(isDirector?side:main):index%2===0?side:main;
-    const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?'Инструкторы: давность обучения и СОП':section.title;
+    const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
     const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
     else{
-     if(section.id==='instructors')instructorWatch(n,section);
+     if(section.id==='instructors'){instructorWatch(n,section);dashLine(n,section,show)}
+     else if(section.id==='roi_confirmed'||section.id==='roi_forecast'){
+      if(!section.money||!Object.keys(section.money).length)n.append(empty('Нет зарегистрированных '+(section.id==='roi_confirmed'?'подтверждённых фактов':'плановых расчётов')+'.'));
+      else for(const [currency,amount] of Object.entries(section.money)){const b=button('',()=>show(section.id),'exec-chart-row');b.append(el('strong',amount.toLocaleString('ru-RU',{maximumFractionDigits:2})+' '+currency),el('small',section.id==='roi_confirmed'?'Чистый факт':'Сценарий первого года'));n.append(b)}
+      n.append(button('Исходные записи · '+section.total,()=>show(section.id),'dash-all'));
+     }
      else{
-      if(['director_approvals','director_publications'].includes(section.id))queueRows(n,section);
+      if(['director_approvals','director_publications','trainer_audit_watch'].includes(section.id))queueRows(n,section);
       if(section.unit_breakdown?.length)dashFigure(n,section,show);
       dashLine(n,section,show);
       if(!['director_approvals','director_publications'].includes(section.id)||section.total<=4)n.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
