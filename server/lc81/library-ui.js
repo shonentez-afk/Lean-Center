@@ -135,6 +135,9 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
     req={request_id:crypto.randomUUID(),context:unbound&&choice!=='new'?{...ctx,operation_id:choice}:ctx,expected_revision:s.open.expected_revision,title:value(f,'library_title'),code:kind==='sop'&&ctx.command==='create'?value(f,'library_code'):null,observed_at:kind==='frv'?value(f,'library_observed'):null,text:s.source,...(unbound&&choice==='new'?{new_operation:{unit_id:value(f,'library_unit'),code:value(f,'library_operation_code'),name:value(f,'library_operation_name')}}:{})};
    }
    s.attempted=req;
+   // Do not discard an in-flight write. After a definitive or ambiguous
+   // response the existing confirmation still explains the exact outcome.
+   s.closeButton.disabled=true;
    const controls=[...f.querySelectorAll('input,select')],disabled=controls.map(control=>control.disabled);
    for(const control of controls)control.disabled=true;
    back.disabled=true;status.textContent='Сохранение на сервере…';refresh();
@@ -151,7 +154,7 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
      back.disabled=!s.frame;status.textContent=e.message;
     }
     refresh();throw e;
-   }
+   }finally{if(active===s)s.closeButton.disabled=false}
   });
   const back=button('Вернуться в редактор',()=>{if(s.attempted)return;s.preview.hidden=true;s.preview.replaceChildren();if(s.frame)s.frame.hidden=false;s.note.textContent='Рабочая копия открыта';s.source=null;refresh()});
   back.disabled=!s.frame;
@@ -168,7 +171,13 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
   host.id='lc81-library-host';host.setAttribute('role','region');host.setAttribute('aria-label','Редактор документов');preview.hidden=true;
   const session=crypto.randomUUID(),s={session,host,preview,note:label,frame:null,open:opened,loaded:false,loading:false,source:null,attempted:null,timeout:null,onSaved,focus};
   active=s;
-  bar.append(el('strong',ctx.kind==='frv'?'Редактор ФРВ':tab==='twi'?'План инструктажа TWI':tab==='frv'?'ФРВ по СОП':'Конструктор СОП'),label,button('Закрыть редактор',()=>close()));
+  // Closing a local working copy reveals no protected data and performs no
+  // server request. Returning focus from the iframe may start a session
+  // check between pointerdown and click; the general run() guard would then
+  // silently discard the close gesture. Keep confirmation and protect writes.
+  const closeButton=el('button','Закрыть редактор','lc81-editor-close');closeButton.type='button';s.closeButton=closeButton;
+  closeButton.addEventListener('click',()=>{if(active===s&&!closeButton.disabled)close()});
+  bar.append(el('strong',ctx.kind==='frv'?'Редактор ФРВ':tab==='twi'?'План инструктажа TWI':tab==='frv'?'ФРВ по СОП':'Конструктор СОП'),label,closeButton);
   s.cancelAI=el('button','Отменить запрос ИИ');s.cancelAI.type='button';s.cancelAI.hidden=true;bar.append(s.cancelAI);
   host.append(bar);document.body.append(host);document.body.classList.add('editor-active');document.querySelector('main')?.setAttribute('inert','');
   if(importText!==null){

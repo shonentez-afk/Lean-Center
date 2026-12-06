@@ -20,6 +20,9 @@
 
 /* Retain dirty forms on transient network loss, but never show an unchecked view. */
 .lc81-access-check #workspace,.lc81-access-check #nav,.lc81-access-check #identity,.lc81-access-check .lc81-library-host,.lc81-access-check dialog{visibility:hidden!important;pointer-events:none!important}
+/* Only a generic local discard control remains available. The editor frame,
+   document preview, title, status and all other protected views stay masked. */
+.lc81-access-check .lc81-library-host .lc81-editor-close:not(:disabled){visibility:visible!important;pointer-events:auto!important}
 #access-check-notice{padding:12px;border:1px solid var(--line);background:var(--surface,#fff);color:var(--text,#242e40);margin:12px 0}
 #access-check-notice[hidden]{display:none}
 

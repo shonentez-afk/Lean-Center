@@ -1294,6 +1294,52 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   }
   return report;
  }
+ // Close by the real UI confirmation, never dismiss it implicitly or retry
+ // a failed click. Exercise the access mask without altering any session result.
+ async function closeUx6Editor(page,host,{accept=true,masked=false}={}){
+  const button=host.getByRole('button',{name:'Закрыть редактор',exact:true});
+  if(!masked)await ready(page);
+  assert(await button.isVisible());assert(await button.isEnabled());
+  page.removeAllListeners('dialog');
+  try{
+   const confirmation=page.waitForEvent('dialog').then(async dialog=>{
+    const type=dialog.type(),message=dialog.message();
+    const expected=type==='confirm'&&message==='Закрыть рабочую копию без сохранения в каталог?';
+    if(expected&&accept)await dialog.accept();else await dialog.dismiss();
+    assert(expected,'Expected the ordinary local draft confirmation, received '+type+': '+message);
+   });
+   await Promise.all([confirmation,button.click()]);
+   await host.waitFor({state:accept?'detached':'attached'});
+  }finally{page.on('dialog',d=>d.dismiss())}
+  if(!masked)await ready(page);
+ }
+ async function inspectUx6MaskedClose(page,host,frame){
+  // Hold a genuine session request at the transport, not a mocked result.
+  // Emit the same focus event as returning from an iframe to the parent.
+  // This isolates the race deterministically without changing credentials.
+  await ready(page);
+  let release;const gate=new Promise(resolve=>{release=resolve});
+  await page.route('**/api/lc81/session',async route=>{await gate;await route.continue()},{times:1});
+  try{
+   const requested=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/lc81/session'&&r.method()==='GET');
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await requested;
+   // If a periodic probe supplied the held request, focus still masks it.
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await page.locator('html.lc81-access-check').waitFor();
+   assert.equal(await frame.isVisible(),false);
+   assert.equal(await host.locator('.lc81-library-preview').isVisible(),false);
+   assert.equal(await host.locator('.editor-host-note').isVisible(),false);
+   assert.equal(await host.locator('.editor-host-bar strong').isVisible(),false);
+   assert.equal(await page.locator('#workspace').isVisible(),false);
+   await closeUx6Editor(page,host,{accept:false,masked:true});
+   assert.equal(await host.count(),1);assert.equal(await frame.isVisible(),false);
+   await closeUx6Editor(page,host,{accept:true,masked:true});
+   assert.equal(await host.count(),0);assert.equal(await page.locator('#workspace').isVisible(),false);
+   console.log('LC9_UX6_LOCAL_CLOSE_WITH_ACCESS_MASK_CONFIRM_CANCEL_OK');
+  }finally{release()}
+  await ready(page);
+ }
  // UX-6: real issue controls, the protected isolated editor and persistent
  // source-step identities, before and after the normal reorder/save operation.
  async function inspectUx6SopFields({login,password,doc,code,stepId,goodId},dir){
@@ -1337,6 +1383,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert.equal(await editor.evaluate(()=>window.origin),'null');
      assert.deepEqual(await editor.locator('#stepsContainer [data-step-field="action"]').evaluateAll(xs=>xs.map(n=>Number(n.dataset.id))),position===2?[goodId,stepId]:[stepId,goodId]);
      await page.screenshot({path:path.join(dir,'ux6-sop-field-'+position+'-'+f+'-'+width+'.png'),animations:'disabled'});
+     console.log('LC9_UX6_SOP_EXACT_FIELD_FOCUS_OK',width,position,f);
      // On the last exact issue, use the actual editor controls. Preserve the
      // five missing fields deliberately; this is a draft, never a submission.
      if(f==='photo'&&saveMode){
@@ -1352,7 +1399,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const bad=next.constructor.steps[0];assert.equal(bad.action.trim(),'');assert(!bad.keyMoments.some(x=>x.trim()));assert.equal(bad.reason.trim(),'');assert.equal(bad.durationSeconds,0);assert.equal(bad.hasPhoto,false);assert(next.photoAssets[String(goodId)]);
       const result=await checked(saved);assert.equal(result.id,current.id);assert.equal(result.revision_id,current.revision_id);assert.equal(result.rev,current.rev+1);assert.equal(result.state,'draft');
       current=result;detail=await checked(reloaded);await host.waitFor({state:'detached'});await ready(page);await verify(1);
-     }else await closeLibraryEditor(page,host);
+     }else{
+      if(position===2&&f==='action')await inspectUx6MaskedClose(page,host,frame);
+      else await closeUx6Editor(page,host);
+      console.log('LC9_UX6_SOP_FIELD_EDITOR_CLOSE_OK',width,position,f);
+     }
     }
     results.push({width,position,fields:[...fields],save:saveMode||null});
     console.log('LC9_UX6_SOP_FIVE_EXACT_FIELDS_OK',width,position,saveMode||'reopen');
