@@ -1254,14 +1254,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       }
       const days=view.priority.filter(x=>x.id.startsWith('priority_day_')),soon=view.priority.find(x=>x.id==='priority_soon');assert.equal(days.length,7);if(soon.total!==null)assert.equal(days.reduce((n,x)=>n+x.total,0),soon.total);
       for(const p of view.plan_fact||[]){if(p.availability==='available'&&p.unit_breakdown!==null)assert.equal(p.unit_breakdown.reduce((n,u)=>n+u.total,0),p.total)}
-      const people=view.sections.find(x=>x.id==='instructors');if(people?.availability==='available')assert.equal(await content.locator('[data-instructor-watch] .instructor-row:not(.instructor-head)').count(),Math.min(4,people.total));
+      const people=view.sections.find(x=>x.id==='instructors');if(people?.availability==='available'){
+       assert.equal(await content.locator('[data-instructor-watch] .instructor-row:not(.instructor-head)').count(),Math.min(4,people.total));
+       for(const kind of ['training','submission']){const k=content.locator('[data-history-gap="'+kind+'"]'),count=people.history_gaps[kind];assert.equal(await k.getAttribute('data-count'),count==null?'':String(count));if(count!=null)assert(count<=people.total)}
+      }
       const chartRows=view.sections.filter(s=>s.unit_breakdown!==undefined&&s.unit_breakdown!==null);
       for(const section of chartRows){
        assert.equal(section.unit_breakdown.reduce((n,r)=>n+r.total,0),section.total);
        for(const st of section.statuses)assert.equal(section.unit_breakdown.reduce((n,r)=>n+r.statuses.find(t=>t.key===st.key).count,0),st.count);
       }
       // Reconcile one actual plotted nonzero segment per dashboard.
-      const candidate=chartRows.flatMap(s=>s.unit_breakdown.flatMap(u=>u.statuses.filter(t=>t.count>0).map(t=>({section:s.id,unit:u.id,state:t.key,count:t.count})))).find(r=>r.section!=='approvals');
+      const candidate=chartRows.flatMap(s=>s.unit_breakdown.flatMap(u=>u.statuses.filter(t=>t.count>0).map(t=>({section:s.id,unit:u.id,state:t.key,count:t.count})))).find(r=>!['approvals','director_approvals','director_publications'].includes(r.section));
       if(candidate){
        const seg=content.locator('[data-lc9-role-section="'+candidate.section+'"] [data-lc9-ux-unit="'+candidate.unit+'"][data-lc9-ux-state="'+candidate.state+'"]');
        assert.equal(await seg.count(),1);assert.equal(await seg.getAttribute('data-count'),String(candidate.count));
@@ -1272,6 +1275,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        assert.equal(await content.getByRole('heading',{name:'СОП на моём утверждении',exact:true}).count(),1);
        const section=view.sections.find(x=>x.id==='director_approvals');
        if(section.availability==='available')assert.equal(await first.locator('[data-lc9-ux-record]').count(),Math.min(4,section.total));
+       for(const key of ['director_approvals','director_publications'])assert.equal(await content.locator('[data-lc9-role-section="'+key+'"] .dash-segment').count(),0,'Director queue must not be repeated as a generic graph');
       }
       if(x.profile==='CHIEF_ENGINEER'){
        for(const title of ['Сводка главного инженера','СОП по подразделениям','Сроки пересмотра СОП'])assert.equal(await content.getByRole('heading',{name:title,exact:true}).count(),1);
@@ -1309,6 +1313,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        if(chart.length){await progress.getByRole('button',{name:'Карта состояния',exact:true}).click();const map=await progress.locator('[data-map-total]').evaluateAll(xs=>xs.map(x=>[Number(x.dataset.mapTotal),Number(x.dataset.mapDone)]));assert.deepEqual(map,chart);await progress.getByRole('button',{name:'Графики',exact:true}).click()}
       }
       if(x.profile==='TWI_PORTAL_HEAD')for(const section of view.sections.filter(x=>x.id==='roi_confirmed'||x.id==='roi_forecast'))if(section.money?.length){const v=section.money[0],b=content.locator('[data-lc9-role-section="'+section.id+'"] [data-roi-currency="'+v.currency+'"]');assert.equal(await b.getAttribute('data-roi-minor'),String(v.net_minor));const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:section.id+':'+v.currency}),b.click()]);const e=await checked(r);assert.equal(e.total,v.count);assert(e.items.every(x=>x.currency===v.currency));if(e.total<=e.limit)assert.equal(e.items.reduce((n,x)=>n+x.amount_minor,0),v.net_minor);await ready(page)}
+      const people=view.sections.find(x=>x.id==='instructors');
+      if(people?.availability==='available')for(const kind of ['training','submission'])if(people.history_gaps[kind]){
+       const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:'instructor_gap_'+kind}),content.locator('[data-history-gap="'+kind+'"]').click()]);const e=await checked(r);assert.equal(e.total,people.history_gaps[kind]);assert(e.items.every(x=>x['last_'+kind].availability==='available'&&x['last_'+kind].date===null));await ready(page);
+      }
+      if(x.profile==='TWI_PORTAL_HEAD'){
+       const section=view.sections.find(x=>x.id==='roi_confirmed');
+       for(const v of section.money||[])for(const [kind,value] of [['effect',v.gross_minor],['cost',-v.cost_minor],['net',v.net_minor]]){
+        const b=content.locator('.tremor-water-step[data-currency="'+v.currency+'"][data-roi="'+kind+'"]');assert.equal(await b.getAttribute('data-value'),String(value));
+       }
+       if(section.availability==='available')for(const [id,count] of Object.entries(section.review_counts)){
+        const b=content.locator('[data-roi-review="'+id+'"]');assert.equal(await b.getAttribute('data-count'),count==null?'':String(count));
+        if(count){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:id}),b.click()]);const e=await checked(r);assert.equal(e.total,count);if(id==='roi_negative_facts')assert(e.items.every(r=>r.amount_minor<0));await ready(page)}
+       }
+      }
       const seg=content.locator('[data-lc9-ux-unit][data-lc9-ux-state]').first();
       if(await seg.count()){
        const unit=await seg.getAttribute('data-lc9-ux-unit'),state=await seg.getAttribute('data-lc9-ux-state'),count=Number(await seg.getAttribute('data-count')),section=await seg.locator('xpath=ancestor::section[@data-lc9-role-section]').getAttribute('data-lc9-role-section');

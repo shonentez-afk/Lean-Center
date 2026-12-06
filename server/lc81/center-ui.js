@@ -630,6 +630,10 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      const label=el('span',r.label);label.dataset.lc9RoleRecord=r.key;
      return [label,r.unit,r.person,state,r.date,r.detail,action.childNodes.length?action:'—'];
     });
+    if(v.items.some(r=>Object.hasOwn(r,'amount_minor')&&r.currency)){
+     const money=(x,c)=>(x/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+c;
+     n.append(table(['Запись','Валовой эффект','Затраты','Чистый эффект'],v.items.map(r=>[r.label,money(r.gross_minor,r.currency),money(r.cost_minor,r.currency),money(r.amount_minor,r.currency)])));
+    }
     n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
     const paging=el('div',undefined,'row');
     if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit),unitFilter)));
@@ -653,9 +657,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      const row=button('',()=>show(section.id,'','',0,'',r.key),'exec-q-row dash-alert'),name=el('span','','exec-q-main'),tag=el('span','','exec-q-tag');
      row.dataset.lc9UxRecord=r.key;name.append(el('strong',r.label),el('small',[r.unit,r.person,r.detail].filter(Boolean).join(' · ')));
      const overdue=r.deadline_open&&r.date&&r.date<data.day;
-     tag.append(el('span',overdue?'Просрочено':r.my_decision?'Моё решение':r.date===data.day?'Сегодня':r.status_label,'dash-pill '+(overdue?'urgent':'')),el('small',r.date||'Без срока'));row.append(name,tag);box.append(row);
+     tag.append(el('span',overdue?'Просрочено':section.id==='director_approvals'?'Утверждение':section.id==='director_publications'?(r.my_decision?'Ввод в действие':'Запланирован ввод'):r.my_decision?'Моё решение':r.date===data.day&&r.deadline_open?'Сегодня':r.status_label,'dash-pill '+(overdue?'urgent':'')),el('small',r.date||'Без срока'));row.append(name,tag);box.append(row);
     }
-    if(section.total>4)box.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
+    if(section.total>4)box.append(button((section.id==='director_approvals'?'Все утверждения':section.id==='director_publications'?'Все записи ввода':'Все записи')+' · '+section.total,()=>show(section.id),'dash-all'));
    }
    function deadlineTracker(box){
     const wrap=el('section','','tremor-tracker'),grid=el('div','','tremor-tracker-grid');wrap.append(el('h3','Сроки на 7 дней'),grid);
@@ -666,6 +670,16 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }
    function instructorWatch(box,section){
     box.dataset.instructorWatch='';
+    const summary=el('div','','instructor-summary');
+    for(const [kind,label] of [['training','Нет факта проведения занятия'],['submission','Нет факта передачи СОП']]){
+     const count=section.history_gaps?.[kind],metric=button('',()=>show('instructor_gap_'+kind),'instructor-kpi');metric.dataset.kind=kind==='training'?'training':'sop';metric.dataset.historyGap=kind;metric.dataset.count=count??'';metric.disabled=count==null||count===0;
+     const title=el('span',label,'instructor-kpi-label'),value=el('span','','instructor-count');
+     value.append(el('strong',count??'—'),el('small',count==null?'Нет данных':'из '+section.total+' инструкторов'));
+     metric.append(title,value);
+     if(count!=null&&section.total){const track=el('span','','instructor-kpi-track'),fill=el('i');fill.style.width=100*count/section.total+'%';track.append(fill);metric.append(track)}
+     summary.append(metric);
+    }
+    box.append(summary);
     const header=el('div','','instructor-row instructor-head');for(const t of ['Инструктор / подразделение','Обучение','СОП'])header.append(el('span',t));box.append(header);
     for(const r of section.preview||[]){
      const line=el('div','','instructor-row'),name=el('span','','watch-person');name.append(el('strong',r.label),el('small',r.unit));line.append(name);
@@ -747,7 +761,27 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       else if(!section.money.length)n.append(empty(section.id==='roi_confirmed'?'Нет подтверждённых сумм':'Нет зарегистрированных плановых расчётов'));
       else for(const v of section.money){
        const b=button('',()=>show(section.id+':'+v.currency),'exec-chart-row roi-summary');b.dataset.roiCurrency=v.currency;b.dataset.roiMinor=v.net_minor;b.dataset.count=v.count;
-       b.append(el('strong',money(v.net_minor,v.currency),'roi-net'),el('small','Валовой эффект '+money(v.gross_minor,v.currency)+' − затраты '+money(v.cost_minor,v.currency)),el('small',section.id==='roi_confirmed'?'Чистый подтверждённый факт':'Сценарий первого года'));n.append(b);
+       b.append(el('strong',money(v.net_minor,v.currency),'roi-net'),el('small','Валовой эффект '+money(v.gross_minor,v.currency)+' − затраты '+money(v.cost_minor,v.currency)),el('small',section.id==='roi_confirmed'?'Подтверждённых записей: '+v.count+' · отрицательных: '+v.negative_count:'Сценарий первого года'));n.append(b);
+       if(section.id==='roi_confirmed'){
+        // dashRoiBlock from the original preview: zero baseline, floating cost
+        // step, and signed net. The three steps use the same currency cohort.
+        const benefit=v.gross_minor,cost=v.cost_minor,net=v.net_minor,min=Math.min(0,benefit,net),max=Math.max(0,benefit,net),range=Math.max(max-min,1),y=x=>100*(x-min)/range;
+        const chart=el('div','','tremor-waterfall');
+        for(const [label,amount,key,from,to] of [['Валовой эффект',benefit,'effect',0,benefit],['Затраты',-cost,'cost',benefit,net],['Чистый эффект',net,'net',0,net]]){
+         const step=button('',()=>show(section.id+':'+v.currency),'tremor-water-step');step.dataset.roi=key;step.dataset.value=amount;step.dataset.currency=v.currency;
+         const plot=el('span','','tremor-water-plot'),base=el('i','','tremor-water-zero'),fill=el('i','','tremor-water-fill');
+         base.style.bottom=y(0)+'%';fill.style.bottom=y(Math.min(from,to))+'%';fill.style.height=100*Math.abs(to-from)/range+'%';plot.append(base,fill);plot.setAttribute('aria-hidden','true');
+         step.append(plot,el('span',label),el('strong',money(amount,v.currency)));chart.append(step);
+        }
+        n.append(chart);
+       }
+      }
+      if(section.id==='roi_confirmed'){
+       const links=el('div','','roi-review-links');
+       for(const [id,label] of [['roi_pending_calculation','Расчёты на проверке'],['roi_pending_facts','Факты на подтверждении'],['roi_negative_facts','Отрицательные факты']]){
+        const count=section.review_counts?.[id],b=button(label+' · '+(count??'Нет данных'),()=>show(id),'dash-all');b.dataset.roiReview=id;b.dataset.count=count??'';b.disabled=count==null;links.append(b);
+       }
+       n.append(links);
       }
       n.append(button('Исходные записи · '+section.total,()=>show(section.id),'dash-all'));
      }
@@ -755,11 +789,16 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       const q=section.quality;if(!q?.observed)n.append(empty('Нет проверенных критериев'));
       else{const score=button('',()=>show(section.id),'quality-summary'),ring=el('span','','tremor-donut'),center=el('span','','tremor-donut-center');ring.style.setProperty('--ring-fill','conic-gradient(#287269 0 '+100*q.passed/q.observed+'%, #dbe7eb 0)');center.append(el('strong',q.passed+' / '+q.observed),el('small','соответствуют'));ring.append(center);score.append(ring,el('span','Проверено '+q.observed+' · соответствуют '+q.passed));n.append(score)}
      }
+     else if(['director_approvals','director_publications'].includes(section.id)){
+      // Exact actionable records are the entire first block, not repeated
+      // generic graphs. The enterprise SOP overview stays in its own section.
+      queueRows(n,section);
+     }
      else{
-      if(['director_approvals','director_publications','trainer_audit_watch'].includes(section.id))queueRows(n,section);
+      if(section.id==='trainer_audit_watch')queueRows(n,section);
       if(section.unit_breakdown?.length)dashFigure(n,section,show);
       dashLine(n,section,show);
-      if(!['director_approvals','director_publications'].includes(section.id)||section.total<=4)n.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
+      if(section.id!=='trainer_audit_watch'||section.total<=4)n.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
      }
     }
    }

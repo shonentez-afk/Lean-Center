@@ -12,7 +12,7 @@ import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {readAuthorized,canReadPersonCard,canUseTrainingResource,trainingAssignmentResource} from './read-policy.mjs';
 import {grantStatus} from './admin-commands.mjs';
 import {recordAccess,financialScope} from './center-commands.mjs';
-import {effectFacts,effectRows,factCurrent,factNet,calculateEffect} from '../../src/modules/effect/domain.js';
+import {effectFacts,effectRows,factCurrent,factNet,calculateEffect,effectPending} from '../../src/modules/effect/domain.js';
 import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
 import {PORTAL_EFFECT_CODE,portalEffectBasis} from './lc9-portal-effect-boundary.mjs';
 import {taskReviewCanDecide} from './quality-commands.mjs';
@@ -99,7 +99,7 @@ const chartSections=new Set(['sop','training','audit','practical','tasks','shift
 // Monetary facts stay in minor units until formatting. Never add currencies.
  function moneyGroups(items){
   const groups=new Map();
-  for(const x of items){const v=groups.get(x.currency)||{currency:x.currency,count:0,net_minor:0,gross_minor:0,cost_minor:0};v.count++;
+  for(const x of items){const v=groups.get(x.currency)||{currency:x.currency,count:0,negative_count:0,net_minor:0,gross_minor:0,cost_minor:0};v.count++;if(x.amount_minor<0)v.negative_count++;
    v.net_minor+=x.amount_minor;v.gross_minor+=x.gross_minor;v.cost_minor+=x.cost_minor;
    if(![v.net_minor,v.gross_minor,v.cost_minor].every(Number.isSafeInteger))return null;
    groups.set(x.currency,v);
@@ -110,6 +110,12 @@ const chartSections=new Set(['sop','training','audit','practical','tasks','shift
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};
  if(s.items!==null&&(['instructors','director_approvals','director_publications','trainer_audit_watch'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,4).map(x=>({...x,status_label:STATUS[x.status]}));
+ if(s.id==='instructors')summary.history_gaps=Object.fromEntries(['training','submission'].map(k=>{
+  const rows=s.items,history=b.sections.find(x=>x.id==='instructor_'+(k==='training'?'training':'submission')+'_history');
+  const gaps=rows===null||history?.items==null?null:rows.filter(r=>r['last_'+k].availability==='available'&&r['last_'+k].date===null).length;
+  return [k,gaps];
+ }));
+ if(s.id==='roi_confirmed')summary.review_counts=Object.fromEntries(['roi_pending_calculation','roi_pending_facts','roi_negative_facts'].map(id=>[id,b.sections.find(x=>x.id===id)?.items?.length??null]));
  if(s.money)summary.money=s.items===null?null:moneyGroups(s.items);
  if(s.quality)summary.quality=s.items===null?null:s.items.reduce((v,r)=>({passed:v.passed+r.passed,observed:v.observed+r.observed}),{passed:0,observed:0});
  if(!chartSections.has(s.id))return summary;
@@ -219,9 +225,13 @@ function build(db,c,f){
    const sopCount=authored===null?null:authored.filter(x=>x.person_id===p.id&&x.status==='fact').length;
    return {key:p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status,detail:'Назначений: '+list.length+' · вводная часть проведена: '+list.filter(x=>x.has_fact).length+' · просрочено: '+list.filter(x=>x.status==='overdue').length+' · действующих полномочий по операциям: '+(auth??'недоступно')+' · новых редакций СОП за период: '+(sopCount??'недоступно'),
     assignments:list.length,facts:list.filter(x=>x.has_fact).length,missing:list.filter(x=>x.status==='no_fact').length,late:list.filter(x=>x.status==='overdue').length,sop_count:sopCount,last_training:recent(lessonHistory,p),last_submission:recent(submissionHistory,p),route:card(p.id)};
-  }).sort((a,b)=>Number(b.late>0)-Number(a.late>0)||Number(b.last_training.availability==='available'&&b.last_training.date===null)-Number(a.last_training.availability==='available'&&a.last_training.date===null)||Math.max(b.last_training.days??-1,b.last_submission.days??-1)-Math.max(a.last_training.days??-1,a.last_submission.days??-1)||a.label.localeCompare(b.label,'ru')):null;
+  }).sort((a,b)=>Number(b.late>0)-Number(a.late>0)||(['last_training','last_submission'].filter(k=>b[k].availability==='available'&&b[k].date===null).length-['last_training','last_submission'].filter(k=>a[k].availability==='available'&&a[k].date===null).length)||Math.max(b.last_training.days??-1,b.last_submission.days??-1)-Math.max(a.last_training.days??-1,a.last_submission.days??-1)||a.label.localeCompare(b.label,'ru')):null;
   sections.push({...sec('instructor_training_history','Проведённые занятия инструктора','Зарегистрированный факт проведения, вся доступная история до даты среза.',lessonHistory,['fact']),auxiliary:true});
   sections.push({...sec('instructor_submission_history','Передача СОП на согласование','Фактический отправитель раунда, вся доступная история до даты среза.',submissionHistory,['fact']),auxiliary:true});
+  for(const [kind,h,label] of [['training',lessonHistory,'Инструкторы без факта проведения занятия'],['submission',submissionHistory,'Инструкторы без факта передачи СОП']]){
+   const gap=instructors===null||h===null?null:instructors.filter(r=>r['last_'+kind].availability==='available'&&r['last_'+kind].date===null);
+   sections.push({...sec('instructor_gap_'+kind,label,'Вся разрешённая история до даты среза; отсутствие зарегистрированного факта не означает просрочку.',gap,WORK),auxiliary:true});
+  }
   sections.push(sec('instructors',choice.profile==='LC81_TWI_INTERNAL_TRAINER'?'Мои инструкторы':'Инструкторы подразделений','Действующие роли и кадровые назначения на сегодня; приоритет: просрочка, нет факта, нет назначения, факт. Только выбранные подразделения.',instructors));
   sections.push(sec('training','Обучение по СОП','Все открытые обучения плюс завершённые с назначением, сроком или фактом в выбранном периоде. Факт — завершённая вводная часть JI; срок — занятия или всего обучения.',training,['no_fact','overdue','fact']));
   for(const [id,title,sourceType,kind,factType,factColumn,required] of [
@@ -365,19 +375,26 @@ function build(db,c,f){
  if(choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'){
   const moneyAccess=linkedFinancialRead(db,c,g);
   const effects=moneyAccess?effectRows(db).filter(x=>units.has(x.unit_id)&&x.state==='active'):null;
-  let actual=effects?[]:null,forecast=effects?[]:null;
+  let actual=effects?[]:null,forecast=effects?[]:null,pending=effects?[]:null,draftFacts=effects?[]:null;
   if(effects)for(const e of effects){
    const v=recordAccess(db,moneyAccess,'roi',e.id),who=(moneyAccess.read('person.read_directory',e.owner_id)||moneyAccess.read('person.read_basic',e.owner_id))?.data;
-   if(!v||!who){actual=null;forecast=null;break}
+   if(!v||!who){actual=null;forecast=null;pending=null;draftFacts=null;break}
    const base={label:e.title,unit_id:e.unit_id,unit:unit(e.unit_id),person:who.display_name,person_id:e.owner_id,currency:e.currency,route:scopedRoute(v)};
    const inputs=JSON.parse(e.plan_json),plan=calculateEffect(e.method,inputs);
    const gross=Math.round(plan.annualBenefit*100),cost=Math.round((inputs.annualCost+inputs.investment)*100);
    if(![gross,cost,gross-cost].every(Number.isSafeInteger)){forecast=null}
    if(forecast)forecast.push({...base,key:e.id,date:null,status:'planned',gross_minor:gross,cost_minor:cost,amount_minor:gross-cost,detail:'Годовой сценарий · чистый эффект первого года: '+((gross-cost)/100).toLocaleString('ru-RU')+' '+e.currency});
-   for(const q of effectFacts(db,e.id))if(q.state==='confirmed'&&q.period_from>=a.day.slice(0,4)+'-01-01'&&q.period_to<a.day&&factCurrent(db,e,q)){
-    const net=factNet(q);actual.push({...base,key:q.id,date:q.period_to,status:'fact',gross_minor:q.gross_minor,cost_minor:q.recurring_minor+q.investment_minor,amount_minor:net,detail:'Подтверждённый чистый факт · '+q.period_from+' — '+q.period_to+' · '+(net/100).toLocaleString('ru-RU')+' '+e.currency});
+   if(effectPending(db,e))pending.push({...base,key:e.id,date:e.review_due,status:'implemented',detail:'Расчёт ожидает проверки или повторной проверки; сумма не включена в подтверждённый факт.'});
+   for(const q of effectFacts(db,e.id)){
+    if(q.state==='draft')draftFacts.push({...base,key:q.id,date:q.period_to,status:'implemented',detail:'Денежный факт ожидает независимого подтверждения · '+q.period_from+' — '+q.period_to+'; сумма не включена в подтверждённый факт.'});
+    if(q.state==='confirmed'&&q.period_from>=a.day.slice(0,4)+'-01-01'&&q.period_to<a.day&&factCurrent(db,e,q)){
+     const net=factNet(q);actual.push({...base,key:q.id,date:q.period_to,status:'fact',gross_minor:q.gross_minor,cost_minor:q.recurring_minor+q.investment_minor,amount_minor:net,detail:'Подтверждённый чистый факт · '+q.period_from+' — '+q.period_to+' · '+(net/100).toLocaleString('ru-RU')+' '+e.currency});
+    }
    }
   }
+  sections.push({...sec('roi_pending_calculation','Расчёты на проверке','Действующие карточки с неподтверждённым либо устаревшим расчётом; без сумм в подтверждённом эффекте.',pending,['implemented']),auxiliary:true});
+  sections.push({...sec('roi_pending_facts','Денежные факты на подтверждении','Зарегистрированные черновики денежных фактов; без сумм в подтверждённом эффекте.',draftFacts,['implemented']),auxiliary:true});
+  sections.push({...sec('roi_negative_facts','Отрицательные подтверждённые денежные факты','Тот же подтверждённый срез с отрицательным чистым эффектом.',actual===null?null:actual.filter(x=>x.amount_minor<0),['fact']),auxiliary:true});
   for(const [id,title,basis,items,state] of [
    ['roi_confirmed','Подтверждённый экономический эффект','Только действующие подтверждённые денежные факты завершённых периодов текущего года; чистый факт, без прогнозов.',actual,'fact'],
    ['roi_forecast','Ожидаемый экономический эффект','Плановый чистый эффект первого года по действующим карточкам; сценарий, не подтверждённая экономия.',forecast,'planned']
