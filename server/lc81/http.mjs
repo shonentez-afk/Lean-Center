@@ -150,6 +150,7 @@ export function createSecureQAServer({store,origin,cloudAiEnabled=false,editorAi
    if(req.method==='GET'&&p==='/api/lc81/lc9/admin-console'){reply(res,200,store.lc9Console(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/admin-journal'){reply(res,200,store.lc9ConsoleJournal(a.id,a.credential_revision));return}
    if(req.method==='GET'&&p==='/api/lc81/lc9/admin-integrations'){const v=store.lc9IntegrationStatus(a.id,a.credential_revision);reply(res,200,{...v,ai:aiView()});return}
+   if(req.method==='POST'&&p==='/api/lc81/lc9/admin-dashboard-setting'){reply(res,200,await store.lc9AssignDashboard(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/admin-account'){reply(res,200,await store.lc9ConsoleAccount(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/admin-revoke'){reply(res,200,await store.lc9ConsoleRevoke(a.id,a.credential_revision,await body(req)));return}
    if(req.method==='POST'&&p==='/api/lc81/lc9/admin-email-switch'){reply(res,200,await store.lc9EmailSwitch(a.id,a.credential_revision,await body(req)));return}

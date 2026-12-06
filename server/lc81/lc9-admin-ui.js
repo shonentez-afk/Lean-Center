@@ -76,11 +76,29 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
      const result=await api('lc9/admin-account',payload);f.lcResetForm?.();if(result.issued_password)displayIssued(result);note('Действие сохранено');await render();
     });
   };
+  const dashboardSettingsPanel=async r=>{
+   if(!discard())return;
+   const result=await api('admin/lc9-effective-access?person_id='+encodeURIComponent(r.person_id)),nav=result.navigation,settings=nav?.dashboard_settings;
+   const root=panel('Назначение рабочих кабинетов',el('p',r.display_name+' · '+r.unit),el('p','Настройка определяет, какой из уже назначенных кабинетов отображается автоматически. Она не выдаёт полномочия и не изменяет права. Разные роли одного раздела разрешает только администратор.','muted'));
+   if(!settings){root.append(el('p','Нет действующей настройки кабинета.'));editor.replaceChildren(root);return}
+   const routes=[['center.read','Основной дашборд'],['lc9.leadership.read','Контур управления'],['lc9.shift.read','Моя смена'],['mentoring.view','Инструкторы']];
+   const statuses={configured:'Назначен администратором',automatic:'Автоматически по единственной роли',requires_admin:'Требуется выбор администратора',unavailable:'Назначенное полномочие больше не действует',none:'Нет назначенного кабинета'};
+   for(const [route,title] of routes){
+    const candidates=nav.contexts.filter(x=>x.actions.includes(route)),saved=settings.grants[route]||'',assigned=nav.dashboard_assignments[route];if(!candidates.length&&!saved)continue;
+    const options=[['','Автоматически по назначенной роли'],...candidates.map(x=>[x.grant_id,x.label])],field=select('grant_id',title,options),sel=field.querySelector('select');sel.required=false;
+    if(saved&&!candidates.some(x=>x.grant_id===saved))sel.append(new Option('Назначение недоступно',saved));sel.value=saved;
+    const box=panel(title,el('p',statuses[assigned.status]+(assigned.grant_id?' · '+(candidates.find(x=>x.grant_id===assigned.grant_id)?.label||''):'') ));
+    box.append(form([field,reason(),confirmField()],'Сохранить кабинет',async f=>{verified(f);await api('lc9/admin-dashboard-setting',{person_id:r.person_id,route,grant_id:value(f,'grant_id')||null,expected_revision:settings.rev,note:value(f,'note'),confirmed:true});f.lcResetForm?.();note('Кабинет назначен');await dashboardSettingsPanel(r)}));root.append(box);
+   }
+   if(!root.querySelector('form'))root.append(el('p','Нет действующих ролевых кабинетов. Сначала назначьте полномочия.'));
+   root.append(button('К карточке сотрудника',()=>details(r)));editor.replaceChildren(root);refresh();editor.scrollIntoView({block:'nearest'});
+  };
   const details=r=>{
    if(!discard())return;
    const a=r.account,actions=el('div',undefined,'row');
    if(r.can_create)actions.append(button(titles.create,()=>act(r,'create'),'primary'));
    if(r.can_manage&&a){actions.append(button(a.state==='active'?titles.block:titles.unblock,()=>act(r,a.state==='active'?'block':'unblock')),button(titles.end_sessions,()=>act(r,'end_sessions')),button(titles.reset_password,()=>act(r,'reset_password')),button(titles.rename,()=>act(r,'rename')))}
+   if(r.can_manage_dashboard)actions.append(button('Настроить кабинеты',()=>dashboardSettingsPanel(r)));
    const work=r.regime==='day_5_2'?'5/2 · без смены':r.regime==='shift'?(r.shift||'Смена не определена'):'Режим не подтверждён'+(r.shift?' · '+r.shift:'');
    const grants=d.grants.filter(g=>g.person_id===r.person_id);
    editor.replaceChildren(panel(r.display_name,table(['Поле','Значение'],[['Табельный номер',r.employee_code],['Подразделение',r.unit],['График',work],['Назначение',r.employment_active?'Действует':'Завершено или неоднозначно'],['Логин',a?.login||'—'],['Статус',accountState(r)]]),actions, ...(!r.can_manage&&!r.can_create?[el('p','Действия защищены: собственная учётная запись, привилегированные назначения или отсутствующее кадровое основание.','muted')]:[]),el('h3','Доступ'),table(['Роль','Область','Срок','Состояние'],grants.map(g=>[g.role,scopeText(g),g.valid_to||'Бессрочно',grantLabels[g.status]||g.status])),button('Перейти к доступу',openPage('lc9.access.manage'))));refresh();editor.scrollIntoView({block:'nearest'});

@@ -540,19 +540,14 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(section.total&&!section.unit_breakdown?.length)line.append(track);else if(!section.total)list.append(el('span','Нет записей','dash-eyebrow'));
   line.append(list);host.append(line);return line;
  }
- async function roleDashboard(mode='dashboard',fixedGrantId=null){
-  const d=await api('center/role-options'),choices=d.choices.filter(x=>(!fixedGrantId||x.grant_id===fixedGrantId)&&(mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors))),root=el('div'),out=el('div'),common=el('div');
-  if(!choices.length)return panel('Ролевой дашборд',empty(fixedGrantId?'Выбранное полномочие больше недоступно. Выберите другое рабочее пространство.':'Нет действующего полномочия для этого рабочего пространства.'));
-  const role=select('role_grant_id','Рабочая роль',choices.map(x=>[x.grant_id,x.role+' · '+x.unit]));
-  const unit=select('role_unit_id','Подразделение',[['','Вся область выбранной роли']]);
+ async function roleDashboard(mode='dashboard',fixedGrantId=null,assignment=null){
+  const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
+  const selected=choices.find(x=>x.grant_id===(fixedGrantId||assignment?.grant_id));
+  if(!selected)return panel('Кабинет не настроен',empty(assignment?.status==='requires_admin'?'Назначены разные рабочие роли для этого раздела. Администратор должен установить основной кабинет в настройках учётной записи.':assignment?.status==='unavailable'||fixedGrantId?'Назначенный кабинет больше недоступен. Обратитесь к администратору.':'Нет действующего полномочия для этого рабочего раздела.'));
+  const unit=select('role_unit_id','Подразделение',[['','Вся закреплённая область'],...selected.units.map(x=>[x.id,x.name])]);
   const from=date('role_from','С даты',d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
-  const roleField=role.querySelector('select'),unitField=unit.querySelector('select');
-  const preferred=choices.find(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER');
-  if(mode==='instructors'&&preferred)roleField.value=preferred.grant_id;
-  const selected=()=>choices.find(x=>x.grant_id===roleField.value);
-  const setUnits=()=>{const c=selected();unitField.replaceChildren(new Option('Вся область выбранной роли',''),...c.units.map(x=>new Option(x.name,x.id)));unitField.value=''};
-  setUnits();
-  const scope=()=>({grant_id:roleField.value,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
+  const unitField=unit.querySelector('select');
+  const scope=()=>({grant_id:selected.grant_id,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
   let serial=0;
   async function draw(reopenLeadership=false){
    const token=++serial,s=scope();out.replaceChildren(empty('Проверка выбранной области и периода…'));
@@ -561,7 +556,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const by=new Map(sections.map(x=>[x.id,x]));
    const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):(dashboardTitles[data.choice.profile]||data.choice.title);
    const view=el('section',undefined,'lc9-ux-dashboard-content');view.dataset.lc9RoleDashboard='1';
-   view.dataset.dashRole=data.choice.profile;
+   view.dataset.dashRole=data.choice.profile;view.dataset.dashGrant=data.choice.grant_id;
    heroTitle.textContent=title;
    heroDay.textContent='Состояние на '+data.day;
    heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit)+(data.choice.leadership?' · подтверждённые области и смены':'');heroScope.title=heroScope.textContent+' · '+s.from+' — '+s.to;
@@ -799,16 +794,15 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
   }
   const changed=()=>{serial++;priorityBar.replaceChildren();out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
-  roleField.addEventListener('change',()=>{setUnits();changed()});
   for(const field of [unitField,from.querySelector('input'),to.querySelector('input')])field.addEventListener('change',changed);
   // drawDashHead: original two-part header, wired to real server filters.
   root.classList.add('exec-dash','compact-dash','lc9-ux-dash');
   const hero=el('section','','dash-top exec-hero'),intro=el('div'),heroDay=el('span','Состояние на '+d.day,'dash-eyebrow'),heroTitle=el('h2','Ролевой дашборд'),heroScope=el('p');
   intro.append(heroDay,heroTitle,heroScope);
   const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis'),periodSummary=el('span','','dash-period-caption');
-  period.hidden=true;role.classList.toggle('dash-single-role',choices.length===1);
+  period.hidden=true;controls.classList.add('dash-assigned-controls');
   period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.dataset.dashPeriod='';toggle.setAttribute('aria-expanded','false');toggle.append(periodSummary);
-  controls.append(role,unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
+  controls.append(unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
   hero.append(intro,controls,priorityBar);root.append(hero,out);
   if(mode==='dashboard'&&!fixedGrantId){
    const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),

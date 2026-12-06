@@ -27,7 +27,9 @@ let libraryUI=null,trainingUI=null,centerUI=null,assistantUI=null,finalUI=null;
 let user=null,page='person.read_basic',busy=false,sequence=0,saving=false,checking=false,saveFailed=false,networkFailed=false;
 let authGeneration=0,statusVersion=0,accessCheck=null,accessRefreshPending=false,provisionManager=false;
 let navigationStarted=false,historyReplay=false,navAccount=null,navOpen=new Map(),activeWorkspace='';
-const scopedWorkspace=()=>activeWorkspace?(user?.lc9_navigation?.contexts||[]).find(x=>x.grant_id===activeWorkspace)||null:null;
+const assignedDashboard=(route,a=user)=>a?.lc9_navigation?.dashboard_assignments?.[route]??null;
+const rawScopedWorkspace=()=>activeWorkspace?(user?.lc9_navigation?.contexts||[]).find(x=>x.grant_id===activeWorkspace)||null:null;
+const scopedWorkspace=(route=page)=>{const x=rawScopedWorkspace();return x&&x.actions.includes(route)&&assignedDashboard(route)?.areas.includes(x.grant_id)?x:null};
 let noticeCounterFetch=null,noticeCounterAt=0;
 const recovery=createPrivateRecovery();
 const adminPages=Object.freeze({admin:'Начало работы','admin.enterprise':'Предприятие','admin.users':'Пользователи','admin.roles':'Роли и права','admin.access':'Назначения и доступ','admin.storage':'Хранение и журнал','admin.notifications':'Фоновые уведомления','admin.email':'Электронная почта','admin.remark-routing':'Ответственные за замечания'});
@@ -40,11 +42,12 @@ const titleFor=key=>{
   if(key==='sop.approvals'&&directorSopView())return 'Утверждение СОП';
   if(key==='audit.read')return 'Аудит первого уровня';
   if(key==='authorization.read')return 'Полномочия инструкторов';
-  if(key==='mentoring.view')return (activeWorkspace?scopedWorkspace()?.profile==='LC81_TWI_INTERNAL_TRAINER':user.role_dashboards?.some(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER'))?'Мои инструкторы':'Инструкторы подразделений';
+  if(key==='mentoring.view')return ((scopedWorkspace(key)?.profile||assignedDashboard(key)?.profile)==='LC81_TWI_INTERNAL_TRAINER')?'Мои инструкторы':'Инструкторы подразделений';
   if(['center.read','lc9.leadership.read'].includes(key)){
-   const selected=scopedWorkspace();if(selected?.start===key)return selected.title;
-   const choices=(user.role_dashboards||[]).filter(x=>!!x.leadership===(key==='lc9.leadership.read'));
-   if(choices.length)return choices.length===1?choices[0].title:key==='lc9.leadership.read'?'Мой контур управления':'Ролевой дашборд';
+   const selected=scopedWorkspace(key);if(selected?.start===key)return selected.title;
+   const assigned=(user.role_dashboards||[]).find(x=>x.grant_id===assignedDashboard(key)?.grant_id);
+   if(assigned)return assigned.title;
+   if(user.role_dashboards?.some(x=>!!x.leadership===(key==='lc9.leadership.read')))return key==='lc9.leadership.read'?'Мой контур управления':'Дашборд';
   }
  }
  return adminPages[key]||actions[key]||'Личное рабочее пространство';
@@ -915,27 +918,28 @@ function buildNav(){
  // A revoked context must not silently fall back to another grant. Explicit
  // return to the account mode is required. Other permitted cross-page links
  // leave the scoped dashboard and return to the account's normal mode.
- const contexts=user.lc9_navigation?.contexts||[];
- let context=scopedWorkspace();
+ const allContexts=user.lc9_navigation?.contexts||[];
+ let context=rawScopedWorkspace();
  if(activeWorkspace&&!context)page='';
- else if(context&&!context.actions.includes(page)){activeWorkspace='';context=null}
- nav.replaceChildren();const available=new Set((user.workspace_actions||[]).filter(k=>(k==='admin'&&user.admin||Object.hasOwn(actions,k))&&(!activeWorkspace||context?.actions.includes(k))));
- if(contexts.length||activeWorkspace){
-  const box=el('div',undefined,'lc9-context-switcher'),caption=el('label','Рабочее пространство');
+ else if(context&&(!context.actions.includes(page)||!assignedDashboard(page)?.areas.includes(context.grant_id))){activeWorkspace='';context=null}
+ const assignment=assignedDashboard(page||landingPage(user)),contexts=allContexts.filter(x=>assignment?.areas.includes(x.grant_id));
+ nav.replaceChildren();const available=new Set((user.workspace_actions||[]).filter(k=>(k==='admin'&&user.admin||Object.hasOwn(actions,k))&&(!activeWorkspace||context?.actions.includes(k)&&assignedDashboard(k)?.areas.includes(activeWorkspace))));
+ if(contexts.length>1||activeWorkspace){
+  const box=el('div',undefined,'lc9-context-switcher'),caption=el('label','Закреплённая область');
   caption.htmlFor='lc9-workspace-choice';
   const picker=el('select');picker.id='lc9-workspace-choice';picker.dataset.workspaceSwitch='1';
-  picker.append(new Option('Все доступные разделы',''),...contexts.map(c=>new Option(c.label,c.grant_id)));
+  picker.append(new Option('Основной кабинет',''),...contexts.map(c=>new Option(c.area_label||c.unit_id,c.grant_id)));
   if(activeWorkspace&&!context){const missing=new Option('Область больше недоступна',activeWorkspace);missing.disabled=true;picker.append(missing)}
   picker.value=activeWorkspace;
   const open=button('Открыть пространство',async()=>{
    if(!discard())return;
    const key=picker.value;
-   if(key&&!(user.lc9_navigation?.contexts||[]).some(c=>c.grant_id===key)){note('Рабочее пространство недоступно. Обновите права доступа.',true);return}
-   activeWorkspace=key;page=key?scopedWorkspace().start:landingPage(user);
+   if(key&&!contexts.some(c=>c.grant_id===key)){note('Закреплённая область недоступна. Обратитесь к администратору.',true);return}
+   activeWorkspace=key;const chosen=contexts.find(c=>c.grant_id===key);page=key?(chosen.actions.includes(page)?page:chosen.start):landingPage(user);
    setMobileMenu(false);await render();
   });
   open.dataset.workspaceSwitch='1';
-  box.append(caption,picker,open,el('p',activeWorkspace?(context?'Выбранная область: '+context.label:'Полномочие больше не действует. Выберите другое пространство.'):'Разделы по всем действующим полномочиям аккаунта.','muted'));
+  box.append(caption,picker,open,el('p',activeWorkspace?(context?'Закреплённая область: '+(context.area_label||context.unit_id):'Полномочие больше не действует. Вернитесь в основной кабинет.'):'Только области назначенной роли.','muted'));
   nav.append(box);
  }
  const selected=[];
@@ -1098,8 +1102,8 @@ async function shiftProductionPlansPanel(grantId,from,to,onBack){
  }
  return root;
 }
-async function shiftWorkspacePanel(fixedGrantId=null){
- const root=el('div'),query={grant_id:fixedGrantId||'',from:'',to:'',training_page:0,task_page:0,calendar_page:0,person_page:0,skill_page:0};
+async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null){
+ const root=el('div'),query={grant_id:fixedGrantId||assignedGrantId||'',from:'',to:'',training_page:0,task_page:0,calendar_page:0,person_page:0,skill_page:0};
  const states={planned:'Запланировано',in_progress:'В работе',completed:'Завершено',cancelled:'Отменено',open:'Открыто',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',done:'Выполнено',needs_replan:'Требуется перепланирование'};
  const types={training:'Срок обучения',lesson:'Занятие TWI',observation:'Контрольное наблюдение',observation_fact:'Наблюдение · факт',observation_due:'Срок наблюдения · без даты',task:'Мероприятие',audit:'Аудит L1',practical:'Практическая оценка',self_eval:'Самооценка'};
  const label=(x)=>states[x]||x;
@@ -1191,6 +1195,7 @@ async function render(){
  try{
   const fresh=await api('session');if(serial!==sequence)return;
   if(user&&user.access_stamp!==fresh.user.access_stamp){authGeneration++;closeProtectedViews();}
+  if(user?.lc9_navigation?.dashboard_settings?.rev!==fresh.user.lc9_navigation?.dashboard_settings?.rev)activeWorkspace='';
   if(user?.first_setup==='verification'&&!fresh.user.first_setup){showUser(fresh.user);page=landingPage(fresh.user)}else user=fresh.user;
   if(user.password_change_required)recovery.clear();else recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
   const version=document.querySelector('.header-meta .version');if(version){const sha=/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')?fresh.sourceCommit:null;version.textContent=(user.lc9?'LC9':'LC8.1')+' · QA'+(sha?' · '+sha.slice(0,7):'');version.title=sha?'Исходный коммит: '+sha:'Испытательный контур';}
@@ -1200,15 +1205,15 @@ async function render(){
   if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');const templates=page==='admin.roles'?await templateUI.screen(data.people):null;if(serial===sequence)$('content').replaceChildren(...(templates?[templates]:[]),...adminPanel(data));return}
   if(!page){$('content').replaceChildren(activeWorkspace?panel('Рабочее пространство недоступно',el('p','Выбранное полномочие больше не действует. Выберите другое рабочее пространство или вернитесь к общим разделам.')):panel('Личное рабочее пространство',el('p','Вам пока не назначены права на рабочие разделы. Обратитесь к администратору.')));return}
   if(Object.hasOwn(lc9AdminPages,page)&&user.lc9_admin?.access){const methods={'lc9.admin.overview':'overview','lc9.admin.accounts':'accounts','lc9.access.manage':'access','lc9.admin.integrations':'integrations','lc9.admin.journal':'journal'},n=await consoleUI[methods[page]]();if(serial===sequence)$('content').replaceChildren(n);return}
-  if(page==='lc9.shift.read'){const n=await shiftWorkspacePanel(scopedWorkspace()?.grant_id);if(serial===sequence)$('content').replaceChildren(n);return}
-  if(page==='lc9.leadership.read'){const n=await centerUI.roleDashboard('leadership',scopedWorkspace()?.grant_id);if(serial===sequence)$('content').replaceChildren(n);return}
+  if(page==='lc9.shift.read'){const assigned=assignedDashboard(page);const n=assigned?.status==='unavailable'?panel('Кабинет не настроен',el('p','Назначенная смена больше недоступна. Обратитесь к администратору.')):await shiftWorkspacePanel(scopedWorkspace()?.grant_id,assigned?.grant_id);if(serial===sequence)$('content').replaceChildren(n);return}
+  if(page==='lc9.leadership.read'){const n=await centerUI.roleDashboard('leadership',scopedWorkspace()?.grant_id,assignedDashboard(page));if(serial===sequence)$('content').replaceChildren(n);return}
   if(page==='lc9.access.request'){const n=await accessRequestUI.screen(false);if(serial===sequence)$('content').replaceChildren(n);return}
   if(page==='remarks.read'){await remarksUI.list($('content'));return;}
   if(page==='instruction.view'){
    const d=await api('resources?action=training.read');if(serial===sequence)$('content').replaceChildren(trainingUI.training(d.items,user,'instruction'));return;
   }
   if(page==='mentoring.view'){
-   if(user.lc9&&user.role_dashboards?.some(x=>x.instructors)){const n=await centerUI.roleDashboard('instructors',scopedWorkspace()?.grant_id);if(serial===sequence)$('content').replaceChildren(n);return}
+   if(user.lc9&&user.role_dashboards?.some(x=>x.instructors)){const n=await centerUI.roleDashboard('instructors',scopedWorkspace()?.grant_id,assignedDashboard(page));if(serial===sequence)$('content').replaceChildren(n);return}
    const d=await api('mentor/workspace'),host=el('div'),root=panel('Инструкторы и внутренние тренеры',el('p','Роли, полномочия по операциям и открытые обучения по доступным данным. Количества не включают скрытые записи.'),
     table(['Сотрудник','Подразделение','Доступные роли','Действующие права обучать','Открытые обучения','Действия'],d.items.map(x=>[x.name,x.unit,x.roles.join(', '),x.authorizations.filter(r=>r.valid).length,x.training,x.can_card?button('Карточка сотрудника',()=>trainingUI.card(host,x.id)):'—'])),host);
    const links=el('div',undefined,'row');
@@ -1227,7 +1232,7 @@ async function render(){
    const data=await api('resources?action=sop.read_effective');if(serial===sequence)$('content').replaceChildren(libraryUI.linked(data.items,page));return;
   }
   if(['center.read','analytics.read','metrics.read'].includes(page)){
-   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id):await centerUI.report(page);if(page==='analytics.read')content.firstElementChild.after(await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9));
+   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read')content.firstElementChild.after(await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9));
    if(page==='center.read'&&user.permissions.includes('operation.create')&&user.workspace_actions.includes('sop.constructor')){
     const info=await api('library/info?kind=sop');
     if(!info.operations.length){
@@ -1323,6 +1328,7 @@ async function checkAccess(mask=false){
    if(fresh.access_stamp!==user.access_stamp||JSON.stringify(fresh.workspace_actions)!==JSON.stringify(user.workspace_actions)){
     const unsaved=dirty()||saving||saveFailed||!$('issued').hidden;
     authGeneration++;sequence++;closeProtectedViews();checking=false;saving=false;saveFailed=false;
+    if(user.lc9_navigation?.dashboard_settings?.rev!==fresh.lc9_navigation?.dashboard_settings?.rev)activeWorkspace='';
     if(user.first_setup==='verification'&&!fresh.first_setup){showUser(fresh);page=landingPage(fresh)}else user=fresh;
     if(!user.first_setup&&!user.password_change_required)buildNav();accessRefreshPending=true;
     maskAccess(false);

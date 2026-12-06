@@ -5,6 +5,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {grantStatus,resetAccountPassword,renameAccount} from './admin-commands.mjs';
 import {safePersonalPreset,administrativeCapabilities,isRequestedWorkingGrant,isRequestedNativePersonalGrant} from './lc9-access-requests.mjs';
 import {shiftRoleCode,shiftBasisRecord} from './lc9-shift-grants.mjs';
+import {DASHBOARD_ROUTES} from './lc9-navigation.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const reason=s=>typeof s==='string'&&s.trim().length>0&&s.length<=500;
@@ -13,7 +14,7 @@ const exists=(db,t)=>!!one(db,"SELECT name FROM sqlite_master WHERE type='table'
 const eventSchema="CREATE TABLE IF NOT EXISTS lc9_admin_event(id TEXT PRIMARY KEY,actor_account_id TEXT NOT NULL REFERENCES lc81_account(id),person_id TEXT REFERENCES person(id),account_id TEXT REFERENCES lc81_account(id),unit_id TEXT REFERENCES org_unit(id),action TEXT NOT NULL,before_json TEXT NOT NULL CHECK(json_valid(before_json)),after_json TEXT NOT NULL CHECK(json_valid(after_json)),note TEXT NOT NULL,changed_at TEXT NOT NULL)";
 const aiSchema="CREATE TABLE IF NOT EXISTS lc9_ai_setting(channel TEXT PRIMARY KEY CHECK(channel IN('center','editor')),rev INTEGER NOT NULL CHECK(rev>0),enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),actor_account_id TEXT NOT NULL REFERENCES lc81_account(id),changed_at TEXT NOT NULL)";
 const allowedRead=new Set(['org.read','equipment.read','workplace.read','operation.read','profession.read','position.read','shift.read','person.read_basic','person.read_directory','person.read_card','employment.read','employment.detail','training.read','training.detail','training.read_sop','calendar.read','calendar.detail','plan.read','task.read','task.detail','assessment.read','assessment.detail','development.read','development.detail']);
-const events=['account.create','account.block','account.unblock','account.sessions.end','account.password.reset','account.login.change','grant.revoke','integration.ai.center','integration.ai.editor','integration.email.policy','integration.email.retry','menu.publish'];
+const events=['account.create','account.block','account.unblock','account.sessions.end','account.password.reset','account.login.change','grant.revoke','integration.ai.center','integration.ai.editor','integration.email.policy','integration.email.retry','menu.publish','dashboard.assign'];
 const root=(db,id)=>{const seen=new Set();while(isId(id)&&!seen.has(id)){seen.add(id);const r=one(db,'SELECT id,parent_id FROM org_unit WHERE id=? AND archived=0',[id]);if(!r)return null;if(r.parent_id===null)return r.id;id=r.parent_id}return null};
 const activeEmployment=(db,person,d)=>{const es=rows(db,'SELECT * FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[person,d,d]);return es.length===1?es[0]:null};
 function siteEmployment(db,c,person){
@@ -66,13 +67,37 @@ export function consoleView(db,c){
   if(p.archived&&!a)return [];
   const current=activeEmployment(db,p.id,c.day),unit=one(db,'SELECT name FROM org_unit WHERE id=?',[e.unit_id]),shift=e.shift_id&&one(db,'SELECT name FROM work_shift WHERE id=?',[e.shift_id]);
   const regime=exists(db,'lc9_work_regime')?one(db,'SELECT mode FROM lc9_work_regime WHERE employment_id=?',[e.id])?.mode:null;
-  return [{person_id:p.id,display_name:p.display_name,employee_code:p.employee_code,unit_id:e.unit_id,unit:unit?.name??null,shift:shift?.name??e.shift_code??null,regime:regime??'unconfirmed',employment_active:!!current&&!p.archived,account:publicAccount(a),can_manage:safeAccount(db,c,a),can_create:!a&&canCreateConsoleLogin(db,c,p.id)}];
+  return [{person_id:p.id,display_name:p.display_name,employee_code:p.employee_code,unit_id:e.unit_id,unit:unit?.name??null,shift:shift?.name??e.shift_code??null,regime:regime??'unconfirmed',employment_active:!!current&&!p.archived,account:publicAccount(a),can_manage:safeAccount(db,c,a),can_manage_dashboard:!!a&&a.state==='active'&&a.id!==c.accountId&&a.person_id!==c.personId&&!!current&&!p.archived,can_create:!a&&canCreateConsoleLogin(db,c,p.id)}];
  });
  const ids=new Set(accounts.map(x=>x.account?.id).filter(Boolean));
  const grants=rows(db,'SELECT * FROM lc81_grant ORDER BY issued_at DESC,id').filter(g=>ids.has(g.account_id)).map(g=>grantView(db,c,g));
  const pending=exists(db,'lc9_access_request')?one(db,"SELECT count(*) n FROM lc9_access_request WHERE state='pending'").n:0;
  const soon=new Date(Date.parse(c.day+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
  return {day:c.day,site:one(db,'SELECT id,name,code FROM org_unit WHERE id=?',[c.site]),accounts,grants,pending,expiring:grants.filter(g=>g.status==='effective'&&g.valid_to&&g.valid_to<=soon).length,protected_roles:c.protectedRoles};
+}
+const dashboardKey=id=>'lc9.dashboard.presentation:'+id;
+export function dashboardSettings(db,id){
+ const raw=one(db,'SELECT value FROM lc81_meta WHERE key=?',[dashboardKey(id)])?.value;
+ if(!raw)return {rev:0,grants:{}};
+ let data;try{data=JSON.parse(raw)}catch{throw new PilotError(503,'Повреждена настройка кабинета')}
+ must(exact(data,['rev','grants'])&&Number.isSafeInteger(data.rev)&&data.rev>0&&data.grants&&typeof data.grants==='object'&&!Array.isArray(data.grants)&&Object.entries(data.grants).every(([k,v])=>DASHBOARD_ROUTES.includes(k)&&isId(v)),503,'Повреждена настройка кабинета');
+ return data;
+}
+// Presentation only, within the already authorized administrative console.
+// Unlike a grant/credential change, this can neither issue rights nor sign work.
+export function assignDashboard(db,c,f,contextFor){
+ requireConsole(db,c);
+ must(exact(f,['person_id','route','grant_id','expected_revision','note','confirmed'])&&isId(f.person_id)&&DASHBOARD_ROUTES.includes(f.route)&&(f.grant_id===null||isId(f.grant_id))&&Number.isSafeInteger(f.expected_revision)&&reason(f.note)&&f.confirmed===true,400,'Укажите сотрудника, кабинет и основание');
+ const target=consoleView(db,c).accounts.find(x=>x.person_id===f.person_id);
+ must(target?.can_manage_dashboard&&target.account,403,'Настройка кабинета недоступна');
+ const old=dashboardSettings(db,target.account.id);must(old.rev===f.expected_revision,409,'Настройка кабинета изменилась');
+ const nav=contextFor(target.account.id);
+ must(nav&&(!f.grant_id||nav.contexts.some(x=>x.grant_id===f.grant_id&&x.actions.includes(f.route))),422,'Кабинет должен соответствовать действующему назначенному полномочию сотрудника');
+ const grants={...old.grants};
+ if(f.grant_id)grants[f.route]=f.grant_id;else delete grants[f.route];
+ const next={rev:old.rev+1,grants};
+ db.run('INSERT INTO lc81_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',[dashboardKey(target.account.id),JSON.stringify(next)]);
+ event(db,c,'dashboard.assign',{person:target.person_id,account:target.account.id,unit:target.unit_id,before:old,after:next,note:f.note});return next;
 }
 export function changeConsoleAccount(db,c,f,createAccount){
  requireConsole(db,c);

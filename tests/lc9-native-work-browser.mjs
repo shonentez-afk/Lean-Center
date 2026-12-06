@@ -388,8 +388,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    };
    const view=await go('mentoring.view','center/role-view',{});
    assert.equal(view.day,day);
-   const role=field(content,'role_grant_id'),unit=field(content,'role_unit_id');
-   await role.waitFor();await role.selectOption(grantId);await unit.selectOption('');
+   assert.equal(view.choice.grant_id,grantId);assert.equal(await content.locator('[name=role_grant_id]').count(),0);
+   const unit=field(content,'role_unit_id');await unit.selectOption('');
    const period=content.locator('[data-dash-period]');
    if(!await field(content,'role_from').isVisible()){await period.click();assert.equal(await period.getAttribute('aria-expanded'),'true')}
    await field(content,'role_from').fill(day.slice(0,7)+'-01');await field(content,'role_to').fill(day);
@@ -1042,16 +1042,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    try{
     await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
     const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);
-    await page.locator('#content [name="role_grant_id"]').waitFor();await ready(page);
+    await page.locator('#content [data-dash-grant]').waitFor();await ready(page);assert.equal(await page.locator('#content [name="role_grant_id"]').count(),0);
     const nav=page.locator('#nav'),picker=nav.locator('#lc9-workspace-choice'),open=nav.getByRole('button',{name:'Открыть пространство',exact:true}),content=page.locator('#content');
     const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
     const switchTo=async x=>{
      await ready(page);await showNav();await picker.selectOption(x.grantId);
      const view=wait(page,'center/role-view','GET',{grant_id:x.grantId});await open.click();const d=await checked(await view);
      assert.equal(d.choice.grant_id,x.grantId);assert.equal(d.choice.unit_id,x.unit);assert.deepEqual(d.choice.units.map(u=>u.id),[x.unit]);
-     await content.locator('[name="role_grant_id"]').waitFor();await ready(page);
-     assert.equal(await content.locator('[name="role_grant_id"]').inputValue(),x.grantId);
-     assert.equal(await content.locator('[name="role_grant_id"] option').count(),1);
+     await content.locator('[data-dash-grant="'+x.grantId+'"]').waitFor();await ready(page);
+     assert.equal(await content.locator('[name="role_grant_id"]').count(),0);
      assert.equal(await content.getByRole('button',{name:'Открыть общие показатели',exact:true}).count(),0);
      assert.deepEqual((await nav.locator('[data-action]').evaluateAll(nodes=>nodes.map(n=>n.dataset.action))).sort(),['center.read','mentoring.view'].sort());
      assert.equal(await picker.inputValue(),x.grantId);
@@ -1066,7 +1065,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert.equal(await picker.locator('option[value="'+b.grantId+'"]:disabled').count(),1);
      await showNav();await picker.selectOption('');
      const back=wait(page,'center/role-view','GET',{grant_id:a.grantId});await open.click();await checked(await back);await ready(page);
-     assert.equal(await picker.inputValue(),'');assert.equal(await picker.locator('option[value="'+b.grantId+'"]').count(),0);
+     assert.equal(await picker.count(),0);assert.equal(await content.locator('[name="role_grant_id"]').count(),0);
      assert(await nav.locator('[data-action="plan.read"]').count());
     }
     assert.deepEqual(errors,[]);assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
@@ -1248,7 +1247,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       }
       assert.equal(view.choice.grant_id,choice.grant_id);assert.equal(view.choice.profile,profile);
       await content.locator('.lc9-ux-dash [data-lc9-role-dashboard]').waitFor();await ready(page);
-      assert.equal(await content.locator('[data-dash-role="'+profile+'"]').count(),1);
+      assert.equal(await content.locator('[data-dash-role="'+profile+'"]').count(),1);assert.equal(await content.locator('[name="role_grant_id"]').count(),0);
       assert.equal(await content.locator('.exec-kpis [data-kpi]').count(),3);
       for(const [key,id] of [['late','priority_late'],['soon','priority_soon'],['mine','priority_mine']]){
        const expected=view.priority.find(p=>p.id===id),b=content.locator('[data-kpi="'+key+'"]');assert(expected);assert.equal(await b.getAttribute('data-count'),expected.total===null?'':String(expected.total));

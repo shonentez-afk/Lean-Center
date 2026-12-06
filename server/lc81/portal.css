@@ -415,3 +415,9 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
  .lc9-ux-dash .exec-hero .dash-controls .dash-refresh,.lc9-ux-dash .exec-hero .dash-controls .dash-filter-toggle{min-height:34px;font-size:11px}
  .lc9-ux-dash .dash-period-caption{font-size:9px}
 }
+
+/* Assigned profile, no employee role selector. Department and date remain
+   filters of that exact cabinet, never a change of authorization. */
+.lc9-ux-dash .exec-hero .dash-assigned-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
+.lc9-ux-dash .exec-hero .dash-assigned-controls>.field:has(select[name=role_unit_id]){grid-column:1/-1}
+.lc9-ux-dash .exec-hero .dash-assigned-controls .dash-refresh,.lc9-ux-dash .exec-hero .dash-assigned-controls .dash-filter-toggle{grid-column:auto}

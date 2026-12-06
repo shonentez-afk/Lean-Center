@@ -4,7 +4,7 @@ import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingInteg
 import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor} from './lc9-access-requests.mjs';
 import {additionalManagerAreaAllowed,nativeManagerAreaRole} from './lc9-manager-area.mjs';
 import {managedTemplate,templateAllowsGrant,templateCatalog,createTemplate,saveTemplateDraft,templatePreview,publishTemplate,effectiveTemplateMenu,checkTemplateIntegrity} from './lc9-role-templates.mjs';
-import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,consoleJournal,aiSettings,changeAiSetting,checkConsoleIntegrity,canCreateConsoleLogin,recordIntegrationChange} from './lc9-admin-console.mjs';
+import {requireConsole,consoleView,changeConsoleAccount,revokeConsoleGrant,consoleJournal,aiSettings,changeAiSetting,checkConsoleIntegrity,canCreateConsoleLogin,recordIntegrationChange,dashboardSettings,assignDashboard} from './lc9-admin-console.mjs';
 import {personOrganisation} from './lc9-person-org.mjs';
 import {shiftRoleCode,safeShiftPolicy,chooseShiftBasis,recordShiftBasis,checkShiftGrantIntegrity} from './lc9-shift-grants.mjs';
 import {personnelLinkCapabilities,personnelLinksView,changePersonnelLinks} from './lc9-personnel-links.mjs';
@@ -25,7 +25,7 @@ import {createDb,openDb,verifyDb,canonical,applyEvent,one,rows,uuid,tx,bytesOf,m
 import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
-import {nativeNavigationPlan} from './lc9-navigation.mjs';
+import {nativeNavigationPlan,dashboardAssignments} from './lc9-navigation.mjs';
 import {nativeMenusFor,nativeMenuCatalog,publishNativeMenu} from './lc9-native-menu-store.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
@@ -174,7 +174,9 @@ function sessionView(db,a,withWorkspace=true){
  const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
  if(isCleanLc9(db)){
   const grants=liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind}));
-  view.lc9_navigation=nativeNavigationPlan({grants,available:workspace_actions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus:nativeMenusFor(db,grants.map(g=>g.code))});
+  const nav=nativeNavigationPlan({grants,available:workspace_actions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus:nativeMenusFor(db,grants.map(g=>g.code))});
+  const settings=dashboardSettings(db,a.id);
+  view.lc9_navigation={...nav,dashboard_settings:settings,dashboard_assignments:dashboardAssignments(nav.contexts,settings)};
  }
  const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,...(view.lc9_navigation?[view.lc9_navigation]:[]),view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
  return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};
@@ -984,6 +986,10 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));
    must(isCleanLc9(db),404,'Редактор штатных меню доступен в чистой LC9');
    return publishNativeMenu(db,c,rolePresetStatus(db,c.protectedRoles),f,(before,after,note)=>recordIntegrationChange(db,c,'menu.publish',before,after,note));
+  })},
+  lc9AssignDashboard(actor,revision,f){return mutate(db=>{
+   const c=requireConsole(db,lc9AdminContext(db,checkedAccount(db,actor,revision)));must(isCleanLc9(db),404,'Настройка кабинета доступна в чистой LC9');
+   return assignDashboard(db,c,f,id=>{const a=account(db,id);return a?sessionView(db,a,true).lc9_navigation:null});
   })},
   lc9ConsoleAccount(actor,revision,f){return mutate(db=>changeConsoleAccount(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f,input=>createAccountRecord(db,actor,input,revision,true)))},
   lc9ConsoleRevoke(actor,revision,f){return mutate(db=>revokeConsoleGrant(db,lc9AdminContext(db,checkedAccount(db,actor,revision)),f))},

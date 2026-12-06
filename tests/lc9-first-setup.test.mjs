@@ -1379,10 +1379,17 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.deepEqual((await leadEvidence(sd,'production_leaders','fact')).items.map(a=>a.source.id),[shopDirectorLink.id]);
   const beforeProductionStamps=await Promise.all([sh,sd].map(async x=>(await ok('session',x.actual.cookie)).user.access_stamp));
   if(nativeBrowser)await nativeBrowser.inspectLeadership([sh,sd].map((x,i)=>({login:x.name,password:x.account.issued_password,grantId:x.approved.grant_id,title:i?'Дашборд директора производства':'Дашборд начальника цеха',bindingId:shopS1.binding,bindingIds:[shopS1.binding,shopS2.binding],trainingId:null,mobile:!!i,areaUnitIds:[shop.id,areaA.id,areaB.id],areaGrantIds:[expectedA.grant,expectedB.grant],masterId:master.id,filterArea:areaB.id,areaStaffIds:expectedB.people,activityCase:{id:'activity:area:'+areaB.id,metric:'actual_minutes',value:10,sourceId:localTraining.id}})));
-  const beforeMaster=(await ok('session',masterLogin.actual.cookie)).user,masterStamp=beforeMaster.access_stamp;
+  const beforeMaster=(await ok('session',masterLogin.actual.cookie)).user;let masterStamp=beforeMaster.access_stamp;
   const expectedContexts=[[masterLogin.approved.grant_id,areaA.id],[extraGrant.grant_id,areaB.id]].sort();
   assert.deepEqual(beforeMaster.lc9_navigation.contexts.map(x=>[x.grant_id,x.unit_id]).sort(),expectedContexts);
   for(const x of beforeMaster.lc9_navigation.contexts)assert.deepEqual(x.actions,['center.read','mentoring.view']);
+  const dashboardPacket=(id,rev)=>({person_id:beforeMaster.person_id,route:'center.read',grant_id:id,expected_revision:rev,note:'Назначение основного кабинета администратором',confirmed:true});
+  assert.equal((await req('lc9/admin-dashboard-setting',masterLogin.actual.cookie,dashboardPacket(extraGrant.grant_id,0))).status,403);
+  assert.equal((await req('lc9/admin-dashboard-setting',admin.cookie,dashboardPacket(sh.approved.grant_id,0))).status,422);
+  const dashboardConfigured=await ok('lc9/admin-dashboard-setting',admin.cookie,dashboardPacket(extraGrant.grant_id,0));assert.equal(dashboardConfigured.rev,1);
+  const dashboardChosen=(await ok('session',masterLogin.actual.cookie)).user;assert.equal(dashboardChosen.lc9_navigation.dashboard_assignments['center.read'].grant_id,extraGrant.grant_id);assert.deepEqual(dashboardChosen.permissions,beforeMaster.permissions);assert.deepEqual(dashboardChosen.workspace_actions,beforeMaster.workspace_actions);assert.notEqual(dashboardChosen.access_stamp,beforeMaster.access_stamp);
+  assert.equal((await req('lc9/admin-dashboard-setting',admin.cookie,dashboardPacket(null,0))).status,409);
+  const dashboardRestored=await ok('lc9/admin-dashboard-setting',admin.cookie,dashboardPacket(null,1));assert.equal(dashboardRestored.rev,2);assert.deepEqual(dashboardRestored.grants,{});masterStamp=(await ok('session',masterLogin.actual.cookie)).user.access_stamp;
   const revokeArea=async()=>assert.equal((await ok('lc9/admin-revoke',admin.cookie,{grant_id:extraGrant.grant_id,expected_policy_revision:preset('LINE_MANAGER').policy_revision,note:'Отзывается только вторая область',confirmed:true})).state,'revoked');
   if(nativeBrowser)await nativeBrowser.inspectContextSwitch({login:masterLogin.name,password:masterLogin.account.issued_password,a:{grantId:masterLogin.approved.grant_id,unit:areaA.id},b:{grantId:extraGrant.grant_id,unit:areaB.id},revoke:revokeArea});
   else await revokeArea();

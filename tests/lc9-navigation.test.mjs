@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan} from '../server/lc81/lc9-navigation.mjs';
+import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan,dashboardAssignments} from '../server/lc81/lc9-navigation.mjs';
 test('LC9 target profiles have distinct starts, no duplicated sections and no legacy workflow',()=>{
  assert.equal(Object.keys(LC9_PROFILES).length,14);
  for(const p of Object.values(LC9_PROFILES)){
@@ -134,4 +134,16 @@ test('CLEAN-6K explicit financial profiles expose ROI, without inheriting planni
  assert(r.permissions.includes('roi.fact.create')&&!r.permissions.includes('roi.fact.confirm'));
  assert(v.permissions.includes('roi.fact.confirm')&&!v.permissions.includes('roi.fact.create')&&!v.permissions.includes('roi.fact.save'));
  for(const p of [r,v])assert(!p.permissions.some(k=>k.startsWith('sop.approval.')||k.startsWith('lc9.')||['roi.create','roi.plan','roi.measure'].includes(k)));
+});
+
+test('Assigned dashboards: one role automatically, distinct profiles only by administrator, exact same-profile areas',()=>{
+ const ctx=(grant_id,profile,route='center.read')=>({grant_id,profile,actions:[route]});
+ const a=ctx('a','LC81_TWI_LINE_MANAGER'),b=ctx('b',a.profile),c=ctx('c','LC81_TWI_INTERNAL_TRAINER'),d=ctx('d','LC81_TWI_SHIFT_HEAD','lc9.shift.read');
+ const all=[a,b,c,d],auto=dashboardAssignments(all);
+ assert.equal(auto['center.read'].status,'requires_admin');assert.equal(auto['center.read'].grant_id,null);assert.deepEqual(auto['center.read'].areas,[]);
+ assert.equal(auto['lc9.shift.read'].grant_id,'d');
+ const same=dashboardAssignments([a,b]);assert.equal(same['center.read'].grant_id,'a');assert.deepEqual(same['center.read'].areas,['a','b']);
+ const chosen=dashboardAssignments(all,{rev:1,grants:{'center.read':'b'}});assert.equal(chosen['center.read'].grant_id,'b');assert.deepEqual(chosen['center.read'].areas,['a','b']);
+ const revoked=dashboardAssignments([a,c,d],{rev:1,grants:{'center.read':'b'}});assert.equal(revoked['center.read'].status,'unavailable');assert.deepEqual(revoked['center.read'].areas,[]);
+ assert.equal(dashboardAssignments(all,{rev:1,grants:{'center.read':'d'}})['center.read'].status,'unavailable');
 });
