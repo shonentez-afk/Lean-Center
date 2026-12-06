@@ -374,3 +374,44 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-ux-dash .dash-controls .dash-single-role{font-size:11px}
 .lc9-ux-dash .admin-evidence-row{border-bottom:1px solid #e7edf2;padding:7px 0}
 .lc9-ux-dash .admin-evidence-row h3{margin:0;font-size:14px}.lc9-ux-dash .admin-evidence-row p{margin:3px 0 7px;overflow-wrap:anywhere}
+
+/* UX-1d: restore the original compact first-screen composition, retaining
+   the single-grant selector, unit selector and explicit refresh contract. */
+.lc9-ux-dash .exec-hero{align-items:start;padding:9px 12px;gap:6px 12px;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr)}
+.lc9-ux-dash .exec-hero h2{margin:2px 0 3px}
+.lc9-ux-dash .exec-hero .dash-controls{grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;align-items:end;gap:4px 6px}
+.lc9-ux-dash .exec-hero .dash-controls>.field:first-child:not([hidden]),.lc9-ux-dash .exec-hero .dash-controls .field:has(select[name=role_unit_id]){grid-column:auto}
+.lc9-ux-dash .exec-hero .dash-controls .field{font-size:11px;gap:2px}
+.lc9-ux-dash .exec-hero .dash-controls select{font-size:12px;min-height:33px;padding:4px 7px}
+.lc9-ux-dash .exec-hero .dash-controls .dash-refresh,.lc9-ux-dash .exec-hero .dash-controls .dash-filter-toggle{grid-column:auto;justify-self:stretch;min-height:32px;font-size:12px;line-height:1.2;padding:4px 5px}
+.lc9-ux-dash .dash-period-caption{display:inline;margin-left:4px;font-size:10px;font-weight:400;white-space:nowrap;color:#526478}
+.lc9-ux-dash .dash-period[hidden]{display:none}
+.lc9-ux-dash .dash-work-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0}
+.lc9-ux-dash .dash-work-actions>div{flex:1 0 100%;min-width:0}.lc9-ux-dash .dash-work-actions>div:empty{display:none}
+.lc9-ux-dash .dash-work-action{min-height:36px;font-size:13px;border:1px solid #cddce6;background:#f4f8fa;color:#29435c}
+.lc9-ux-dash .director-focus{grid-template-columns:minmax(0,1fr)}
+.lc9-ux-dash .director-focus .compact-side:empty{display:none}
+.lc9-ux-dash .director-focus .exec-q-row{padding:7px 3px}
+.lc9-ux-dash .owner-focus .roi-summary{padding:9px}
+.lc9-ux-dash .dash-all{max-width:100%;white-space:normal}
+#shell:has(#content .lc9-ux-dash) .main>.lc81-notice{display:none}
+#shell:has(#content .lc9-ux-dash) #status[data-login-receipt=true]:not(.error){display:none}
+#shell:has(#content .lc9-ux-dash):has(#nav[aria-busy=false]) #save-indicator[data-kind=saved]{display:none}
+@media(max-width:850px){
+ .lc9-ux-dash .exec-hero{grid-template-columns:minmax(0,1fr)}
+ .lc9-ux-dash .compact-side>[data-dash-attention]{order:-2}
+ .lc9-ux-dash .director-focus .compact-primary>.dash-panel:first-child{order:-4}
+ .lc9-ux-dash .director-focus .compact-primary>.dash-panel:nth-child(2){order:-3}
+}
+@media(max-width:620px){
+ #shell:has(#content .lc9-ux-dash) .corp-header{padding:4px 8px;gap:3px}
+ #shell:has(#content .lc9-ux-dash) .header-meta #identity{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:3px;align-items:center;width:100%}
+ #shell:has(#content .lc9-ux-dash) #identity .lc81-login-name{max-width:none;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}
+ #shell:has(#content .lc9-ux-dash) #identity button{font-size:10px;padding:3px 5px;min-height:28px;white-space:nowrap}
+ #shell:has(#content .lc9-ux-dash) .header-meta .version{font-size:10px}
+ .lc9-ux-dash .exec-hero{padding:8px 9px;gap:5px}
+ .lc9-ux-dash .exec-hero h2{font-size:20px;line-height:1.13}
+ .lc9-ux-dash .exec-hero .dash-controls select{font-size:11px;min-height:32px;padding:3px 5px}
+ .lc9-ux-dash .exec-hero .dash-controls .dash-refresh,.lc9-ux-dash .exec-hero .dash-controls .dash-filter-toggle{min-height:34px;font-size:11px}
+ .lc9-ux-dash .dash-period-caption{font-size:9px}
+}

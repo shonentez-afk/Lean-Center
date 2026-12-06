@@ -24,7 +24,7 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
   let active=context.tab||'branches',data=await api(route);
   const visibleTabs=data.mode==='reference'?tabs.filter(([k])=>['branches','shifts','history'].includes(k)):data.mode==='shift'?tabs.filter(([k])=>['places','history'].includes(k)):data.mode==='personnel'?tabs.filter(([k])=>['regimes','reporting','history',...(data.can_place?['places']:[])].includes(k)):tabs;
   if(!visibleTabs.some(([k])=>k===active))active=visibleTabs[0][0];
-  let unit=context.unit_id||'',person=context.person_id||'';
+  let unit=context.unit_id||'',person=context.person_id||'',recordFocus=context.record_id||'';
   const root=panel('Организационные связи',el('p','Рабочие назначения и справочные связи с датами действия. Они не создают учётную запись, право доступа, оценку или подпись.','muted'));
   root.dataset.lc9Organisation='1';
   const nav=el('div',undefined,'row'),filters=el('div',undefined,'row'),body=el('div'),editor=el('div');
@@ -112,11 +112,12 @@ export function createOrganisationUI({api,button,panel,table,el,input,select,for
    }else{
     const closureLabel=c=>{if(c.kind==='shift'){const r=byId(data.shift_units,c.link_id);return r?name(r.unit_id)+' · '+r.local_code:'Смена'}if(c.kind==='place'){const r=byId(data.places,c.link_id);return r?employee(emp(r.employment_id)?.person_id)+' · '+(byId(data.workplaces,r.workplace_id)?.name||'Место'):'Место'}const r=byId(data.reporting,c.link_id);return r?employee(emp(r.subject_employment_id)?.person_id)+' · '+kindLabels[r.kind]:'Подчинённость'};
     const visibleClosure=c=>c.kind==='shift'?scopeUnit(byId(data.shift_units,c.link_id)?.unit_id):c.kind==='place'?scopeEmp(emp(byId(data.places,c.link_id)?.employment_id)):scopeEmp(emp(byId(data.reporting,c.link_id)?.subject_employment_id));
-    body.replaceChildren(panel('Версии классификации',grid(['Подразделение','Версия','Действует с','Ветка','Основание','Дата записи'],data.branches.filter(r=>scopeUnit(r.unit_id)).map(r=>[name(r.unit_id),r.rev,r.effective_from,branchLabels[r.kind],r.note,r.changed_at]))),panel('История завершения связей',grid(['Связь','Версия','Было','Стало','Основание','Дата записи'],data.closures.filter(visibleClosure).map(r=>[closureLabel(r),r.rev,r.old_valid_to||'Бессрочно',r.new_valid_to,r.note,r.changed_at]))));
+    body.replaceChildren(panel('Версии классификации',grid(['Подразделение','Версия','Действует с','Ветка','Основание','Дата записи'],data.branches.filter(r=>scopeUnit(r.unit_id)&&(!recordFocus||r.id===recordFocus)).map(r=>{const label=el('span',name(r.unit_id));label.dataset.orgHistoryId=r.id;return [label,r.rev,r.effective_from,branchLabels[r.kind],r.note,r.changed_at]}))),panel('История завершения связей',grid(['Связь','Версия','Было','Стало','Основание','Дата записи'],data.closures.filter(r=>visibleClosure(r)&&(!recordFocus||r.id===recordFocus)).map(r=>{const label=el('span',closureLabel(r));label.dataset.orgHistoryId=r.id;return [label,r.rev,r.old_valid_to||'Бессрочно',r.new_valid_to,r.note,r.changed_at]}))));
+    if(recordFocus){const b=button('Показать всю историю',()=>{recordFocus='';draw()});body.prepend(b)}
    }
   }
-  for(const [key,label] of visibleTabs){const b=button(label,()=>{if(!discard())return;active=key;closeEditor();draw()},'lc81-card-tab');b.dataset.tab=key;nav.append(b)}
-  function filterChange(){if(!discard()){unitFilter.querySelector('select').value=unit;personFilter.querySelector('select').value=person;return}unit=unitFilter.querySelector('select').value;person=personFilter.querySelector('select').value;closeEditor();draw()}
+  for(const [key,label] of visibleTabs){const b=button(label,()=>{if(!discard())return;active=key;recordFocus='';closeEditor();draw()},'lc81-card-tab');b.dataset.tab=key;nav.append(b)}
+  function filterChange(){if(!discard()){unitFilter.querySelector('select').value=unit;personFilter.querySelector('select').value=person;return}unit=unitFilter.querySelector('select').value;person=personFilter.querySelector('select').value;recordFocus='';closeEditor();draw()}
   unitFilter.querySelector('select').addEventListener('change',filterChange);personFilter.querySelector('select').addEventListener('change',filterChange);
   root.append(filters,nav,editor,body);draw();host.replaceChildren(root);root.scrollIntoView({block:'nearest'});
  }

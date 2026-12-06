@@ -564,7 +564,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    view.dataset.dashRole=data.choice.profile;
    heroTitle.textContent=title;
    heroDay.textContent='Состояние на '+data.day;
-   heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+(data.choice.leadership?' · подтверждённые области и смены':' и доступные дочерние подразделения'))+' · '+s.from+' — '+s.to;
+   heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit)+(data.choice.leadership?' · подтверждённые области и смены':'');heroScope.title=heroScope.textContent+' · '+s.from+' — '+s.to;
+   periodSummary.textContent=s.from.slice(8)+'.'+s.from.slice(5,7)+' — '+s.to.slice(8)+'.'+s.to.slice(5,7);
    const main=el('div','','compact-primary'),side=el('div','','compact-side'),bottom=el('div','','compact-bottom');cards.append(main,side);
    let sourceSerial=0;
    async function show(id,status='',personId='',offset=0,unitFilter='',focusKey=''){
@@ -647,7 +648,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    priorityBar.replaceChildren();
    for(const [kind,title] of [['late','Просрочено'],['soon','В ближайшие 7 дней'],['mine','Ждёт моего решения']]){
     const p=priority.get('priority_'+kind),b=button('',()=>show(p.id),'exec-kpi');b.disabled=p?.availability!=='available';b.dataset.kpi=kind;b.dataset.count=p?.total??'';
-    b.classList.toggle('has-alert',kind==='late'&&!!p?.total);b.append(el('span',title,'exec-kpi-label'),el('strong',p?.total??'—'));b.setAttribute('aria-label',title+': '+(p?.total??'Нет данных'));priorityBar.append(b);
+    b.classList.toggle('has-alert',kind==='late'&&!!p?.total);b.append(el('span',title,'exec-kpi-label'),el('strong',p?.total??'—'));b.setAttribute('aria-label',title+': '+(p?.total??'Нет данных'));b.title=p?.basis||'Нет данных';priorityBar.append(b);
    }
    function queueRows(box,section){
     box.classList.add('exec-queue');
@@ -690,7 +691,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const facts=new Map((data.plan_fact||[]).map(p=>[p.id,p]));if(!facts.size)return;
     const box=dashPanel(host,'План и факт по подразделениям','К дате среза. Будущие назначения отдельно.'),tabs=el('div','','exec-chart-tabs'),body=el('div'),tools=el('div','','exec-view-tools');box.dataset.execProgress='';box.append(tabs,tools,body);
     const kinds=[['training','Обучение'],['audit','Аудит первого уровня']].filter(([k])=>facts.has(k+'_plan_cut'));
-    let currentKind=kinds[0]?.[0],presentation='charts';
+    let currentKind=kinds[0]?.[0],presentation='charts',showEmpty=false;
     for(const [mode,label] of [['charts','Графики'],['map','Карта состояния']]){
      const b=button(label,()=>{presentation=mode;drawProgress(currentKind)},'');b.dataset.presentation=mode;tools.append(b);
     }
@@ -699,14 +700,17 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      for(const b of tools.children)b.setAttribute('aria-pressed',String(b.dataset.presentation===presentation));
      const p=facts.get(kind+'_plan_cut'),f=facts.get(kind+'_plan_fact'),future=facts.get(kind+'_plan_future');
      if([p,f,future].some(x=>x?.availability!=='available'||x.unit_breakdown===null)){body.append(empty('Нет полной выборки для сравнения.'));return}
-     const names=new Map(data.choice.units.filter(u=>!s.unit_id||u.id===s.unit_id).map(u=>[u.id,u.name]));
      const count=(section,id)=>section.unit_breakdown.find(x=>x.id===id)?.total??0;
+     const units=data.choice.units.filter(u=>!s.unit_id||u.id===s.unit_id),hasPlan=id=>count(p,id)||count(future,id),active=units.filter(u=>hasPlan(u.id)),idle=units.filter(u=>!hasPlan(u.id));
+     const names=new Map([...active,...(showEmpty?idle:[])].map(u=>[u.id,u.name]));
+     const idleControl=()=>{if(!idle.length)return;const b=button((showEmpty?'Скрыть':'Показать')+' области без плана · '+idle.length,()=>{showEmpty=!showEmpty;drawProgress(kind)},'dash-all');b.setAttribute('aria-expanded',String(showEmpty));body.append(b);};
+     if(!active.length)body.append(empty('Нет плана к дате и будущих назначений в доступной выборке.'));
      if(presentation==='map'){
       const grid=el('div','','exec-map-grid');grid.style.setProperty('--map-cols','1');body.append(grid);
       for(const [id,name] of names){const plan=count(p,id),done=count(f,id),next=count(future,id),line=el('div','','exec-map-row'),cell=el('div','','exec-map-cell');line.append(el('strong',name,'exec-map-unit'),cell);
        const b=button('',()=>show(p.id,'','',0,id),'exec-map-button map-'+(!plan?'empty':done===plan?'done':'open'));b.disabled=!plan;b.dataset.mapTotal=plan;b.dataset.mapDone=done;b.append(el('strong',plan?done+' из '+plan:'Нет плана'),el('small',plan?done===plan?'План к дате выполнен':'Не завершено: '+(plan-done):'К дате среза'));cell.append(b);
        if(next)cell.append(button('Предстоит: '+next,()=>show(future.id,'','',0,id),'exec-map-future'));if(done)cell.append(button('Факт: '+done,()=>show(f.id,'','',0,id),'lc81-number-link'));grid.append(line)}
-      body.append(el('p',p.basis,'dash-eyebrow'));return;
+      idleControl();body.append(el('p',p.basis,'dash-eyebrow'));return;
      }
      const scale=Math.max(4,Math.ceil(Math.max(0,...p.unit_breakdown.map(u=>u.total))/4)*4),axis=el('div','','exec-axis');axis.setAttribute('aria-hidden','true');for(const q of [0,.25,.5,.75,1])axis.append(el('span',String(scale*q)));body.append(axis);
      const group=el('div','','exec-chart-rows');body.append(group);
@@ -716,7 +720,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       if(plan){track.classList.add('tremor-paired-track');const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width=100*plan/scale+'%';ff.style.width=100*done/scale+'%';track.append(pp,ff)}else track.classList.add('empty');
       b.append(title,track);counts.append(b);if(next)counts.append(button('Предстоит: '+next,()=>show(future.id,'','',0,id),'exec-future'));line.append(counts);if(done)line.append(button('Факт: '+done,()=>show(f.id,'','',0,id),'lc81-number-link'));group.append(line);
      }
-     const legend=el('div','','exec-chart-legend');legend.append(el('span','● Факт к дате'),el('span','○ План к дате'));body.append(legend,el('p',p.basis,'dash-eyebrow'));
+     const legend=el('div','','exec-chart-legend');legend.append(el('span','● Факт к дате'),el('span','○ План к дате'));body.append(legend);idleControl();body.append(el('p',p.basis,'dash-eyebrow'));
     }
     for(const [k,label] of kinds){const b=button(label,()=>drawProgress(k));b.dataset.kind=k;tabs.append(b)}if(kinds.length)drawProgress(kinds[0][0]);
    }
@@ -724,15 +728,18 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    // paired rows for the remaining real sections. No artificial filler.
    const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:data.choice.profile==='LC81_TWI_SAFETY_HEAD'?['sop','approvals']:mode==='leadership'?['shift_training','leadership_tasks']:data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'?['roi_confirmed','roi_forecast','instructors']:['instructors','sop'];
    const ordered=[...new Set([...anchors.map(id=>by.get(id)).filter(Boolean),...sections])];
-   const isDirector=data.choice.profile==='LC81_TWI_DIRECTOR';
-   if(!isDirector&&priority.has('priority_all')){const p=priority.get('priority_all'),box=dashPanel(side,'Что требует внимания','Сначала просрочки, затем мои решения и ближайшие сроки.');queueRows(box,p);deadlineTracker(box)}
-   const primaryFirst=mode==='instructors'||data.choice.profile==='LC81_TWI_INTERNAL_TRAINER',progressFirst=!isDirector&&!primaryFirst&&data.choice.profile!=='LC81_TWI_CHIEF_ENGINEER'&&data.choice.profile!=='LC81_TWI_SAFETY_HEAD';
+   const isDirector=data.choice.profile==='LC81_TWI_DIRECTOR',isOwner=data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD',isTrainer=data.choice.profile==='LC81_TWI_INTERNAL_TRAINER';
+   if(isDirector)cards.classList.add('director-focus');
+   let attention=null;
+   if(!isDirector&&priority.has('priority_all')){const p=priority.get('priority_all');attention=dashPanel(side,'Что требует внимания','Сначала просрочки, затем мои решения и ближайшие сроки.');attention.dataset.dashAttention='';queueRows(attention,p);deadlineTracker(attention)}
+   const primaryFirst=mode==='instructors'||isTrainer,progressFirst=!isDirector&&!primaryFirst&&!isOwner&&data.choice.profile!=='LC81_TWI_CHIEF_ENGINEER'&&data.choice.profile!=='LC81_TWI_SAFETY_HEAD';
    if(progressFirst)executiveProgress(main);
    for(const [index,section] of ordered.entries()){
     // First two role anchors stay together; long lower sections are paired in
     // independent rows instead of leaving a whole empty bottom column.
-    let column=index===0?main:index===1?side:null;
-    if(index>=2){let row=bottom.lastElementChild;if(index%2===0||!row){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
+    let column=index===0?main:index===1?(isOwner||isDirector?main:side):null;
+    if(isTrainer&&section.id==='audit_quality')column=side;
+    if(index>=2&&!column){let row=bottom.lastElementChild;if(!row||row.childElementCount>=2){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
     const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
     const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
@@ -761,13 +768,16 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      }
     }
    }
-   if(!progressFirst&&!isDirector){const first=main.firstElementChild,progress=el('div');executiveProgress(progress);if(progress.firstElementChild){if(first)first.after(progress.firstElementChild);else main.append(progress.firstElementChild)}}
+   if(!progressFirst&&!isDirector){const first=main.firstElementChild,progress=el('div');executiveProgress(progress);if(progress.firstElementChild){if(isOwner)main.append(progress.firstElementChild);else if(first)first.after(progress.firstElementChild);else main.append(progress.firstElementChild)}}
+   if(isOwner&&attention){main.firstElementChild?.setAttribute('data-owner-confirmed','');cards.classList.add('owner-focus')}
    if(!side.childElementCount)cards.classList.add('lc9-ux-one-column');
+   const tools=el('div','','dash-work-actions');
    if(mode==='leadership'&&data.choice.can_manage){
     const editor=el('div');let openEditor=false;
     const refresh=async()=>{if(token!==serial)return;await draw(true)};
-    view.append(button('Управление подчинёнными и поручениями',async()=>{if(discard()&&token===serial){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh)}},'primary'),editor);
-    view.lcOpenLeadership=async()=>{if(!openEditor){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh)}};
+    tools.append(button('Управление подчинёнными и поручениями',async()=>{if(discard()&&token===serial){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh);if(editor.isConnected)editor.scrollIntoView({block:'start'})}},'dash-work-action'));
+    view.lcOpenLeadership=async()=>{if(!openEditor){openEditor=true;await leadershipEditor(editor,s.grant_id,refresh);if(editor.isConnected)editor.scrollIntoView({block:'start'})}};
+    tools.append(editor);
    }
    if(mode==='leadership'&&data.activity?.length){
     const analytics=panel('План и факт TWI по сменам и областям',el('p','Только подтверждённые смены и отдельные области. Текущие действия отделены от фактов выбранного периода; разрезы не суммируются между собой.','muted'));
@@ -781,8 +791,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      })));
      analytics.append(n);
     }
-    view.append(button('К плану и факту TWI',()=>analytics.scrollIntoView({block:'start'})),cards,bottom,analytics,source,detail);
-   }else view.append(cards,bottom,source,detail);
+    tools.prepend(button('К плану и факту TWI',()=>analytics.scrollIntoView({block:'start'}),'dash-work-action'));
+    view.append(cards,tools,bottom,analytics,source,detail);
+   }else view.append(cards,...(tools.childElementCount?[tools]:[]),bottom,source,detail);
    out.replaceChildren(view);
    if(reopenLeadership&&view.lcOpenLeadership)await view.lcOpenLeadership();
    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
@@ -794,9 +805,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   root.classList.add('exec-dash','compact-dash','lc9-ux-dash');
   const hero=el('section','','dash-top exec-hero'),intro=el('div'),heroDay=el('span','Состояние на '+d.day,'dash-eyebrow'),heroTitle=el('h2','Ролевой дашборд'),heroScope=el('p');
   intro.append(heroDay,heroTitle,heroScope);
-  const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis');
+  const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis'),periodSummary=el('span','','dash-period-caption');
   period.hidden=true;role.classList.toggle('dash-single-role',choices.length===1);
-  period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.setAttribute('aria-expanded','false');
+  period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.dataset.dashPeriod='';toggle.setAttribute('aria-expanded','false');toggle.append(periodSummary);
   controls.append(role,unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
   hero.append(intro,controls,priorityBar);root.append(hero,out);
   if(mode==='dashboard'&&!fixedGrantId){

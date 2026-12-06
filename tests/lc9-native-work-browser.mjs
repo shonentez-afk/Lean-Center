@@ -390,6 +390,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(view.day,day);
    const role=field(content,'role_grant_id'),unit=field(content,'role_unit_id');
    await role.waitFor();await role.selectOption(grantId);await unit.selectOption('');
+   const period=content.locator('[data-dash-period]');
+   if(!await field(content,'role_from').isVisible()){await period.click();assert.equal(await period.getAttribute('aria-expanded'),'true')}
    await field(content,'role_from').fill(day.slice(0,7)+'-01');await field(content,'role_to').fill(day);
    const scope={grant_id:grantId,unit_id:'',from:day.slice(0,7)+'-01',to:day};
    const [refreshed]=await Promise.all([wait(page,'center/role-view','GET',scope),content.getByRole('button',{name:'Обновить ролевой дашборд',exact:true}).click()]);
@@ -1285,12 +1287,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      }
      await ready(page);
      const layout=await page.evaluate(()=>{
-      const r=document.documentElement,c=document.querySelector('#content'),bounds=c.getBoundingClientRect();
-      return {overflow:Math.max(0,r.scrollWidth-innerWidth),contentWidth:Math.round(bounds.width),documentHeight:r.scrollHeight,heading:document.querySelector('#page-heading h1')?.textContent?.trim()??'',panels:c.querySelectorAll('.dash-panel').length};
+      const r=document.documentElement,c=document.querySelector('#content'),bounds=c.getBoundingClientRect(),hero=c.querySelector('.exec-hero'),first=c.querySelector('.dash-panel'),kpis=c.querySelector('.exec-kpis');
+      const rect=e=>e?Math.round(e.getBoundingClientRect().bottom+scrollY):null;
+      return {overflow:Math.max(0,r.scrollWidth-innerWidth),contentWidth:Math.round(bounds.width),documentHeight:r.scrollHeight,heading:document.querySelector('#page-heading h1')?.textContent?.trim()??'',panels:c.querySelectorAll('.dash-panel').length,heroBottom:rect(hero),kpiBottom:rect(kpis),firstPanelTop:first?Math.round(first.getBoundingClientRect().top+scrollY):null,viewportHeight:innerHeight};
      });
      assert(layout.overflow<=2,'Page overflow: '+tag);assert(layout.contentWidth>0);assert(layout.heading);
      assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
-     if(x.transferred)assert(layout.panels>0);
+     if(x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile)){
+      assert(layout.panels>0);assert(layout.kpiBottom!==null&&layout.kpiBottom<=layout.viewportHeight*.66,'Priority strip below first-screen threshold: '+tag);assert(layout.firstPanelTop!==null&&layout.firstPanelTop<=layout.viewportHeight*.72,'First working panel too low: '+tag);
+     }
      await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'top-'+tag+'.png'),animations:'disabled'});
      await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));await page.screenshot({path:path.join(dir,'bottom-'+tag+'.png'),animations:'disabled'});
      if(x.profile==='ACCESS_ADMIN'){
