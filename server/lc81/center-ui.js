@@ -42,6 +42,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(row.route.type==='schedule')control.dataset.scheduleId=row.route.id;
   return control;
  }
+ // Display captions only; method codes remain the immutable API identities.
+ const auditMethodName=code=>code==='TWI_L1_RC1'?'Аудит первого уровня':code;
  const fmt=n=>n===null||n===undefined?'—':Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
  const money=(minor,c)=>minor===null||minor===undefined?'—':fmt(minor/100)+' '+c;
  const major=(n,c)=>n===null||n===undefined?'—':fmt(n)+' '+c;
@@ -767,7 +769,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     // independent rows instead of leaving a whole empty bottom column.
     let column=index===0?main:index===1?(isOwner||isDirector?main:side):null;
     if(isTrainer&&section.id==='audit_quality')column=side;
-    if(index>=2&&!column){let row=bottom.lastElementChild;if(!row||row.childElementCount>=2){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
+    // The approved director composition is a full-width queue ring followed
+    // by the enterprise SOP overview, not a short ring beside a tall column.
+    if(index>=2&&!column){let row=bottom.lastElementChild;if(isDirector||!row||row.childElementCount>=2){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
     const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
     const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
@@ -922,7 +926,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      if(control instanceof HTMLElement){control.dataset.uxSourceKey=x.key;if(x.route?.fact_id)control.dataset.uxFactId=x.route.fact_id;if(x.route?.target_id)control.dataset.uxTargetId=x.route.target_id}
      return control;
     };
-    const n=panel(r.label,el('p','Период основания: '+selected.from+' — '+selected.to+' · '+(d.units.find(u=>u.id===selected.unit_id)?.name||'Всё предприятие'),'muted'),el('p',metricText({...r,availability:'available'})+' · '+r.source),el('p',r.definition),el('p',r.rules,'muted'),table(['Дата','Запись','Сотрудник','Состояние','В расчёте','Основание','Источник'],r.items.map(x=>[x.date,x.label,x.person,x.state,x.included?'Числитель / факт':'Только знаменатель',x.reason,openRow(x)])));
+    const auditInsight=native&&id.startsWith('audit_ux:'),sourceCaption=auditInsight&&r.source==='auditRegistry → summarizeAudits'?'Реестр аудитов · расчёт по критериям':r.source;
+    const n=panel(r.label,el('p','Период основания: '+selected.from+' — '+selected.to+' · '+(d.units.find(u=>u.id===selected.unit_id)?.name||'Всё предприятие'),'muted'),el('p',metricText({...r,availability:'available'})+' · '+sourceCaption),el('p',r.definition),...(!auditInsight||r.rules!==r.definition?[el('p',r.rules,'muted')]:[]),table(['Дата','Запись','Сотрудник','Состояние','В расчёте','Основание','Источник'],r.items.map(x=>[x.date,x.label,x.person,auditInsight?(state[x.state]||x.state):x.state,x.included?'Числитель / факт':'Только знаменатель',x.reason,openRow(x)])));
     n.dataset.uxInsightEvidence=r.id;
     if(r.money)n.prepend(el('p','Валовой эффект: '+money(r.money.gross_minor,r.money.currency)+' · затраты: '+money(r.money.cost_minor,r.money.currency)+' · чистый: '+money(r.money.net_minor,r.money.currency),'ux-money-summary'));
     if(r.items.some(x=>Object.hasOwn(x,'amount_minor')))n.append(table(['Запись','Валовой эффект','Затраты','Чистый эффект'],r.items.map(x=>[x.label,money(x.gross_minor,x.currency),money(x.cost_minor,x.currency),money(x.amount_minor,x.currency)])));
@@ -945,7 +950,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(!model.groups.length){dashPanel(block,'Динамика аудита первого уровня','За выбранный период нет завершённых аудитов в разрешённой области.');return}
     const tabs=el('div','','ux-analysis-tabs'),body=el('div');block.append(tabs,body);
     // Presentation only; retain version_id, method codes and evidence keys.
-    const caption=v=>(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version;
+    const caption=v=>auditMethodName(v.method)+' · версия '+v.version;
     function drawGroup(v){
      body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.version===v.version_id));
      if(v.availability!=='available'){dashPanel(body,'Методика '+caption(v),'Нет полной разрешённой проекции ответов этой версии.');return}
@@ -1056,7 +1061,11 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }else{
     if(kind==='analytics.read'){
      if(focus!=='roi'){if(compact)dashAnalytics(header,data.audit_insights);addMonthlyCharts()}
-     if(focus!=='roi'&&data.auditGroups?.length)header.append(panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—']))));
+     if(focus!=='roi'&&data.auditGroups?.length){
+      const methods=panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[compact?auditMethodName(x.methodCode):x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—'])));
+      if(compact)methods.dataset.uxAuditMethods='';
+      header.append(methods);
+     }
      if(compact&&focus==='roi')dashRoiBlock(header,data.roi_insights);
      if(!(compact&&focus==='roi')&&data.currencies!==null&&(!nativeLinks()||focus==='roi'))header.append(panel('Подтверждённые денежные факты · валюты не суммируются',data.currencies.length?table(['Валюта','Фактов','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За период нет действующих подтверждённых денежных фактов')));
     }

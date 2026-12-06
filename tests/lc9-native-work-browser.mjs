@@ -1378,6 +1378,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const [loaded]=await Promise.all([wait(page,'center/evidence','GET',query),repeatControl.click()]);
     assert.deepEqual(await checked(loaded),evidence);await ready(page);
     const list=content.locator('[data-ux-insight-evidence="'+row.id+'"]');await list.waitFor();
+    assert.equal(evidence.source,'auditRegistry → summarizeAudits');
+    assert(evidence.items.every(x=>x.state==='final'));
+    assert.equal(await list.getByText('Реестр аудитов · расчёт по критериям',{exact:false}).count(),1);
+    assert.deepEqual(await list.locator('td[data-label="Состояние"]').allTextContents(),evidence.items.map(()=> 'Зарегистрировано'));
+    assert(!(await list.innerText()).includes('auditRegistry'));
+    assert(!(await list.innerText()).includes('summarizeAudits'));
+    if(evidence.definition===evidence.rules)assert.equal(await list.getByText(evidence.definition,{exact:true}).count(),1);
     const sourceControl=list.locator('button[data-ux-source-key="'+source.key+'"]');
     assert.equal(await sourceControl.count(),1);assert.equal(await sourceControl.innerText(),'Открыть аудит');
     await snap(sourceControl,'evidence');
@@ -1791,7 +1798,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        if(section.availability==='available')assert.equal(await first.locator('[data-lc9-ux-record]').count(),Math.min(4,section.total));
        for(const key of ['director_approvals','director_publications'])assert.equal(await content.locator('[data-lc9-role-section="'+key+'"] .dash-segment').count(),0,'Director queue must not be repeated as a generic graph');
        const mix=view.sections.find(x=>x.id==='director_queue_mix');
-       assert(mix);if(mix.availability==='available'){
+       assert(mix);
+       const lower=content.locator('.compact-bottom'),mixPanel=lower.locator('[data-lc9-role-section="director_queue_mix"]'),sopPanel=lower.locator('[data-lc9-role-section="sop"]');
+       assert.equal(await mixPanel.count(),1);assert.equal(await sopPanel.count(),1);
+       const widths=await lower.evaluate(n=>{
+        const ring=n.querySelector('[data-lc9-role-section="director_queue_mix"]'),sop=n.querySelector('[data-lc9-role-section="sop"]'),a=ring.getBoundingClientRect(),b=sop.getBoundingClientRect();
+        return {full:n.clientWidth,ring:a.width,sop:b.width,ringBottom:a.bottom,sopTop:b.top,ringSiblings:ring.parentElement.childElementCount,sopSiblings:sop.parentElement.childElementCount};
+       });
+       assert(Math.abs(widths.full-widths.ring)<=2&&Math.abs(widths.full-widths.sop)<=2&&widths.sopTop>=widths.ringBottom&&widths.ringSiblings===1&&widths.sopSiblings===1,'Director sections must occupy separate full rows: '+JSON.stringify(widths));
+       await mixPanel.scrollIntoViewIfNeeded();await ready(page);
+       await page.screenshot({path:path.join(dir,'ux7-director-queue-'+tag+'.png'),animations:'disabled'});
+       console.log('LC9_UX7_DIRECTOR_FULL_ROWS_OK',tag);
+       if(mix.availability==='available'){
         assert.equal(mix.total,view.sections.find(x=>x.id==='director_approvals').total+view.sections.find(x=>x.id==='director_publications').total);
         for(const st of mix.statuses.filter(x=>x.count))assert.equal(await content.locator('[data-queue-stage="'+st.key+'"]').getAttribute('data-stage-count'),String(st.count));
        }
@@ -1883,8 +1901,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const versionTabs=content.locator('[data-ux-audit-analytics] button[data-version]');
       assert.deepEqual(await versionTabs.evaluateAll(xs=>xs.map(n=>[n.dataset.version,n.textContent.trim()])),model.groups.map(v=>[v.version_id,(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version]));
       if(model.groups.some(v=>v.method==='TWI_L1_RC1')){
-       assert(!(await content.locator('[data-ux-audit-analytics]').innerText()).includes('TWI_L1_RC1'));
+       assert(!(await content.innerText()).includes('TWI_L1_RC1'),'Native analytics must not display the technical RC1 method code in any visible panel');
        console.log('LC9_UX7_AUDIT_METHOD_RUSSIAN_CAPTION_OK',tag);
+      }
+      const methods=content.locator('[data-ux-audit-methods]');
+      assert.equal(await methods.count(),analysis.auditGroups?.length?1:0);
+      if(analysis.auditGroups?.length){
+       const rendered=await methods.locator('tbody tr').evaluateAll(rs=>rs.map(r=>[...r.cells].map(c=>c.textContent.trim())));
+       const fmt=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
+       assert.deepEqual(rendered,analysis.auditGroups.map(x=>[(x.methodCode==='TWI_L1_RC1'?'Аудит первого уровня':x.methodCode),String(x.version),String(x.count),String(x.observed),String(x.passed),x.observed?fmt(100*x.passed/x.observed)+'%':'—']));
+       await methods.scrollIntoViewIfNeeded();
+       await page.screenshot({path:path.join(dir,'ux7-methods-'+tag+'.png'),animations:'disabled'});
+       console.log('LC9_UX7_ALL_AUDIT_METHOD_TABLE_CAPTIONS_OK',tag);
       }
       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' analytics overflow');
       await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'analytics-'+tag+'.png'),animations:'disabled'});
