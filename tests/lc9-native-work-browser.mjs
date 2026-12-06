@@ -1247,6 +1247,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       assert.equal(view.choice.grant_id,choice.grant_id);assert.equal(view.choice.profile,profile);
       await content.locator('.lc9-ux-dash [data-lc9-role-dashboard]').waitFor();await ready(page);
       assert.equal(await content.locator('[data-dash-role="'+profile+'"]').count(),1);
+      assert.equal(await content.locator('.exec-kpis [data-kpi]').count(),3);
+      for(const [key,id] of [['late','priority_late'],['soon','priority_soon'],['mine','priority_mine']]){
+       const expected=view.priority.find(p=>p.id===id),b=content.locator('[data-kpi="'+key+'"]');assert(expected);assert.equal(await b.getAttribute('data-count'),expected.total===null?'':String(expected.total));
+      }
+      const people=view.sections.find(x=>x.id==='instructors');if(people?.availability==='available')assert.equal(await content.locator('[data-instructor-watch] .instructor-row:not(.instructor-head)').count(),Math.min(4,people.total));
       const chartRows=view.sections.filter(s=>s.unit_breakdown!==undefined&&s.unit_breakdown!==null);
       for(const section of chartRows){
        assert.equal(section.unit_breakdown.reduce((n,r)=>n+r.total,0),section.total);
@@ -1261,6 +1266,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       if(x.profile==='DIRECTOR'){
        const first=content.locator('.compact-main .compact-primary [data-lc9-role-section]').first();assert.equal(await first.getAttribute('data-lc9-role-section'),'director_approvals');
        assert.equal(await content.getByRole('heading',{name:'Утверждены, но ещё не введены',exact:true}).count(),1);
+       assert.equal(await content.getByRole('heading',{name:'СОП на моём утверждении',exact:true}).count(),1);
+       const section=view.sections.find(x=>x.id==='director_approvals');
+       if(section.availability==='available')assert.equal(await first.locator('[data-lc9-ux-record]').count(),Math.min(4,section.total));
       }
       if(x.profile==='CHIEF_ENGINEER'){
        for(const title of ['Сводка главного инженера','СОП по подразделениям','Сроки пересмотра СОП'])assert.equal(await content.getByRole('heading',{name:title,exact:true}).count(),1);

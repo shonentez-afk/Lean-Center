@@ -20,6 +20,7 @@ import {createHash} from 'node:crypto';
 import {leadershipSpec} from './lc9-leadership-boundary.mjs';
 import {leadershipTree,leadershipSections} from './lc9-leadership-dashboard.mjs';
 import {leadershipTaskSection} from './lc9-leadership-management.mjs';
+import {completedOn} from './training-activity.mjs';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -77,10 +78,11 @@ function liveChoices(db,c){
 }
 export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
 const sec=(id,title,basis,items,states=WORK)=>({id,title,basis,items,states});
-const chartSections=new Set(['sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates']);
+const chartSections=new Set(['sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates','training_plan_cut','training_plan_fact','training_plan_future','audit_plan_cut','audit_plan_fact','audit_plan_future']);
 const counts=(s,items)=>s.states.map(k=>({key:k,label:STATUS[k],count:items===null?null:items.filter(x=>x.status===k).length}));
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};
+ if(s.items!==null&&(['instructors','director_approvals','director_publications'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,s.id==='instructors'?4:4).map(x=>({...x,status_label:STATUS[x.status]}));
  if(!chartSections.has(s.id))return summary;
  const units=new Map(b.choice.units.filter(u=>!b.scope.unit_id||b.scope.unit_id===u.id).map(u=>[u.id,u.name]));
  // A partial/unattributed cohort is not a zero or an invented unit.
@@ -117,7 +119,8 @@ function build(db,c,f){
    const v=recordAccess(db,a,'training',t.id),learner=person(t.trainee_id),teacher=person(t.mentor_id);
    if(!v||!learner||!teacher||!pr.facts.every(q=>a.scope('training.detail',t.id,trainingAssignmentResource(db,t.id,a.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10))))){training=null;break}
    const closed=t.state==='completed',due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on;
-   training.push({key:t.id,label:labelFor(t,op),unit_id:op.unit_id,unit:unit(op.unit_id),date:due,person_id:t.mentor_id,person:teacher.display_name,has_fact:pr.intro,status:roleWorkStatus({fact:pr.intro,due_on:due,closed},a.day),
+   const held_on=pr.intro?completedOn(pr,pr.stages.filter(q=>!['support','followup'].includes(q.phase))):null;
+   training.push({key:t.id,label:labelFor(t,op),unit_id:op.unit_id,unit:unit(op.unit_id),date:due,person_id:t.mentor_id,person:teacher.display_name,deadline_open:!closed,plan_on:lesson?.date||t.due_on,fact_on:held_on,plan_closed:closed||!!held_on,has_fact:pr.intro,status:roleWorkStatus({fact:pr.intro,due_on:due,closed},a.day),
     detail:(closed?'Обучение завершено':!t.approval_json?'Ожидает согласования':pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,route:scopedRoute(v)});
   }
  }
@@ -144,6 +147,39 @@ function build(db,c,f){
    }
    if(authored)for(const p of roster)if(!authored.some(x=>x.person_id===p.id))authored.push({key:'sop:'+p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status:'no_fact',detail:'Нет зарегистрированных новых редакций в выбранном периоде. Это не отсутствие задания и не просрочка.',route:card(p.id)});
   }
+  // Read the same registered introductory completion as trainingActivity. The
+  // history is not restricted to the display month and cannot borrow another
+  // grant. Missing history and an inaccessible history are distinct.
+  let lessonHistory=roster&&opsOK&&rights('training.read','training.detail')?[]:null;
+  if(lessonHistory){
+   const people=new Map(roster.map(p=>[p.id,p]));
+   for(const t of rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' ORDER BY id").filter(t=>opMap.has(t.operation_id)&&people.has(t.mentor_id))){
+    const pr=progressFor(db,t),held_on=pr.intro?completedOn(pr,pr.stages.filter(q=>!['support','followup'].includes(q.phase))):null;
+    if(!held_on||held_on>a.day)continue;
+    const v=recordAccess(db,a,'training',t.id),learner=person(t.trainee_id),p=people.get(t.mentor_id),op=opMap.get(t.operation_id);
+    if(!v||!learner||!pr.facts.every(q=>a.scope('training.detail',t.id,trainingAssignmentResource(db,t.id,a.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10))))){lessonHistory=null;break}
+    lessonHistory.push({key:t.id,label:labelFor(t,op),person:p.name,person_id:p.id,unit_id:op.unit_id,unit:unit(op.unit_id),date:held_on,status:'fact',detail:'Зарегистрированное проведение вводной части JI',route:scopedRoute(v)});
+   }
+  }
+  let submissionHistory=roster&&opsOK&&rights('sop.read_history')?[]:null;
+  if(submissionHistory&&one(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='lc83_sop_round'")){
+   const people=new Map(roster.map(p=>[p.id,p]));
+   const rounds=rows(db,"SELECT rr.id,rr.revision_id,rr.round_no,rr.submitted_person_id,rr.submitted_at,d.operation_id FROM lc83_sop_round rr JOIN document_revision r ON r.id=rr.revision_id JOIN document d ON d.id=r.document_id WHERE d.kind='sop' AND d.archived=0 ORDER BY rr.submitted_at DESC,rr.id").filter(r=>opMap.has(r.operation_id)&&people.has(r.submitted_person_id));
+   for(const r of rounds){
+    const stamp=Date.parse(r.submitted_at),day=Number.isFinite(stamp)?new Date(stamp+(c.offsetMinutes??0)*60000).toISOString().slice(0,10):null;
+    if(!day||day>a.day)continue;
+    const v=a.read('sop.read_history',r.revision_id),p=people.get(r.submitted_person_id),op=opMap.get(r.operation_id);
+    if(!v){submissionHistory=null;break}
+    submissionHistory.push({key:r.id,label:v.data.code+' · '+v.data.title,person:p.name,person_id:p.id,unit_id:op.unit_id,unit:unit(op.unit_id),date:day,status:'fact',detail:'Фактическая передача на согласование · редакция '+v.data.version_no+' · раунд '+r.round_no,route:route('sop',r.revision_id)});
+   }
+  }
+  const recent=(history,p)=>{
+   if(history===null)return {availability:'restricted'};
+   const last=history.filter(x=>x.person_id===p.id).sort((a,b)=>b.date.localeCompare(a.date)||a.key.localeCompare(b.key))[0];
+   return {availability:'available',date:last?.date??null,key:last?.key??null,days:last?Math.round((Date.parse(a.day)-Date.parse(last.date))/86400000):null};
+  };
+  if(lessonHistory)lessonHistory.sort((a,b)=>b.date.localeCompare(a.date)||a.key.localeCompare(b.key));
+  if(submissionHistory)submissionHistory.sort((a,b)=>b.date.localeCompare(a.date)||a.key.localeCompare(b.key));
   const instructors=roster&&training?roster.map(p=>{
    const list=training.filter(x=>x.person_id===p.id),status=!list.length?'no_assignment':list.some(x=>x.status==='overdue')?'overdue':list.some(x=>x.status==='no_fact')?'no_fact':'fact';
    let auth=null;
@@ -153,8 +189,10 @@ function build(db,c,f){
    }
    const sopCount=authored===null?null:authored.filter(x=>x.person_id===p.id&&x.status==='fact').length;
    return {key:p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status,detail:'Назначений: '+list.length+' · вводная часть проведена: '+list.filter(x=>x.has_fact).length+' · просрочено: '+list.filter(x=>x.status==='overdue').length+' · действующих полномочий по операциям: '+(auth??'недоступно')+' · новых редакций СОП за период: '+(sopCount??'недоступно'),
-    assignments:list.length,facts:list.filter(x=>x.has_fact).length,missing:list.filter(x=>x.status==='no_fact').length,late:list.filter(x=>x.status==='overdue').length,sop_count:sopCount,route:card(p.id)};
-  }):null;
+    assignments:list.length,facts:list.filter(x=>x.has_fact).length,missing:list.filter(x=>x.status==='no_fact').length,late:list.filter(x=>x.status==='overdue').length,sop_count:sopCount,last_training:recent(lessonHistory,p),last_submission:recent(submissionHistory,p),route:card(p.id)};
+  }).sort((a,b)=>Number(b.late>0)-Number(a.late>0)||Number(b.last_training.availability==='available'&&b.last_training.date===null)-Number(a.last_training.availability==='available'&&a.last_training.date===null)||Math.max(b.last_training.days??-1,b.last_submission.days??-1)-Math.max(a.last_training.days??-1,a.last_submission.days??-1)||a.label.localeCompare(b.label,'ru')):null;
+  sections.push({...sec('instructor_training_history','Проведённые занятия инструктора','Зарегистрированный факт проведения, вся доступная история до даты среза.',lessonHistory,['fact']),auxiliary:true});
+  sections.push({...sec('instructor_submission_history','Передача СОП на согласование','Фактический отправитель раунда, вся доступная история до даты среза.',submissionHistory,['fact']),auxiliary:true});
   sections.push(sec('instructors',choice.profile==='LC81_TWI_INTERNAL_TRAINER'?'Мои инструкторы':'Инструкторы подразделений','Действующие роли и кадровые назначения на сегодня; приоритет: просрочка, нет факта, нет назначения, факт. Только выбранные подразделения.',instructors));
   sections.push(sec('training','Обучение по СОП','Все открытые обучения плюс завершённые с назначением, сроком или фактом в выбранном периоде. Факт — завершённая вводная часть JI; срок — занятия или всего обучения.',training,['no_fact','overdue','fact']));
   for(const [id,title,sourceType,kind,factType,factColumn,required] of [
@@ -164,12 +202,13 @@ function build(db,c,f){
    let items=training&&rights('calendar.read','calendar.detail',...required)?[]:null;
    if(items)for(const t of candidates){
     const source=training.find(x=>x.key===t.id),plans=rows(db,'SELECT * FROM schedule_event WHERE kind=? AND source_type=? AND source_id=? ORDER BY due_on,id',[kind,sourceType,t.id]).filter(s=>!['cancelled','replanned'].includes(scheduleDisplayState(db,s)));
-    if(!plans.length){items.push({...source,key:id+':'+t.id,date:null,status:'no_assignment',detail:'Нет действующего назначения оценки / аудита. Источник — обучение.',route:source.route});continue}
+    if(!plans.length){items.push({...source,key:id+':'+t.id,date:null,deadline_open:false,plan_on:null,fact_on:null,plan_closed:false,status:'no_assignment',detail:'Нет действующего назначения оценки / аудита. Источник — обучение.',route:source.route});continue}
     for(const s of plans){
      const v=recordAccess(db,a,'schedule',s.id),state=scheduleDisplayState(db,s);
      const fact=state==='done'&&s[factColumn]?recordAccess(db,a,factType,s[factColumn]):null;
      if(!v||state==='done'&&!fact){items=null;break}
-     items.push({...source,key:s.id,date:s.due_on,status:roleWorkStatus({fact:!!fact,due_on:s.due_on,closed:state==='done'},a.day),
+     const factOn=id==='audit'&&fact?a.read('audit.read',s[factColumn])?.data?.observed_at?.slice(0,10)??null:null;
+     items.push({...source,key:s.id,date:s.due_on,deadline_open:state!=='done',plan_on:s.due_on,fact_on:factOn,plan_closed:state==='done',status:roleWorkStatus({fact:!!fact,due_on:s.due_on,closed:state==='done'},a.day),
       detail:state==='needs_replan'?'Факт аннулирован · требуется перепланирование':fact?'Принятый сервером результат':s.due_on<a.day?'Срок прошёл, принятого результата нет':'Назначение открыто, принятого результата нет',route:scopedRoute(fact||v),plan_route:scopedRoute(v)});
     }
     if(!items)break;
@@ -204,7 +243,7 @@ function build(db,c,f){
     status=date&&date<a.day?'overdue':!owner?.person_id?'no_assignment':!date?'no_fact':'effective';
     detail+=' · '+(ownerName?'Ответственный: '+ownerName:'Ответственный не назначен')+' · '+(date?'Актуализация до '+date:'Нет основания срока актуализации');
    }else if(!history)detail+=' · только действующие редакции; черновики и ответственность не входят в область прав';
-   sop.push({key:r.id,label:v.data.code+' · '+v.data.title,unit_id:op.unit_id,unit:unit(op.unit_id),date,status,detail,route:route('sop',r.id)});
+   sop.push({key:r.id,label:v.data.code+' · '+v.data.title,unit_id:op.unit_id,unit:unit(op.unit_id),date,deadline_open:!!(history&&cr&&date),status,detail,route:route('sop',r.id)});
   }
   if(sop)for(const op of ops)if(!versions.some(r=>r.operation_id===op.id)){
    sop.push({key:'operation:'+op.id,label:op.code+' · '+op.name,unit_id:op.unit_id,unit:unit(op.unit_id),date:null,status:'no_fact',detail:history?'Нет действующей или открытой редакции СОП':'Нет действующей СОП; состояние черновиков не раскрывается',route:route('operation',op.id)});
@@ -221,7 +260,7 @@ function build(db,c,f){
    const stage=x.route?.stage;if(!cfg.stages.includes(stage))return [];
    const r=one(db,'SELECT d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=?',[x.route.id]),op=r&&opMap.get(r.operation_id);
    if(!op||!a.read('operation.read',op.id)||c.approval.eligible(stage,c.accountId,op.id)?.grant_id!==g.id)return [];
-   return [{key:x.key,label:x.title,unit_id:op.unit_id,unit:unit(op.unit_id),date:x.date,status:x.overdue?'overdue':x.pending?'no_fact':'planned',detail:x.type+' · '+x.state,route:x.route}];
+   return [{key:x.key,label:x.title,unit_id:op.unit_id,unit:unit(op.unit_id),date:x.date,person:x.owner,deadline_open:!!x.pending,my_decision:!!x.pending,status:x.overdue?'overdue':x.pending?'no_fact':'planned',detail:[x.approval_context,x.type,x.state].filter(Boolean).join(' · '),route:x.route}];
   });
   sections.push(sec('approvals','Мои решения по СОП','Только активный этап и точный подписной грант выбранной рабочей роли.',approvals,['no_fact','overdue','planned']));
   if(choice.profile==='LC81_TWI_DIRECTOR'){
@@ -235,19 +274,53 @@ function build(db,c,f){
    const e=rows(db,'SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[t.owner_id,a.day,a.day]);
    if(e.length!==1||!units.has(e[0].unit_id))continue;
    const v=recordAccess(db,a,'task',t.id),p=person(t.owner_id);if(!v||!p){tasks=null;break}
-   tasks.push({key:t.id,label:t.title,person:p.display_name,person_id:t.owner_id,unit_id:e[0].unit_id,unit:unit(e[0].unit_id),date:t.due_on,status:t.due_on&&t.due_on<a.day?'overdue':'open',detail:actionStatus(db,t),route:scopedRoute(v)});
+   tasks.push({key:t.id,label:t.title,person:p.display_name,person_id:t.owner_id,unit_id:e[0].unit_id,unit:unit(e[0].unit_id),date:t.due_on,deadline_open:true,status:t.due_on&&t.due_on<a.day?'overdue':'open',detail:actionStatus(db,t),route:scopedRoute(v)});
   }
   sections.push(sec('tasks','Открытые мероприятия','Ответственные по текущим кадровым назначениям выбранных подразделений; без скрытых источников.',tasks,['open','overdue']));
  }
  return {day:a.day,choice,scope:f,sections};
 }
+// UX-1: the source of every queue, count and drill-down is the same scoped
+// rows. No union of account-wide grants, no synthetic deadline or decision.
+const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+function prioritySections(b){
+ const eligible=b.sections.filter(s=>['training','practical','audit','sop','approvals','tasks','shift_training','production_area_training','leadership_tasks'].includes(s.id));
+ const permitted=eligible.filter(s=>s.items!==null),partial=eligible.some(s=>s.items===null);
+ const unique=items=>[...new Map(items.map(x=>[x.key,x])).values()];
+ const ordered=xs=>unique(xs).sort((a,b)=>(a.date||'9999-12-31').localeCompare(b.date||'9999-12-31')||a.key.localeCompare(b.key));
+ const rows=ordered(permitted.flatMap(s=>s.items)),due=rows.filter(x=>x.deadline_open&&x.date);
+ const late=due.filter(x=>x.date<b.day),soon=due.filter(x=>x.date>=b.day&&x.date<=plus(b.day,6));
+ const approval=permitted.find(s=>s.id==='approvals'),mine=approval?ordered(approval.items.filter(x=>x.my_decision)):null;
+ const basis='Только доступные источники выбранной роли.'+(partial?' Часть источников недоступна.':'');
+ const stateKeys=Object.keys(STATUS);
+ const p=(id,title,items,sub=basis)=>sec(id,title,sub,items,stateKeys);
+ const all=permitted.length?unique([...late,...(mine||[]),...soon]):null;
+ return [p('priority_late','Просрочено',permitted.length?late:null),p('priority_soon','В ближайшие 7 дней',permitted.length?soon:null),
+ p('priority_mine','Ждёт моего решения',mine,'Только личные активные подписные этапы СОП; иные решения этой проекцией пока не подтверждены.'),
+ p('priority_all','Что требует внимания',all),
+ ...Array.from({length:7},(_,i)=>{const day=plus(b.day,i);return p('priority_day_'+day,'Сроки на '+day,permitted.length?soon.filter(x=>x.date===day):null)})];
+}
+function planSections(b){
+ const out=[],month=b.day.slice(0,7),full=b.scope.from<=month+'-01'&&b.scope.to>=b.day;
+ for(const [kind,ids] of [['training',['training','shift_training','production_area_training']],['audit',['audit']]]){
+  const sections=b.sections.filter(x=>ids.includes(x.id));
+  if(!sections.length)continue;
+  const items=full&&sections.every(s=>s.items!==null)?[...new Map(sections.flatMap(s=>s.items).map(r=>[r.key,r])).values()]:null;
+  const atCut=items?.filter(x=>x.plan_on&&x.plan_on<=b.day&&(x.plan_on.startsWith(month)||!x.plan_closed))??null;
+  const fact=atCut?.filter(x=>x.fact_on&&x.fact_on<=b.day)??null;
+  const future=items?.filter(x=>x.plan_on&&x.plan_on.startsWith(month)&&x.plan_on>b.day&&!x.plan_closed)??null;
+  const basis=(kind==='training'?'Плановая дата занятия или срок назначения; факт — зарегистрированное проведение вводной части.':'Аудиты по доступным назначениям обучения; факт — зарегистрированное наблюдение принятого аудита.')+' Текущий месяц и незакрытые прошлые сроки. '+(!full?'Период не покрывает текущий месяц до даты среза.':'');
+  for(const [suffix,title,rows] of [['cut','План к дате',atCut],['fact','Факт к дате',fact],['future','Будущие назначения',future]])out.push(sec(kind+'_plan_'+suffix,title,basis,rows,Object.keys(STATUS)));
+ }
+ return out;
+}
 export function roleDashboardView(db,c,f){
  const b=build(db,c,f);
- return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.filter(s=>!s.measures).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+ return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.filter(s=>!s.measures&&!s.auxiliary).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
 }
 export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter=''){
  must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000&&(unitFilter===''||isId(unitFilter)),400,'Неверный фильтр источников');
- const b=build(db,c,f),s=b.sections.find(x=>x.id===section);
+ const b=build(db,c,f),s=[...b.sections,...prioritySections(b),...planSections(b)].find(x=>x.id===section);
  if(unitFilter)must(chartSections.has(section)&&b.choice.units.some(u=>u.id===unitFilter)&&(!f.unit_id||f.unit_id===unitFilter),403,'Подразделение вне выбранного среза');
  if(s?.measures){
   const m=s.measures.find(x=>x.key===status);

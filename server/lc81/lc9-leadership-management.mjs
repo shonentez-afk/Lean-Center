@@ -208,7 +208,7 @@ export function leadershipTaskSection(db,c,tree,f){
   const state=actionStatus(db,r),date=r.created_at.slice(0,10);
   if(['verified','cancelled'].includes(state)&&!(date>=f.from&&date<=f.to)&&!(r.due_on>=f.from&&r.due_on<=f.to)&&!one(db,'SELECT id FROM action_verification WHERE action_id=? AND substr(checked_at,1,10) BETWEEN ? AND ? LIMIT 1',[r.id,f.from,f.to]))continue;
   const status=openStates.includes(state)&&r.due_on<c.day?'overdue':state;
-  items.push({key:r.id,label:r.title,unit_id:owner.subject.unit_id,unit:unitNames.get(owner.subject.unit_id),person:owner.subject.display_name,date:r.due_on,status,detail:'Самостоятельное поручение · '+(r.result_note?'результат зарегистрирован':'результат не зарегистрирован'),source:{type:'task',id:r.id},route:null});
+  items.push({key:r.id,label:r.title,unit_id:owner.subject.unit_id,unit:unitNames.get(owner.subject.unit_id),person:owner.subject.display_name,date:r.due_on,deadline_open:openStates.includes(state),status,detail:'Самостоятельное поручение · '+(r.result_note?'результат зарегистрирован':'результат не зарегистрирован'),source:{type:'task',id:r.id},route:null});
  }
  return {id:'leadership_tasks',title:'Мои поручения руководителям',basis:'Только собственные поручения этого полномочия; открытые и факты выбранного периода. При изменении цепочки скрытые источники не считаются нулями.',items:t.restricted?null:items,states:['open','in_progress','overdue','implemented','verified','ineffective','cancelled']};
 }

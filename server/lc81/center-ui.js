@@ -567,7 +567,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit+(data.choice.leadership?' · подтверждённые области и смены':' и доступные дочерние подразделения'))+' · '+s.from+' — '+s.to;
    const main=el('div','','compact-primary'),side=el('div','','compact-side'),bottom=el('div','','compact-bottom');cards.append(main,side);
    let sourceSerial=0;
-   async function show(id,status='',personId='',offset=0,unitFilter=''){
+   async function show(id,status='',personId='',offset=0,unitFilter='',focusKey=''){
     if(!discard()||token!==serial)return;
     const seq=++sourceSerial,request=query('center/role-evidence',{...s,section:id,status,person_id:personId,offset,...(unitFilter?{unit_filter:unitFilter}:{})});
     const sameView=()=>seq===sourceSerial&&token===serial;
@@ -594,7 +594,10 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      if(found.length!==1){invalidate();return null}
      return found[0];
     };
-    const exactLink=(r,key,label)=>r[key]?button(label||typeLabels[r[key].type]||'Открыть источник',async()=>{
+    let focused=null;
+    const exactLink=(r,key,label)=>{
+     if(!r[key])return null;
+     const action=async()=>{
      if(!discard()||!sameView()||!source.isConnected)return;
      detail.replaceChildren(empty('Проверка доступа к источнику…'));
      const current=await recheck(r,x=>sameEvidenceRoute(x[key],r[key]));
@@ -608,18 +611,21 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       if(!opened){detail.replaceChildren(empty('Не удалось открыть выбранную запись. Повторите переход из исходного списка.'));return}
       if(detail.isConnected)detail.scrollIntoView({block:'nearest'});
      }catch(e){if(sameView())detail.replaceChildren(empty('Источник недоступен. Обновите ролевой дашборд.'));throw e}
-    }):null;
+     };
+     if(key==='route'&&r.key===focusKey)focused=action;
+     return button(label||typeLabels[r[key].type]||'Открыть источник',action);
+    };
     const records=v.items.map(r=>{
      const action=el('div',undefined,'row');
      const main=exactLink(r,'route');
      if(main)action.append(main);
-     if(r.source&&!r.route)action.append(button('Исходная запись',async()=>{
+     if(r.source&&!r.route){const openSource=async()=>{
       if(!discard()||token!==serial||seq!==sourceSerial)return;
       detail.replaceChildren(empty('Проверка доступа к источнику…'));
       const current=await recheck(r,x=>x.source?.type===r.source.type&&x.source?.id===r.source.id&&!x.route);
       if(!current)return;
       hostSet(detail,panel('Основание показателя',el('p',current.label),el('p',current.detail),...(Object.hasOwn(current,'contribution')?[el('p','Вклад в показатель: '+fmt(current.contribution))]:[]),el('p',({reporting:'Связь подчинённости',area_grant:'Отдельное полномочие области',sop:'Действующая редакция СОП',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[current.source.type]||'Запись')+' · '+current.source.id,'muted')));
-     }));
+     };if(r.key===focusKey)focused=openSource;action.append(button('Исходная запись',openSource));}
      if(r.plan_route&&!sameEvidenceRoute(r.plan_route,r.route))action.append(exactLink(r,'plan_route','Открыть назначение'));
      if(id==='instructors'){
       for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
@@ -633,24 +639,99 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit),unitFilter)));
     if(v.offset+v.limit<v.total)paging.append(button('Следующие записи',()=>show(id,status,personId,offset+v.limit,unitFilter)));
     n.append(paging);source.replaceChildren(n);detail.replaceChildren();if(source.isConnected)source.scrollIntoView({block:'nearest'});
+    if(focusKey){if(focused)await focused();else if(!v.items.some(r=>r.key===focusKey))invalidate();}
+   }
+   // Original executiveKpis, executiveQueue, deadlineTracker, instructorWatch
+   // and executiveProgress, adapted to the same authorized evidence endpoint.
+   const priority=new Map((data.priority||[]).map(x=>[x.id,x]));
+   priorityBar.replaceChildren();
+   for(const [kind,title] of [['late','Просрочено'],['soon','В ближайшие 7 дней'],['mine','Ждёт моего решения']]){
+    const p=priority.get('priority_'+kind),b=button('',()=>show(p.id),'exec-kpi');b.disabled=p?.availability!=='available';b.dataset.kpi=kind;b.dataset.count=p?.total??'';
+    b.classList.toggle('has-alert',kind==='late'&&!!p?.total);b.append(el('span',title,'exec-kpi-label'),el('strong',p?.total??'—'));b.setAttribute('aria-label',title+': '+(p?.total??'Нет данных'));priorityBar.append(b);
+   }
+   function queueRows(box,section){
+    box.classList.add('exec-queue');
+    if(section.availability!=='available'){box.append(empty('Нет данных в выбранной области.'));return}
+    if(!section.preview?.length)box.append(empty('Нет записей в доступных источниках.'));
+    for(const r of section.preview||[]){
+     const row=button('',()=>show(section.id,'','',0,'',r.key),'exec-q-row dash-alert'),name=el('span','','exec-q-main'),tag=el('span','','exec-q-tag');
+     row.dataset.lc9UxRecord=r.key;name.append(el('strong',r.label),el('small',[r.unit,r.person,r.detail].filter(Boolean).join(' · ')));
+     const overdue=r.deadline_open&&r.date&&r.date<data.day;
+     tag.append(el('span',overdue?'Просрочено':r.my_decision?'Моё решение':r.date===data.day?'Сегодня':r.status_label,'dash-pill '+(overdue?'urgent':'')),el('small',r.date||'Без срока'));row.append(name,tag);box.append(row);
+    }
+    if(section.total>4)box.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
+   }
+   function deadlineTracker(box){
+    const wrap=el('section','','tremor-tracker'),grid=el('div','','tremor-tracker-grid');wrap.append(el('h3','Сроки на 7 дней'),grid);
+    for(const p of priority.values())if(p.id.startsWith('priority_day_')){
+     const day=p.id.slice('priority_day_'.length),point=button('',()=>show(p.id),'tremor-day');point.dataset.date=day;point.dataset.count=p.total??'';point.disabled=!p.total;point.classList.toggle('has-work',!!p.total);point.append(el('small',day===data.day?'Сегодня':day.slice(8)+'.'+day.slice(5,7)),el('strong',p.total??'—'));point.setAttribute('aria-label',day+': '+(p.total??'Нет данных'));grid.append(point);
+    }
+    box.append(wrap);
+   }
+   function instructorWatch(box,section){
+    box.dataset.instructorWatch='';
+    const header=el('div','','instructor-row instructor-head');for(const t of ['Инструктор / подразделение','Обучение','СОП'])header.append(el('span',t));box.append(header);
+    for(const r of section.preview||[]){
+     const line=el('div','','instructor-row'),name=el('span','','watch-person');name.append(el('strong',r.label),el('small',r.unit));line.append(name);
+     for(const [kind,label,h,history] of [['training','Обучение',r.last_training,'instructor_training_history'],['sop','СОП',r.last_submission,'instructor_submission_history']]){
+      const cell=el('div','','instructor-metric');cell.append(el('span',label,'instructor-mobile-label'));
+      const b=button('',()=>show(history,'',r.person_id,0,'',h?.key||''),'instructor-fact'+(kind==='training'&&r.late?' is-overdue':''));
+      b.disabled=h?.availability!=='available';b.append(el('strong',h?.availability!=='available'?'Нет данных':h.date===null?'Нет факта в истории':h.days+' дн.'),el('small',h?.date||'Дата не зарегистрирована'));
+      if(kind==='training')b.append(el('small',r.late?'Просрочено назначений: '+r.late:r.assignments?'Есть назначение':'Нет назначения','instructor-state'));
+      cell.append(b);line.append(cell);
+     }
+     box.append(line);
+    }
+    if(!section.total)box.append(empty('Нет доступных инструкторов.'));
+    box.append(button('Все инструкторы · '+section.total,()=>show(section.id),'dash-all'));
+    box.append(el('p','Давность по факту проведения и отправителю раунда. Без утверждённого порога давность сама по себе не означает просрочку.','instructor-foot'));
+   }
+   function executiveProgress(host){
+    const facts=new Map((data.plan_fact||[]).map(p=>[p.id,p]));if(!facts.size)return;
+    const box=dashPanel(host,'План и факт по подразделениям','К дате среза. Будущие назначения отдельно.'),tabs=el('div','','exec-chart-tabs'),body=el('div');box.append(tabs,body);
+    const kinds=[['training','Обучение'],['audit','Аудит первого уровня']].filter(([k])=>facts.has(k+'_plan_cut'));
+    function drawProgress(kind){
+     body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
+     const p=facts.get(kind+'_plan_cut'),f=facts.get(kind+'_plan_fact'),future=facts.get(kind+'_plan_future');
+     if([p,f,future].some(x=>x?.availability!=='available'||x.unit_breakdown===null)){body.append(empty('Нет полной выборки для сравнения.'));return}
+     const names=new Map(data.choice.units.filter(u=>!s.unit_id||u.id===s.unit_id).map(u=>[u.id,u.name]));
+     const count=(section,id)=>section.unit_breakdown.find(x=>x.id===id)?.total??0;
+     const scale=Math.max(4,Math.ceil(Math.max(0,...p.unit_breakdown.map(u=>u.total))/4)*4),axis=el('div','','exec-axis');axis.setAttribute('aria-hidden','true');for(const q of [0,.25,.5,.75,1])axis.append(el('span',String(scale*q)));body.append(axis);
+     const group=el('div','','exec-chart-rows');body.append(group);
+     for(const [id,name] of names){
+      const plan=count(p,id),done=count(f,id),next=count(future,id),line=el('div','','exec-chart-line'),counts=el('span','','exec-chart-counts'),b=button('',()=>show(p.id,'','',0,id),'exec-chart-row');b.disabled=!plan;
+      const title=el('span','','exec-row-title');title.append(el('strong',name),el('strong',plan?done+' из '+plan:'Нет плана к дате','exec-row-value'));const track=el('span','','exec-chart-track');track.setAttribute('aria-hidden','true');
+      if(plan){track.classList.add('tremor-paired-track');const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width=100*plan/scale+'%';ff.style.width=100*done/scale+'%';track.append(pp,ff)}else track.classList.add('empty');
+      b.append(title,track);counts.append(b);if(next)counts.append(button('Предстоит: '+next,()=>show(future.id,'','',0,id),'exec-future'));line.append(counts);if(done)line.append(button('Факт: '+done,()=>show(f.id,'','',0,id),'lc81-number-link'));group.append(line);
+     }
+     const legend=el('div','','exec-chart-legend');legend.append(el('span','● Факт к дате'),el('span','○ План к дате'));body.append(legend,el('p',p.basis,'dash-eyebrow'));
+    }
+    for(const [k,label] of kinds){const b=button(label,()=>drawProgress(k));b.dataset.kind=k;tabs.append(b)}if(kinds.length)drawProgress(kinds[0][0]);
    }
    // Keep the two role-specific anchors at the top, then use full-width
    // paired rows for the remaining real sections. No artificial filler.
    const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:mode==='leadership'?['shift_training','leadership_tasks']:['instructors','sop'];
    const ordered=[...new Set([...anchors.map(id=>by.get(id)).filter(Boolean),...sections])];
+   const isDirector=data.choice.profile==='LC81_TWI_DIRECTOR';
+   if(!isDirector&&priority.has('priority_all')){const p=priority.get('priority_all'),box=dashPanel(side,'Что требует внимания','Сначала просрочки, затем мои решения и ближайшие сроки.');queueRows(box,p);deadlineTracker(box)}
    let secondary=null;
    for(const [index,section] of ordered.entries()){
-    if(index>=2&&index%2===0){secondary=el('div','','compact-secondary');bottom.append(secondary)}
-    const column=index===0?main:index===1?side:secondary;
-    const n=dashPanel(column,mode==='instructors'&&section.id==='instructors'?'Состояние работы инструкторов':section.title,section.basis);n.dataset.lc9RoleSection=section.id;
+    const column=index===0?main:index===1?(isDirector?side:main):index%2===0?side:main;
+    const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?'Инструкторы: давность обучения и СОП':section.title;
+    const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
     else{
-     if(section.unit_breakdown?.length)dashFigure(n,section,show);
-     dashLine(n,section,show);
-     n.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
+     if(section.id==='instructors')instructorWatch(n,section);
+     else{
+      if(['director_approvals','director_publications'].includes(section.id))queueRows(n,section);
+      if(section.unit_breakdown?.length)dashFigure(n,section,show);
+      dashLine(n,section,show);
+      if(!['director_approvals','director_publications'].includes(section.id)||section.total<=4)n.append(button('Все записи · '+section.total,()=>show(section.id),'dash-all'));
+     }
     }
    }
-   if(ordered.length===1)cards.classList.add('lc9-ux-one-column');
+   if(!isDirector){const first=main.firstElementChild,progress=el('div');executiveProgress(progress);if(progress.firstElementChild){if(first)first.after(progress.firstElementChild);else main.append(progress.firstElementChild)}}
+   if(!side.childElementCount)cards.classList.add('lc9-ux-one-column');
    if(mode==='leadership'&&data.choice.can_manage){
     const editor=el('div');let openEditor=false;
     const refresh=async()=>{if(token!==serial)return;await draw(true)};
@@ -675,15 +756,18 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(reopenLeadership&&view.lcOpenLeadership)await view.lcOpenLeadership();
    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
   }
-  const changed=()=>{serial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
+  const changed=()=>{serial++;priorityBar.replaceChildren();out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
   roleField.addEventListener('change',()=>{setUnits();changed()});
   for(const field of [unitField,from.querySelector('input'),to.querySelector('input')])field.addEventListener('change',changed);
   // drawDashHead: original two-part header, wired to real server filters.
   root.classList.add('exec-dash','compact-dash','lc9-ux-dash');
   const hero=el('section','','dash-top exec-hero'),intro=el('div'),heroDay=el('span','Состояние на '+d.day,'dash-eyebrow'),heroTitle=el('h2','Ролевой дашборд'),heroScope=el('p');
   intro.append(heroDay,heroTitle,heroScope);
-  const controls=el('div','','dash-controls');controls.append(role,unit,from,to,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary'));
-  hero.append(intro,controls);root.append(hero,out);
+  const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis');
+  role.hidden=choices.length===1;period.hidden=true;
+  period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.setAttribute('aria-expanded','false');
+  controls.append(role,unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
+  hero.append(intro,controls,priorityBar);root.append(hero,out);
   if(mode==='dashboard'&&!fixedGrantId){
    const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),
     button('Открыть общие показатели',async()=>{if(discard())common.replaceChildren(await report('center.read'))}),common);

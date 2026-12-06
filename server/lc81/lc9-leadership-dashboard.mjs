@@ -7,7 +7,7 @@ import {shiftBasisRecord,safeShiftPolicy} from './lc9-shift-grants.mjs';
 import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
 import {trainingAssignmentResource} from './read-policy.mjs';
-import {activityAssignments,trainingActivity} from './training-activity.mjs';
+import {activityAssignments,trainingActivity,completedOn} from './training-activity.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
 import {isRequestedWorkingGrant} from './lc9-access-requests.mjs';
 import {productionMasterLinks} from './lc9-production-areas.mjs';
@@ -165,7 +165,7 @@ export function leadershipSections(db,c,tree,f){
     const pr=progressFor(db,t),resource=trainingAssignmentResource(db,t.id,c.day),op=one(db,'SELECT code,name FROM operation WHERE id=? AND unit_id=? AND archived=0',[t.operation_id,unit_id]);
     if(!op||!allLocal(resource,unit_id)||!pr.facts.every(q=>member(t.trainee_id,q.held_at.slice(0,10))&&allLocal(trainingAssignmentResource(db,t.id,c.day,[q.witness_id].filter(Boolean),q.held_at.slice(0,10)),unit_id))){trainingComplete=false;cohortComplete=false;continue}
     const lesson=lessonSchedule(db,t),due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on,status=t.state!=='completed'&&due<c.day?'overdue':pr.intro?'fact':'no_fact';
-    const record={key:t.id,label:op.code+' · '+op.name,unit_id,unit,person:m.p.display_name,person_id:m.p.person_id,date:due,status,detail:'Отдельная область · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null};
+    const record={key:t.id,label:op.code+' · '+op.name,unit_id,unit,person:m.p.display_name,person_id:m.p.person_id,date:due,deadline_open:t.state!=='completed',plan_on:lesson?.date||t.due_on,fact_on:pr.intro?completedOn(pr,pr.stages.filter(q=>!['support','followup'].includes(q.phase))):null,plan_closed:t.state==='completed'||pr.intro,status,detail:'Отдельная область · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null};
     areaTraining.push(record);accepted.push({assignment:t,record});
    }
    sections.push(activitySlice(db,c,f,cohort,accepted,cohortComplete));
@@ -209,7 +209,7 @@ export function leadershipSections(db,c,tree,f){
     if(!op){complete=false;cohortComplete=false;continue}
     const lesson=lessonSchedule(db,t),due=lesson?.pending&&lesson.date<t.due_on?lesson.date:t.due_on;
     const status=t.state!=='completed'&&due<c.day?'overdue':pr.intro?'fact':'no_fact';
-    const record={key:t.id,label:op.code+' · '+op.name,unit_id:scope.unit_id,unit,person:p.display_name,person_id:p.person_id,date:due,status,detail:label+' · '+(pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null};
+    const record={key:t.id,label:op.code+' · '+op.name,unit_id:scope.unit_id,unit,person:p.display_name,person_id:p.person_id,date:due,deadline_open:t.state!=='completed',plan_on:lesson?.date||t.due_on,fact_on:pr.intro?completedOn(pr,pr.stages.filter(q=>!['support','followup'].includes(q.phase))):null,plan_closed:t.state==='completed'||pr.intro,status,detail:label+' · '+(pr.intro?'Вводная часть проведена':'Вводная часть не завершена')+' · этапов '+pr.completed+'/'+pr.stages.length,source:{type:'training',id:t.id},route:null};
     included.push(record);accepted.push({assignment:t,record});
    }
    training.push(...included);
