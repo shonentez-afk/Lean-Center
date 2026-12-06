@@ -649,3 +649,7 @@ dialog.lc82-compact::backdrop{background:transparent}
 #content [data-lc9-audit-review] .ux-issues button{background:#fff;text-align:left;color:#283895}
 #content [data-lc9-audit-review] .ux-issues:focus{outline:2px solid #5b63db;border-radius:8px}
 .lc82-compact .notice-side>span:first-child{white-space:nowrap}
+
+/* UX-7a: exact selected native recipient caption on narrow screens. */
+.lc9-recipient-context{display:none}
+@media(max-width:768px){.lc9-recipient-context:not([hidden]){display:block;color:var(--muted,#526478);font-size:.82rem;line-height:1.35;white-space:normal;overflow-wrap:anywhere;max-width:100%}}

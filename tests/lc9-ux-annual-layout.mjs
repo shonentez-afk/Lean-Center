@@ -175,6 +175,10 @@ try{
  assert.deepEqual(store.plannedAuditOptions(...trainer.args,auditPlan.id).draft,persisted.draft);
  summary.ux6_annual_audit=auditChecks;await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
  console.log('LC9_UX6_ANNUAL_MATRIX_AND_AUDIT_FOUR_WIDTHS_OK');
+ const combinedCases=[['demo.head-learner',['LINE_MANAGER','TRAINEE']],['demo.mech-05',['INSTRUCTOR','TRAINEE','SOP_AUTHOR']]].map(([login,profiles])=>{const x=auth(login);return {login:x.login,password:x.password,profiles}});
+ const combinedChecks=await visual.inspectUx7CombinedAccounts(combinedCases,dir);
+ assert.equal(combinedChecks.length,8);summary.ux7_combined_accounts=combinedChecks;
+ await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
  console.log('LC9_UX1_ANNUAL_FOUR_WIDTHS_LAYOUT_OK',cases.length,60);
 }finally{
  if(visual)await visual.close();

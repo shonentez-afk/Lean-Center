@@ -1342,6 +1342,42 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  }
  // UX-6 annual checkpoint: use the real, already confirmed monthly sheet.
  // Verify two distinct row/column selections, not just class counts.
+ // UX-7: real combined annual accounts; no fabricated role/grant switch.
+ async function inspectUx7CombinedAccounts(cases,dir){
+  const results=[];
+  for(const width of [1440,1024,390,320])for(const x of cases){
+   await withLibraryProfile({...x,width},async({page,content,go,user:u})=>{
+    const nav=page.locator('#nav'),profileCodes=u.lc9_navigation.profiles.map(p=>p.code);
+    for(const role of x.profiles)assert(profileCodes.includes('LC81_TWI_'+role),x.login+' '+role);
+    const keys=await nav.locator('[data-action]').evaluateAll(ns=>ns.map(n=>n.dataset.action));
+    assert.equal(new Set(keys).size,keys.length);assert(keys.every(k=>u.workspace_actions.includes(k)));
+    const layout=new Map([...(u.lc9_navigation.menu||[]),...(u.lc9_menu||[])].map(m=>[m.action,m]));
+    assert(keys.every(k=>layout.get(k)?.place!=='hidden'));
+    assert.equal(await nav.locator('details[data-group]').count(),0);
+    assert.equal(await nav.locator('[aria-current="page"]').getAttribute('data-action'),u.lc9_navigation.start);
+    assert(keys.includes('plan.read')&&keys.includes('calendar.read')&&keys.includes('sop.read_effective'));
+    assert(!keys.includes('audit.history.read'));
+    assert(!u.permissions.includes('sop.approval.director')&&!u.permissions.includes('sop.approval.publish'));
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    assert(!(await nav.innerText()).match(/Стажировка|Наставничество/i));
+    const tag=x.login.replace('demo.','')+'-'+width;
+    await page.screenshot({path:path.join(dir,'ux7-combined-menu-'+tag+'.png'),animations:'disabled'});
+    const plan=await go('plan.read','calendar/view',{mode:'plan'});
+    assert.equal(plan.mode,'plan');assert.equal(await nav.locator('[data-action="plan.read"][aria-current="page"]').count(),1);
+    await content.locator('.lcux-plan').waitFor();
+    assert(plan.training_roles?.learning);
+    if(x.profiles.includes('INSTRUCTOR'))assert(plan.training_roles.teaching);
+    await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux7-combined-plan-'+tag+'.png'),animations:'disabled'});
+    const cal=await go('calendar.read','calendar/view',{mode:'calendar'});assert.equal(cal.mode,'calendar');
+    await content.locator('[data-calendar-view="month"]').waitFor();await ready(page);
+    await go('plan.read','calendar/view',{mode:'plan'});await content.locator('.lcux-plan').waitFor();
+    assert.equal(await nav.locator('[data-action="plan.read"][aria-current="page"]').count(),1);
+    results.push({width,profiles:x.profiles,menu:keys.length,plan:true,calendar:true,returned:true});
+    console.log('LC9_UX7_COMBINED_NATIVE_MENU_PLAN_CALENDAR_OK',tag);
+   });
+  }
+  return results;
+ }
  async function inspectUx6AnnualMatrix({login,password,unitId,month,view},dir){
   assert(view.roster.length>=2&&view.columns.length>=2&&view.monthly===month&&!view.view.filtered);
   const results=[];
@@ -1378,13 +1414,30 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert.equal(await content.locator('.ux-matrix-status').innerText(),status);
      assert.deepEqual(await values(),before,'Axis selection must not change matrix values or level/gap attributes');
     };
+    // Element screenshots may scroll a sticky worksheet underneath the
+    // corporate sticky page header. Settle the actual viewport below it
+    // first, then verify the visible and hit-tested identity and skill.
+    async function captureAxes(i,j,filename){
+     await sheet.evaluate(n=>{const header=document.querySelector('.corp-header'),top=(header?.getBoundingClientRect().bottom??0)+6;window.scrollBy(0,n.getBoundingClientRect().top-top)});
+     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+     const paint=await sheet.evaluate((n,{i,j})=>{
+      const r=n.getBoundingClientRect(),header=document.querySelector('.corp-header'),top=Math.max(r.top,header?.getBoundingClientRect().bottom??0,0),bottom=Math.min(r.bottom,innerHeight);
+      const table=n.querySelector('table'),rows=table.tBodies[0].rows,head=table.querySelector('.lc9-matrix-columns');
+      const pin=rows[i].cells[1],skill=head.cells[j+3],pinRight=pin.getBoundingClientRect().right;
+      const hit=(cell,left=r.left)=>{const a=cell.getBoundingClientRect(),l=Math.max(a.left,left,r.left,0),rr=Math.min(a.right,r.right,innerWidth),tt=Math.max(a.top,top),bb=Math.min(a.bottom,bottom);if(rr-l<2||bb-tt<2)return false;const e=document.elementFromPoint((l+rr)/2,(tt+bb)/2);return e?.closest('td,th')===cell};
+      return {clearOfHeader:r.top>=(header?.getBoundingClientRect().bottom??0)-1,identity:hit(pin),firstTwo:[hit(rows[0].cells[1]),hit(rows[1].cells[1])],skill:hit(skill,pinRight)};
+     },{i,j});
+     assert(paint.clearOfHeader&&paint.identity&&paint.firstTwo.every(Boolean)&&paint.skill,'Matrix sticky axes must be visible and topmost: '+JSON.stringify(paint));
+     await page.screenshot({path:path.join(dir,filename.replace('.png','-viewport.png')),animations:'disabled'});
+     await sheet.screenshot({path:path.join(dir,filename),animations:'disabled'});
+    }
     const first=cell(1,1),second=cell(0,0);
     await first.scrollIntoViewIfNeeded();await first.focus();
     await verify(1,1);assert(await first.evaluate(n=>n===document.activeElement));
-    await sheet.screenshot({path:path.join(dir,'ux6-annual-matrix-axis-first-'+width+'.png'),animations:'disabled'});
+    await captureAxes(1,1,'ux6-annual-matrix-axis-first-'+width+'.png');
     await ready(page);await second.scrollIntoViewIfNeeded();await second.click();await ready(page);
     await verify(0,0);assert.equal(await first.getAttribute('aria-pressed'),'false');
-    await sheet.screenshot({path:path.join(dir,'ux6-annual-matrix-axis-second-'+width+'.png'),animations:'disabled'});
+    await captureAxes(0,0,'ux6-annual-matrix-axis-second-'+width+'.png');
     results.push({width,rows:view.roster.length,columns:view.columns.length,first:[1,1],second:[0,0],unchanged:true});
     console.log('LC9_UX6_ANNUAL_MATRIX_EXACT_AXES_OK',width,view.roster.length,view.columns.length);
    });
@@ -1546,6 +1599,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const select=field(form,'owner_id');assert.deepEqual(await selectRows(select),expected(d.owners));
    assert(d.owners.some(x=>x.id===ownerId)&&d.owners.some(x=>x.id===foreignId));assert(!d.owners.some(x=>x.id===outsiderId));
    await select.selectOption(ownerId);
+   assert.equal(await form.locator('[data-recipient-caption="owner_id"]').textContent(),d.owners.find(x=>x.id===ownerId).label||d.owners.find(x=>x.id===ownerId).name);
    await form.screenshot({path:path.join(dir,'ux6-recipient-create-1440.png'),animations:'disabled'});
    const [review]=await Promise.all([wait(page,'tasks/options','POST'),form.getByText('Назначить отдельную приёмку результата',{exact:true}).click()]);
    const rd=await checked(review);assert.deepEqual(review.request().postDataJSON(),{source:null,owner_id:ownerId});
@@ -1570,7 +1624,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const form=record.locator('form').filter({has:page.locator('[name=owner_id]')});await form.waitFor();
    const select=field(form,'owner_id');assert.deepEqual(await selectRows(select),expected(d.handoff));
    assert(d.handoff.some(x=>x.id===foreignId));assert(!d.handoff.some(x=>x.id===ownerId||x.id===outsiderId));
-   await select.selectOption(foreignId);await field(form,'reason').fill('UX-6 QA: проверка точной передачи');await field(form,'confirmed').check();
+   await select.selectOption(foreignId);
+   const fullCaption=form.locator('[data-recipient-caption="owner_id"]');
+   await fullCaption.waitFor({state:'visible'});
+   assert.equal(await fullCaption.innerText(),d.handoff.find(x=>x.id===foreignId).label||d.handoff.find(x=>x.id===foreignId).name);
+   assert(await fullCaption.evaluate(n=>n.scrollWidth<=n.clientWidth+1&&getComputedStyle(n).whiteSpace==='normal'));
+   await field(form,'reason').fill('UX-6 QA: проверка точной передачи');await field(form,'confirmed').check();
    await form.screenshot({path:path.join(dir,'ux6-recipient-handoff-390.png'),animations:'disabled'});
    const [saved]=await Promise.all([wait(page,'tasks/change','POST'),form.getByRole('button',{name:'Подтвердить передачу',exact:true}).click()]);
    assert.deepEqual(saved.request().postDataJSON(),{id:taskId,expected_revision:d.rev,command:'handoff',fields:{owner_id:foreignId,reason:'UX-6 QA: проверка точной передачи'}});
@@ -1741,6 +1800,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const openReport=wait(page,'center/view','GET',{kind:'analytics.read'});await openPage('analytics.read');await checked(await openReport);await ready(page);
       const load=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
       const model=analysis.audit_insights;assert(model);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
+      const versionTabs=content.locator('[data-ux-audit-analytics] button[data-version]');
+      assert.deepEqual(await versionTabs.evaluateAll(xs=>xs.map(n=>[n.dataset.version,n.textContent.trim()])),model.groups.map(v=>[v.version_id,(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version]));
+      if(model.groups.some(v=>v.method==='TWI_L1_RC1')){
+       assert(!(await content.locator('[data-ux-audit-analytics]').innerText()).includes('TWI_L1_RC1'));
+       console.log('LC9_UX7_AUDIT_METHOD_RUSSIAN_CAPTION_OK',tag);
+      }
       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' analytics overflow');
       await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'analytics-'+tag+'.png'),animations:'disabled'});
       await content.locator('[data-ux-audit-analytics]').evaluate(n=>n.scrollIntoView({block:'start'}));await page.screenshot({path:path.join(dir,'analytics-charts-'+tag+'.png'),animations:'disabled'});
@@ -1804,6 +1869,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        const [unread]=await Promise.all([wait(page,'notifications','GET',{filter:'unread',limit:'30'}),inbox.getByRole('button',{name:'Непрочитанные',exact:true}).click()]);const feed=await checked(unread);await ready(page);
        const list=inbox.locator('.lc82-compact-list');const offset=await list.evaluate(n=>{n.scrollTop=Math.min(100,n.scrollHeight-n.clientHeight);return n.scrollTop});
        const count=await inbox.getAttribute('data-unread');assert.equal(count,String(feed.unread));assert.equal(await inbox.locator('[data-notice-id]').count(),feed.items.length);
+       const dates=await inbox.locator('[data-notice-id]').evaluateAll(xs=>xs.map(row=>{
+        const date=row.querySelector('.notice-side>span:first-child'),side=date.parentElement,mark=date.nextElementSibling;
+        const range=document.createRange();range.selectNodeContents(date);const rects=[...range.getClientRects()],bounds=side.getBoundingClientRect(),dot=mark.getBoundingClientRect();
+        return {id:row.dataset.noticeId,text:date.textContent,oneLine:rects.length===1&&rects[0].width>0,inside:rects.every(r=>r.left>=bounds.left-1&&r.right<=bounds.right+1&&r.right<=dot.left+1)};
+       }));
+       assert.deepEqual(dates.map(x=>[x.id,x.text]),feed.items.map(n=>[n.id,n.occurred_at.slice(8,10)+'.'+n.occurred_at.slice(5,7)]));
+       assert(dates.every(x=>x.oneLine&&x.inside),tag+' notice date wraps or overlaps: '+JSON.stringify(dates.filter(x=>!x.oneLine||!x.inside)));
+       if(x.profile==='INTERNAL_TRAINER')assert(dates.length>0);
+       console.log('LC9_UX7_NOTICE_DATE_SINGLE_LINE_OK',tag,dates.length);
        await page.screenshot({path:path.join(dir,'inbox-'+tag+'.png'),animations:'disabled'});
        const [pref,devices]=await Promise.all([wait(page,'notifications/preferences'),wait(page,'notifications/push'),inbox.getByRole('button',{name:'Настройки уведомлений',exact:true}).click()]);const before=await checked(pref),deviceView=await checked(devices);await ready(page);
        assert.equal(await inbox.getAttribute('data-view'),'settings');assert.equal(await inbox.locator('[name=device_label]').count(),0);
@@ -1838,7 +1912,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        const [reopened]=await Promise.all([wait(page,'notifications','GET',{filter:'all',limit:'30'}),bell.click()]);await checked(reopened);await ready(page);
        await bell.click();await inbox.waitFor({state:'detached'});
        assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' inbox overflow');assert.deepEqual(errors,[]);
-       report.inbox.push({profile:x.profile,width,geometry,unread:feed.unread,push_enabled:deviceView.enabled,back_restored:true});await save();
+       report.inbox.push({profile:x.profile,width,geometry,unread:feed.unread,push_enabled:deviceView.enabled,back_restored:true,date_rows:dates.length,dates_single_line:true});await save();
       }finally{page.off('request',capture)}
      }
      if(x.profile==='INTERNAL_TRAINER'){
@@ -2045,7 +2119,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   try{
    await page.goto(origin);await field(page.locator('#login'),'login').fill(login);await field(page.locator('#login'),'password').fill(fixtureSecret(password));
    const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
-   await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
+   const {user}=await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
    const content=page.locator('#content');
    const go=async(action,endpoint,query)=>{
     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
@@ -2057,7 +2131,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="'+label+'"]').filter({has:page.getByText(value,{exact:true})})});
     await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1);return row;
    };
-   const result=await fn({page,content,go,valueRow});
+   const result=await fn({page,content,go,valueRow,user});
    assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),width+' library document overflow');
    return result;
@@ -2854,5 +2928,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

@@ -944,9 +944,11 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(!model||model.availability!=='available'){dashPanel(block,'Динамика аудита первого уровня',model?.reason||'Нет данных в разрешённой проекции.');return}
     if(!model.groups.length){dashPanel(block,'Динамика аудита первого уровня','За выбранный период нет завершённых аудитов в разрешённой области.');return}
     const tabs=el('div','','ux-analysis-tabs'),body=el('div');block.append(tabs,body);
+    // Presentation only; retain version_id, method codes and evidence keys.
+    const caption=v=>(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version;
     function drawGroup(v){
      body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.version===v.version_id));
-     if(v.availability!=='available'){dashPanel(body,'Методика '+v.method+' · версия '+v.version,'Нет полной разрешённой проекции ответов этой версии.');return}
+     if(v.availability!=='available'){dashPanel(body,'Методика '+caption(v),'Нет полной разрешённой проекции ответов этой версии.');return}
      const grid=el('div','','dash-body-grid');body.append(grid);
      const trend=dashPanel(grid,'Динамика аудита первого уровня','Доля соответствующих критериев среди всех реально проверенных. Версии не смешиваются; порог не задан.');
      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 540 175');svg.setAttribute('role','img');svg.setAttribute('aria-label','Динамика выполнения критериев. Точные значения в строке ниже.');
@@ -973,7 +975,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      else if(!v.repeated.length)repeats.append(empty(v.count?'Подтверждённых повторений по связанным фактам не зафиксировано.':'Нет фактических наблюдений.'));
      else for(const q of v.repeated){const b=insightButton('',q,'ux-repeat-row');b.append(el('strong',q.person),el('span',q.criterion),el('small',q.context+' · '+q.fact_count+' разных фактов · '+q.count+' аудитов'+(q.unlinked?' · без связи: '+q.unlinked:'')));repeats.append(b)}
     }
-    for(const v of model.groups){const b=button(v.method+' · версия '+v.version,()=>drawGroup(v));b.dataset.version=v.version_id;tabs.append(b)}
+    for(const v of model.groups){const b=button(caption(v),()=>drawGroup(v));b.dataset.version=v.version_id;tabs.append(b)}
     drawGroup(model.groups.find(v=>v.availability==='available'&&v.method==='TWI_L1_APP13')||model.groups.find(v=>v.availability==='available')||model.groups[0]);
    }
    function dashRoiBlock(host,model){
