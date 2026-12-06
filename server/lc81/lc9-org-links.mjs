@@ -235,7 +235,9 @@ export function confirmedWorkSchedule(db,e,day,shiftName){
  if(!e)return null;
  const mode=confirmedRegime(db,e.id);
  if(mode==='day_5_2'&&!e.shift_id)return 'График 5/2';
- if(mode==='shift'&&e.shift_id&&shiftUnitAt(db,e.unit_id,e.shift_id,day)&&shiftName)return 'Смена '+shiftName;
+ if(mode==='shift'&&e.shift_id&&shiftUnitAt(db,e.unit_id,e.shift_id,day)&&typeof shiftName==='string'&&shiftName.trim()){
+  const name=shiftName.trim();return /^Смена(?:\s|$)/iu.test(name)?name:'Смена '+name;
+ }
  return null;
 }
 export function taskRecipientLabel(name,unit,schedule){return [name,unit||'Подразделение недоступно',schedule||'График не подтверждён / недоступен'].join(' · ')}

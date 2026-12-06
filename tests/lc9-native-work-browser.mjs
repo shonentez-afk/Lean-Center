@@ -1294,6 +1294,119 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   }
   return report;
  }
+ // UX-6: real issue controls, the protected isolated editor and persistent
+ // source-step identities, before and after the normal reorder/save operation.
+ async function inspectUx6SopFields({login,password,doc,code,stepId,goodId},dir){
+  const fields=['action','key_points','reason','duration','photo'],results=[];
+  let current=doc;
+  const phase=async(width,position,saveMode)=>{
+   await withLibraryProfile({login,password,width},async session=>{
+    const {page,content}=session,{row}=await openAuthorSop({...session,doc:current,code});
+    const [opened]=await Promise.all([wait(page,'sop-approval/detail','GET',{id:current.revision_id}),row.getByRole('button',{name:'Согласование СОП',exact:true}).click()]);
+    let detail=await checked(opened);
+    const issues=content.locator('.ux-issues[aria-label="Что исправить в шагах СОП"]');
+    const verify=async(pos)=>{
+     await issues.waitFor();assert(detail.can_submit);assert.equal(detail.document_rev,current.rev);
+     assert.deepEqual(detail.step_issues.map(x=>[x.step_id,x.position,x.field]),fields.map(f=>[String(stepId),pos,f]));
+     assert.equal(await issues.locator('[data-sop-issue-field]').count(),5);
+     assert.deepEqual(await issues.locator('[data-sop-issue-step]').evaluateAll(xs=>xs.map(n=>[n.dataset.sopIssueStep,n.dataset.sopIssueField])),fields.map(f=>[String(stepId),f]));
+     assert(await content.getByRole('button',{name:'Отправить на согласование',exact:true}).isDisabled());
+    };
+    await verify(position);
+    await issues.screenshot({path:path.join(dir,'ux6-sop-issues-'+position+'-'+width+'.png'),animations:'disabled'});
+    for(const f of fields){
+     const control=issues.locator('[data-sop-issue-step="'+stepId+'"][data-sop-issue-field="'+f+'"]');
+     assert.equal(await control.count(),1);assert((await control.getAttribute('aria-label')).startsWith('Шаг '+position+':'));
+     const [checkedDetail,openedEditor]=await Promise.all([wait(page,'sop-approval/detail','GET',{id:current.revision_id}),wait(page,'library/open','POST'),control.click()]);
+     assert.equal((await checked(checkedDetail)).document_rev,current.rev);
+     const source=await checked(openedEditor);
+     assert.equal(source.context.command,'save');assert.equal(source.context.id,current.id);assert.equal(source.context.revision_id,current.revision_id);assert.equal(source.expected_revision,current.rev);
+     const raw=JSON.parse(source.text);assert.equal(raw.constructor.steps[position-1].id,stepId);
+     assert.equal(raw.constructor.steps.find(x=>x.id===goodId).hasPhoto,true);
+     assert.equal(raw.constructor.steps.find(x=>x.id===stepId).hasPhoto,false);
+     const host=page.locator('#lc81-library-host'),frame=host.locator('#lc81-editor-frame');await frame.waitFor();
+     assert.equal(await frame.getAttribute('sandbox'),'allow-scripts allow-modals');
+     const editor=await (await frame.elementHandle()).contentFrame();assert(editor);
+     // The focus message may arrive before the normal "ready" status can be
+     // observed. Wait for the actual focused field, not a transient string.
+     const id=String(stepId),selector=f==='key_points'?'[data-km="'+id+'"],[data-add-km="'+id+'"]':f==='photo'?'[data-photo="'+id+'"]':'[data-step-field="'+f+'"][data-id="'+id+'"]';
+     await editor.waitForFunction(({selector,id})=>{
+      const active=document.activeElement,card=active?.closest('.step-card');
+      return !!active?.matches(selector)&&!!card?.querySelector('[data-step-field="action"][data-id="'+id+'"]');
+     },{selector,id},{timeout:40000});
+     assert.equal(await editor.evaluate(()=>window.origin),'null');
+     assert.deepEqual(await editor.locator('#stepsContainer [data-step-field="action"]').evaluateAll(xs=>xs.map(n=>Number(n.dataset.id))),position===2?[goodId,stepId]:[stepId,goodId]);
+     await page.screenshot({path:path.join(dir,'ux6-sop-field-'+position+'-'+f+'-'+width+'.png'),animations:'disabled'});
+     // On the last exact issue, use the actual editor controls. Preserve the
+     // five missing fields deliberately; this is a draft, never a submission.
+     if(f==='photo'&&saveMode){
+      if(saveMode==='reorder'){
+       const up=editor.locator('[data-stage39="up"][data-id="'+stepId+'"]');assert(await up.isEnabled());await up.click();
+       assert.deepEqual(await editor.locator('#stepsContainer [data-step-field="action"]').evaluateAll(xs=>xs.map(n=>Number(n.dataset.id))),[stepId,goodId]);
+      }
+      await editor.locator('#lc-editor-send').click();
+      const preview=host.getByRole('heading',{name:'Проверка исходного файла',exact:true}).locator('xpath=..');await preview.waitFor();
+      const [saved,reloaded]=await Promise.all([wait(page,'library/save','POST'),wait(page,'sop-approval/detail','GET',{id:current.revision_id}),preview.getByRole('button',{name:'Сохранить изменения черновика',exact:true}).click()]);
+      const sent=saved.request().postDataJSON();assert.equal(sent.expected_revision,current.rev);assert.equal(sent.context.revision_id,current.revision_id);
+      const next=JSON.parse(sent.text);assert.deepEqual(next.constructor.steps.map(x=>x.id),[stepId,goodId]);
+      const bad=next.constructor.steps[0];assert.equal(bad.action.trim(),'');assert(!bad.keyMoments.some(x=>x.trim()));assert.equal(bad.reason.trim(),'');assert.equal(bad.durationSeconds,0);assert.equal(bad.hasPhoto,false);assert(next.photoAssets[String(goodId)]);
+      const result=await checked(saved);assert.equal(result.id,current.id);assert.equal(result.revision_id,current.revision_id);assert.equal(result.rev,current.rev+1);assert.equal(result.state,'draft');
+      current=result;detail=await checked(reloaded);await host.waitFor({state:'detached'});await ready(page);await verify(1);
+     }else await closeLibraryEditor(page,host);
+    }
+    results.push({width,position,fields:[...fields],save:saveMode||null});
+    console.log('LC9_UX6_SOP_FIVE_EXACT_FIELDS_OK',width,position,saveMode||'reopen');
+   });
+  };
+  await phase(1440,2,'reorder');
+  await phase(390,1,'resave');
+  await phase(1440,1,null);
+  assert.equal(current.rev,doc.rev+2);
+  return {checks:results,revision_increment:2};
+ }
+ // Native recipient forms reconcile option values and visible labels against
+ // the exact API choices; actual transfer is on the isolated fixture only.
+ async function inspectUx6RecipientForms({creator,transfer,ownerId,foreignId,outsiderId,taskId,day},dir){
+  const selectRows=select=>select.locator('option').evaluateAll(xs=>xs.filter(n=>n.value).map(n=>[n.value,n.textContent.trim()]));
+  const expected=xs=>xs.map(x=>[x.id,x.label||x.name]);
+  await withLibraryProfile({...creator,width:1440},async({page,content,go})=>{
+   await go('task.read','resources',{action:'task.read'});
+   const [options]=await Promise.all([wait(page,'tasks/options','POST'),content.getByRole('button',{name:'Создать мероприятие',exact:true}).click()]);
+   const d=await checked(options),form=content.locator('form').filter({has:page.locator('[name=owner_id]')});await form.waitFor();
+   const select=field(form,'owner_id');assert.deepEqual(await selectRows(select),expected(d.owners));
+   assert(d.owners.some(x=>x.id===ownerId)&&d.owners.some(x=>x.id===foreignId));assert(!d.owners.some(x=>x.id===outsiderId));
+   await select.selectOption(ownerId);
+   await form.screenshot({path:path.join(dir,'ux6-recipient-create-1440.png'),animations:'disabled'});
+   const [review]=await Promise.all([wait(page,'tasks/options','POST'),form.getByText('Назначить отдельную приёмку результата',{exact:true}).click()]);
+   const rd=await checked(review);assert.deepEqual(review.request().postDataJSON(),{source:null,owner_id:ownerId});
+   const reviewer=field(form,'reviewer_id');await reviewer.locator('option[value!=""]').first().waitFor({state:'attached'});
+   assert(rd.reviewers.length>0);assert.deepEqual(await selectRows(reviewer),expected(rd.reviewers));assert(!rd.reviewers.some(x=>x.id===ownerId||x.id===outsiderId));
+   await form.screenshot({path:path.join(dir,'ux6-recipient-reviewer-1440.png'),animations:'disabled'});
+  });
+  const result=await withLibraryProfile({...transfer,width:390},async({page,content,go})=>{
+   let view=await go('calendar.read','calendar/view',{mode:'calendar'});
+   if(view.from!==day.slice(0,7)+'-01'){
+    await field(content,'month').fill(day.slice(0,7));
+    const [r]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar',from:day.slice(0,7)+'-01'}),content.getByRole('button',{name:'Обновить',exact:true}).click()]);view=await checked(r);await ready(page);
+   }
+   const event=view.items.find(x=>x.route?.type==='task'&&x.route.id===taskId);assert(event);assert.equal(event.date,day);
+   await content.locator('button[data-calendar-day="'+day+'"]').click();
+   const row=content.locator('[data-calendar-agenda] tr[data-calendar-key="'+event.key+'"]');
+   const [opened]=await Promise.all([wait(page,'tasks/detail','GET',{id:taskId}),row.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
+   const d=await checked(opened);assert.equal(d.id,taskId);assert(d.cap.handoff);
+   const record=content.locator('[data-lc9-linked-record]');await record.getByText('Передать другому исполнителю',{exact:true}).click();
+   const form=record.locator('form').filter({has:page.locator('[name=owner_id]')});await form.waitFor();
+   const select=field(form,'owner_id');assert.deepEqual(await selectRows(select),expected(d.handoff));
+   assert(d.handoff.some(x=>x.id===foreignId));assert(!d.handoff.some(x=>x.id===ownerId||x.id===outsiderId));
+   await select.selectOption(foreignId);await field(form,'reason').fill('UX-6 QA: проверка точной передачи');await field(form,'confirmed').check();
+   await form.screenshot({path:path.join(dir,'ux6-recipient-handoff-390.png'),animations:'disabled'});
+   const [saved]=await Promise.all([wait(page,'tasks/change','POST'),form.getByRole('button',{name:'Подтвердить передачу',exact:true}).click()]);
+   assert.deepEqual(saved.request().postDataJSON(),{id:taskId,expected_revision:d.rev,command:'handoff',fields:{owner_id:foreignId,reason:'UX-6 QA: проверка точной передачи'}});
+   const result=await checked(saved);await ready(page);return result;
+  });
+  console.log('LC9_UX6_RECIPIENT_FORMS_EXACT_OPTIONS_HANDOFF_OK',1440,390);
+  return {creation_options:true,reviewer_options:true,transfer:true,result};
+ }
  // UX-1a: separate annual-fixture visual evidence, with live login,
  // actual exact grant selection and every chart value reconciled to its
  // source. Baseline-only roles are deliberately not marked transferred.
@@ -2569,5 +2682,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

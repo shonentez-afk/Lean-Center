@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {mock} from 'node:test';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {createNativeWorkBrowser} from './lc9-native-work-browser.mjs';
-import {scenarioVersion,seed} from '../tools/lc9-demo-plan.mjs';
+import {scenarioVersion,seed,people,units,shifts} from '../tools/lc9-demo-plan.mjs';
 const source=path.resolve(process.argv[2]||''),dir=path.resolve(process.argv[3]||'');
 assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&await fs.realpath(source)===source);
 assert(path.basename(dir)==='lc9-ux-evidence'&&!dir.startsWith(source+path.sep),'Separate evidence directory required');
@@ -70,6 +70,72 @@ try{
  assert.equal(exactCalendar.length,4);
  const reportPath=path.join(dir,'ux-annual-layout.json'),summary=JSON.parse(await fs.readFile(reportPath,'utf8'));
  summary.ux6_calendar_exact=exactCalendar;await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
+ // Confirm ordinary recipient labels against the independent scenario roster
+ // and actual readable employment/shift records. A missing read must not be
+ // replaced by a guessed 5/2. The leadership context below must show the
+ // confirmed actual shift names even if the ordinary role lacks a catalog.
+ const manifest=login=>{const p=people.find(p=>p.login===login);assert(p);return p};
+ const unitName=p=>units.find(u=>u.key===p.unit).name;
+ const scheduleName=p=>p.shift?shifts.find(s=>s.unit===p.unit&&s.key===p.shift).name:'График 5/2';
+ const expectedLabel=(a,p,person)=>{
+  const session=store.session(...a.args,true);
+  const assignments=session.permissions.includes('employment.read')?store.listResources(a.args[0],'employment.read').filter(e=>e.person_id===person&&e.valid_from<=q.from.slice(0,7)+'-02'&&(!e.valid_to||e.valid_to>=q.from.slice(0,7)+'-02')):[];
+  const e=assignments.length===1?assignments[0]:null;
+  const directory=store.readResource(a.args[0],'person.read_directory',person);
+  const unit=directory?.unit||(e&&store.readResource(a.args[0],'org.read',e.unit_id)?.name)||'Подразделение недоступно';
+  if(unit!=='Подразделение недоступно')assert.equal(unit,unitName(p));
+  const readableShift=e?.shift_id&&store.readResource(a.args[0],'shift.read',e.shift_id);
+  if(readableShift)assert.equal(readableShift.name,scheduleName(p));
+  const schedule=e&&(!p.shift&&!e.shift_id||p.shift&&readableShift)?scheduleName(p):'График не подтверждён / недоступен';
+  return [p.name,unit,schedule].join(' · ');
+ };
+ for(const x of [owner,foreign]){
+  const label=choices.owners.find(p=>p.id===x.person).label;
+  assert.equal(label,expectedLabel(trainer,manifest(x.login),x.person));
+ }
+ const leader=auth('demo.shop'),shiftA=auth('demo.shift-a'),shiftB=auth('demo.shift-b'),commercialShift=auth('demo.com-shift-a');
+ const leaderGrant=store.roleDashboardOptions(...leader.args).choices.find(x=>x.profile==='LC81_TWI_PRODUCTION_HEAD'&&x.can_manage);assert(leaderGrant);
+ const mgmt=store.lc9LeadershipManagement(...leader.args,leaderGrant.grant_id,0);
+ for(const x of [shiftA,shiftB]){
+  const entry=mgmt.result_recipients.find(p=>p.person_id===x.person);assert(entry,'Missing confirmed direct shift recipient');
+  const p=manifest(x.login);assert.equal(entry.label,[p.name,unitName(p),scheduleName(p)].join(' · '));
+ }
+ assert(!mgmt.result_recipients.some(x=>x.person_id===commercialShift.person));
+ // Choose an existing authorized ordinary actor, never issue new access.
+ let transfer=null;
+ for(const actor of [trainer,leader]){
+  try{
+   const detail=store.taskDetail(...actor.args,ids[0]);
+   if(detail.cap.handoff&&detail.handoff.some(x=>x.id===foreign.person)&&store.session(...actor.args,true).workspace_actions.includes('calendar.read')){
+    transfer=actor;assert(!detail.handoff.some(x=>x.id===owner.person||x.id===outsider.person));
+    assert.equal(detail.handoff.find(x=>x.id===foreign.person).label,expectedLabel(actor,manifest(foreign.login),foreign.person));break;
+   }
+  }catch(e){if(![403,404].includes(e.status))throw e}
+ }
+ assert(transfer,'No authorized ordinary handoff actor for the fixture');
+ const recipientResult=await visual.inspectUx6RecipientForms({creator:{login:trainer.login,password:trainer.password},transfer:{login:transfer.login,password:transfer.password},ownerId:owner.person,foreignId:foreign.person,outsiderId:outsider.person,taskId:ids[0],day},dir);
+ assert.equal(store.taskDetail(...transfer.args,ids[0]).owner,manifest(foreign.login).name);
+ assert.equal(store.taskDetail(...transfer.args,ids[0]).due_on,day);
+ assert.throws(()=>store.taskDetail(...owner.args,ids[0]),e=>e.status===404);
+ summary.ux6_recipients={creation:recipientResult.creation_options,reviewer:recipientResult.reviewer_options,handoff:recipientResult.transfer,leadership_shift_labels:2};
+ await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
+ // Import a deliberately incomplete two-step draft through the real native
+ // author form. The other step carries a photo and remains unchanged. This
+ // fixture never enters agreement, publication or the effective catalog.
+ const author=auth('demo.mech-01');
+ const allowedOperations=store.libraryInfo(author.args[0],'sop').operations;
+ const op=allowedOperations.find(x=>x.code==='DEMO-MECH-OP-08')||allowedOperations.find(x=>x.code.startsWith('DEMO-MECH-'));
+ assert(op,'Missing authorized synthetic SOP operation');
+ const code='QA-UX6-FIVE-FIELDS',title='UX-6 QA · переходы к полям СОП';
+ const img='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4jkAAAAASUVORK5CYII=';
+ const base={schemaVersion:2,document:{id:'QA-UX6-FIELDS',status:'Черновик',number:code,version:1},constructor:{schemaVersion:4,meta:{operation:title,workplace:'Учебный стенд',tools:'Учебный инструмент',safety:'Учебные условия'},steps:[{id:1,action:'Учебный полный шаг',keyMoments:['Учебный КМ'],reason:'Учебное основание',durationSeconds:15,hasPhoto:true,photoAnnotations:[]},{id:73,action:'',keyMoments:[''],reason:'',durationSeconds:0,hasPhoto:false,photoAnnotations:[]}],twi:{enabled:false}},photoAssets:{'1':{original:img,rendered:null,ext:'png',annotations:[]}}};
+ const text=JSON.stringify({...base,integrity:{algorithm:'SHA-256',sha256:createHash('sha256').update(JSON.stringify(base)).digest('hex')}});
+ const ctx={kind:'sop',command:'create',id:null,revision_id:null,operation_id:op.id,origin_id:null,origin_revision:null};
+ const draft=await visual.saveImportedLibraryDraft({login:author.login,password:author.password,width:1440,packet:{request_id:randomUUID(),context:ctx,expected_revision:0,title,code,observed_at:null,text}});
+ assert.equal(draft.state,'draft');assert(draft.revision_id);
+ const sopResult=await visual.inspectUx6SopFields({login:author.login,password:author.password,doc:draft,code,stepId:73,goodId:1},dir);
+ assert.equal(sopResult.checks.length,3);assert.equal(sopResult.revision_increment,2);
+ summary.ux6_sop_fields=sopResult;await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
  console.log('LC9_UX1_ANNUAL_FOUR_WIDTHS_LAYOUT_OK',cases.length,60);
 }finally{
  if(visual)await visual.close();
