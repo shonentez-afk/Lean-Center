@@ -1415,8 +1415,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const blocks=form.locator('fieldset[data-lc95-audit-question]');assert.equal(await blocks.count(),20);
     for(const [i,q] of actual.method.criteria.entries()){
      const block=blocks.nth(i);
+     // A collapsed details section has no rendered innerText. Open the
+     // actual section through its summary, including the mobile accordion,
+     // and verify that each exact criterion and both options are visible.
+     await openSection(block);
+     const legend=block.locator('legend');await legend.waitFor({state:'visible'});
      assert.equal(await block.getAttribute('data-lc95-audit-question'),String(i+1));
-     assert.equal(await block.locator('legend').innerText(),q.position+'. '+q.question);
+     assert.equal(await legend.innerText(),q.position+'. '+q.question);
+     assert.equal(await block.locator('input[type="radio"]:visible').count(),2);
      assert.deepEqual(await block.locator('input[type="radio"]').evaluateAll(xs=>xs.map(n=>[n.name,n.value,n.closest('label').textContent.trim()])),[['answer_'+i,'1','Выполнено'],['answer_'+i,'0','Не выполнено']]);
      assert.equal(await block.locator('input[type="hidden"][name="note_'+i+'"]').count(),1);
     }
@@ -1424,11 +1430,19 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const expected=draft.responses.flatMap((x,i)=>x.value===null?[]:[['answer_'+i,String(x.value)]]);
     assert.deepEqual(await marks(),expected);assert.equal(await field(form,'session_id').inputValue(),draft.session_id);assert.equal(await field(form,'observed_on').inputValue(),draft.observed_on);
     assert.equal(await form.getByRole('button',{name:'Исключение',exact:true}).count(),0);
+    // The target must start inside a genuinely closed section: following
+    // the missing-criterion link must itself reopen it and focus the radio.
+    const missingSection=blocks.nth(missing).locator('xpath=ancestor::details[1]');
+    assert.equal(await missingSection.count(),1);
+    if(await missingSection.evaluate(n=>n.open))await missingSection.locator('summary').click();
+    assert.equal(await missingSection.evaluate(n=>n.open),false);
+    assert.deepEqual(await marks(),expected);
     await form.getByRole('button',{name:primary,exact:true}).click();
     const issues=content.locator('[data-lc9-audit-review] .ux-issues');await issues.waitFor();await ready(page);
     assert.equal(await issues.getAttribute('data-missing-count'),'1');assert.deepEqual(await issues.locator('ul button').allTextContents(),['К критерию '+(missing+1)]);
     assert(await issues.evaluate(n=>n===document.activeElement));assert.equal(await content.getByRole('button',{name:'Подтвердить регистрацию',exact:true}).count(),0);assert.equal(await field(form,'feedback').isVisible(),false);
     await issues.screenshot({path:path.join(dir,'ux6-annual-audit-missing-'+width+'.png'),animations:'disabled'});
+    assert.equal(await missingSection.evaluate(n=>n.open),false);
     await issues.getByRole('button',{name:'К критерию '+(missing+1),exact:true}).click();
     const target=blocks.nth(missing).locator('input[type="radio"][value="1"]:focus');await target.waitFor({state:'visible'});await ready(page);
     assert.equal(await target.count(),1);assert(await target.evaluate(n=>n===document.activeElement&&n.closest('details').open));
