@@ -1376,10 +1376,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      // The focus message may arrive before the normal "ready" status can be
      // observed. Wait for the actual focused field, not a transient string.
      const id=String(stepId),selector=f==='key_points'?'[data-km="'+id+'"],[data-add-km="'+id+'"]':f==='photo'?'[data-photo="'+id+'"]':'[data-step-field="'+f+'"][data-id="'+id+'"]';
-     await editor.waitForFunction(({selector,id})=>{
-      const active=document.activeElement,card=active?.closest('.step-card');
-      return !!active?.matches(selector)&&!!card?.querySelector('[data-step-field="action"][data-id="'+id+'"]');
-     },{selector,id},{timeout:40000});
+     // Use browser-native selector polling. Frame.waitForFunction compiles
+     // a string through eval and is forbidden by the editor's deliberate CSP.
+     // Neither focus nor any application state is set by the test.
+     const card=editor.locator('.step-card').filter({has:editor.locator('[data-step-field="action"][data-id="'+id+'"]')});
+     const focused=card.locator(':is('+selector+'):focus');
+     await focused.waitFor({state:'visible',timeout:40000});
+     assert.equal(await card.count(),1);
+     assert.equal(await focused.count(),1);
+     assert(await focused.evaluate((node,{selector,id})=>node===document.activeElement&&node.matches(selector)&&!!node.closest('.step-card')?.querySelector('[data-step-field="action"][data-id="'+id+'"]'),{selector,id}),'Expected actual focus on the exact step and field');
      assert.equal(await editor.evaluate(()=>window.origin),'null');
      assert.deepEqual(await editor.locator('#stepsContainer [data-step-field="action"]').evaluateAll(xs=>xs.map(n=>Number(n.dataset.id))),position===2?[goodId,stepId]:[stepId,goodId]);
      await page.screenshot({path:path.join(dir,'ux6-sop-field-'+position+'-'+f+'-'+width+'.png'),animations:'disabled'});
