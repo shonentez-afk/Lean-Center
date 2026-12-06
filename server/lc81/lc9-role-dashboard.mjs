@@ -14,6 +14,9 @@ import {grantStatus} from './admin-commands.mjs';
 import {recordAccess,financialScope} from './center-commands.mjs';
 import {effectFacts,effectRows,factCurrent,factNet,calculateEffect} from '../../src/modules/effect/domain.js';
 import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
+import {PORTAL_EFFECT_CODE,portalEffectBasis} from './lc9-portal-effect-boundary.mjs';
+import {taskReviewCanDecide} from './quality-commands.mjs';
+import {taskResultReview} from '../../src/modules/training/task-ownership.js';
 import {annualCohort,annualReadable,annualRow} from './lc9-annual-coverage.mjs';
 import {currentSopReviewRows,sopReviewOwner} from './sop-review-owner.mjs';
 import {approvalPlanItems} from './sop-approval.mjs';
@@ -49,7 +52,25 @@ export function roleWorkStatus({assigned=true,fact=false,due_on=null,closed=fals
  if(!closed&&due_on&&due_on<day)return 'overdue';
  return fact?'fact':'no_fact';
 }
-function liveChoices(db,c){
+// A financial extension is a separately effective, explicitly linked grant.
+ // Do not union permissions of the selected grant with arbitrary other roles.
+ function grantRead(db,c,g,p){
+  const security={...c.security,grants:[g]};
+  return {day:c.day,personId:c.personId,accountId:c.accountId,permissions:p.permissions,
+   read:(k,id)=>readAuthorized(db,security,c.accountId,k,id,c.day),
+   scope:(k,id,resource)=>canUseTrainingResource(db,security,c.accountId,k,id,c.day,resource),
+   allows:(k,id,resource)=>canUseTrainingResource(db,security,c.accountId,k,id,c.day,resource),
+   canCard:id=>canReadPersonCard(db,security,c.accountId,id,c.day)};
+ }
+ function linkedFinancialRead(db,c,selected){
+  const matches=(c.security?.grants||[]).flatMap(g=>{
+   const role=one(db,'SELECT code FROM business_role WHERE id=? AND archived=0',[g.role_id]);
+   const p=c.security.policies.find(x=>x.role_id===g.role_id&&x.revision===g.policy_revision);
+   return role?.code===PORTAL_EFFECT_CODE&&p&&portalEffectBasis(db,g,c.site)?.id===selected.id&&grantStatus(db,g,c.day,c.site)==='effective'?[grantRead(db,c,g,p)]:[];
+  });
+  return matches.length===1&&financialScope(db,matches[0])?matches[0]:null;
+ }
+ function liveChoices(db,c){
  if(!isCleanLc9(db)||!c.personId||c.bootstrap)return [];
  const all=[];
  for(const g of c.security?.grants||[]){
@@ -63,13 +84,7 @@ function liveChoices(db,c){
    all.push({choice:{grant_id:g.id,profile:r.code,role:r.name,title:spec.title,unit_id:root,unit:rootName,units,instructors:false,leadership:true,can_manage:leader.can_manage,branch:spec.branch,scope_revision},leader,g});continue;
   }
   if(!cfg||g.scope?.kind!=='unit_tree'||!p||!['center.read','org.read'].every(k=>p.permissions.includes(k))||grantStatus(db,g,c.day,c.site)!=='effective')continue;
-  const security={...c.security,grants:[g]},a={
-   day:c.day,personId:c.personId,accountId:c.accountId,permissions:p.permissions,
-   read:(k,id)=>readAuthorized(db,security,c.accountId,k,id,c.day),
-   scope:(k,id,resource)=>canUseTrainingResource(db,security,c.accountId,k,id,c.day,resource),
-   allows:(k,id,resource)=>canUseTrainingResource(db,security,c.accountId,k,id,c.day,resource),
-   canCard:id=>canReadPersonCard(db,security,c.accountId,id,c.day)
-  };
+  const a=grantRead(db,c,g,p);
   const root=a.read('org.read',g.scope.unit_id);
   if(!root||!a.scope('center.read',g.scope.unit_id,unitResource(g.scope.unit_id)))continue;
   const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id)&&a.scope('center.read',u.id,unitResource(u.id)));
@@ -81,11 +96,22 @@ function liveChoices(db,c){
 export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
 const sec=(id,title,basis,items,states=WORK)=>({id,title,basis,items,states});
 const chartSections=new Set(['sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates','training_plan_cut','training_plan_fact','training_plan_future','audit_plan_cut','audit_plan_fact','audit_plan_future']);
-const counts=(s,items)=>s.states.map(k=>({key:k,label:STATUS[k],count:items===null?null:items.filter(x=>x.status===k).length}));
+// Monetary facts stay in minor units until formatting. Never add currencies.
+ function moneyGroups(items){
+  const groups=new Map();
+  for(const x of items){const v=groups.get(x.currency)||{currency:x.currency,count:0,net_minor:0,gross_minor:0,cost_minor:0};v.count++;
+   v.net_minor+=x.amount_minor;v.gross_minor+=x.gross_minor;v.cost_minor+=x.cost_minor;
+   if(![v.net_minor,v.gross_minor,v.cost_minor].every(Number.isSafeInteger))return null;
+   groups.set(x.currency,v);
+  }
+  return [...groups.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
+ }
+ const counts=(s,items)=>s.states.map(k=>({key:k,label:STATUS[k],count:items===null?null:items.filter(x=>x.status===k).length}));
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};
  if(s.items!==null&&(['instructors','director_approvals','director_publications','trainer_audit_watch'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,4).map(x=>({...x,status_label:STATUS[x.status]}));
- if(s.money)summary.money=s.items===null?null:s.items.reduce((m,x)=>{m[x.currency]=(m[x.currency]??0)+x.amount;return m},{});
+ if(s.money)summary.money=s.items===null?null:moneyGroups(s.items);
+ if(s.quality)summary.quality=s.items===null?null:s.items.reduce((v,r)=>({passed:v.passed+r.passed,observed:v.observed+r.observed}),{passed:0,observed:0});
  if(!chartSections.has(s.id))return summary;
  const units=new Map(b.choice.units.filter(u=>!b.scope.unit_id||b.scope.unit_id===u.id).map(u=>[u.id,u.name]));
  // A partial/unattributed cohort is not a zero or an invented unit.
@@ -103,7 +129,7 @@ function build(db,c,f){
  must(found,404,'Рабочая роль недоступна');
  const {choice,cfg,a,g}=found;
  must(!f.unit_id||choice.units.some(x=>x.id===f.unit_id),403,'Подразделение вне выбранной рабочей роли');
- if(found.leader)return {day:c.day,choice,scope:f,sections:[...leadershipSections(db,c,found.leader,f),...(found.leader.can_manage?[leadershipTaskSection(db,c,found.leader,f)]:[])]};
+ if(found.leader)return {day:c.day,choice,scope:f,sections:[...leadershipSections(db,c,found.leader,f),...(found.leader.can_manage?[leadershipTaskSection(db,c,found.leader,f)]:[]),sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Нет отдельной разрешённой проекции аудиторов в этом контуре управления.',null,['no_fact','fact'])]};
  const units=new Map(choice.units.filter(x=>!f.unit_id||x.id===f.unit_id).map(x=>[x.id,x.name])),unit=id=>units.get(id)??null;
  const rights=(...ks)=>ks.every(k=>a.permissions.includes(k)&&[...units.keys()].every(id=>a.scope(k,id,unitResource(id))));
  const person=id=>a.read('person.read_directory',id)?.data||a.read('person.read_basic',id)?.data||null;
@@ -264,7 +290,7 @@ function build(db,c,f){
    const r=one(db,'SELECT d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=?',[x.route.id]),op=r&&opMap.get(r.operation_id);
    if(!op||!a.read('operation.read',op.id)||c.approval.eligible(stage,c.accountId,op.id)?.grant_id!==g.id)return [];
    return [{key:x.key,label:x.title,unit_id:op.unit_id,unit:unit(op.unit_id),date:x.date,person:x.owner,deadline_open:!!x.pending,my_decision:!!x.pending,status:x.overdue?'overdue':x.pending?'no_fact':'planned',detail:[x.approval_context,x.type,x.state].filter(Boolean).join(' · '),route:x.route}];
-  });
+  }).sort((x,y)=>Number(y.status==='overdue')-Number(x.status==='overdue')||(x.date||'9999-12-31').localeCompare(y.date||'9999-12-31')||x.key.localeCompare(y.key));
   sections.push(sec('approvals','Мои решения по СОП','Только активный этап и точный подписной грант выбранной рабочей роли.',approvals,['no_fact','overdue','planned']));
   if(choice.profile==='LC81_TWI_DIRECTOR'){
    sections.push(sec('director_approvals','Утверждение СОП','Только СОП на моём активном этапе утверждения; точная редакция и раунд.',approvals.filter(x=>x.route.stage==='director'),['no_fact','overdue','planned']));
@@ -277,53 +303,88 @@ function build(db,c,f){
    const e=rows(db,'SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[t.owner_id,a.day,a.day]);
    if(e.length!==1||!units.has(e[0].unit_id))continue;
    const v=recordAccess(db,a,'task',t.id),p=person(t.owner_id);if(!v||!p){tasks=null;break}
-   tasks.push({key:t.id,label:t.title,person:p.display_name,person_id:t.owner_id,unit_id:e[0].unit_id,unit:unit(e[0].unit_id),date:t.due_on,deadline_open:true,status:t.due_on&&t.due_on<a.day?'overdue':'open',detail:actionStatus(db,t),route:scopedRoute(v)});
+   const review=taskResultReview(db,t.id),mine=taskReviewCanDecide(db,a,t,v.resource,review),state=actionStatus(db,t);
+   // A submitted result has its own optional review deadline. Do not treat
+   // the executor's earlier deadline as an overdue review decision.
+   const awaiting=review?.state==='submitted',due=awaiting?review.review_due_on??null:t.due_on;
+   tasks.push({key:t.id,label:t.title,person:p.display_name,person_id:t.owner_id,unit_id:e[0].unit_id,unit:unit(e[0].unit_id),date:due,deadline_open:!!due,my_decision:mine,status:due&&due<a.day?'overdue':'open',detail:state+(awaiting?' · результат передан на проверку':''),route:scopedRoute(v)});
   }
   sections.push(sec('tasks','Открытые мероприятия','Ответственные по текущим кадровым назначениям выбранных подразделений; без скрытых источников.',tasks,['open','overdue']));
  }
- // L1 fact age is grouped by the registered auditor and exact operation unit,
- // never by the employee being audited. Only current readable trainer roles.
+ // L1 watch: one row per readable trainer AND covered operation unit.
+ // A completed audit in a sibling department cannot reset the age here.
+ // Restrict both the personnel/role projection and the exact auditor fact.
  if(['LC81_TWI_UNIT_HEAD','LC81_TWI_LINE_MANAGER','LC81_TWI_TWI_PORTAL_HEAD','LC81_TWI_CHIEF_ENGINEER'].includes(choice.profile)){
   let roster=rights('person.read_directory','role_assignment.read','audit.read','audit.detail')&&opsOK?[]:null,history=roster?[]:null;
   if(roster){
    const roles=rows(db,"SELECT r.id,r.person_id FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE b.code='LC81_TWI_INTERNAL_TRAINER' AND b.archived=0 AND r.valid_from<=? AND (r.valid_to IS NULL OR r.valid_to>=?)",[a.day,a.day]);
+   const ancestors=new Map(rows(db,'SELECT id,parent_id FROM org_unit WHERE archived=0').map(x=>[x.id,x.parent_id]));
+   const contains=(root,id)=>{const seen=new Set();while(id&&!seen.has(id)){if(id===root)return true;seen.add(id);id=ancestors.get(id)}return false};
+   const seen=new Set(),operationUnits=new Set(ops.map(o=>o.unit_id));
    for(const r of roles){
-    const e=rows(db,'SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?)',[r.person_id,a.day,a.day]);
-    if(e.length!==1||!units.has(e[0].unit_id))continue;
-    const who=person(r.person_id);if(!who||!a.read('role_assignment.read',r.id)){roster=null;history=null;break}
-    if(!roster.some(x=>x.person_id===r.person_id))roster.push({person_id:r.person_id,person:who.display_name});
+    if(!a.read('role_assignment.read',r.id))continue;
+    const who=person(r.person_id);if(!who){roster=null;history=null;break}
+    const grants=rows(db,"SELECT g.* FROM lc81_grant g JOIN lc81_account ac ON ac.id=g.account_id WHERE ac.person_id=? AND g.assignment_id=? AND g.state='active'",[r.person_id,r.id]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).filter(g=>g.scope.kind==='unit_tree'&&grantStatus(db,g,a.day,c.site)==='effective');
+    for(const grant of grants){
+     const root=grant.scope.unit_id,covered=[...units.keys()].filter(id=>contains(root,id)&&operationUnits.has(id));
+     if(!covered.length&&units.has(root))covered.push(root);
+     for(const id of covered){const key=r.person_id+':'+id;if(seen.has(key))continue;seen.add(key);roster.push({key,person_id:r.person_id,person:who.display_name,unit_id:id,unit:unit(id)})}
+    }
    }
    if(roster){
-    const trainers=new Map(roster.map(x=>[x.person_id,x.person]));
-    for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&trainers.has(x.auditor_id)&&units.has(x.unit_id)&&x.observed_at.slice(0,10)<=a.day)){
+    const trainers=new Map(roster.map(x=>[x.key,x]));
+    for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&trainers.has(x.auditor_id+':'+x.unit_id)&&x.observed_at.slice(0,10)<=a.day)){
      const v=recordAccess(db,a,'audit',q.id);
      if(v?.type!=='audit'){history=null;break}
-     history.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит первого уровня',person_id:q.auditor_id,person:trainers.get(q.auditor_id),unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',detail:'Завершённый аудит L1 · зарегистрированный аудитор',route:scopedRoute(v)});
+     const r=trainers.get(q.auditor_id+':'+q.unit_id);
+     history.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит первого уровня',person_id:r.person_id,person:r.person,unit_id:r.unit_id,unit:r.unit,date:q.observed_at.slice(0,10),status:'fact',detail:'Завершённый аудит L1 · зарегистрированный аудитор',route:scopedRoute(v)});
     }
    }
   }
   if(history)history.sort((x,y)=>y.date.localeCompare(x.date)||x.key.localeCompare(y.key));
   const watch=roster&&history?roster.map(r=>{
-   const last=history.find(x=>x.person_id===r.person_id);
-   return {key:r.person_id,label:r.person,person:r.person,person_id:r.person_id,unit_id:last?.unit_id??null,unit:last?.unit??null,date:last?.date??null,status:last?'fact':'no_fact',detail:last?'Последний доступный L1 · '+Math.round((Date.parse(a.day)-Date.parse(last.date))/86400000)+' дн. назад':'Нет зарегистрированного факта в доступной истории; это не просрочка.',route:last?.route??null};
-  }).sort((x,y)=>(x.date||'').localeCompare(y.date||'')||x.label.localeCompare(y.label,'ru')):null;
-  sections.push(sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Только действующие тренеры с читаемым кадровым назначением и завершённые L1 в выбранной области. Нет порога просрочки.',watch,['no_fact','fact']));
+   const last=history.find(x=>x.person_id===r.person_id&&x.unit_id===r.unit_id);
+   return {...r,label:r.person,date:last?.date??null,status:last?'fact':'no_fact',detail:last?'Последний доступный L1 · '+Math.round((Date.parse(a.day)-Date.parse(last.date))/86400000)+' дн. назад':'Нет зарегистрированного факта в доступной истории; это не просрочка.',route:last?.route??null};
+  }).sort((x,y)=>(x.date||'').localeCompare(y.date||'')||x.label.localeCompare(y.label,'ru')||x.unit.localeCompare(y.unit,'ru')):null;
+  sections.push(sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','По каждой доступной закреплённой области действующего тренера. Отсутствие факта не означает просрочку.',watch,['no_fact','fact']));
+ }
+ if(cfg.instructors){
+  // Quality is a sum of the actual checked criteria, never an average of
+  // percentages or an assumed 20/20 for an empty slice.
+  let quality=rights('audit.read','audit.detail')&&opsOK?[]:null;
+  if(quality)for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&units.has(x.unit_id)&&x.observed_at.slice(0,10)>=a.day.slice(0,7)+'-01'&&x.observed_at.slice(0,10)<=a.day)){
+   const v=recordAccess(db,a,'audit',q.id),who=person(q.mentor_id);
+   if(v?.type!=='audit'||!who){quality=null;break}
+   const observed=Number(q.observed),passed=Number(q.passed);
+   if(!Number.isSafeInteger(observed)||!Number.isSafeInteger(passed)||observed<0||passed<0||passed>observed){quality=null;break}
+   if(!observed)continue;
+   quality.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит L1',person:who.display_name,unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',passed,observed,detail:'Соответствуют: '+passed+' из '+observed+' проверенных критериев',route:scopedRoute(v)});
+  }
+  sections.push({...sec('audit_quality','Качество завершённых аудитов L1','Текущий месяц до рабочей даты; только проверенные критерии доступных завершённых L1.',quality,['fact']),quality:true});
  }
  if(choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'){
-  const effects=financialScope(db,a)?effectRows(db).filter(x=>units.has(x.unit_id)&&x.state==='active'):null;
+  const moneyAccess=linkedFinancialRead(db,c,g);
+  const effects=moneyAccess?effectRows(db).filter(x=>units.has(x.unit_id)&&x.state==='active'):null;
   let actual=effects?[]:null,forecast=effects?[]:null;
   if(effects)for(const e of effects){
-   const v=recordAccess(db,a,'roi',e.id),who=person(e.owner_id);
+   const v=recordAccess(db,moneyAccess,'roi',e.id),who=(moneyAccess.read('person.read_directory',e.owner_id)||moneyAccess.read('person.read_basic',e.owner_id))?.data;
    if(!v||!who){actual=null;forecast=null;break}
    const base={label:e.title,unit_id:e.unit_id,unit:unit(e.unit_id),person:who.display_name,person_id:e.owner_id,currency:e.currency,route:scopedRoute(v)};
-   const plan=calculateEffect(e.method,JSON.parse(e.plan_json));
-   forecast.push({...base,key:e.id,date:null,status:'planned',amount:plan.yearOne,detail:'Годовой сценарий · чистый эффект первого года: '+plan.yearOne.toLocaleString('ru-RU')+' '+e.currency});
+   const inputs=JSON.parse(e.plan_json),plan=calculateEffect(e.method,inputs);
+   const gross=Math.round(plan.annualBenefit*100),cost=Math.round((inputs.annualCost+inputs.investment)*100);
+   if(![gross,cost,gross-cost].every(Number.isSafeInteger)){forecast=null}
+   if(forecast)forecast.push({...base,key:e.id,date:null,status:'planned',gross_minor:gross,cost_minor:cost,amount_minor:gross-cost,detail:'Годовой сценарий · чистый эффект первого года: '+((gross-cost)/100).toLocaleString('ru-RU')+' '+e.currency});
    for(const q of effectFacts(db,e.id))if(q.state==='confirmed'&&q.period_from>=a.day.slice(0,4)+'-01-01'&&q.period_to<a.day&&factCurrent(db,e,q)){
-    const net=factNet(q)/100;actual.push({...base,key:q.id,date:q.period_to,status:'fact',amount:net,detail:'Подтверждённый чистый факт · '+q.period_from+' — '+q.period_to+' · '+net.toLocaleString('ru-RU')+' '+e.currency});
+    const net=factNet(q);actual.push({...base,key:q.id,date:q.period_to,status:'fact',gross_minor:q.gross_minor,cost_minor:q.recurring_minor+q.investment_minor,amount_minor:net,detail:'Подтверждённый чистый факт · '+q.period_from+' — '+q.period_to+' · '+(net/100).toLocaleString('ru-RU')+' '+e.currency});
    }
   }
-  sections.push({...sec('roi_confirmed','Подтверждённый экономический эффект','Только действующие подтверждённые денежные факты завершённых периодов текущего года; чистый факт, без прогнозов.',actual,['fact']),money:true});
-  sections.push({...sec('roi_forecast','Ожидаемый экономический эффект','Плановый чистый эффект первого года по действующим карточкам; сценарий, не подтверждённая экономия.',forecast,['planned']),money:true});
+  for(const [id,title,basis,items,state] of [
+   ['roi_confirmed','Подтверждённый экономический эффект','Только действующие подтверждённые денежные факты завершённых периодов текущего года; чистый факт, без прогнозов.',actual,'fact'],
+   ['roi_forecast','Ожидаемый экономический эффект','Плановый чистый эффект первого года по действующим карточкам; сценарий, не подтверждённая экономия.',forecast,'planned']
+  ]){
+   sections.push({...sec(id,title,basis,items,[state]),money:true});
+   if(items)for(const currency of new Set(items.map(x=>x.currency)))sections.push({...sec(id+':'+currency,title+' · '+currency,basis,items.filter(x=>x.currency===currency),[state]),auxiliary:true,money:true});
+  }
  }
  return {day:a.day,choice,scope:f,sections};
 }
@@ -337,13 +398,13 @@ function prioritySections(b){
  const ordered=xs=>unique(xs).sort((a,b)=>(a.date||'9999-12-31').localeCompare(b.date||'9999-12-31')||a.key.localeCompare(b.key));
  const rows=ordered(permitted.flatMap(s=>s.items)),due=rows.filter(x=>x.deadline_open&&x.date);
  const late=due.filter(x=>x.date<b.day),soon=due.filter(x=>x.date>=b.day&&x.date<=plus(b.day,6));
- const approval=permitted.find(s=>s.id==='approvals'),mine=approval?ordered(approval.items.filter(x=>x.my_decision)):null;
+ const decisionSections=permitted.filter(s=>['approvals','tasks','leadership_tasks'].includes(s.id)),mine=decisionSections.length?ordered(decisionSections.flatMap(s=>s.items).filter(x=>x.my_decision)):null;
  const basis='Только доступные источники выбранной роли.'+(partial?' Часть источников недоступна.':'');
  const stateKeys=Object.keys(STATUS);
  const p=(id,title,items,sub=basis)=>sec(id,title,sub,items,stateKeys);
  const all=permitted.length?unique([...late,...(mine||[]),...soon]):null;
  return [p('priority_late','Просрочено',permitted.length?late:null),p('priority_soon','В ближайшие 7 дней',permitted.length?soon:null),
- p('priority_mine','Ждёт моего решения',mine,'Только личные активные подписные этапы СОП; иные решения этой проекцией пока не подтверждены.'),
+ p('priority_mine','Ждёт моего решения',mine,'Только разрешённые активные подписные этапы СОП и собственные подтверждённые решения по результатам поручений. Иные решения этой проекцией пока не подтверждены.'),
  p('priority_all','Что требует внимания',all),
  ...Array.from({length:7},(_,i)=>{const day=plus(b.day,i);return p('priority_day_'+day,'Сроки на '+day,permitted.length?soon.filter(x=>x.date===day):null)})];
 }

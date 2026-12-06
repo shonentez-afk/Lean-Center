@@ -1251,6 +1251,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       for(const [key,id] of [['late','priority_late'],['soon','priority_soon'],['mine','priority_mine']]){
        const expected=view.priority.find(p=>p.id===id),b=content.locator('[data-kpi="'+key+'"]');assert(expected);assert.equal(await b.getAttribute('data-count'),expected.total===null?'':String(expected.total));
       }
+      const days=view.priority.filter(x=>x.id.startsWith('priority_day_')),soon=view.priority.find(x=>x.id==='priority_soon');assert.equal(days.length,7);if(soon.total!==null)assert.equal(days.reduce((n,x)=>n+x.total,0),soon.total);
+      for(const p of view.plan_fact||[]){if(p.availability==='available'&&p.unit_breakdown!==null)assert.equal(p.unit_breakdown.reduce((n,u)=>n+u.total,0),p.total)}
       const people=view.sections.find(x=>x.id==='instructors');if(people?.availability==='available')assert.equal(await content.locator('[data-instructor-watch] .instructor-row:not(.instructor-head)').count(),Math.min(4,people.total));
       const chartRows=view.sections.filter(s=>s.unit_breakdown!==undefined&&s.unit_breakdown!==null);
       for(const section of chartRows){
@@ -1292,6 +1294,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'top-'+tag+'.png'),animations:'disabled'});
      await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));await page.screenshot({path:path.join(dir,'bottom-'+tag+'.png'),animations:'disabled'});
      if(view){
+      const kpi=content.locator('[data-kpi="soon"]');const soon=view.priority.find(x=>x.id==='priority_soon');
+      if(soon.availability==='available'){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:'priority_soon'}),kpi.click()]);const e=await checked(r);assert.equal(e.total,soon.total);assert(e.items.every(x=>x.date>=view.day&&x.deadline_open));await ready(page)}
+      const progress=content.locator('[data-exec-progress]');if(await progress.count()){
+       const chart=await progress.locator('[data-plan-unit]').evaluateAll(xs=>xs.map(x=>[Number(x.dataset.planCount),Number(x.dataset.planDone)]));
+       if(chart.length){await progress.getByRole('button',{name:'Карта состояния',exact:true}).click();const map=await progress.locator('[data-map-total]').evaluateAll(xs=>xs.map(x=>[Number(x.dataset.mapTotal),Number(x.dataset.mapDone)]));assert.deepEqual(map,chart);await progress.getByRole('button',{name:'Графики',exact:true}).click()}
+      }
+      if(x.profile==='TWI_PORTAL_HEAD')for(const section of view.sections.filter(x=>x.id==='roi_confirmed'||x.id==='roi_forecast'))if(section.money?.length){const v=section.money[0],b=content.locator('[data-lc9-role-section="'+section.id+'"] [data-roi-currency="'+v.currency+'"]');assert.equal(await b.getAttribute('data-roi-minor'),String(v.net_minor));const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:section.id+':'+v.currency}),b.click()]);const e=await checked(r);assert.equal(e.total,v.count);assert(e.items.every(x=>x.currency===v.currency));if(e.total<=e.limit)assert.equal(e.items.reduce((n,x)=>n+x.amount_minor,0),v.net_minor);await ready(page)}
       const seg=content.locator('[data-lc9-ux-unit][data-lc9-ux-state]').first();
       if(await seg.count()){
        const unit=await seg.getAttribute('data-lc9-ux-unit'),state=await seg.getAttribute('data-lc9-ux-state'),count=Number(await seg.getAttribute('data-count')),section=await seg.locator('xpath=ancestor::section[@data-lc9-role-section]').getAttribute('data-lc9-role-section');

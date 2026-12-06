@@ -688,18 +688,30 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }
    function executiveProgress(host){
     const facts=new Map((data.plan_fact||[]).map(p=>[p.id,p]));if(!facts.size)return;
-    const box=dashPanel(host,'План и факт по подразделениям','К дате среза. Будущие назначения отдельно.'),tabs=el('div','','exec-chart-tabs'),body=el('div');box.append(tabs,body);
+    const box=dashPanel(host,'План и факт по подразделениям','К дате среза. Будущие назначения отдельно.'),tabs=el('div','','exec-chart-tabs'),body=el('div'),tools=el('div','','exec-view-tools');box.dataset.execProgress='';box.append(tabs,tools,body);
     const kinds=[['training','Обучение'],['audit','Аудит первого уровня']].filter(([k])=>facts.has(k+'_plan_cut'));
+    let currentKind=kinds[0]?.[0],presentation='charts';
+    for(const [mode,label] of [['charts','Графики'],['map','Карта состояния']]){
+     const b=button(label,()=>{presentation=mode;drawProgress(currentKind)},'');b.dataset.presentation=mode;tools.append(b);
+    }
     function drawProgress(kind){
-     body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
+     currentKind=kind;body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
+     for(const b of tools.children)b.setAttribute('aria-pressed',String(b.dataset.presentation===presentation));
      const p=facts.get(kind+'_plan_cut'),f=facts.get(kind+'_plan_fact'),future=facts.get(kind+'_plan_future');
      if([p,f,future].some(x=>x?.availability!=='available'||x.unit_breakdown===null)){body.append(empty('Нет полной выборки для сравнения.'));return}
      const names=new Map(data.choice.units.filter(u=>!s.unit_id||u.id===s.unit_id).map(u=>[u.id,u.name]));
      const count=(section,id)=>section.unit_breakdown.find(x=>x.id===id)?.total??0;
+     if(presentation==='map'){
+      const grid=el('div','','exec-map-grid');grid.style.setProperty('--map-cols','1');body.append(grid);
+      for(const [id,name] of names){const plan=count(p,id),done=count(f,id),next=count(future,id),line=el('div','','exec-map-row'),cell=el('div','','exec-map-cell');line.append(el('strong',name,'exec-map-unit'),cell);
+       const b=button('',()=>show(p.id,'','',0,id),'exec-map-button map-'+(!plan?'empty':done===plan?'done':'open'));b.disabled=!plan;b.dataset.mapTotal=plan;b.dataset.mapDone=done;b.append(el('strong',plan?done+' из '+plan:'Нет плана'),el('small',plan?done===plan?'План к дате выполнен':'Не завершено: '+(plan-done):'К дате среза'));cell.append(b);
+       if(next)cell.append(button('Предстоит: '+next,()=>show(future.id,'','',0,id),'exec-map-future'));if(done)cell.append(button('Факт: '+done,()=>show(f.id,'','',0,id),'lc81-number-link'));grid.append(line)}
+      body.append(el('p',p.basis,'dash-eyebrow'));return;
+     }
      const scale=Math.max(4,Math.ceil(Math.max(0,...p.unit_breakdown.map(u=>u.total))/4)*4),axis=el('div','','exec-axis');axis.setAttribute('aria-hidden','true');for(const q of [0,.25,.5,.75,1])axis.append(el('span',String(scale*q)));body.append(axis);
      const group=el('div','','exec-chart-rows');body.append(group);
      for(const [id,name] of names){
-      const plan=count(p,id),done=count(f,id),next=count(future,id),line=el('div','','exec-chart-line'),counts=el('span','','exec-chart-counts'),b=button('',()=>show(p.id,'','',0,id),'exec-chart-row');b.disabled=!plan;
+      const plan=count(p,id),done=count(f,id),next=count(future,id),line=el('div','','exec-chart-line'),counts=el('span','','exec-chart-counts'),b=button('',()=>show(p.id,'','',0,id),'exec-chart-row');b.disabled=!plan;b.dataset.planUnit=id;b.dataset.planCount=plan;b.dataset.planDone=done;b.setAttribute('aria-label',name+': '+(plan?done+' из '+plan:'Нет плана к дате'));
       const title=el('span','','exec-row-title');title.append(el('strong',name),el('strong',plan?done+' из '+plan:'Нет плана к дате','exec-row-value'));const track=el('span','','exec-chart-track');track.setAttribute('aria-hidden','true');
       if(plan){track.classList.add('tremor-paired-track');const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width=100*plan/scale+'%';ff.style.width=100*done/scale+'%';track.append(pp,ff)}else track.classList.add('empty');
       b.append(title,track);counts.append(b);if(next)counts.append(button('Предстоит: '+next,()=>show(future.id,'','',0,id),'exec-future'));line.append(counts);if(done)line.append(button('Факт: '+done,()=>show(f.id,'','',0,id),'lc81-number-link'));group.append(line);
@@ -710,22 +722,36 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    }
    // Keep the two role-specific anchors at the top, then use full-width
    // paired rows for the remaining real sections. No artificial filler.
-   const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:mode==='leadership'?['shift_training','leadership_tasks']:['instructors','sop'];
+   const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:data.choice.profile==='LC81_TWI_SAFETY_HEAD'?['sop','approvals']:mode==='leadership'?['shift_training','leadership_tasks']:data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'?['roi_confirmed','roi_forecast','instructors']:['instructors','sop'];
    const ordered=[...new Set([...anchors.map(id=>by.get(id)).filter(Boolean),...sections])];
    const isDirector=data.choice.profile==='LC81_TWI_DIRECTOR';
    if(!isDirector&&priority.has('priority_all')){const p=priority.get('priority_all'),box=dashPanel(side,'Что требует внимания','Сначала просрочки, затем мои решения и ближайшие сроки.');queueRows(box,p);deadlineTracker(box)}
-   let secondary=null;
+   const primaryFirst=mode==='instructors'||data.choice.profile==='LC81_TWI_INTERNAL_TRAINER',progressFirst=!isDirector&&!primaryFirst&&data.choice.profile!=='LC81_TWI_CHIEF_ENGINEER'&&data.choice.profile!=='LC81_TWI_SAFETY_HEAD';
+   if(progressFirst)executiveProgress(main);
    for(const [index,section] of ordered.entries()){
-    const column=index===0?main:index===1?(isDirector?side:main):index%2===0?side:main;
+    // First two role anchors stay together; long lower sections are paired in
+    // independent rows instead of leaving a whole empty bottom column.
+    let column=index===0?main:index===1?side:null;
+    if(index>=2){let row=bottom.lastElementChild;if(index%2===0||!row){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
     const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
     const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
     else{
      if(section.id==='instructors'){instructorWatch(n,section);dashLine(n,section,show)}
      else if(section.id==='roi_confirmed'||section.id==='roi_forecast'){
-      if(!section.money||!Object.keys(section.money).length)n.append(empty('Нет зарегистрированных '+(section.id==='roi_confirmed'?'подтверждённых фактов':'плановых расчётов')+'.'));
-      else for(const [currency,amount] of Object.entries(section.money)){const b=button('',()=>show(section.id),'exec-chart-row');b.append(el('strong',amount.toLocaleString('ru-RU',{maximumFractionDigits:2})+' '+currency),el('small',section.id==='roi_confirmed'?'Чистый факт':'Сценарий первого года'));n.append(b)}
+      n.dataset.dashRoi=section.id;
+      const money=(minor,currency)=>(minor/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+currency;
+      if(section.money===null)n.append(empty('Нет данных для надёжной денежной суммы.'));
+      else if(!section.money.length)n.append(empty(section.id==='roi_confirmed'?'Нет подтверждённых сумм':'Нет зарегистрированных плановых расчётов'));
+      else for(const v of section.money){
+       const b=button('',()=>show(section.id+':'+v.currency),'exec-chart-row roi-summary');b.dataset.roiCurrency=v.currency;b.dataset.roiMinor=v.net_minor;b.dataset.count=v.count;
+       b.append(el('strong',money(v.net_minor,v.currency),'roi-net'),el('small','Валовой эффект '+money(v.gross_minor,v.currency)+' − затраты '+money(v.cost_minor,v.currency)),el('small',section.id==='roi_confirmed'?'Чистый подтверждённый факт':'Сценарий первого года'));n.append(b);
+      }
       n.append(button('Исходные записи · '+section.total,()=>show(section.id),'dash-all'));
+     }
+     else if(section.id==='audit_quality'){
+      const q=section.quality;if(!q?.observed)n.append(empty('Нет проверенных критериев'));
+      else{const score=button('',()=>show(section.id),'quality-summary'),ring=el('span','','tremor-donut'),center=el('span','','tremor-donut-center');ring.style.setProperty('--ring-fill','conic-gradient(#287269 0 '+100*q.passed/q.observed+'%, #dbe7eb 0)');center.append(el('strong',q.passed+' / '+q.observed),el('small','соответствуют'));ring.append(center);score.append(ring,el('span','Проверено '+q.observed+' · соответствуют '+q.passed));n.append(score)}
      }
      else{
       if(['director_approvals','director_publications','trainer_audit_watch'].includes(section.id))queueRows(n,section);
@@ -735,7 +761,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      }
     }
    }
-   if(!isDirector){const first=main.firstElementChild,progress=el('div');executiveProgress(progress);if(progress.firstElementChild){if(first)first.after(progress.firstElementChild);else main.append(progress.firstElementChild)}}
+   if(!progressFirst&&!isDirector){const first=main.firstElementChild,progress=el('div');executiveProgress(progress);if(progress.firstElementChild){if(first)first.after(progress.firstElementChild);else main.append(progress.firstElementChild)}}
    if(!side.childElementCount)cards.classList.add('lc9-ux-one-column');
    if(mode==='leadership'&&data.choice.can_manage){
     const editor=el('div');let openEditor=false;
