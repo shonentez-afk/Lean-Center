@@ -1235,6 +1235,65 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN5_TEMPORARY_PASSWORD_BROWSER_OK',width);
   }finally{await ctx.close()}
  }
+ // UX-6: exactly five permitted records and one actual foreign record on
+ // the same date, seeded by ordinary commands on the private annual copy.
+ async function inspectUx6Calendar({login,password,day,ids,foreignId},dir){
+  assert.equal(ids.length,5);assert.equal(new Set([...ids,foreignId]).size,6);
+  const from=day.slice(0,7)+'-01',to=new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7)),0)).toISOString().slice(0,10);
+  const report=[];
+  for(const width of [1440,1024,390,320]){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width<=390?844:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',e=>errors.push(String(e.message||e).slice(0,200)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
+    const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+    const {user}=await checked(logged);assert(user.workspace_actions.includes('calendar.read'));
+    await page.locator('#workspace').waitFor();await ready(page);
+    const content=page.locator('#content'),nav=page.locator('#nav [data-action="calendar.read"]');
+    if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+    await openSection(nav);
+    const [initial]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar'}),nav.click()]);await checked(initial);
+    await content.locator('[data-calendar-view=month]').waitFor();await ready(page);
+    await field(content,'month').fill(day.slice(0,7));
+    const [opened]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar',from,to}),content.getByRole('button',{name:'Обновить',exact:true}).click()]);
+    const view=await checked(opened);await ready(page);
+    const rows=view.items.filter(x=>x.date===day);assert.equal(rows.length,5);
+    assert.deepEqual(new Set(rows.map(x=>x.route?.id)),new Set(ids));assert(rows.every(x=>x.route?.type==='task'));
+    assert(!view.items.some(x=>x.route?.id===foreignId));
+    assert.equal((await qaRead(ctx.request,origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(foreignId))).status(),404);
+    const cell=content.locator('button[data-calendar-day="'+day+'"]');await cell.waitFor();assert.equal(await cell.count(),1);
+    assert.equal(await cell.getAttribute('data-count'),'5');
+    assert.deepEqual(await cell.locator('.ux-cal-event').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey)),rows.slice(0,2).map(x=>x.key));
+    assert.equal(await cell.locator('.ux-cal-extra').textContent(),'Ещё 3');
+    assert.equal(await cell.locator('.ux-cal-event').first().isVisible(),width>390);
+    if(width<=390){assert(await cell.locator('.ux-cal-count').isVisible());assert.equal(await cell.locator('.ux-cal-count').textContent(),'5')}
+    await cell.click();assert.equal(await cell.getAttribute('aria-pressed'),'true');
+    const agenda=content.locator('[data-calendar-agenda]');assert.equal(await agenda.getAttribute('data-calendar-day'),day);
+    const keys=()=>agenda.locator('tr[data-calendar-key]').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey));
+    assert.deepEqual(await keys(),rows.map(x=>x.key));assert.equal(await agenda.locator('tr[data-calendar-key]').count(),5);
+    await cell.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux6-calendar-5plus1-'+width+'.png'),animations:'disabled'});
+    await agenda.screenshot({path:path.join(dir,'ux6-calendar-agenda-'+width+'.png'),animations:'disabled'});
+    // Follow a record hidden behind the desktop "Ещё 3", not the first badge.
+    const event=rows[4],row=agenda.locator('tr[data-calendar-key="'+event.key+'"]');
+    const [fresh,detail]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar',from,to}),wait(page,'tasks/detail','GET',{id:event.route.id}),row.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
+    assert((await checked(fresh)).items.some(x=>x.key===event.key&&x.route?.id===event.route.id));
+    const d=await checked(detail);assert.equal(d.id,event.route.id);assert.equal(d.title,event.title);
+    const record=content.locator('[data-lc9-linked-record]');await record.getByRole('heading',{name:event.title,exact:true}).waitFor();await ready(page);
+    await record.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux6-calendar-record-'+width+'.png'),animations:'disabled'});
+    const [returned]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar',from,to}),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
+    const after=await checked(returned);await ready(page);await content.locator('button[data-calendar-day="'+day+'"][aria-pressed="true"]').waitFor();
+    assert.equal(await agenda.getAttribute('data-calendar-day'),day);assert.deepEqual(await keys(),rows.map(x=>x.key));
+    assert.deepEqual(after.items.filter(x=>x.date===day).map(x=>x.key),rows.map(x=>x.key));
+    assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);
+    assert(await cell.evaluate(n=>n===document.activeElement),'Calendar day focus must be restored');
+    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));assert.deepEqual(errors,[]);
+    await cell.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux6-calendar-return-'+width+'.png'),animations:'disabled'});
+    report.push({width,day,visible:5,foreignDenied:true,openedHiddenRecord:true,returnedToDay:true});
+    console.log('LC9_UX6_CALENDAR_EXACT_FIVE_PLUS_FOREIGN_RETURN_OK',width);
+   }finally{await ctx.close()}
+  }
+  return report;
+ }
  // UX-1a: separate annual-fixture visual evidence, with live login,
  // actual exact grant selection and every chart value reconciled to its
  // source. Baseline-only roles are deliberately not marked transferred.
@@ -2510,5 +2569,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
