@@ -86,7 +86,7 @@ function refreshIndicator(){
  for(const b of nav.querySelectorAll('button[data-action],[data-workspace-switch]')){b.disabled=locked;b.title=locked?'Переход после завершения текущей операции':''}
  const pending=$('lc81-nav-wait');if(pending)pending.hidden=!locked;
 }
-const note=(text,bad=false)=>{statusVersion++;const s=$('status');s.hidden=!text;s.textContent=text;s.className='status'+(bad?' error':'');s.dataset.loginReceipt=String(!bad&&text==='Вход выполнен');refreshIndicator()};
+const note=(text,bad=false)=>{statusVersion++;const s=$('status');s.hidden=!text;s.textContent=text;s.className='status'+(bad?' error':'');refreshIndicator()};
 async function api(url,data,signal){
  const generation=authGeneration,priorSaveFailed=saveFailed;
  const options={cache:'no-store',credentials:'same-origin',...(signal?{signal}:{})},write=data!==undefined&&!['login','logout','library/open','tasks/options','matrix/suggest','matrix/overview','roi/twi-preview','import/inspect','import/preview','lc9/first-setup/preview','assistant/context','assistant/preview','assistant/cloud','editor/ai','history/preview','analytics/report','training/overview','lc9/shift-matrix-options'].includes(url);
@@ -1324,15 +1324,33 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null){
 // Original admin summary layout; reference scope excludes staff and workplaces.
 function referenceDashboard(d,directory){
  const root=el('div','','lc9-ux-dash exec-dash compact-dash admin-dash');root.dataset.adminKind='referenceAdmin';
- const hero=el('section','','dash-top exec-hero'),intro=el('div'),stats=el('div','','exec-kpis');
- intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Качество справочников'),el('p','Подразделения, смены и организационные связи'));
- for(const title of ['Мешают назначениям','Возможные дубли','Строки импорта на разборе']){const b=button('',()=>{},'exec-kpi');b.disabled=true;b.append(el('span',title,'exec-kpi-label'),el('strong','—'));b.setAttribute('aria-label',title+': нет данных в разрешённой проекции');stats.append(b)}
- hero.append(intro,stats);
+ const hero=el('section','','dash-top exec-hero'),intro=el('div'),stats=el('div','','exec-kpis'),q=d.reference_quality;
+ intro.append(el('span','Состояние на '+d.day,'dash-eyebrow'),el('h2','Качество справочников'),el('p','Подразделения, смены, профессии, должности и организационные связи'));
  const grid=el('div','','admin-grid'),queue=panel('Что проверить в справочниках'),context=panel('Состояние справочников'),editor=el('div');queue.classList.add('dash-panel');context.classList.add('dash-panel');
- const unclassified=d.units.filter(x=>x.parent_id&&!x.branch);
- for(const u of unclassified.slice(0,4)){const b=button('',()=>organisationUI.open(editor,{tab:'branches',unit_id:u.id}),'admin-queue-row'),name=el('span','','admin-record-name');name.append(el('strong',u.name),el('small','Нет подтверждённой классификации ветки'));b.append(name,el('span','Проверить','dash-pill'));queue.append(b)}
- if(!unclassified.length)queue.append(el('p','В доступных подразделениях нет записей без классификации ветки.','muted'));
- queue.append(el('p','Ошибки назначений, дубли и импорт: нет подтверждённого источника в этом кабинете.','muted'));
+ const blocking=el('section'),duplicates=el('section'),imports=el('section');
+ blocking.dataset.referenceQuality='blocking';duplicates.dataset.referenceQuality='duplicates';imports.dataset.referenceQuality='imports';
+ for(const [key,title,count,target] of [['blocking','Мешают назначениям',q?.blocking?.length??null,blocking],['duplicates','Возможные дубли',q?.duplicates?.length??null,duplicates],['imports','Отклонённые импорты',null,imports]]){
+  const b=button('',()=>target.scrollIntoView({block:'start'}),'exec-kpi');b.disabled=count===null;b.dataset.referenceKpi=key;b.dataset.count=count??'';
+  b.append(el('span',title,'exec-kpi-label'),el('strong',count??'—'));b.setAttribute('aria-label',title+': '+(count===null?'Нет доступных данных':count));stats.append(b);
+ }
+ hero.append(intro,stats);
+ blocking.append(el('h3','Блокирующие основания в доступных справочниках'));
+ for(const item of q?.blocking||[]){
+  const b=button('',()=>organisationUI.open(editor,{tab:item.kind==='branch'?'branches':'shifts',unit_id:item.unit_id}),'admin-queue-row'),name=el('span','','admin-record-name');
+  b.dataset.referenceIssue=item.key;name.append(el('strong',item.label),el('small',item.reason));b.append(name,el('span','Проверить','dash-pill'));blocking.append(b);
+ }
+ if(!q?.blocking?.length)blocking.append(el('p',q?'В доступных подразделениях и связях смен таких оснований нет.':'Нет доступных данных.','muted'));
+ blocking.append(el('p','Кадровые назначения, графики сотрудников и их ошибки не раскрываются этому профилю.','muted'));
+ duplicates.append(el('h3','Возможные дубли'),el('p','Совпадение нормализованного названия в одном справочнике или области — повод для проверки, не доказанный дубль.','muted'));
+ for(const item of q?.duplicates||[]){
+  const open=async()=>{if(!discard())return;if(item.kind==='profession'||item.kind==='position'){page=item.kind+'.read';await render()}else await organisationUI.open(editor,{tab:item.kind==='shift'?'shifts':'branches',unit_id:item.unit_id})};
+  const b=button('',open,'admin-queue-row'),name=el('span','','admin-record-name');b.dataset.referenceIssue=item.key;
+  name.append(el('strong',item.label),el('small',item.scope+' · '+item.members.map(x=>x.code+' — '+x.name).join('; ')));b.append(name,el('span','Сравнить','dash-pill'));duplicates.append(b);
+ }
+ if(!q?.duplicates?.length)duplicates.append(el('p',q?'В проверенной доступной части совпадений нет.':'Нет доступных данных.','muted'));
+ if(q?.missing_catalogs?.length)duplicates.append(el('p','Нет полной выборки: '+q.missing_catalogs.join(', ')+'.','muted'));
+ imports.append(el('h3','Отклонённые импорты и история'),el('p','Нет доступных данных: предпросмотр XLSX возвращает ошибки строк, но отклонённые попытки не сохраняются в доступном журнале. История успешного импорта не является историей отклонений.','muted'));
+ queue.append(blocking,duplicates,imports);
  for(const [title,count,tab] of [['Подразделения',d.units.length,'branches'],['Смены',d.shifts.length,'shifts'],['Связи подразделений и смен',d.shift_units.length,'shifts']]){const b=button('',()=>organisationUI.open(editor,{tab}),'admin-context-row');b.append(el('strong',title),el('span',count,'dash-pill'));context.append(b)}
  const history=[...d.branches.map(r=>({id:r.id,unit_id:r.unit_id,date:r.changed_at,label:'Классификация ветки · версия '+r.rev})),...d.closures.filter(r=>r.kind==='shift').flatMap(r=>{const link=d.shift_units.find(x=>x.id===r.link_id);return link?[{id:r.id,unit_id:link.unit_id,date:r.changed_at,label:'Завершение связи со сменой · версия '+r.rev}]:[]})].filter(r=>d.units.some(x=>x.id===r.unit_id)).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
  context.append(el('h3','Последние изменения связей'));
@@ -1351,7 +1369,10 @@ async function render(){
   if(user?.lc9_navigation?.dashboard_settings?.rev!==fresh.user.lc9_navigation?.dashboard_settings?.rev)activeWorkspace='';
   if(user?.first_setup==='verification'&&!fresh.user.first_setup){showUser(fresh.user);page=landingPage(fresh.user)}else user=fresh.user;
   if(user.password_change_required)recovery.clear();else recovery.configure(fresh.recovery,fresh.user.id);succeeded=true;
-  const version=document.querySelector('.header-meta .version');if(version){const sha=/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')?fresh.sourceCommit:null;version.textContent=(user.lc9?'LC9':'LC8.1')+' · QA'+(sha?' · '+sha.slice(0,7):'');version.title=sha?'Исходный коммит: '+sha:'Испытательный контур';}
+  const version=document.querySelector('.header-meta .version'),qa=fresh.mode==='LC8.1-QA';
+  if(version){const sha=/^[a-f0-9]{40}$/.test(fresh.sourceCommit||'')?fresh.sourceCommit:null;version.textContent=(user.lc9?'LC9':'LC8.1')+(qa?' · QA':'')+(sha?' · '+sha.slice(0,7):'');version.title=sha?'Исходный коммит: '+sha:qa?'Испытательный контур':'Центр TWI'}
+  const contour=document.querySelector('.main>.lc81-notice');if(contour)contour.hidden=!qa;
+  document.title=qa?'Центр TWI — испытательный контур':'Центр TWI';
   if(user.password_change_required){$('nav').replaceChildren();$('nav').hidden=true;$('menu').hidden=true;$('page-heading').replaceChildren(el('h1','Безопасность учётной записи'));$('content').replaceChildren(requiredPasswordPanel());return}
   if(user.first_setup){$('nav').replaceChildren();$('nav').hidden=true;$('menu').hidden=true;$('page-heading').replaceChildren(el('h1','Первичная настройка'));const n=await firstSetupPanel();if(serial===sequence)$('content').replaceChildren(n);return}
   $('nav').hidden=false;$('menu').hidden=false;buildNav();rememberPage();$('content').replaceChildren(); // do not retain stale authorized rows
@@ -1605,5 +1626,5 @@ function drainHash(){
  void run(async()=>{await fn();if(scannedWorkplace||scannedSop||clickedNotice)pendingHash.hidden=false});
 }
 window.addEventListener('hashchange',()=>{clickedNotice=noticeFromHash();scannedSop=scannedSopFromHash();scannedWorkplace=workplaceFromHash();hashQueued=!!(clickedNotice||scannedSop||scannedWorkplace);if(!hashQueued)pendingHash.hidden=true;drainHash()});
-$('login').addEventListener('submit',e=>{e.preventDefault();if(!loginBootstrapDone||busy)return;run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('Вход выполнен');await render();await afterNotificationLogin()})});
+$('login').addEventListener('submit',e=>{e.preventDefault();if(!loginBootstrapDone||busy)return;run(async()=>{const f=e.currentTarget;const b=await api('login',{login:value(f,'login'),password:value(f,'password')});f.reset();showUser(b.user);page=landingPage(b.user);provisionManager=false;note('');await render();await afterNotificationLogin()})});
 run(async()=>{try{const b=await api('session');showUser(b.user);page=landingPage(b.user);provisionManager=false;await render();await afterNotificationLogin()}catch(e){if(e.status!==401)throw e;showLogin()}}).finally(()=>{loginBootstrapDone=true;refreshIndicator()});

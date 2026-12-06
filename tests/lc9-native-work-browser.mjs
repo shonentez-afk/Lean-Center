@@ -1402,9 +1402,22 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal(actualTask.state,'verified');assert.deepEqual(actualTask.source_link,{type:'audit',id:initial.id});
     const taskCard=record.getByRole('heading',{name:task.title,exact:true}).locator('xpath=..');await taskCard.waitFor();
     const verified=actualTask.verification.filter(x=>x.outcome==='effective'&&x.evidence_link?.type==='audit'&&x.evidence_link.id===subsequent.id);assert.equal(verified.length,1);
-    const verificationRow=taskCard.locator('tbody tr').filter({has:page.getByRole('button',{name:'Открыть повторный аудит',exact:true})}).filter({has:page.getByText(verified[0].checked_at,{exact:true})});
+    const verificationRow=taskCard.locator('tbody tr').filter({has:page.getByRole('button',{name:'Открыть повторный аудит',exact:true})}).filter({has:page.locator('time[datetime="'+verified[0].checked_at+'"]')});
     assert.equal(await verificationRow.count(),1);assert.equal(await verificationRow.getByText('Эффект подтверждён',{exact:true}).count(),1);
+    const time=verificationRow.locator('time.lc9-verification-time');
+    assert.equal(actualTask.verification_time_zone,'Asia/Novokuznetsk');
+    assert.equal(verified[0].checked_at_local,'05.11.2026 09:00');
+    assert.equal(await time.getAttribute('datetime'),verified[0].checked_at);
+    assert.equal(await time.innerText(),'05.11.2026 09:00');
+    const party=taskCard.locator('[data-task-participants]');
+    assert.equal(actualTask.same_participant,true);assert.deepEqual(await party.locator('p').allTextContents(),['Ответственный / сотрудник: '+task.owner]);
+    const twins=await page.evaluate(async()=>{const {taskPartyLabels}=await import('/training-ui.js');return taskPartyLabels({owner:'Учебный Тёзка',subject:'Учебный Тёзка',same_participant:false})});
+    assert.deepEqual(twins,['Ответственный: Учебный Тёзка','Сотрудник: Учебный Тёзка']);
+    await time.scrollIntoViewIfNeeded();
+    assert(await time.evaluate(n=>{const r=document.createRange();r.selectNodeContents(n);const a=[...r.getClientRects()],cell=n.closest('td').getBoundingClientRect();return a.length===1&&a[0].width>0&&a[0].left>=cell.left-1&&a[0].right<=cell.right+1&&a[0].right<=innerWidth+1}),'Verification time must fit as one line in the actual cell');
     await snap(verificationRow,'corrective-action');
+    await snap(time,'verification-time');
+    console.log('LC9_UX7F_TASK_DATE_PARTICIPANTS_OK',width);
     const [auditOpened]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:subsequent.id}),verificationRow.getByRole('button',{name:'Открыть повторный аудит',exact:true}).click()]);
     const after=await checked(auditOpened);assert.deepEqual(after,subsequent);assert.equal(after.state,'final');await ready(page);
     const followup=taskCard.getByRole('heading',{name:'Аудит · '+subsequent.mentor,exact:true}).locator('xpath=..');await followup.waitFor();
@@ -1730,7 +1743,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  // source. Baseline-only roles are deliberately not marked transferred.
  async function inspectUxAnnualDashboards(cases,dir){
   assert(dir);await fs.mkdir(dir,{recursive:true});
-  const report={widths:[1440,1024,390,320],screens:[],analytics:[],inbox:[],calendar:[],issues:[]};
+  const report={widths:[1440,1024,390,320],screens:[],analytics:[],inbox:[],calendar:[],role_audit_watch:[],reference_quality:[],login_presentation:[],issues:[]};
   const save=()=>fs.writeFile(path.join(dir,'ux-annual-layout.json'),JSON.stringify(report,null,2)+'\n');
   try{
    for(const width of report.widths)for(const x of cases){
@@ -1739,9 +1752,26 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     // Do not save failure images of the login form or raw HTTP bodies.
     page.on('pageerror',e=>errors.push(String(e.message||e).slice(0,200)));page.on('dialog',d=>d.dismiss());
     try{
-     await page.goto(origin);await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(fixtureSecret(x.password));
+     await page.goto(origin);
+     await page.locator('#login [name=login]:enabled').waitFor();
+     assert.equal(await page.locator('.main>.lc81-notice').isVisible(),true);assert.equal(await page.locator('.header-meta .version').innerText(),'QA');
+     if(x.profile==='TRAINEE'){
+      await page.locator('#login [name=login]').fill('qa-ux7f-no-such-user-'+width);await page.locator('#login [name=password]').fill('QA-invalid-login-test');
+      const [bad]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+      assert.equal(bad.status(),401);await page.locator('#status.error:visible').waitFor();
+      assert.equal(await page.locator('#status').innerText(),'Неверный логин или пароль');
+      assert.equal(await page.locator('#workspace').isVisible(),false);await page.locator('#login [name=login]:enabled').waitFor();
+     }
+     await page.locator('#login [name=login]').fill(x.login);await page.locator('#login [name=password]').fill(fixtureSecret(x.password));
      const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);const {user:u}=await checked(logged);
      await page.locator('#workspace').waitFor();await ready(page);
+     assert.equal(await page.getByText('Вход выполнен',{exact:true}).count(),0);
+     assert.equal(await page.locator('#status:not(.error):visible').count(),0);
+     assert((await page.locator('.header-meta .version').innerText()).includes(' · QA'));
+     assert.equal(await page.title(),'Центр TWI — испытательный контур');
+     if(x.profile==='TRAINEE'||x.profile==='INSTRUCTOR')assert.equal(await page.locator('.main>.lc81-notice').isVisible(),true);
+     report.login_presentation.push({profile:x.profile,width,receipt:false,qa_mark:true,bad_login_checked:x.profile==='TRAINEE'});
+     console.log('LC9_UX7F_LOGIN_WITHOUT_RECEIPT_QA_MARK_OK',tag);
      const profile='LC81_TWI_'+x.profile,content=page.locator('#content'),nav=page.locator('#nav');
      assert(u.lc9_navigation.profiles.some(p=>p.code===profile),'Requested actual profile is missing');
      assert.equal(await nav.locator('details[data-group]').count(),0,'Native menu groups must not collapse');
@@ -1817,13 +1847,67 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       if(x.profile==='CHIEF_ENGINEER'){
        for(const title of ['Сводка главного инженера','СОП по подразделениям','Сроки пересмотра СОП'])assert.equal(await content.getByRole('heading',{name:title,exact:true}).count(),1);
       }
+      const watch=view.sections.find(v=>v.id==='trainer_audit_watch');
+      if(watch){
+       const box=content.locator('[data-lc9-role-section="trainer_audit_watch"]');assert.equal(await box.count(),1);
+       assert.deepEqual(watch.statuses.map(s=>s.key),['no_fact','fact']);
+       assert.equal(watch.statuses[0].label,'Аудитов ещё не было');
+       assert.equal(await box.getByText('Просрочено',{exact:true}).count(),0);
+       if(watch.availability==='restricted'){
+        assert.equal(watch.total,null);assert(watch.statuses.every(s=>s.count===null));
+        assert.equal(await box.getByText('Нет доступных данных',{exact:true}).count(),1);
+       }else{
+        assert.equal(watch.availability,'available');
+        const q=new URLSearchParams({...view.scope,section:watch.id,status:'',person_id:'',offset:'0'});
+        const evidence=await checked(await qaRead(page.request,origin+'/api/lc81/center/role-evidence?'+q));
+        assert.equal(evidence.total,watch.total);assert.equal(evidence.items.length,watch.total);
+        assert.equal(new Set(evidence.items.map(r=>r.person_id+':'+r.unit_id)).size,evidence.total);
+        for(const row of evidence.items){
+         assert(view.choice.units.some(u=>u.id===row.unit_id&&u.name===row.unit));assert(!view.scope.unit_id||view.scope.unit_id===row.unit_id);
+         assert(row.status==='no_fact'||row.status==='fact');assert(!row.deadline_open);
+         if(row.status==='no_fact'){assert.equal(row.date,null);assert.equal(row.route,null);assert.equal(row.status_label,'Аудитов ещё не было')}
+         else{
+          assert.equal(row.route?.type,'audit');assert(row.date<=view.day);
+          const audit=await checked(await qaRead(page.request,origin+'/api/lc81/quality/detail?kind=audit&id='+encodeURIComponent(row.route.id)));
+          assert.equal(audit.id,row.route.id);assert.equal(audit.state,'final');assert(['TWI_L1_RC1','TWI_L1_APP13'].includes(audit.method));assert.equal(audit.date.slice(0,10),row.date);
+         }
+        }
+        assert.deepEqual(watch.preview,evidence.items.slice(0,4));
+       }
+       await box.scrollIntoViewIfNeeded();await ready(page);
+       await page.screenshot({path:path.join(dir,'ux7f-trainer-watch-'+tag+'.png'),animations:'disabled'});
+       report.role_audit_watch.push({profile:x.profile,width,availability:watch.availability,total:watch.total,statuses:watch.statuses.map(s=>({key:s.key,count:s.count}))});
+       console.log('LC9_UX7F_SCOPED_TRAINER_L1_WATCH_OK',tag,watch.availability,watch.total);
+      }
      }else{
       assert.equal(initialStart,expectedStart);
       await nav.locator('[data-action="'+expectedStart+'"][aria-current="page"]').waitFor({state:'attached'});
       await content.locator(':scope > *').first().waitFor({state:'visible'});
       if(x.profile==='SHIFT_HEAD')await content.locator('[data-ux-shift] .exec-kpis').waitFor();
-      if(x.profile==='REFERENCE_ADMIN')await content.locator('[data-admin-kind="referenceAdmin"] .exec-kpis').waitFor();
-      if(x.profile==='ACCESS_ADMIN')await content.locator('[data-admin-kind="sysAdmin"] .exec-kpis').waitFor();
+      if(x.profile==='REFERENCE_ADMIN'){
+       const panel=content.locator('[data-admin-kind="referenceAdmin"]');await panel.locator('.exec-kpis').waitFor();
+       const d=await checked(await qaRead(page.request,origin+'/api/lc81/admin/lc9-organisation'));
+       assert.equal(d.mode,'reference');assert.deepEqual(d.people,[]);assert.deepEqual(d.employment,[]);assert.deepEqual(d.workplaces,[]);
+       const q=d.reference_quality;assert(q);assert.equal(q.import_history,null);
+       for(const key of ['blocking','duplicates']){
+        const kpi=panel.locator('[data-reference-kpi="'+key+'"]'),box=panel.locator('[data-reference-quality="'+key+'"]');
+        assert.equal(await kpi.getAttribute('data-count'),String(q[key].length));
+        assert.deepEqual(await box.locator('[data-reference-issue]').evaluateAll(xs=>xs.map(n=>n.dataset.referenceIssue)),q[key].map(r=>r.key));
+       }
+       const imports=panel.locator('[data-reference-kpi="imports"]');assert.equal(await imports.getAttribute('data-count'),'');assert(await imports.isDisabled());
+       assert((await panel.locator('[data-reference-quality="imports"]').innerText()).includes('Нет доступных данных'));
+       await panel.locator('[data-reference-quality="duplicates"]').scrollIntoViewIfNeeded();
+       await page.screenshot({path:path.join(dir,'ux7f-reference-quality-'+tag+'.png'),animations:'disabled'});
+       report.reference_quality.push({width,blocking:q.blocking.length,duplicates:q.duplicates.length,missing_catalogs:q.missing_catalogs,import_history:null});
+       console.log('LC9_UX7F_REFERENCE_DASHBOARD_EXACT_ISSUES_OK',tag,q.blocking.length,q.duplicates.length);
+      }
+      if(x.profile==='ACCESS_ADMIN'){
+       const panel=content.locator('[data-admin-kind="sysAdmin"]');await panel.locator('.exec-kpis').waitFor();
+       const backup=panel.locator('.admin-context-row').filter({has:page.getByText('Последняя успешная резервная копия',{exact:true})}),restore=panel.locator('.admin-context-row').filter({has:page.getByText('Последняя проверка восстановления',{exact:true})});
+       for(const row of [backup,restore]){assert.equal(await row.count(),1);assert.equal(await row.getByText('Нет доступных данных',{exact:true}).count(),1)}
+       await backup.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux7f-backup-restore-'+tag+'.png'),animations:'disabled'});
+       console.log('LC9_UX7F_BACKUP_RESTORE_SEPARATE_UNKNOWN_OK',tag);
+      }
      }
      await ready(page);
      const layout=await page.evaluate(()=>{

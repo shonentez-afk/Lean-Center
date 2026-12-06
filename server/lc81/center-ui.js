@@ -676,9 +676,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(!section.preview?.length)box.append(empty('Нет записей в доступных источниках.'));
     for(const r of section.preview||[]){
      const row=button('',()=>show(section.id,'','',0,'',r.key),'exec-q-row dash-alert'),name=el('span','','exec-q-main'),tag=el('span','','exec-q-tag');
-     row.dataset.lc9UxRecord=r.key;name.append(el('strong',r.label),el('small',[r.unit,r.person,r.detail].filter(Boolean).join(' · ')));
+     row.dataset.lc9UxRecord=r.key;name.append(el('strong',r.label),el('small',(section.id==='trainer_audit_watch'?[r.unit,r.detail]:[r.unit,r.person,r.detail]).filter(Boolean).join(' · ')));
      const overdue=r.deadline_open&&r.date&&r.date<data.day;
-     tag.append(el('span',overdue?'Просрочено':section.id==='director_approvals'?'Утверждение':section.id==='director_publications'?(r.my_decision?'Ввод в действие':'Запланирован ввод'):r.my_decision?'Моё решение':r.date===data.day&&r.deadline_open?'Сегодня':r.status_label,'dash-pill '+(overdue?'urgent':'')),el('small',r.date||'Без срока'));row.append(name,tag);box.append(row);
+     tag.append(el('span',overdue?'Просрочено':section.id==='director_approvals'?'Утверждение':section.id==='director_publications'?(r.my_decision?'Ввод в действие':'Запланирован ввод'):r.my_decision?'Моё решение':r.date===data.day&&r.deadline_open?'Сегодня':r.status_label,'dash-pill '+(overdue?'urgent':'')),el('small',r.date||(section.id==='trainer_audit_watch'?'—':'Без срока')));row.append(name,tag);box.append(row);
     }
     if(section.total>4)box.append(button((section.id==='director_approvals'?'Все утверждения':section.id==='director_publications'?'Все записи ввода':'Все записи')+' · '+section.total,()=>show(section.id),'dash-all'));
    }
@@ -774,7 +774,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(index>=2&&!column){let row=bottom.lastElementChild;if(isDirector||!row||row.childElementCount>=2){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
     const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
     const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
-    if(section.availability==='restricted')n.append(empty('Нет данных · нет полной области чтения источников.'));
+    if(section.availability==='restricted')n.append(empty(section.id==='trainer_audit_watch'?'Нет доступных данных':'Нет данных · нет полной области чтения источников.'));
     else{
      if(section.id==='instructors'){instructorWatch(n,section);dashLine(n,section,show)}
      else if(section.id==='roi_confirmed'||section.id==='roi_forecast'){

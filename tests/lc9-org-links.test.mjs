@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {setupApproval} from './lc83-approval-fixture.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {referenceQuality} from '../server/lc81/lc9-org-links.mjs';
 const origin='https://qa.invalid';
 const reject=status=>e=>e?.status===status;
 const tomorrow=d=>new Date(Date.parse(d+'T00:00:00Z')+86400000).toISOString().slice(0,10);
@@ -123,4 +124,13 @@ test('LC9 employee card distinguishes work and learning on the same place and pr
   assert.throws(()=>s.personCard(u.id,1,u.person_id),reject(404));
   console.log('LC9_WORKING_AND_STUDYING_PROJECTIONS_OK');
  }finally{await x.cleanup()}
+});
+
+test('UX-7f: reference blockers and distinct-name groups, no invented history or missing-catalog count',()=>{
+ const branch={kind:'production'},day='2026-12-02',d={day,units:[{id:'root',parent_id:null,name:'Завод',code:'ROOT',branch:null},{id:'u1',parent_id:'root',name:'Цех А',code:'A',branch:null},{id:'u2',parent_id:'root',name:' цех  а ',code:'B',branch},{id:'u3',parent_id:'u1',name:'Цех А',code:'C',branch}],shifts:[{id:'s1',name:'Смена А',code:'S1'},{id:'s2',name:'смена а',code:'S2'}],shift_units:[{id:'l1',unit_id:'u1',shift_id:'s1',local_code:'А1',valid_from:'2026-01-01',valid_to:null},{id:'l2',unit_id:'u1',shift_id:'s2',local_code:'А2',valid_from:'2026-01-01',valid_to:null},{id:'old',unit_id:'u2',shift_id:'s1',local_code:'OLD',valid_from:'2025-01-01',valid_to:'2025-12-31'},{id:'bad',unit_id:'u3',shift_id:'missing',local_code:'BAD',valid_from:'2026-01-01',valid_to:null}]};
+ const q=referenceQuality(d,{professions:[{id:'p1',name:'Слесарь',code:'01'},{id:'p2',name:'слесарь',code:'02'}],positions:null});
+ assert.deepEqual(q.blocking.map(x=>x.key),['branch:u1','shift:bad']);
+ assert.deepEqual(q.duplicates.map(x=>[x.kind,x.members.map(m=>m.id)]),[['org',['u1','u2']],['shift',['s1','s2']],['profession',['p1','p2']]]);
+ assert.deepEqual(q.missing_catalogs,['Должности']);assert.equal(q.import_history,null);
+ console.log('LC9_UX7F_REFERENCE_QUALITY_SOURCE_BOUNDARIES_OK');
 });

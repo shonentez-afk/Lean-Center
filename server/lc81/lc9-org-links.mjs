@@ -200,6 +200,36 @@ export function changeOrgLinks(db,a,f,{externalProductionReport=false}={}){
  }else throw new PilotError(400,'Неизвестная организационная команда');
  a.audit('lc9.org.'+f.command,id);return {id,rev:1};
 }
+// Read-only quality review of already exposed reference records. A matching
+// normalized name is a candidate for manual review, not a confirmed duplicate.
+// Null catalog means unavailable (not an empty directory or a zero).
+export function referenceQuality(d,{professions=null,positions=null}={}){
+ const units=new Map(d.units.map(x=>[x.id,x])),shifts=new Map(d.shifts.map(x=>[x.id,x]));
+ const active=d.shift_units.filter(r=>r.valid_from<=d.day&&(!r.valid_to||r.valid_to>=d.day));
+ const local=active.filter(r=>units.has(r.unit_id)),blocking=[],duplicates=[];
+ for(const u of d.units.filter(x=>x.parent_id&&!x.branch))blocking.push({key:'branch:'+u.id,kind:'branch',unit_id:u.id,label:u.name,reason:'Нет классификации ветки; отсутствует основание для назначения соответствующей руководящей роли.'});
+ const byShift=new Map();
+ for(const r of active)byShift.set(r.shift_id,(byShift.get(r.shift_id)||0)+1);
+ for(const r of local){
+  const shift=shifts.get(r.shift_id),count=byShift.get(r.shift_id);
+  if(!shift||count!==1)blocking.push({key:'shift:'+r.id,kind:'shift',unit_id:r.unit_id,label:units.get(r.unit_id).name+' · '+(shift?.name||r.local_code),reason:!shift?'Действующая связь с отсутствующей или архивной сменой: нельзя подтвердить сменное назначение.':'Несколько действующих связей одной смены: нельзя однозначно подтвердить сменное назначение.'});
+ }
+ const normalize=s=>String(s||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ru-RU');
+ const collect=(kind,items,scope,scopeName)=>{
+  if(items===null)return;
+  const groups=new Map();
+  for(const x of items){const name=normalize(x.name);if(!name)continue;const key=JSON.stringify([scope(x),name]),group=groups.get(key)||new Map();group.set(x.id,x);groups.set(key,group)}
+  for(const group of groups.values())if(group.size>1){
+   const members=[...group.values()].sort((a,b)=>a.id.localeCompare(b.id)),first=members[0],unit_id=scope(first)||null;
+   duplicates.push({key:kind+':'+members.map(x=>x.id).join(':'),kind,unit_id,label:first.name,scope:scopeName(first),members:members.map(x=>({id:x.id,code:x.code,name:x.name}))});
+  }
+ };
+ collect('org',d.units.filter(x=>x.parent_id),x=>x.parent_id,x=>units.get(x.parent_id)?.name||'Родительское подразделение');
+ collect('shift',local.flatMap(r=>{const s=shifts.get(r.shift_id);return s?[{...s,code:r.local_code+' / '+s.code,unit_id:r.unit_id}]:[]}),x=>x.unit_id,x=>units.get(x.unit_id).name);
+ collect('profession',professions,()=>'',()=> 'Профессии предприятия');
+ collect('position',positions,()=>'',()=> 'Должности предприятия');
+ return {blocking,duplicates,missing_catalogs:[...(professions===null?['Профессии']:[]),...(positions===null?['Должности']:[])],import_history:null};
+}
 export function orgLinksAdmin(db,site,day){
  return {day,units:rows(db,'SELECT id,parent_id,name,code FROM org_unit WHERE archived=0 ORDER BY name,id').filter(x=>local(db,x.id,site)).map(x=>({...x,branch:branchAt(db,x.id,day)})),
   branches:branchHistory(db),people:rows(db,'SELECT id,employee_code,display_name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>{const e=activeEmployment(db,p.id,day);return !!e&&local(db,e.unit_id,site)}),

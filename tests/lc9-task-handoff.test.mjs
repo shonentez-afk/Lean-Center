@@ -5,6 +5,7 @@ import {ROLE_PRESETS} from '../server/lc81/role-presets.mjs';
 import {MANAGER_PERMISSIONS} from '../server/lc81/access-contract.mjs';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
+import {taskParticipants,formatTaskVerificationTime} from '../server/lc81/quality-commands.mjs';
 const reject=status=>e=>e?.status===status;
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 test('LC9 task handoff: native history, single scoped grant, new owner plan and notice, no duplicate, stale and closed rejection',async()=>{
@@ -67,4 +68,20 @@ test('LC9 task handoff: native history, single scoped grant, new owner plan and 
   assert.equal(feed(accounts.a).length,0);assert.equal(feed(accounts.b).length,0);assert(feed(accounts.c).some(v=>v.kind==='task_assigned'&&!v.pending));
   console.log('LC9_TASK_HANDOFF_ATOMIC_HISTORY_SCOPE_PLAN_NOTICE_AND_RESTART_OK');
  }finally{await close(server);if(reopened)await reopened.close();await x.cleanup()}
+});
+
+test('UX-7f: task identity equality, exact local timestamp and explicit unconfigured clock',()=>{
+ const a='a',b='b',same='Учебный Тёзка';
+ assert.deepEqual(taskParticipants(a,a,same,same),{owner:same,subject:same,same_participant:true});
+ assert.deepEqual(taskParticipants(a,b,same,same),{owner:same,subject:same,same_participant:false});
+ assert.equal(taskParticipants(a,a,same,null).same_participant,false);
+ assert.equal(taskParticipants(null,null,same,same).same_participant,false);
+ const t='2026-11-05T02:00:01.450Z';
+ assert.equal(formatTaskVerificationTime(t,'Asia/Novokuznetsk',true),'05.11.2026 09:00');
+ assert.equal(formatTaskVerificationTime(t,'UTC',false),'05.11.2026 02:00 UTC');
+ assert.equal(formatTaskVerificationTime('2026-11-04T22:30:59.999Z','Asia/Novokuznetsk',true),'05.11.2026 05:30');
+ assert.equal(formatTaskVerificationTime('2026-01-01T04:30:00Z','America/New_York',true),'31.12.2025 23:30');
+ assert.equal(formatTaskVerificationTime('2026-07-01T04:30:00Z','America/New_York',true),'01.07.2026 00:30');
+ assert.equal(formatTaskVerificationTime('bad','UTC',true),null);
+ console.log('LC9_UX7F_TASK_IDENTITY_AND_SITE_CLOCK_OK');
 });

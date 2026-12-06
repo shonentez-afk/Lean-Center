@@ -106,10 +106,11 @@ const chartSections=new Set(['sop','training','audit','practical','tasks','shift
   }
   return [...groups.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
  }
- const counts=(s,items)=>s.states.map(k=>({key:k,label:STATUS[k],count:items===null?null:items.filter(x=>x.status===k).length}));
+ const statusLabel=(s,k)=>s.id==='trainer_audit_watch'?({no_fact:'Аудитов ещё не было',fact:'Завершённый аудит'}[k]||STATUS[k]):STATUS[k];
+ const counts=(s,items)=>s.states.map(k=>({key:k,label:statusLabel(s,k),count:items===null?null:items.filter(x=>x.status===k).length}));
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};
- if(s.items!==null&&(['instructors','director_approvals','director_publications','trainer_audit_watch'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,4).map(x=>({...x,status_label:STATUS[x.status]}));
+ if(s.items!==null&&(['instructors','director_approvals','director_publications','trainer_audit_watch'].includes(s.id)||s.id.startsWith('priority_')))summary.preview=s.items.slice(0,4).map(x=>({...x,status_label:statusLabel(s,x.status)}));
  if(s.id==='instructors')summary.history_gaps=Object.fromEntries(['training','submission'].map(k=>{
   const rows=s.items,history=b.sections.find(x=>x.id==='instructor_'+(k==='training'?'training':'submission')+'_history');
   const gaps=rows===null||history?.items==null?null:rows.filter(r=>r['last_'+k].availability==='available'&&r['last_'+k].date===null).length;
@@ -135,7 +136,7 @@ function build(db,c,f){
  must(found,404,'Рабочая роль недоступна');
  const {choice,cfg,a,g}=found;
  must(!f.unit_id||choice.units.some(x=>x.id===f.unit_id),403,'Подразделение вне выбранной рабочей роли');
- if(found.leader)return {day:c.day,choice,scope:f,sections:[...leadershipSections(db,c,found.leader,f),...(found.leader.can_manage?[leadershipTaskSection(db,c,found.leader,f)]:[]),sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Нет отдельной разрешённой проекции аудиторов в этом контуре управления.',null,['no_fact','fact'])]};
+ if(found.leader)return {day:c.day,choice,scope:f,sections:[...leadershipSections(db,c,found.leader,f),...(found.leader.can_manage?[leadershipTaskSection(db,c,found.leader,f)]:[]),sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Нет доступных данных: отдельное полномочие контура управления не содержит чтение ролей тренеров и карточек аудита. Отсутствие данных не означает просрочку.',null,['no_fact','fact'])]};
  const units=new Map(choice.units.filter(x=>!f.unit_id||x.id===f.unit_id).map(x=>[x.id,x.name])),unit=id=>units.get(id)??null;
  const rights=(...ks)=>ks.every(k=>a.permissions.includes(k)&&[...units.keys()].every(id=>a.scope(k,id,unitResource(id))));
  const person=id=>a.read('person.read_directory',id)?.data||a.read('person.read_basic',id)?.data||null;
@@ -331,27 +332,34 @@ function build(db,c,f){
  // A completed audit in a sibling department cannot reset the age here.
  // Restrict both the personnel/role projection and the exact auditor fact.
  if(['LC81_TWI_UNIT_HEAD','LC81_TWI_LINE_MANAGER','LC81_TWI_TWI_PORTAL_HEAD','LC81_TWI_CHIEF_ENGINEER'].includes(choice.profile)){
-  let roster=rights('person.read_directory','role_assignment.read','audit.read','audit.detail')&&opsOK?[]:null,history=roster?[]:null;
+  const required=['person.read_directory','role_assignment.read','audit.read','audit.detail','operation.read'];
+  const missing=required.filter(k=>!rights(k));
+  let roster=missing.length===0&&opsOK?[]:null,history=roster?[]:null;
+  let gap=missing.length?'Нет полного доступа к персоналу, назначениям ролей и/или карточкам L1 в выбранной области.':!opsOK?'Нет полной выборки операций выбранной области.':null;
   if(roster){
    const roles=rows(db,"SELECT r.id,r.person_id FROM role_assignment r JOIN business_role b ON b.id=r.role_id WHERE b.code='LC81_TWI_INTERNAL_TRAINER' AND b.archived=0 AND r.valid_from<=? AND (r.valid_to IS NULL OR r.valid_to>=?)",[a.day,a.day]);
    const ancestors=new Map(rows(db,'SELECT id,parent_id FROM org_unit WHERE archived=0').map(x=>[x.id,x.parent_id]));
    const contains=(root,id)=>{const seen=new Set();while(id&&!seen.has(id)){if(id===root)return true;seen.add(id);id=ancestors.get(id)}return false};
    const seen=new Set(),operationUnits=new Set(ops.map(o=>o.unit_id));
    for(const r of roles){
-    if(!a.read('role_assignment.read',r.id))continue;
-    const who=person(r.person_id);if(!who){roster=null;history=null;break}
     const grants=rows(db,"SELECT g.* FROM lc81_grant g JOIN lc81_account ac ON ac.id=g.account_id WHERE ac.person_id=? AND g.assignment_id=? AND g.state='active'",[r.person_id,r.id]).map(g=>({...g,scope:JSON.parse(g.scope_json)})).filter(g=>g.scope.kind==='unit_tree'&&grantStatus(db,g,a.day,c.site)==='effective');
     for(const grant of grants){
      const root=grant.scope.unit_id,covered=[...units.keys()].filter(id=>contains(root,id)&&operationUnits.has(id));
      if(!covered.length&&units.has(root))covered.push(root);
+     if(!covered.length)continue;
+     // A trainer may be employed outside the visible unit but assigned to its
+     // operations. Do not silently drop such a trainer or disclose a name.
+     const who=person(r.person_id);
+     if(!a.read('role_assignment.read',r.id)||!who){roster=null;history=null;gap='Не все действующие назначения тренеров выбранной области доступны по правам чтения персонала и ролей.';break}
      for(const id of covered){const key=r.person_id+':'+id;if(seen.has(key))continue;seen.add(key);roster.push({key,person_id:r.person_id,person:who.display_name,unit_id:id,unit:unit(id)})}
     }
+    if(!roster)break;
    }
    if(roster){
     const trainers=new Map(roster.map(x=>[x.key,x]));
-    for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&trainers.has(x.auditor_id+':'+x.unit_id)&&x.observed_at.slice(0,10)<=a.day)){
+    for(const q of auditRegistry(db).filter(x=>x.state==='final'&&!x.legacy_context_json&&['TWI_L1_RC1','TWI_L1_APP13'].includes(x.method_code)&&trainers.has(x.auditor_id+':'+x.unit_id)&&x.observed_at.slice(0,10)<=a.day)){
      const v=recordAccess(db,a,'audit',q.id);
-     if(v?.type!=='audit'){history=null;break}
+     if(v?.type!=='audit'){history=null;gap='Не все завершённые аудиты выбранной области доступны для чтения и открытия карточки.';break}
      const r=trainers.get(q.auditor_id+':'+q.unit_id);
      history.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит первого уровня',person_id:r.person_id,person:r.person,unit_id:r.unit_id,unit:r.unit,date:q.observed_at.slice(0,10),status:'fact',detail:'Завершённый аудит L1 · зарегистрированный аудитор',route:scopedRoute(v)});
     }
@@ -360,9 +368,9 @@ function build(db,c,f){
   if(history)history.sort((x,y)=>y.date.localeCompare(x.date)||x.key.localeCompare(y.key));
   const watch=roster&&history?roster.map(r=>{
    const last=history.find(x=>x.person_id===r.person_id&&x.unit_id===r.unit_id);
-   return {...r,label:r.person,date:last?.date??null,status:last?'fact':'no_fact',detail:last?'Последний доступный L1 · '+Math.round((Date.parse(a.day)-Date.parse(last.date))/86400000)+' дн. назад':'Нет зарегистрированного факта в доступной истории; это не просрочка.',route:last?.route??null};
+   return {...r,label:r.person,date:last?.date??null,status:last?'fact':'no_fact',detail:last?'Последний завершённый L1 · '+Math.round((Date.parse(a.day)-Date.parse(last.date))/86400000)+' дн. назад':'Аудитов ещё не было в полной доступной истории; это не просрочка.',route:last?.route??null};
   }).sort((x,y)=>(x.date||'').localeCompare(y.date||'')||x.label.localeCompare(y.label,'ru')||x.unit.localeCompare(y.unit,'ru')):null;
-  sections.push(sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','По каждой доступной закреплённой области действующего тренера. Отсутствие факта не означает просрочку.',watch,['no_fact','fact']));
+  sections.push(sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1',watch===null?'Нет доступных данных. '+(gap||'Нет полной выборки источников.')+' Это не просрочка.':'По каждой доступной закреплённой области действующего тренера. Последний завершённый L1, без исторического импорта. Отсутствие факта не означает просрочку.',watch,['no_fact','fact']));
  }
  if(cfg.instructors){
   // Quality is a sum of the actual checked criteria, never an average of
@@ -462,5 +470,5 @@ export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0
  must(s&&s.items!==null&&(status===''||s.states.includes(status)),404,'Источники показателя недоступны');
  if(personId)must(b.sections.find(x=>x.id==='instructors')?.items?.some(x=>x.person_id===personId),404,'Инструктор вне рабочей области');
  const items=s.items.filter(x=>(!status||x.status===status)&&(!personId||x.person_id===personId)&&(!unitFilter||x.unit_id===unitFilter));
- return {day:b.day,section:s.id,title:s.title,basis:s.basis,status,person_id:personId,...(unitFilter?{unit_filter:unitFilter}:{}),total:items.length,offset,limit:50,items:items.slice(offset,offset+50).map(x=>({...x,status_label:STATUS[x.status]}))};
+ return {day:b.day,section:s.id,title:s.title,basis:s.basis,status,person_id:personId,...(unitFilter?{unit_filter:unitFilter}:{}),total:items.length,offset,limit:50,items:items.slice(offset,offset+50).map(x=>({...x,status_label:statusLabel(s,x.status)}))};
 }

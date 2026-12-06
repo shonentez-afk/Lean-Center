@@ -1,5 +1,5 @@
 import {memoRead,withCommittedReadMemo} from './read-memo.mjs';
-import {orgLinksAdmin,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKnownShift} from './lc9-org-links.mjs';
+import {orgLinksAdmin,referenceQuality,changeOrgLinks,ownOrgLinks,checkOrgLinksIntegrity,checkKnownShift} from './lc9-org-links.mjs';
 import {bindingRecord,confirmIndependent,grantBindingView,checkGrantBindingIntegrity} from './lc9-grant-binding.mjs';
 import {administrativeCapabilities,validAdministrativePolicy,validAdministrativeScope,accessRequests,requestAccess,changeAccessRequest,checkAccessRequestsIntegrity,canRequestAccessFor} from './lc9-access-requests.mjs';
 import {additionalManagerAreaAllowed,nativeManagerAreaRole} from './lc9-manager-area.mjs';
@@ -942,7 +942,13 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    if(c.bootstrap)return d;
    // Global dictionary responsibility is NOT a right to staff records,
    // workplace assignments, employment history or management relationships.
-   return {...d,mode:'reference',people:[],employment:[],workplaces:[],regimes:[],places:[],reporting:[],closures:d.closures.filter(x=>x.kind==='shift')};
+   const visible={...d,mode:'reference',people:[],employment:[],workplaces:[],regimes:[],places:[],reporting:[],closures:d.closures.filter(x=>x.kind==='shift')};
+   const catalog=(type,action)=>{
+    if(!permissionsFor(db,a).includes(action))return null;
+    const records=rows(db,'SELECT id FROM '+type+' WHERE archived=0 ORDER BY id').map(({id})=>readFor(db,a,action,id,c.day)?.data??null);
+    return records.some(x=>x===null)?null:records;
+   };
+   return {...visible,reference_quality:referenceQuality(visible,{professions:catalog('profession','profession.read'),positions:catalog('position','position.read')})};
   })},
   lc9ChangeOrgLinks(actor,revision,f){return mutate(db=>{
    const a=checkedAccount(db,actor,revision),c=lc9AdminContext(db,a);

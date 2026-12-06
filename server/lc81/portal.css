@@ -398,7 +398,6 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 .lc9-ux-dash .owner-focus .roi-summary{padding:9px}
 .lc9-ux-dash .dash-all{max-width:100%;white-space:normal}
 #shell:has(#content .lc9-ux-dash) .main>.lc81-notice{display:none}
-#shell:has(#content .lc9-ux-dash) #status[data-login-receipt=true]:not(.error){display:none}
 /* Keep the actual cloud-save status visible; compact presentation must
    not remove the confirmation or hide a later failure. */
 #shell:has(#content .lc9-ux-dash) #save-indicator[data-kind=saved]{font-size:11px;line-height:1.2;padding:2px 6px;max-width:100%}
@@ -508,7 +507,6 @@ dialog.lc82-notification-dialog::backdrop{background:rgba(0,0,0,.32)}
 
 /* UX-3b — the report is its own working screen. Keep save failures,
    access checking and the QA contour marker visible. */
-#shell:has(#content .lc9-ux-analytics) #status[data-login-receipt=true]:not(.error){display:none}
 .lc9-ux-analytics .ux-analysis-scope{padding:9px 12px}
 .lc9-ux-analytics .ux-analysis-scope>h2,.lc9-ux-analytics .ux-analysis-summary>h2{font-size:15px;margin:0 0 6px}
 .lc9-ux-analytics .ux-analysis-controls .field{margin:0;gap:3px;font-size:12px}
@@ -657,3 +655,9 @@ dialog.lc82-compact::backdrop{background:transparent}
 /* UX-7a: exact selected native recipient caption on narrow screens. */
 .lc9-recipient-context{display:none}
 @media(max-width:768px){.lc9-recipient-context:not([hidden]){display:block;color:var(--muted,#526478);font-size:.82rem;line-height:1.35;white-space:normal;overflow-wrap:anywhere;max-width:100%}}
+
+/* UX-7f: only task-verification timestamps and compact identity lines. A
+   nested 320px card gets a full-width date value rather than splitting ISO. */
+.lc9-task-participants p{margin:4px 0;overflow-wrap:anywhere}
+.lc81-rows td>time.lc9-verification-time{display:inline-block;white-space:nowrap;overflow-wrap:normal;word-break:normal;font-variant-numeric:tabular-nums}
+@media(max-width:768px){:is(.lc81-action-table,.lc81-readonly-table) td:has(>time.lc9-verification-time){grid-template-columns:minmax(0,1fr);gap:3px}}

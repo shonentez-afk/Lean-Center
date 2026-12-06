@@ -16,6 +16,7 @@ import {auditResource,selfResource,developmentResource,practicalResource,taskRes
 import {PilotError} from '../lc74-store.mjs';
 import {getReceipt,addReceipt} from './library-receipts.mjs';
 import {confirmedWorkSchedule,taskRecipientLabel} from './lc9-org-links.mjs';
+import {siteClock,zoneOffset} from './site-clock.mjs';
 import {taskOwnershipEvents,previousTaskOwner,taskReviewEmployment,taskResultReview} from '../../src/modules/training/task-ownership.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -339,6 +340,17 @@ function handoffOptions(db,a,t,r,open){
  if(!open||!a.personId||a.personId===t.owner_id||!a.handoffAllowed(t.id,r))return [];
  return rows(db,'SELECT id,display_name name FROM person WHERE archived=0 ORDER BY display_name,id').filter(p=>handoffResource(db,a,t,r,p.id)).map(p=>recipientChoice(db,a,p));
 }
+// An equal display name is not evidence that the two people are the same.
+ // Only compare the stored participant IDs and do not expose hidden IDs/names.
+export function taskParticipants(ownerId,subjectId,owner,subject){
+ return {owner,subject,same_participant:!!ownerId&&ownerId===subjectId&&!!owner&&!!subject};
+}
+export function formatTaskVerificationTime(stamp,zone,configured){
+ const instant=new Date(stamp);
+ if(typeof stamp!=='string'||!Number.isFinite(instant.getTime()))return null;
+ const local=new Date(instant.getTime()+zoneOffset(configured?zone:'UTC',instant)*60000).toISOString();
+ return local.slice(8,10)+'.'+local.slice(5,7)+'.'+local.slice(0,4)+' '+local.slice(11,16)+(configured?'':' UTC');
+}
 export function taskDetail(db,a,id){
  const t=isId(id)?actionRows(db,id)[0]:null,r=taskResource(db,t,a.day);
  must(t&&a.read('task.read',id)&&allowed(a,'task.detail',id,r),404,'Карточка задачи недоступна');
@@ -356,11 +368,12 @@ export function taskDetail(db,a,id){
  const source_link=native?(visibleAuditRoute(db,a,t.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',t.source_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',t.source_weighted_event_id)):null;
  const verification=native?rows(db,'SELECT checked_at,outcome,evidence_note,audit_id,sop_evaluation_id,weighted_event_id FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]).map(v=>({checked_at:v.checked_at,outcome:v.outcome,evidence_note:v.evidence_note,evidence_link:visibleAuditRoute(db,a,v.audit_id)||visibleSopEvaluationRoute(db,a,'sop_evaluation',v.sop_evaluation_id)||visibleSopEvaluationRoute(db,a,'weighted_sop',v.weighted_event_id)})):rows(db,'SELECT checked_at,outcome,evidence_note FROM action_verification WHERE action_id=? ORDER BY checked_at,id',[id]);
 
- return {id,rev:t.rev,title:t.title,owner:participantName(t.owner_id),subject:name(a,t.subject_id),kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:status==='verified'?ACTION_STATES[status]:result_review?.label||ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
+ const clock=siteClock(db),participants=taskParticipants(t.owner_id,t.subject_id,participantName(t.owner_id),name(a,t.subject_id));
+ return {id,rev:t.rev,title:t.title,...participants,verification_time_zone:clock.configured?clock.zone:null,kind:t.kind,kind_label:ACTION_KINDS[t.kind],state:status,state_label:status==='verified'?ACTION_STATES[status]:result_review?.label||ACTION_STATES[status],priority:t.priority,due_on:t.due_on,result:t.result_note,source:taskSourceLabel(db,a,t),followup:follow?'Связь зарегистрирована':null,followup_link:link,
   cap:{start:cap('task.start')&&a.personId===t.owner_id&&['open','ineffective'].includes(status),implement:a.personId===t.owner_id&&open&&cap('task.implement_own')&&(!review||reviewerLive&&['in_progress','returned','effect_rework'].includes(review.state))&&(!['trainee_training','instructor_training'].includes(t.kind)||!!t.followup_assignment_id),link:cap('task.link')&&open,cancel:cap('task.cancel')&&[...['open','in_progress','ineffective'],'implemented'].includes(status),verify:canVerify,handoff:handoff.length>0},
   handoff,ownership,
   candidates:cap('task.link')&&open?linkedCandidates(db,a,t,r):{type:null,items:[]},evidence:canVerify?taskEvidence(db,a,t,r):{audits:[],practical:[]},
-  verification,...(result_review?{result_review}:{}),...(native?{source_link}:{})};
+  verification:verification.map(v=>({...v,checked_at_local:formatTaskVerificationTime(v.checked_at,clock.zone,clock.configured)})),...(result_review?{result_review}:{}),...(native?{source_link}:{})};
 }
 export function changeTask(db,a,f){
  must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['start','link','cancel','verify','handoff','review_assign','review_accept','review_return'].includes(f.command),400,'Неверная команда задачи');

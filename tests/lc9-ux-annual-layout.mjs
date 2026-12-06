@@ -13,6 +13,7 @@ import {scenarioVersion,seed,people,units,shifts,trainingPlan,operations,control
 import {pilotSql} from '../server/lc74-store.mjs';
 import {one as sqlOne,rows as sqlRows} from '../src/core/primitives.js';
 import {auditDetails,actionRows} from '../src/modules/training/audit-domain.js';
+import {auditRegistry} from '../src/modules/training/audit-analytics.js';
 import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
 const source=path.resolve(process.argv[2]||''),dir=path.resolve(process.argv[3]||'');
 assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&await fs.realpath(source)===source);
@@ -51,6 +52,37 @@ try{
  // so no previous dashboard or MP baseline is changed. All mutations are
  // through native commands on the already-disposable checkpoint.
  const auth=login=>{const p=accounts.find(a=>a.login===login);assert(p,'Missing UX-6 fixture account');const a=store.authenticate(p.login,p.password);assert(a,'UX-6 fixture authentication failed');return {login:p.login,password:p.password,person:a.person_id,args:[a.id,a.credential_revision]}};
+ // Independently reconcile each visible watch row against the persisted
+ // completed native L1 facts, exact auditor + operation unit. The selected
+ // scope must not be widened by a row or a forged unit filter.
+ {
+  const {SQL}=await pilotSql(),bytes=await fs.readFile(path.join(root,'data','secure.lc81')),magic=Buffer.from('LC81QA1\n'),off=magic.length+65;
+  assert(bytes.subarray(0,magic.length).equals(magic));assert.equal(bytes.subarray(magic.length,off).toString(),createHash('sha256').update(bytes.subarray(off)).digest('hex')+'\n');
+  const db=new SQL.Database(bytes.subarray(off));
+  try{
+   const audits=auditRegistry(db).filter(x=>x.state==='final'&&!x.legacy_context_json&&['TWI_L1_RC1','TWI_L1_APP13'].includes(x.method_code)&&x.observed_at.slice(0,10)<='2026-12-02');
+   const checks=[];
+   for(const x of cases.filter(x=>['UNIT_HEAD','LINE_MANAGER','CHIEF_ENGINEER','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_PORTAL_HEAD'].includes(x.profile))){
+    const a=auth(x.login),opts=store.roleDashboardOptions(...a.args),choice=opts.choices.find(v=>v.profile==='LC81_TWI_'+x.profile);
+    assert(choice);const scope={grant_id:choice.grant_id,unit_id:'',from:'2026-12-01',to:'2026-12-02'},view=store.roleDashboardView(...a.args,scope),watch=view.sections.find(s=>s.id==='trainer_audit_watch');assert(watch);
+    const outside=sqlRows(db,'SELECT id FROM org_unit WHERE archived=0').find(u=>!choice.units.some(v=>v.id===u.id));
+    if(outside)assert.throws(()=>store.roleDashboardView(...a.args,{...scope,unit_id:outside.id}),e=>e.status===403);
+    if(watch.availability==='restricted'){assert.equal(watch.total,null);assert.throws(()=>store.roleDashboardEvidence(...a.args,scope,watch.id,'','',0),e=>e.status===404);checks.push({profile:x.profile,availability:'restricted'});continue}
+    const e=store.roleDashboardEvidence(...a.args,scope,watch.id,'','',0);assert.equal(e.total,watch.total);assert.equal(e.items.length,e.total);
+    for(const row of e.items){
+     assert(choice.units.some(u=>u.id===row.unit_id));
+     const expected=audits.filter(q=>q.auditor_id===row.person_id&&q.unit_id===row.unit_id);
+     const last=expected.map(q=>q.observed_at.slice(0,10)).sort().at(-1)??null;
+     assert.equal(row.date,last);assert.equal(row.status,last?'fact':'no_fact');
+     if(last)assert(expected.some(q=>q.id===row.route.id&&q.observed_at.slice(0,10)===last));else assert.equal(row.route,null);
+    }
+    checks.push({profile:x.profile,availability:'available',total:e.total,facts:e.items.filter(r=>r.status==='fact').length});
+   }
+   assert(checks.some(x=>x.availability==='available'&&x.facts>0),'At least one permitted real L1 date must be independently verified');
+   await fs.writeFile(path.join(dir,'ux7f-trainer-watch-readback.json'),JSON.stringify(checks,null,2)+'\n');
+   console.log('LC9_UX7F_TRAINER_WATCH_INDEPENDENT_ANNUAL_READBACK_OK',checks.length);
+  }finally{db.close()}
+ }
  const trainer=auth('demo.trainer-production'),owner=auth('demo.shop-01'),foreign=auth('demo.shop-04'),outsider=auth('demo.mech-01');
  const q={mode:'calendar',from:'2026-12-01',to:'2026-12-31'};
  const calendar=a=>store.calendarWorkspace(...a.args,q).items;
@@ -203,6 +235,8 @@ try{
  const basis=await readFacts(db=>{
   const action=actionRows(db,task.id)[0],negative=auditDetails(db,initialId),positive=auditDetails(db,laterId);
   assert.equal(action.audit_id,initialId);assert.equal(action.kind,'corrective');assert.equal(action.response,'no');
+  assert(action.owner_id&&action.owner_id===action.subject_id,'Exact same-person task fixture is required');
+  assert.equal(task.same_participant,true);
   assert(negative&&positive&&action.criterion_id&&negative.training_session_id&&positive.training_session_id);
   for(const key of ['mentor_id','operation_id','standard_revision_id','version_id'])assert.equal(negative[key],positive[key],key);
   assert.notEqual(negative.training_session_id,positive.training_session_id);assert.notEqual(negative.assignment_id,positive.assignment_id);

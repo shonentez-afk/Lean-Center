@@ -55,8 +55,8 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   line('Доступность для пользователей','Нет данных','Независимая проверка не подключена.');
   line('Внутренние уведомления',i.notifications.enabled&&!i.notifications.worker_disabled?'Включены':'Отключены','Последнее завершение: '+(i.notifications.last_finished||'нет данных'),'lc9.admin.integrations');
   line('Внешняя почта',i.email.policy.enabled&&!i.email.worker_disabled?'Включена':'Отключена','Отключение настройкой не является сбоем. Счётчик сводки — записи доступного журнала, не мониторинг всех заданий.','lc9.admin.integrations');
-  line('Последняя резервная копия','Нет данных','Источник в разрешённом API отсутствует.');
-  line('Проверка восстановления','Нет данных','Подтверждение восстановления не предоставлено.');
+  line('Последняя успешная резервная копия','Нет доступных данных','Офлайн-копирование не записывает в этот API дату и результат успешного бэкапа.');
+  line('Последняя проверка восстановления','Нет доступных данных','Нет отдельного подтверждения проверенного восстановления из резервной копии. Успешный бэкап не доказывает восстановление.');
   line('Активные учётные записи',String(d.accounts.filter(x=>x.account?.state==='active').length),'По доступному реестру.','lc9.admin.accounts');
   grid.append(queue,health);
   const links=panel('Быстрые переходы');links.classList.add('dash-panel');const bar=el('div','','admin-links');
