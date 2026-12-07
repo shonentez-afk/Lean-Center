@@ -6,7 +6,8 @@ import {LEADERSHIP_PERMISSION,leadershipSpec,leadershipPolicy,leadershipManagePo
 import {shiftBasisRecord,safeShiftPolicy} from './lc9-shift-grants.mjs';
 import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
-import {trainingAssignmentResource} from './read-policy.mjs';
+import {trainingAssignmentResource,assessmentResource} from './read-policy.mjs';
+import {matrixData} from '../../src/modules/training/domain.js';
 import {activityAssignments,trainingActivity,completedOn} from './training-activity.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
 import {isRequestedWorkingGrant} from './lc9-access-requests.mjs';
@@ -119,6 +120,67 @@ function activitySlice(db,c,f,cohort,accepted,complete){
  if(!d)return {...base,items:null};
  return {...base,items:d.items.map(x=>({...records.get(x.id),values:Object.fromEntries(activityMeasures.map(m=>[m.key,x.values[m.key]]))}))};
 }
+function shiftCompetency(db,c,cohort,binding,people,member){
+ const {unit_id,shift_id,unit,label}=cohort,day=c.day;
+ const operations=new Set(rows(db,'SELECT id FROM operation WHERE unit_id=? AND archived=0',[unit_id]).map(x=>x.id));
+ const persons=new Map(people.map(p=>[p.person_id,p]));
+ const native=matrixData(db,day,{personIds:new Set(persons.keys()),skillFilter:k=>!k.operation_id||operations.has(k.operation_id)});
+ const trainingCache=new Map(),factCache=new Map();
+ const localTraining=(id,person)=>{
+  const key=id+':'+person;if(trainingCache.has(key))return trainingCache.get(key);
+  const t=one(db,'SELECT * FROM training_assignment WHERE id=?',[id]);
+  const revision=t?.sop_revision_id&&one(db,"SELECT r.id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=? AND d.operation_id=? AND d.kind='sop' AND d.archived=0",[t.sop_revision_id,t.operation_id]);
+  const enrollment=t?.enrollment_id&&one(db,'SELECT trainee_id FROM training_enrollment WHERE id=?',[t.enrollment_id]);
+  const ok=!!t&&t.trainee_id===person&&operations.has(t.operation_id)&&!!revision&&(!t.enrollment_id||enrollment?.trainee_id===person)&&!!member(person,t.assigned_on)&&(!t.shift_id||t.shift_id===shift_id)&&!!t.source_sha256&&allLocal(trainingAssignmentResource(db,t.id,day),unit_id);
+  trainingCache.set(key,ok);return ok;
+ };
+ const factAllowed=(fact,person)=>{
+  if(!fact||!member(person,fact.assessed_at?.slice(0,10)))return false;
+  const key=fact.session_id+':'+person;if(factCache.has(key))return factCache.get(key);
+  const session=one(db,'SELECT * FROM assessment_session WHERE id=?',[fact.session_id]);
+  const ok=!!session&&session.person_id===person&&(!session.assignment_id||localTraining(session.assignment_id,person))&&allLocal(assessmentResource(db,session,day),unit_id);
+  factCache.set(key,ok);return ok;
+ };
+ const cells=[],proof=new Map(),scopeText=label+' · '+unit;
+ for(const p of native.people)for(const skill of native.skills){
+  const cell=native.cells.get(p.id+':'+skill.id);if(!cell)continue;
+  const goal=cell.goal,visible=factAllowed(cell.fact,p.id);
+  const comparable=visible&&cell.valid&&cell.revisionCurrent&&cell.same;
+  const adm=cell.admission?.record,admissionVisible=!!adm&&adm.person_id===p.id&&adm.operation_id===skill.operation_id&&!!member(p.id,adm.decided_on)&&localTraining(adm.assignment_id,p.id);
+  const admission=admissionVisible?cell.admission.status:null;
+  const qualified=!!(visible&&cell.valid&&cell.revisionCurrent&&(!skill.operation_id||admissionVisible&&cell.admission.current&&adm.revision_id===cell.fact.standard_revision_id));
+  proof.set(p.id+':'+skill.id,{fact:visible&&cell.valid&&cell.revisionCurrent?cell.fact:null,qualified,admission});
+  if(!goal&&!visible)continue;
+  const actual=comparable?cell.fact.level:null,target=goal?.required_level??null;
+  const state=target===null?'no_assignment':actual===null?'no_fact':actual<target?'gap':'fact';
+  cells.push({key:p.id+':'+skill.id,label:skill.name,person:persons.get(p.id)?.display_name,person_id:p.id,unit_id,unit,date:null,status:state,
+   skill_id:skill.id,person_code:p.employee_code,actual,target,admission,detail:scopeText+' · факт '+(actual??'—')+' / цель '+(target??'—')+' · допуск: '+(admission??'Нет подтверждённых данных'),route:null});
+ }
+ const required=cells.filter(x=>x.target!==null),gaps=required.filter(x=>x.status==='gap').length,unconfirmed=required.filter(x=>x.status==='no_fact').length;
+ const summary={key:binding.id,label,unit_id,unit,person:null,date:null,status:!required.length?'no_assignment':gaps?'gap':unconfirmed?'no_fact':'fact',
+  people:people.length,required:required.length,met:required.filter(x=>x.status==='fact').length,gaps,unconfirmed,
+  detail:'Сотрудников: '+people.length+' · целей: '+required.length+' · достигнуто: '+required.filter(x=>x.status==='fact').length+' · дефицит: '+gaps+' · без сопоставимого факта: '+unconfirmed,
+  source:{type:'shift_matrix',id:binding.id},route:null};
+ const code=one(db,'SELECT code FROM work_shift WHERE id=? AND archived=0',[shift_id])?.code;
+ const coverage=[],evidence=[];
+ // Only a published requirement for this exact shift is a minimum staffing
+ // criterion. Unit-wide requirements are not arbitrarily split by shifts.
+ if(code)for(const r of rows(db,'SELECT * FROM coverage_requirement WHERE unit_id=? AND shift_code=? ORDER BY skill_id,id',[unit_id,code])){
+  const skill=native.skills.find(s=>s.id===r.skill_id);if(!skill)continue;
+  const workerRows=native.people.map(p=>{
+   const v=proof.get(p.id+':'+skill.id),fact=v?.fact,actual=fact?.scale_id===r.scale_id?fact.level:null;
+   const meets=actual!==null&&actual>=r.required_level,qualified=meets&&v.qualified;
+   return {key:p.id+':'+r.id,label:skill.name,person:persons.get(p.id)?.display_name,person_id:p.id,unit_id,unit,date:null,status:qualified?'fact':actual===null?'no_fact':'gap',actual,target:r.required_level,admission:v?.admission??null,meets,qualified,
+    detail:scopeText+' · оценка '+(actual??'—')+' / требование '+r.required_level+' · '+(qualified?'Подтверждённое основание':actual===null?'Нет сопоставимого факта':meets?'Не подтверждён действующий допуск':'Уровень ниже требования'),route:null};
+  });
+  const competent=workerRows.filter(x=>x.meets).length,actual=workerRows.filter(x=>x.qualified).length,unknown=workerRows.filter(x=>x.actual===null).length;
+  coverage.push({key:r.id,label:skill.name+' · '+label,unit_id,unit,person:null,date:null,status:actual>=r.min_people?'fact':unknown?'no_fact':'gap',minimum:r.min_people,competent,qualified:actual,unconfirmed:unknown,
+   detail:'Минимум '+r.min_people+' · подтверждённый уровень '+competent+' · с необходимым допуском '+actual+' · без сопоставимого факта '+unknown+' · подтверждённый резерв '+Math.max(0,actual-r.min_people),
+   source:{type:'shift_coverage',id:r.id},route:null});
+  evidence.push({...section('shift_coverage:'+r.id,'Основания покрытия · '+skill.name+' · '+label,'Действующая норма покрытия этой смены, уровень и допуск проверены отдельно. Это не назначение подмены.',workerRows,['no_fact','gap','fact']),auxiliary:true});
+ }
+ return {summary,cells,coverage,evidence};
+}
 export function leadershipSections(db,c,tree,f){
  const units=new Map(tree.units.filter(x=>!f.unit_id||f.unit_id===x.id).map(x=>[x.id,x.name])),sections=[];
  const row=(x,sub)=>({key:x.link.id,label:x.subject.display_name,person:x.subject.display_name,person_id:x.subject.person_id,unit_id:x.subject.unit_id,unit:units.get(x.subject.unit_id),date:x.link.valid_to,status:x.grant?'fact':'no_fact',
@@ -177,7 +239,7 @@ export function leadershipSections(db,c,tree,f){
   sections.push(section('production_area_training','Обучение закреплённых областей','Отдельно от сменной аналитики; только полные локальные основания, без личных оценок и заметок.',trainingComplete?areaTraining:null,['no_fact','overdue','fact']));
  }
  sections.push(section('shift_leaders','Мои начальники смен','Явные связи напрямую либо через подтверждённых руководителей в своей ветке. Замещение не подменяет штатное назначение.',tree.shiftHeads.filter(x=>units.has(x.subject.unit_id)).map(x=>row(x,false)),['no_fact','fact']));
- const shifts=[],training=[],members=[];let complete=true;
+ const shifts=[],training=[],members=[],matrixSummary=[],coverageSummary=[];let complete=true,matrixComplete=true;
  for(const group of tree.shifts){
   const scope=group[0].grant.scope;
   if(!units.has(scope.unit_id))continue;
@@ -187,7 +249,7 @@ export function leadershipSections(db,c,tree,f){
   const cohort={kind:'shift',id:binding.id,unit_id:scope.unit_id,shift_id:scope.shift_id,label,unit},accepted=[];let cohortComplete=true;
   if(group.length!==1){
    shifts.push({key:binding.id,label,unit_id:scope.unit_id,unit,person:null,date:binding.valid_to,status:'no_fact',detail:'Несколько действующих штатных начальников в выбранной цепочке; сводка смены ограничена',source:{type:'shift',id:binding.id},route:null});
-   complete=false;sections.push(activitySlice(db,c,f,cohort,[],false));continue;
+   complete=false;matrixComplete=false;sections.push(activitySlice(db,c,f,cohort,[],false));continue;
   }
   const member=(id,on)=>{
    const p=current(db,id,on);
@@ -195,6 +257,12 @@ export function leadershipSections(db,c,tree,f){
   };
   const people=rows(db,'SELECT DISTINCT person_id FROM person_assignment WHERE unit_id=? AND shift_id=? AND valid_from<=? AND coalesce(valid_to,\'9999-12-31\')>=?',[scope.unit_id,scope.shift_id,c.day,c.day]).flatMap(x=>{const p=member(x.person_id,c.day);if(!p)cohortComplete=false;return p?[p]:[]});
   shifts.push({key:binding.id,label,unit_id:scope.unit_id,unit,person:group[0].subject.display_name,date:binding.valid_to,status:'fact',detail:'Подтверждённая смена · сотрудников: '+people.length,source:{type:'shift',id:binding.id},route:null});
+  if(cohortComplete){
+   const matrix=shiftCompetency(db,c,cohort,binding,people,member);
+   matrixSummary.push(matrix.summary);coverageSummary.push(...matrix.coverage);
+   sections.push({...section('shift_matrix:'+binding.id,'Матрица компетенций · '+label+' · '+unit,'Текущий состав точной закреплённой смены. Сопоставимые факты, цели и допуски раздельно; скрытый факт не ноль.',matrix.cells,['no_assignment','no_fact','gap','fact']),auxiliary:true});
+   sections.push(...matrix.evidence);
+  }else matrixComplete=false;
   const candidate=activityAssignments(db,'o.unit_id=?',[scope.unit_id]);
   for(const p of people){
    const records=candidate.filter(t=>t.trainee_id===p.person_id&&t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to])));
@@ -221,5 +289,7 @@ export function leadershipSections(db,c,tree,f){
  sections.push(section('managed_shifts','Закреплённые смены','Только штатные сменные гранты подтверждённых подчинённых, один источник на смену. Не все смены подразделения.',shifts,['no_fact','fact']));
  sections.push(section('shift_staff','Сотрудники закреплённых смен','Текущая и датированная принадлежность к той же смене; отсутствие назначения только в выбранном срезе, не отсутствие навыка.',complete?members:null,['no_assignment','no_fact','overdue','fact']));
  sections.push(section('shift_training','Обучение по СОП в закреплённых сменах','Текущие открытые назначения и завершённые с основанием в периоде. Только точные источники, без личных оценок, заметок, подписей и чужих смен.',complete?training:null,['no_fact','overdue','fact']));
+ sections.push(section('shift_matrix_summary','Свод матриц закреплённых смен','Цели и факты текущего состава по каждой подтверждённой смене. Участки 5/2 не включены, смены не суммируются с подразделениями.',matrixComplete?matrixSummary:null,['no_assignment','no_fact','gap','fact']));
+ sections.push(section('shift_coverage','Квалификационное покрытие и резерв подмены','Только зарегистрированные минимумы покрытия для точной смены. Подтверждённый резерв не означает назначенного или доступного по графику заместителя. Если норм нет, готовность не вычисляется.',matrixComplete?coverageSummary:null,['no_fact','gap','fact']));
  return sections;
 }

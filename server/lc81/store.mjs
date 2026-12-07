@@ -25,7 +25,7 @@ import {createDb,openDb,verifyDb,canonical,applyEvent,one,rows,uuid,tx,bytesOf,m
 import {createCleanLc9Schema,checkCleanLc9Schema,isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,validPassword} from './credentials.mjs';
 import {workspaceActions} from './workspace-access.mjs';
-import {nativeNavigationPlan,dashboardAssignments} from './lc9-navigation.mjs';
+import {nativeNavigationPlan,dashboardAssignments,nativeScopedViews} from './lc9-navigation.mjs';
 import {nativeMenusFor,nativeMenuCatalog,publishNativeMenu} from './lc9-native-menu-store.mjs';
 import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
@@ -174,9 +174,13 @@ function sessionView(db,a,withWorkspace=true){
  const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
  if(isCleanLc9(db)){
   const grants=liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind}));
-  const nav=nativeNavigationPlan({grants,available:workspace_actions,permissions:view.permissions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus:nativeMenusFor(db,grants.map(g=>g.code))});
-  const settings=dashboardSettings(db,a.id);
-  view.lc9_navigation={...nav,dashboard_settings:settings,dashboard_assignments:dashboardAssignments(nav.contexts,settings)};
+  const roleMenus=nativeMenusFor(db,grants.map(g=>g.code));
+  const nav=nativeNavigationPlan({grants,available:workspace_actions,permissions:view.permissions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus});
+  const settings=dashboardSettings(db,a.id),assignments=dashboardAssignments(nav.contexts,settings),scoped_views=nativeScopedViews(nav,assignments,roleMenus,lc9_menu||[]);
+  for(const x of scoped_views){workspace_actions.push(x.action);nav.menu.push({action:x.action,group:'Рабочие разделы',place:x.place});}
+  for(const context of nav.contexts)for(const x of scoped_views)if(context.start===x.base&&assignments[x.base]?.areas.includes(context.grant_id))context.actions.push(x.action);
+  workspace_actions.sort();
+  view.lc9_navigation={...nav,scoped_views,dashboard_settings:settings,dashboard_assignments:assignments};
  }
  const stamp=createHash('sha256').update(JSON.stringify([a.id,a.credential_revision,d,view.permissions,effective,epoch,currentEmployment,lc9_menu,...(view.lc9_navigation?[view.lc9_navigation]:[]),view.first_setup??null,view.role_dashboards?.filter(x=>x.leadership).map(x=>[x.grant_id,x.scope_revision])??[]])).digest('hex');
  return {...view,notifications_enabled:!firstSetupPending(db)&&notificationsEnabled()&&!!approval.personId,workspace_actions,lc9_menu,access_stamp:stamp};

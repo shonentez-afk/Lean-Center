@@ -82,6 +82,43 @@ try{
    assert(checks.some(x=>x.availability==='available'&&x.facts>0),'At least one permitted real L1 date must be independently verified');
    await fs.writeFile(path.join(dir,'ux7f-trainer-watch-readback.json'),JSON.stringify(checks,null,2)+'\n');
    console.log('LC9_UX7F_TRAINER_WATCH_INDEPENDENT_ANNUAL_READBACK_OK',checks.length);
+   const competencyChecks=[];
+   for(const x of cases.filter(x=>['PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].includes(x.profile))){
+    const a=auth(x.login),opts=store.roleDashboardOptions(...a.args),choice=opts.choices.find(v=>v.profile==='LC81_TWI_'+x.profile);
+    assert(choice);
+    const scope={grant_id:choice.grant_id,unit_id:'',from:'2026-12-01',to:'2026-12-02'},view=store.roleDashboardView(...a.args,scope);
+    const matrix=view.sections.find(s=>s.id==='shift_matrix_summary'),coverage=view.sections.find(s=>s.id==='shift_coverage');
+    assert(matrix&&coverage);
+    const collect=(section,scopeFilter=scope)=>{
+     let offset=0,result=[],total;
+     do{const page=store.roleDashboardEvidence(...a.args,scopeFilter,section,'','',offset);total=page.total;result.push(...page.items);offset+=page.limit;}while(offset<total);
+     assert.equal(result.length,total);assert.equal(new Set(result.map(r=>r.key)).size,result.length);return result;
+    };
+    if(matrix.availability==='restricted'){assert.equal(matrix.total,null);continue}
+    const summaries=collect(matrix.id),covered=collect(coverage.id);
+    assert.equal(matrix.total,summaries.length);assert.equal(coverage.total,covered.length);
+    for(const row of summaries){
+     const binding=sqlOne(db,'SELECT * FROM lc9_shift_unit WHERE id=?',[row.source.id]);assert(binding&&binding.unit_id===row.unit_id&&choice.units.some(u=>u.id===binding.unit_id));
+     const members=sqlRows(db,"SELECT DISTINCT a.person_id FROM person_assignment a JOIN person p ON p.id=a.person_id JOIN lc9_work_regime r ON r.employment_id=a.id WHERE a.unit_id=? AND a.shift_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND p.archived=0 AND r.mode='shift'",[binding.unit_id,binding.shift_id,view.day,view.day]);
+     const memberIds=new Set(members.map(p=>p.person_id)),cells=collect('shift_matrix:'+binding.id),required=cells.filter(r=>r.target!==null);
+     assert.equal(row.people,memberIds.size);assert(cells.every(r=>memberIds.has(r.person_id)&&r.unit_id===binding.unit_id&&r.route===null));
+     assert.equal(row.required,required.length);assert.equal(row.met,required.filter(r=>r.actual!==null&&r.actual>=r.target).length);assert.equal(row.gaps,required.filter(r=>r.actual!==null&&r.actual<r.target).length);assert.equal(row.unconfirmed,required.filter(r=>r.actual===null).length);
+     assert.equal(row.required,row.met+row.gaps+row.unconfirmed);
+     const outside=choice.units.find(u=>u.id!==binding.unit_id);
+     if(outside)assert.throws(()=>collect('shift_matrix:'+binding.id,{...scope,unit_id:outside.id}),e=>e.status===404);
+    }
+    for(const row of covered){
+     const req=sqlOne(db,'SELECT * FROM coverage_requirement WHERE id=?',[row.source.id]),evidence=collect('shift_coverage:'+row.source.id);
+     assert(req&&req.unit_id===row.unit_id&&req.shift_code);
+     assert.equal(row.minimum,req.min_people);assert.equal(row.competent,evidence.filter(r=>r.meets).length);assert.equal(row.qualified,evidence.filter(r=>r.qualified).length);assert.equal(row.unconfirmed,evidence.filter(r=>r.actual===null).length);assert(row.qualified<=row.competent);
+    }
+    const foreign=sqlRows(db,'SELECT id FROM lc9_shift_unit').find(b=>!summaries.some(s=>s.source.id===b.id));
+    if(foreign)assert.throws(()=>collect('shift_matrix:'+foreign.id),e=>e.status===404);
+    competencyChecks.push({profile:x.profile,shifts:summaries.length,requirements:covered.length,cells:summaries.reduce((n,x)=>n+x.required,0)});
+   }
+   assert(competencyChecks.some(x=>x.shifts>0),'Need actual confirmed shift matrix evidence');
+   await fs.writeFile(path.join(dir,'ux12-scoped-competency-readback.json'),JSON.stringify(competencyChecks,null,2)+'\n');
+   console.log('LC9_UX12_SCOPED_SHIFT_MATRIX_COVERAGE_READBACK_OK',competencyChecks.length);
   }finally{db.close()}
  }
  const trainer=auth('demo.trainer-production'),owner=auth('demo.shop-01'),foreign=auth('demo.shop-04'),outsider=auth('demo.mech-01');

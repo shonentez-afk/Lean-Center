@@ -1,7 +1,7 @@
 import {automaticPushLabel} from '../server/lc81/push-ui.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan,dashboardAssignments} from '../server/lc81/lc9-navigation.mjs';
+import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan,dashboardAssignments,nativeScopedViews} from '../server/lc81/lc9-navigation.mjs';
 test('LC9 target profiles have distinct starts, no duplicated sections and no legacy workflow',()=>{
  assert.equal(Object.keys(LC9_PROFILES).length,14);
  for(const p of Object.values(LC9_PROFILES)){
@@ -219,4 +219,21 @@ test('UX-11 safety head combined with line manager keeps the exact safety dashbo
  assert.equal(dashboardAssignments([a,b])['center.read'].grant_id,'safety');
  assert.equal(dashboardAssignments([a,b],{rev:1,grants:{'center.read':'line'}})['center.read'].grant_id,'line');
  assert.equal(dashboardAssignments([a,b],{rev:2,grants:{'center.read':'revoked'}})['center.read'].status,'unavailable');
+});
+
+test('UX-12 narrow work views are presentation-only, scoped to assigned live cabinet',()=>{
+ const shift={start:'lc9.shift.read',menu:[{action:'lc9.shift.read',place:'main'},{action:'calendar.read',place:'main'},{action:'matrix.read',place:'hidden'}]};
+ const a={'lc9.shift.read':{grant_id:'s',profile:'LC81_TWI_SHIFT_HEAD',areas:['s']}};
+ const views=nativeScopedViews(shift,a);
+ assert.deepEqual(views.map(x=>x.view),['calendar','people','training','matrix','tasks','analytics']);
+ assert.equal(views[0].place,'hidden');assert.equal(views[0].context,'calendar.read');
+ assert.equal(views.find(x=>x.view==='matrix').place,'main');
+ assert(views.every(x=>x.base==='lc9.shift.read'&&x.action.startsWith('lc9.shift.view.')));
+ assert.deepEqual(nativeScopedViews(shift,{}),[]);
+ assert.deepEqual(nativeScopedViews(shift,a,{'LC81_TWI_SHIFT_HEAD':[]}),[]);
+ const leader={start:'lc9.leadership.read',menu:[{action:'lc9.leadership.read',place:'main'}]};
+ for(const [role,wanted] of [['PRODUCTION_HEAD',['calendar','shifts','units','tasks','analytics']],['PRODUCTION_DIRECTOR',['calendar','leaders','units','tasks','analytics']],['COMMERCIAL_DIRECTOR',['calendar','shifts','units','tasks','analytics']]]){
+  const v=nativeScopedViews(leader,{'lc9.leadership.read':{grant_id:'l',profile:'LC81_TWI_'+role,areas:['l']}});
+  assert.deepEqual(v.map(x=>x.view),wanted);assert(v.every(x=>x.base==='lc9.leadership.read'&&x.place==='main'));
+ }
 });

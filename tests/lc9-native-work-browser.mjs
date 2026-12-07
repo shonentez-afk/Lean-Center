@@ -2158,6 +2158,42 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' calendar overflow');await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'calendar-'+tag+'.png'),animations:'disabled'});report.calendar.push({profile:x.profile,width,event_count:d.items.length,busiest:busiest?.[1].length??0});await save();
       }
      }
+     if(['SHIFT_HEAD','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].includes(x.profile)){
+      const expectedViews=u.lc9_navigation.scoped_views||[];
+      const visible=expectedViews.filter(v=>v.place==='main');
+      assert(visible.length>0,tag+' Missing default narrow leadership/shift pages');
+      // Return to the primary account cabinet if the earlier dashboard
+      // acceptance selected an exact secondary context.
+      const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
+      await showNav();
+      const picker=nav.locator('#lc9-workspace-choice');
+      if(await picker.count()&&await picker.inputValue()){await picker.selectOption('');await nav.getByRole('button',{name:'Открыть пространство',exact:true}).click();await ready(page);}
+      for(const meta of visible){
+       await showNav();
+       const link=nav.locator('[data-action="'+meta.action+'"]');assert.equal(await link.count(),1,tag+' '+meta.action);
+       const assignment=u.lc9_navigation.dashboard_assignments[meta.base],endpoint=meta.base==='lc9.shift.read'?'lc9/shift-workspace':'center/role-view';
+       const [opened]=await Promise.all([wait(page,endpoint,'GET',{grant_id:assignment.grant_id}),link.click()]);const d=await checked(opened);
+       assert.equal(meta.base==='lc9.shift.read'?d.scope.grant_id:d.choice.grant_id,assignment.grant_id);
+       await content.locator('[data-scoped-work-view="'+meta.view+'"]').waitFor();await ready(page);
+       assert.equal(await nav.locator('[data-action="'+meta.action+'"][aria-current="page"]').count(),1);
+       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' narrow '+meta.view+' overflow');
+       if(meta.view==='shifts'&&meta.base==='lc9.leadership.read'){
+        const summary=d.sections.find(s=>s.id==='shift_matrix_summary');
+        if(summary?.availability==='available'&&summary.total){
+         const block=content.locator('[data-lc9-role-section="shift_matrix_summary"]');
+         const [read]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:assignment.grant_id,section:'shift_matrix_summary'}),block.getByRole('button',{name:'Все записи · '+summary.total,exact:true}).click()]);const e=await checked(read);assert.equal(e.total,summary.total);
+         const row=content.locator('[data-lc9-role-evidence="shift_matrix_summary"] tr').filter({has:page.locator('[data-lc9-role-record="'+e.items[0].key+'"]')});
+         const section='shift_matrix:'+e.items[0].source.id;
+         const [matrixRead]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:assignment.grant_id,section}),row.getByRole('button',{name:'Открыть матрицу смены',exact:true}).click()]);const m=await checked(matrixRead);assert.equal(m.section,section);
+         if(m.items.length){await content.locator('[data-scoped-competency-evidence="'+section+'"]').waitFor();assert.equal(await content.locator('[data-scoped-competency-evidence="'+section+'"] tbody tr').count(),m.items.length);
+          const [back]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:assignment.grant_id,section:'shift_matrix_summary'}),content.getByRole('button',{name:'← Назад к своду',exact:true}).click()]);assert.equal((await checked(back)).total,e.total);}
+         await ready(page);
+        }
+       }
+       if(meta.view==='matrix'||meta.view==='shifts'||meta.view==='analytics'){await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux12-'+tag+'-'+meta.view+'.png'),animations:'disabled'});}
+      }
+      console.log('LC9_UX12_SCOPED_WORK_VIEWS_OK',tag,visible.length);
+     }
      console.log('LC9_UX1_ANNUAL_SCREEN_OK',x.profile,width,(x.transferred||['SHIFT_HEAD','REFERENCE_ADMIN','ACCESS_ADMIN'].includes(x.profile))?'transferred-candidate':'baseline-only');
     }catch(e){report.issues.push({profile:x.profile,width,error:String(e?.message||e).replaceAll(x.password,'[REDACTED]').slice(0,250)});await save();throw Error('UX annual layout failed: '+tag+'; '+report.issues.at(-1).error)}
     finally{await ctx.close()}

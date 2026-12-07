@@ -443,7 +443,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  const metricTable=(metrics,show)=>table(['Показатель','Значение','Основание','Действия'],metrics.map(m=>[m.label,metricText(m),basis[m.basis]||m.basis,m.availability==='restricted'?'—':button('Раскрыть расчёт',()=>show(m.id))]));
  // This workspace uses a selected leadership grant, not the combined
  // account permissions. Each change is revalidated by its dedicated route.
- async function leadershipEditor(host,grantId,afterChange,offset=0){
+ async function leadershipEditor(host,grantId,afterChange,offset=0,mode='all'){
   const d=await api(query('lc9/leadership-management',{grant_id:grantId,offset})),n=panel('Управление подчинёнными и поручениями',el('p',d.role+' · '+d.day+' · начало новых связей сегодня. Последний день включительно.'));
   n.dataset.lc9LeadershipManagement='1';
   const base=(command,fields)=>({grant_id:grantId,command,...fields});
@@ -473,8 +473,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   links.append(d.links.length?table(['Подчинённый','Подразделение','Смена','Состояние доступа','Срок','Действие'],d.links.map(x=>[x.name,x.unit,x.shift,x.confirmed?'Подтверждён':'Нет действующего доступа',x.valid_from+' — '+(x.valid_to||'без даты'),x.can_close?button('Завершить',()=>{if(discard())close(x,'close_direct')}):'—'])):empty('Нет прямых связей.'));
   const candidateLabels=d.candidates.map(x=>({...x,label:x.name+' · '+x.unit+(x.shift?' · '+x.shift:'')}));
   links.append(panel('Закрепить подчинённого',el('p','Выбираются только уже выданные штатные полномочия своей ветки, без чужих или занятых кадровых связей.','muted'),dated(d.subordinate_role,candidateLabels,'candidate',x=>({employment_id:x.employment_id,subject_grant_id:x.grant_id}),'assign_direct','Закрепить подчинённого','Прямая связь зарегистрирована')));
-  n.append(links);
-  if(d.can_substitute){
+  if(mode!=='tasks')n.append(links);
+  if(mode!=='tasks'&&d.can_substitute){
    const sub=panel('Временное замещение начальников смен',el('p','План замещения не выдаёт права. Для работы в замещаемой смене требуется отдельный запрос и независимое подтверждение администратора доступа.','muted'));
    sub.append(d.substitutions.current.length?table(['Основной начальник','Замещающий','До','Доступ','Действие'],d.substitutions.current.map(x=>[x.primary,x.replacement,x.valid_to,x.effective?'Подтверждён':'Требуется отдельный доступ',x.can_close?button('Сократить срок',()=>{if(discard())close(x,'close_substitute')}):'—'])):empty('Нет действующих или будущих замещений.'));
    sub.append(dated('Кого кем замещать',d.substitutions.pairs,'replacement',x=>({primary_employment_id:x.primary_employment_id,primary_grant_id:x.primary_grant_id,replacement_employment_id:x.replacement_employment_id,replacement_grant_id:x.replacement_grant_id}),'assign_substitute','Запланировать замещение','Замещение запланировано. Права не выданы'));
@@ -528,10 +528,10 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   taskPanel.append(el('p','Доступно записей: '+d.tasks.total+(d.tasks.restricted?' · часть источников вне текущей цепочки, полная сводка недоступна':'')));
   taskPanel.append(d.tasks.items.length?table(['Поручение','Исполнитель','Срок','Состояние','Действие'],d.tasks.items.map(x=>[x.title,x.owner,x.due_on,x.result_review?.label||state[x.state]||x.state,button('Карточка поручения',()=>{if(discard())taskDetail(x)})])):empty('Нет доступных поручений.'));
   const paging=el('div',undefined,'row');
-  if(offset>0)paging.append(button('Предыдущие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,Math.max(0,offset-d.tasks.limit))}));
-  if(offset+d.tasks.limit<d.tasks.total)paging.append(button('Следующие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,offset+d.tasks.limit)}));
+  if(offset>0)paging.append(button('Предыдущие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,Math.max(0,offset-d.tasks.limit),mode)}));
+  if(offset+d.tasks.limit<d.tasks.total)paging.append(button('Следующие поручения',()=>{if(discard())return leadershipEditor(host,grantId,afterChange,offset+d.tasks.limit,mode)}));
   taskPanel.append(paging);
-  n.append(taskPanel,detail);hostSet(host,n);
+  if(mode!=='people')n.append(taskPanel);n.append(detail);hostSet(host,n);
  }
  // UX-1a. Transferred from 01-dashboard-original/preview/index.html:
  // dashPanel, dashFigure, dashLine and compact-main/primary/side.
@@ -549,7 +549,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  };
  // Original palette; translate server statuses, never infer a deadline
  // from a missing fact. A neutral unconfirmed state is not a warning.
- const dashStatuses={fact:'#247d69',effective:'#247d69',verified:'#247d69',open:'#527fa2',planned:'#527fa2',in_progress:'#527fa2',overdue:'#bd443c',draft:'#8a99ad',review:'#b38439',approved:'#8868a9',implemented:'#477f9d',ineffective:'#cc724a',unavailable:'#a7b3c2',no_assignment:'#a7b3c2',no_fact:'#8294a8',unconfirmed:'#a7b3c2',remaining:'#8294a8',cancelled:'#a7b3c2'};
+ const dashStatuses={gap:'#cc724a',fact:'#247d69',effective:'#247d69',verified:'#247d69',open:'#527fa2',planned:'#527fa2',in_progress:'#527fa2',overdue:'#bd443c',draft:'#8a99ad',review:'#b38439',approved:'#8868a9',implemented:'#477f9d',ineffective:'#cc724a',unavailable:'#a7b3c2',no_assignment:'#a7b3c2',no_fact:'#8294a8',unconfirmed:'#a7b3c2',remaining:'#8294a8',cancelled:'#a7b3c2'};
  function dashFigure(host,section,open){
   const scopes=section.unit_breakdown;if(!scopes?.length)return;
   const leg=el('div','','dash-legend');
@@ -576,7 +576,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(section.total&&!section.unit_breakdown?.length)line.append(track);else if(!section.total)list.append(el('span','Нет записей','dash-eyebrow'));
   line.append(list);host.append(line);return line;
  }
- async function roleDashboard(mode='dashboard',fixedGrantId=null,assignment=null){
+ async function roleDashboard(mode='dashboard',fixedGrantId=null,assignment=null,viewKey=null){
   const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
   const selected=choices.find(x=>x.grant_id===(fixedGrantId||assignment?.grant_id));
   if(!selected)return panel('Кабинет не настроен',empty(assignment?.status==='requires_admin'?'Назначены разные рабочие роли для этого раздела. Администратор должен установить основной кабинет в настройках учётной записи.':assignment?.status==='unavailable'||fixedGrantId?'Назначенный кабинет больше недоступен. Обратитесь к администратору.':'Нет действующего полномочия для этого рабочего раздела.'));
@@ -590,7 +590,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const data=await api(query('center/role-view',s));if(token!==serial)return;
    const source=el('div'),detail=el('div'),cards=el('div',undefined,'compact-main'),sections=data.sections.filter(x=>(mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id))&&(data.choice.profile!=='LC81_TWI_DIRECTOR'||x.id!=='approvals'));
    const by=new Map(sections.map(x=>[x.id,x]));
-   const title=mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):(dashboardTitles[data.choice.profile]||data.choice.title);
+   const narrowTitles={calendar:'Календарь сроков',leaders:'Руководители производства',shifts:'Закреплённые смены',units:'Подразделения',tasks:'Задачи руководителя',analytics:'Аналитика TWI по закреплённым областям'};
+   const title=viewKey?narrowTitles[viewKey]||data.choice.title:mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):(dashboardTitles[data.choice.profile]||data.choice.title);
    const view=el('section',undefined,'lc9-ux-dashboard-content');view.dataset.lc9RoleDashboard='1';
    view.dataset.dashRole=data.choice.profile;view.dataset.dashGrant=data.choice.grant_id;
    heroTitle.textContent=title;
@@ -656,8 +657,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       detail.replaceChildren(empty('Проверка доступа к источнику…'));
       const current=await recheck(r,x=>x.source?.type===r.source.type&&x.source?.id===r.source.id&&!x.route);
       if(!current)return;
+      if(['shift_matrix','shift_coverage'].includes(current.source.type)){await show(current.source.type+':'+current.source.id);return}
       hostSet(detail,panel('Основание показателя',el('p',current.label),el('p',current.detail),...(Object.hasOwn(current,'contribution')?[el('p','Вклад в показатель: '+fmt(current.contribution))]:[]),el('p',({reporting:'Связь подчинённости',area_grant:'Отдельное полномочие области',sop:'Действующая редакция СОП',shift:'Закрепление смены',employment:'Кадровое назначение',training:'Назначение обучения',task:'Поручение'}[current.source.type]||'Запись')+' · '+current.source.id,'muted')));
-     };if(r.key===focusKey)focused=openSource;action.append(button('Исходная запись',openSource));}
+     };if(r.key===focusKey)focused=openSource;action.append(button(r.source.type==='shift_matrix'?'Открыть матрицу смены':r.source.type==='shift_coverage'?'Проверить покрытие':'Исходная запись',openSource));}
      if(r.plan_route&&!sameEvidenceRoute(r.plan_route,r.route))action.append(exactLink(r,'plan_route','Открыть назначение'));
      if(id==='instructors'){
       for(const b of [showPerson('training',r.person_id,'Назначения ('+(r.assignments??'—')+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
@@ -670,12 +672,40 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      const money=(x,c)=>(x/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+c;
      n.append(table(['Запись','Валовой эффект','Затраты','Чистый эффект'],v.items.map(r=>[r.label,money(r.gross_minor,r.currency),money(r.cost_minor,r.currency),money(r.amount_minor,r.currency)])));
     }
-    n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
+    if((id.startsWith('shift_matrix:')||id.startsWith('shift_coverage:'))&&v.items.length){
+     const rows=v.items.map(r=>[r.person,r.label,r.actual??'—',r.target??'—',r.admission??'Нет подтверждённых данных',r.status_label]);
+     n.dataset.scopedCompetencyEvidence=id;
+     n.append(table(['Сотрудник','Компетенция','Факт','Цель / требование','Допуск','Состояние'],rows,{wide:true}),button('← Назад к своду',()=>show(id.startsWith('shift_matrix:')?'shift_matrix_summary':'shift_coverage')));
+    }else n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
     const paging=el('div',undefined,'row');
     if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit),unitFilter)));
     if(v.offset+v.limit<v.total)paging.append(button('Следующие записи',()=>show(id,status,personId,offset+v.limit,unitFilter)));
     n.append(paging);source.replaceChildren(n);detail.replaceChildren();if(source.isConnected)source.scrollIntoView({block:'nearest'});
     if(focusKey){if(focused)await focused();else if(!v.items.some(r=>r.key===focusKey))invalidate();}
+   }
+   if(mode==='leadership'&&viewKey){
+    root.dataset.scopedWorkView=viewKey;
+    priorityBar.replaceChildren();
+    const primary={calendar:['shift_training','production_area_training','leadership_tasks'],leaders:['production_leaders','production_masters','shift_leaders'],shifts:['managed_shifts','shift_leaders','shift_matrix_summary','shift_coverage'],units:['production_areas','production_area_staff','production_area_sop','commercial_leaders','managed_shifts'],tasks:['leadership_tasks'],analytics:['shift_training','production_area_training','shift_matrix_summary','shift_coverage','trainer_audit_watch']}[viewKey]||[];
+    const sectionsHost=el('div','','compact-bottom');
+    if(viewKey==='units')sectionsHost.append(panel('Закреплённые области',table(['Подразделение'],data.choice.units.filter(x=>!s.unit_id||x.id===s.unit_id).map(x=>[x.name]))));
+    if(viewKey==='calendar')sectionsHost.append(panel('Сроки выбранного периода',el('p','Сроки берутся из закреплённых назначений и поручений; это не общий календарь предприятия. Открытые просроченные записи сохранены.','muted')));
+    for(const id of primary){const section=by.get(id);if(!section)continue;const n=dashPanel(sectionsHost,section.title,section.basis);n.dataset.lc9RoleSection=id;
+     if(section.availability==='restricted'){n.append(empty('Нет полной области чтения источников.'));continue}
+     if(section.unit_breakdown?.length)dashFigure(n,section,show);dashLine(n,section,show);
+     n.append(button('Все записи · '+section.total,()=>show(id),'dash-all'));
+    }
+    if(viewKey==='analytics'&&data.activity?.length){
+     const n=panel('План и факт по сменам и областям');n.dataset.lc9LeadershipActivity='1';
+     const tabs=el('div','','exec-chart-tabs leadership-cohorts'),body=el('div');n.append(tabs,body);
+     const selectCohort=a=>{for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.cohort===a.id));body.replaceChildren(el('h3',a.cohort.label+' · '+a.cohort.unit),el('p',a.basis,'muted'),a.availability==='restricted'?empty('Нет полной выборки'):table(['Показатель','Значение','Основание'],a.metrics.map(m=>[m.label,button(fmt(m.value),()=>show(a.id,m.key),'lc81-number-link'),m.basis])))};
+     for(const a of data.activity){const b=button(a.cohort.label,()=>{if(discard())selectCohort(a)});b.dataset.cohort=a.id;tabs.append(b)}selectCohort(data.activity[0]);sectionsHost.append(n);
+    }
+    const editor=el('div');
+    if(data.choice.can_manage&&['tasks','leaders','shifts'].includes(viewKey))sectionsHost.append(button(viewKey==='tasks'?'Поставить задачу / проверить результат':'Управление подчинёнными и замещением',async()=>{if(discard()&&token===serial)await leadershipEditor(editor,s.grant_id,()=>draw(true),0,viewKey==='tasks'?'tasks':'people')},'primary'),editor);
+    view.append(sectionsHost,source,detail);out.replaceChildren(view);
+    if(reopenLeadership&&editor.isConnected)await leadershipEditor(editor,s.grant_id,()=>draw(true),0,viewKey==='tasks'?'tasks':'people');
+    return;
    }
    // Original executiveKpis, executiveQueue, deadlineTracker, instructorWatch
    // and executiveProgress, adapted to the same authorized evidence endpoint.

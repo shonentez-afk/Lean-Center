@@ -39,7 +39,7 @@ const PROFILES=Object.freeze({
  LC81_TWI_SAFETY_HEAD:profile('Дашборд охраны труда',false,['safety']),
  LC81_TWI_DIRECTOR:profile('Дашборд директора предприятия',false,['director','publish'])
 });
-const STATUS=Object.freeze({unavailable:'Нет данных',no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',director_wait:'На утверждении',publication_wait:'Ожидает ввода',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
+const STATUS=Object.freeze({gap:'Дефицит',unavailable:'Нет данных',no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',director_wait:'На утверждении',publication_wait:'Ожидает ввода',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
 const WORK=['no_assignment','no_fact','overdue','fact'];
 const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
 const route=(type,id)=>({type,id});
@@ -95,7 +95,7 @@ export function roleWorkStatus({assigned=true,fact=false,due_on=null,closed=fals
 }
 export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
 const sec=(id,title,basis,items,states=WORK)=>({id,title,basis,items,states});
-const chartSections=new Set(['sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates','training_plan_cut','training_plan_fact','training_plan_future','audit_plan_cut','audit_plan_fact','audit_plan_future']);
+const chartSections=new Set(['shift_matrix_summary','shift_coverage','sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates','training_plan_cut','training_plan_fact','training_plan_future','audit_plan_cut','audit_plan_fact','audit_plan_future']);
 // Monetary facts stay in minor units until formatting. Never add currencies.
  function moneyGroups(items){
   const groups=new Map();
@@ -106,7 +106,7 @@ const chartSections=new Set(['sop','training','audit','practical','tasks','shift
   }
   return [...groups.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
  }
- const statusLabel=(s,k)=>s.id==='trainer_audit_watch'?({no_fact:'Аудитов ещё не было',fact:'Завершённый аудит'}[k]||STATUS[k]):STATUS[k];
+ const statusLabel=(s,k)=>s.id.startsWith('shift_matrix')?({no_assignment:'Нет цели',no_fact:'Нет сопоставимого факта',gap:'Есть дефицит',fact:'Цель достигнута'}[k]||STATUS[k]):s.id.startsWith('shift_coverage')?({no_fact:'Не все основания подтверждены',gap:'Недостаточно подтверждённых оснований',fact:'Минимум подтверждён'}[k]||STATUS[k]):s.id==='trainer_audit_watch'?({no_fact:'Аудитов ещё не было',fact:'Завершённый аудит'}[k]||STATUS[k]):STATUS[k];
  const counts=(s,items)=>s.states.map(k=>({key:k,label:statusLabel(s,k),count:items===null?null:items.filter(x=>x.status===k).length}));
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};

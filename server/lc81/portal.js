@@ -30,7 +30,8 @@ let authGeneration=0,statusVersion=0,accessCheck=null,accessRefreshPending=false
 // login action that would be silently ignored while that probe is busy.
 let loginBootstrapDone=false;
 let navigationStarted=false,historyReplay=false,navAccount=null,navOpen=new Map(),activeWorkspace='';
-const assignedDashboard=(route,a=user)=>a?.lc9_navigation?.dashboard_assignments?.[route]??null;
+const scopedView=(route,a=user)=>a?.lc9_navigation?.scoped_views?.find(x=>x.action===route)||null;
+const assignedDashboard=(route,a=user)=>a?.lc9_navigation?.dashboard_assignments?.[scopedView(route,a)?.base||route]??null;
 const rawScopedWorkspace=()=>activeWorkspace?(user?.lc9_navigation?.contexts||[]).find(x=>x.grant_id===activeWorkspace)||null:null;
 const scopedWorkspace=(route=page)=>{const x=rawScopedWorkspace();return x&&x.actions.includes(route)&&assignedDashboard(route)?.areas.includes(x.grant_id)?x:null};
 let noticeCounterFetch=null,noticeCounterAt=0;
@@ -39,6 +40,7 @@ const adminPages=Object.freeze({admin:'Начало работы','admin.enterpr
 const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const directorSopView=()=>!!user?.permissions?.includes('sop.approval.director')&&!['safety','engineering','twi'].some(k=>user.permissions.includes('sop.approval.'+k));
 const titleFor=key=>{
+ if(scopedView(key))return scopedView(key).label;
  if(user?.lc9){
   if(user.lc9_navigation&&key==='task.read')return 'Задачи';
   if(user.lc9_navigation&&key==='person.read_directory')return 'Сотрудники';
@@ -1072,7 +1074,7 @@ function buildNav(){
  if(activeWorkspace&&!context)page='';
  else if(context&&(!context.actions.includes(page)||!assignedDashboard(page)?.areas.includes(context.grant_id))){activeWorkspace='';context=null}
  const assignment=assignedDashboard(page||landingPage(user)),contexts=allContexts.filter(x=>assignment?.areas.includes(x.grant_id));
- nav.replaceChildren();const available=new Set((user.workspace_actions||[]).filter(k=>(k==='admin'&&user.admin||Object.hasOwn(actions,k))&&(!activeWorkspace||context?.actions.includes(k)&&assignedDashboard(k)?.areas.includes(activeWorkspace))));
+ nav.replaceChildren();const available=new Set((user.workspace_actions||[]).filter(k=>(k==='admin'&&user.admin||Object.hasOwn(actions,k)||scopedView(k))&&(!activeWorkspace||context?.actions.includes(k)&&assignedDashboard(k)?.areas.includes(activeWorkspace))));
  if(contexts.length>1||activeWorkspace){
   const box=el('div',undefined,'lc9-context-switcher'),caption=el('label','Закреплённая область');
   caption.htmlFor='lc9-workspace-choice';
@@ -1130,8 +1132,9 @@ function buildNav(){
 // Context links do not enlarge workspace permissions or the main menu.
 const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']],'training.read':[['journal.view','Журнал инструктажей'],['retraining.view','Повторное обучение'],['assessment.read','Оценки компетенций']],'mentoring.view':[['authorization.read','Полномочия инструкторов']],'matrix.read':[['coverage.read','Покрытие компетенций'],['skill.read','Навыки'],['requirement.read','Требования по профессиям']]};
 function appendContextLinks(){
- if(!user?.lc9_navigation||activeWorkspace||!contextRoutes[page]||page==='plan.read'&&user.lc9_navigation.learner_only)return;
- const links=contextRoutes[page].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]')&&(page!=='mentoring.view'||user.role_dashboards?.some(x=>x.instructors)));
+ if(!user?.lc9_navigation||activeWorkspace||page==='plan.read'&&user.lc9_navigation.learner_only)return;
+ const narrow=(user.lc9_navigation.scoped_views||[]).filter(x=>x.context===page).map(x=>[x.action,x.label+' · закреплённая область']);
+ const links=[...(contextRoutes[page]||[]),...narrow].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]')&&(page!=='mentoring.view'||user.role_dashboards?.some(x=>x.instructors)));
  if(!links.length)return;
  const bar=el('div',undefined,'row');
  for(const [act,label] of links){const b=button(label,async()=>{if(!discard())return;page=act;setMobileMenu(false);await render()});b.dataset.contextAction=act;bar.append(b)}
@@ -1262,7 +1265,7 @@ async function shiftProductionPlansPanel(grantId,from,to,onBack){
  }
  return root;
 }
-async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null){
+async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null,viewKey=null){
  const root=el('div'),query={grant_id:fixedGrantId||assignedGrantId||'',from:'',to:'',training_page:0,task_page:0,calendar_page:0,person_page:0,skill_page:0};
  const states={planned:'Запланировано',in_progress:'В работе',completed:'Завершено',cancelled:'Отменено',open:'Открыто',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',done:'Выполнено',needs_replan:'Требуется перепланирование'};
  const types={training:'Срок обучения',lesson:'Занятие TWI',observation:'Контрольное наблюдение',observation_fact:'Наблюдение · факт',observation_due:'Срок наблюдения · без даты',task:'Мероприятие',audit:'Аудит L1',practical:'Практическая оценка',self_eval:'Самооценка'};
@@ -1326,12 +1329,20 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null){
   else{const b=button(count?done+' из '+count:'Нет плана к дате',()=>showRows('cut','План к дате'),'exec-chart-row'),track=el('span','','exec-chart-track tremor-paired-track');if(count){const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width='100%';ff.style.width=100*done/count+'%';track.append(pp,ff);b.append(track)}plan.append(b,button('Факт · '+done,()=>showRows('actual','Проведённые занятия'),'dash-all'))}
   const future=d.dashboard.future?.length,b=button('Предстоит в этом месяце: '+(future??'Нет данных'),()=>showRows('future','Будущие назначения месяца'),'exec-future');b.dataset.shiftFuture='';b.dataset.count=future??'';b.disabled=future===undefined;plan.append(b);
   plan.append(el('p','Плановая дата занятия или срок обучения. Факт — проведение вводной части.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));main.append(plan);
-  root.replaceChildren(hero,grid,detail,cards,
-   centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div')),
-   panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':'')+(t.participation_pending?' · ожидает подтверждения участия':'')+(t.observations_open?' · наблюдений открыто '+t.observations_open:''),t.target??'—'])),
-   panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')])),
-   panel('Календарь смены',...list(d.calendar,'calendar_page',['Дата','Вид','Сотрудник','Событие','Состояние'],t=>[t.date+(t.time?' '+t.time:''),types[t.kind],t.person,t.title,label(t.state)+(t.overdue?' · просрочено':'')])),
-   panel('Матрица компетенций смены',el('p','В ячейке: подтверждённый факт / требуемый уровень. Пустая ячейка не равна нулю. Допуск показан отдельно при доступном действующем основании.','muted'),matrix.skills.total?table(['Сотрудник','Должность',...matrix.skills.items.map(s=>s.name)],rows,{wide:true}):el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page')));
+  const activity=centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div'));
+  const trainingPanel=panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':'')+(t.participation_pending?' · ожидает подтверждения участия':'')+(t.observations_open?' · наблюдений открыто '+t.observations_open:''),t.target??'—']));
+  const tasksPanel=panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')]));
+  const calendarPanel=panel('Календарь смены',...list(d.calendar,'calendar_page',['Дата','Вид','Сотрудник','Событие','Состояние'],t=>[t.date+(t.time?' '+t.time:''),types[t.kind],t.person,t.title,label(t.state)+(t.overdue?' · просрочено':'')]));
+  const matrixPanel=panel('Матрица компетенций смены',el('p','В ячейке: подтверждённый факт / требуемый уровень. Пустая ячейка не равна нулю. Допуск показан отдельно при доступном действующем основании.','muted'),matrix.skills.total?table(['Сотрудник','Должность',...matrix.skills.items.map(s=>s.name)],rows,{wide:true}):el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page'));
+  if(!viewKey){root.replaceChildren(hero,grid,detail,cards,activity,trainingPanel,tasksPanel,calendarPanel,matrixPanel);return}
+  const pages={calendar:calendarPanel,training:trainingPanel,tasks:tasksPanel,matrix:matrixPanel,analytics:activity,people:panel('Сотрудники смены',...list(matrix.people,'person_page',['Сотрудник','Табельный номер','Должность'],p=>[p.display_name,p.employee_code,p.position||'—']))};
+  const heading=panel('Закреплённая смена',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':'')),filter);
+  const back=button('← Моя смена',async()=>{if(discard()){page='lc9.shift.read';await render()}});
+  if(viewKey==='training')trainingPanel.prepend(planButton);
+  if(viewKey==='matrix')matrixPanel.prepend(button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));
+  if(viewKey==='tasks')tasksPanel.prepend(el('p','Только разрешённая сводка смены. Исполнение личного поручения — в «Моём плане».','muted'));
+  if(viewKey==='calendar')calendarPanel.prepend(el('p','Сроки и занятия имеют самостоятельные исходные записи. Здесь только рабочая область смены.','muted'));
+  root.dataset.scopedWorkView=viewKey;root.replaceChildren(heading,back,pages[viewKey]||panel('Раздел недоступен'));
  }
  draw();return root;
 }
@@ -1393,6 +1404,12 @@ async function render(){
   if(isAdminPage(page)&&user.admin){if(page==='admin.notifications'){const v=await api('admin/notification-background');if(serial===sequence)$('content').replaceChildren(notificationAdminPanel(v));return}if(page==='admin.remark-routing'){const n=await remarkRoutingPanel();if(serial===sequence)$('content').replaceChildren(n);return}if(page==='admin.email'){const v=await api('admin/email');if(serial===sequence)$('content').replaceChildren(emailAdminPanel(v));return}const data=await api('admin');const templates=page==='admin.roles'?await templateUI.screen(data.people):null;if(serial===sequence)$('content').replaceChildren(...(templates?[templates]:[]),...adminPanel(data));return}
   if(!page){$('content').replaceChildren(activeWorkspace?panel('Рабочее пространство недоступно',el('p','Выбранное полномочие больше не действует. Выберите другое рабочее пространство или вернитесь к общим разделам.')):panel('Личное рабочее пространство',el('p','Вам пока не назначены права на рабочие разделы. Обратитесь к администратору.')));return}
   if(Object.hasOwn(lc9AdminPages,page)&&user.lc9_admin?.access){const methods={'lc9.admin.overview':'overview','lc9.admin.accounts':'accounts','lc9.access.manage':'access','lc9.admin.integrations':'integrations','lc9.admin.journal':'journal'},n=await consoleUI[methods[page]]();if(serial===sequence)$('content').replaceChildren(n);return}
+  const scoped=scopedView(page);
+  if(scoped){
+   const assigned=assignedDashboard(page),fixed=scopedWorkspace()?.grant_id;
+   const n=scoped.base==='lc9.shift.read'?await shiftWorkspacePanel(fixed,assigned?.grant_id,scoped.view):await centerUI.roleDashboard('leadership',fixed,assigned,scoped.view);
+   if(serial===sequence)$('content').replaceChildren(n);return;
+  }
   if(page==='lc9.shift.read'){const assigned=assignedDashboard(page);const n=assigned?.status==='unavailable'?panel('Кабинет не настроен',el('p','Назначенная смена больше недоступна. Обратитесь к администратору.')):await shiftWorkspacePanel(scopedWorkspace()?.grant_id,assigned?.grant_id);if(serial===sequence)$('content').replaceChildren(n);return}
   if(page==='lc9.leadership.read'){const n=await centerUI.roleDashboard('leadership',scopedWorkspace()?.grant_id,assignedDashboard(page));if(serial===sequence)$('content').replaceChildren(n);return}
   if(page==='lc9.access.request'){const n=await accessRequestUI.screen(false);if(serial===sequence)$('content').replaceChildren(n);return}

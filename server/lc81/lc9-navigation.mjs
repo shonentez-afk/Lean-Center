@@ -217,3 +217,37 @@ export function dashboardAssignments(contexts=[],settings={rev:0,grants:{}}){
    areas:selected?candidates.filter(x=>x.profile===selected.profile).map(x=>x.grant_id):[]}];
  }));
 }
+
+const SHIFT_VIEWS=[
+ ['calendar','Календарь смены','calendar.read'],
+ ['people','Сотрудники смены','person.read_directory'],
+ ['training','Производственное обучение','training.read'],
+ ['matrix','Матрица компетенций','matrix.read'],
+ ['tasks','Задачи смены','task.read'],
+ ['analytics','Аналитика смены','analytics.read']
+];
+const leadershipViews=profile=>[
+ ['calendar','Календарь сроков','calendar.read'],
+ ...(profile==='LC81_TWI_PRODUCTION_DIRECTOR'?[['leaders','Руководители производства',null]]:[]),
+ ...(profile==='LC81_TWI_PRODUCTION_HEAD'?[['shifts','Мои смены',null]]:profile==='LC81_TWI_COMMERCIAL_DIRECTOR'?[['shifts','Смены службы',null]]:[]),
+ ['units','Подразделения','org.read'],
+ ['tasks','Задачи руководителя','task.read'],
+ ['analytics',profile==='LC81_TWI_COMMERCIAL_DIRECTOR'?'Аналитика службы':'Аналитика производства','analytics.read']
+];
+// Preserve explicitly published layouts, including deliberate omissions.
+// The default missing business entries become views, and where a generic
+// entry is already visible the exact narrow view is reached from it.
+export function nativeScopedViews(nav,assignments,roleMenus={},menu=[]){
+ if(!nav.menu?.length)return [];
+ const base=nav.start;
+ if(!['lc9.shift.read','lc9.leadership.read'].includes(base))return [];
+ const selected=assignments[base];
+ if(!selected?.grant_id||!selected.profile||Object.hasOwn(roleMenus,selected.profile))return [];
+ const layout=new Map([...nav.menu,...menu].map(x=>[x.action,x]));
+ if(layout.get(base)?.place==='hidden')return [];
+ const entries=base==='lc9.shift.read'?SHIFT_VIEWS:leadershipViews(selected.profile);
+ return entries.map(([view,label,context])=>{
+  const action=base.replace('.read','.view.')+view,existing=context&&layout.get(context)?.place;
+  return {action,base,view,label,context:existing&&existing!=='hidden'?context:null,place:existing&&existing!=='hidden'?'hidden':'main'};
+ });
+}
