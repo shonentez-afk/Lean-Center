@@ -767,7 +767,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await auditPlanDetail(auditOwner)).state,'planned');
   console.log('LC9_NATIVE_L1_BINARY_MARKS_AND_LEGACY_EXCEPTION_DENIAL_OK');
   for(const u of [author,registrarLogin,learner])assert.equal((await req('quality/planned-audit/submit',u.cookie,finalAuditPacket)).status,403);
-  const browserAudit=nativeBrowser?await nativeBrowser.submit({kind:'audit',login:trainer.account.login||'ordinary-twi-1',password:trainer.account.issued_password,id:liveAuditPlan.id,day:saved.day,packet:finalAuditPacket}):null;
+  const browserAudit=nativeBrowser?await nativeBrowser.submit({kind:'audit',login:trainer.account.login||'ordinary-twi-1',password:trainer.account.issued_password,id:liveAuditPlan.id,day:saved.day,packet:finalAuditPacket,workplaceId:work.id,lesson:retained.lesson,draft:retained.draft,instructorLogin:instructor.account.login||'ordinary-twi-0',instructorPassword:instructor.account.issued_password}):null;
   const acceptedAuditPacket=browserAudit?.packet||finalAuditPacket;
   const recordedAudit=browserAudit?.result||await ok('quality/planned-audit/submit',auditOwner.cookie,acceptedAuditPacket);
   assert.equal(recordedAudit.state,'done');assert.equal(recordedAudit.id,liveAuditPlan.id);

@@ -130,6 +130,60 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   assert.equal(await plan.locator('.lcux-queue .lcux-row[data-selected="1"]').getAttribute('data-key'),item.key);
   return summary;
  }
+ // Fourth L1 route: the real workplace link opens the same plan and draft.
+ // The URL contains only the workplace UUID; access and source identity
+ // are checked through the native server and visible UI.
+ async function inspectBoundAuditWorkplace({login,password,id,packet,workplaceId,lesson,draft,instructorLogin,instructorPassword}){
+  assert(workplaceId&&lesson?.id&&draft);
+  const wpQuery={workplace_id:workplaceId},planQuery={id,...wpQuery};
+  async function visit(name,secret,width,isTrainer){
+   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
+   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
+   try{
+    await page.goto(origin+'/#lc-workplace='+workplaceId);
+    await field(page.locator('#login'),'login').fill(name);await field(page.locator('#login'),'password').fill(fixtureSecret(secret));
+    const [logged,place]=await Promise.all([wait(page,'login','POST'),wait(page,'library/workplace','GET',wpQuery),page.getByRole('button',{name:'Войти',exact:true}).click()]);
+    await checked(logged);const w=await checked(place);assert.equal(w.workplace.id,workplaceId);
+    await page.waitForURL(u=>u.hash==='');await ready(page);
+    const content=page.locator('#content');
+    if(!isTrainer){
+     assert(!(w.work?.audits||[]).some(a=>a.id===id));
+     assert.equal(await content.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).count(),0);
+     assert.equal(await content.locator('[data-lc95-audit-question]').count(),0);
+     const denied=await qaRead(page.request,origin+'/api/lc81/quality/planned-audit?'+new URLSearchParams(planQuery));
+     assert([403,404].includes(denied.status()),'Instructor workplace audit endpoint must deny access');
+     assert.deepEqual(errors,[]);
+     console.log('LC9_L1_WORKPLACE_INSTRUCTOR_DENIED_OK',width);return;
+    }
+    await content.getByRole('heading',{name:'СОП рабочего места',exact:true}).waitFor();
+    const entry=w.work.audits.find(a=>a.id===id);assert(entry?.can_record);
+    assert.equal(entry.assignment_id,packet.audit.assignment_id);assert.equal(entry.revision_id,lesson.sop.revision_id);
+    const row=content.locator('.lc836-work-row').filter({has:page.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true})}).filter({has:page.getByText(entry.operation,{exact:true})}).filter({hasText:entry.code}).filter({hasText:'Срок '+entry.date});
+    assert.equal(await row.count(),1,'One exact workplace plan row');
+    await captureReleaseCard(page,row,evidenceDir,'audit-bound-workplace-plan-'+width);
+    const [detail]=await Promise.all([wait(page,'calendar/detail','GET',planQuery),row.getByRole('button',{name:'Открыть назначенный аудит L1',exact:true}).click()]);
+    const schedule=await checked(detail);assert.equal(schedule.id,id);assert.deepEqual(schedule.lesson,lesson);assert(schedule.cap.conduct_audit);
+    const [read]=await Promise.all([wait(page,'quality/planned-audit','GET',planQuery),content.getByRole('button',{name:specs.audit.trigger,exact:true}).click()]);
+    const actual=await checked(read);assert.equal(actual.plan.id,id);assert.deepEqual(actual.lesson,lesson);assert.deepEqual(actual.draft,draft);assert.equal(actual.assignment.id,packet.audit.assignment_id);
+    const bound=content.locator('[data-audit-lesson="'+lesson.id+'"][data-audit-session="'+lesson.session_id+'"]');await bound.waitFor({state:'visible'});await ready(page);
+    assert.equal(await bound.count(),1);assert.equal(await bound.getAttribute('data-audit-sop-revision'),lesson.sop.revision_id);
+    const root=bound.locator('xpath=..');assert.equal(await root.getByRole('heading',{name:specs.audit.heading,exact:true}).count(),1);
+    const identity=await bound.innerText();assert(identity.includes(lesson.instructor)&&identity.includes(lesson.sop.code)&&identity.includes('ред. '+lesson.sop.version_no));
+    assert.equal(await root.locator('[name="session_id"],[name="lesson_id"]').count(),0);
+    assert.equal(await root.locator('[name="observed_on"]').count(),1);assert.equal(await field(root,'observed_on').inputValue(),draft.audit.observed_on);
+    const questions=root.locator('fieldset[data-lc95-audit-question]');assert.equal(await questions.count(),20);
+    for(const q of await questions.all())assert.deepEqual(await q.locator('input[type="radio"]').evaluateAll(ns=>ns.map(n=>n.value)),['1','0']);
+    assert.deepEqual(await questions.locator('input[type="radio"]:checked').evaluateAll(ns=>ns.map(n=>[n.name,n.value])),draft.audit.responses.flatMap((r,i)=>r.value===null?[]:[['answer_'+i,String(r.value)]]));
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Workplace audit document overflow');
+    await captureReleaseCard(page,root,evidenceDir,'audit-bound-workplace-form-'+width);
+    const again=await checked(await qaRead(page.request,origin+'/api/lc81/quality/planned-audit?'+new URLSearchParams(planQuery)));
+    assert.deepEqual(again.plan,actual.plan);assert.deepEqual(again.lesson,actual.lesson);assert.deepEqual(again.draft,actual.draft);
+    assert.deepEqual(errors,[]);
+    console.log('LC9_L1_SAME_LESSON_FROM_WORKPLACE_OK',width);
+   }finally{await ctx.close()}
+  }
+  for(const width of [1440,390]){await visit(login,password,width,true);await visit(instructorLogin,instructorPassword,width,false)}
+ }
  async function run({kind,login,password,id,day,packet},mode,mobile){
   const spec=specs[kind],ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:mobile?{width:390,height:844}:{width:1440,height:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -3370,5 +3424,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
