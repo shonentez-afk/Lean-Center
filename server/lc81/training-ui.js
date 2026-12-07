@@ -1340,7 +1340,10 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  async function taskCard(host,id,focus=null){
   if(!discard())return;const d=await api('tasks/detail?id='+encodeURIComponent(id)),sub=el('div'),parties=el('div','','lc9-task-participants');
   parties.dataset.taskParticipants='';parties.append(...taskPartyLabels(d).map(s=>el('p',s)));
-  const n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+(Object.hasOwn(d,'source_link')?d.due_on.split('-').reverse().join('.'):d.due_on)),parties,el('p','Источник: '+d.source));
+  const deadline=el('time',Object.hasOwn(d,'source_link')?d.due_on.split('-').reverse().join('.'):d.due_on);
+  deadline.setAttribute('datetime',d.due_on);deadline.dataset.taskDue='';
+  const caption=el('p',d.kind_label+' · '+d.state_label+' · срок ');caption.append(deadline);
+  const n=panel(d.title,caption,parties,el('p','Источник: '+d.source));
   if(Object.hasOwn(d,'source_link')&&!d.result_review)n.append(panel('Что необходимо выполнить',el('p',d.title)));
   const checkedAt=v=>{
    if(!v.checked_at_local)return el('span','Дата проверки недоступна');

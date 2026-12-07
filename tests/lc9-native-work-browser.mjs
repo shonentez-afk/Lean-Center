@@ -12,6 +12,16 @@ import {assertNativeEffectWorkbook} from './lc9-effect-export-check.mjs';
 import {assertNativeSopEvaluationWorkbook} from './lc9-sop-evaluation-export-check.mjs';
 import {inspectReleaseNavigation as inspectReleaseNavigationMatrix} from './lc9-release-navigation.mjs';
 import {sopTabs,personTabs,inspectCardTabs,captureReleaseCard} from './lc9-release-cards.mjs';
+// Check both the canonical server date and its exact visible LC9 format.
+// Shared by personal plan, calendar and the independent task registry.
+async function assertTaskDeadline(card,task){
+ assert(/^\d{4}-\d{2}-\d{2}$/.test(task.due_on),'Canonical task deadline');
+ const due=card.locator('time[data-task-due]');
+ assert.equal(await due.count(),1,'One task deadline');
+ assert.equal(await due.getAttribute('datetime'),task.due_on);
+ assert.equal(await due.innerText(),task.due_on.split('-').reverse().join('.'));
+ assert(await due.isVisible(),'Task deadline is visible');
+}
 const close=s=>s?.listening?new Promise(resolve=>{s.close(resolve);s.closeAllConnections?.()}):Promise.resolve();
 const specs={
  practical:{label:'Практическая оценка',heading:'Назначенная практическая оценка',trigger:'Провести назначенную практическую оценку',options:'quality/planned-practical',submit:'quality/planned-practical/submit'},
@@ -509,7 +519,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const [opened]=await Promise.all([wait(page,'tasks/detail','GET',{id}),row.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
     const d=await checked(opened);assert.equal(d.id,id);assert.equal(d.title,title);
     await card.waitFor();await ready(page);
-    const shown=await card.innerText();assert(shown.includes(d.state_label));assert(shown.includes(d.due_on.split('-').reverse().join('.')));
+    const shown=await card.innerText();assert(shown.includes(d.state_label));await assertTaskDeadline(card,d);
     if(d.result)assert(shown.includes('Результат: '+d.result));
     assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
     return d;
@@ -943,7 +953,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       assert((await checked(fresh)).items.some(x=>x.key===item.key&&x.route.id===id));
       const d=await checked(detail);assert.equal(d.id,id);assert.equal(d.title,title);
       const card=content.locator('.lcux-record').getByRole('heading',{name:title,exact:true}).locator('xpath=..');
-      await card.waitFor();const t=await card.innerText();assert(t.includes(d.state_label)&&t.includes(d.due_on));
+      await card.waitFor();const t=await card.innerText();assert(t.includes(d.state_label));await assertTaskDeadline(card,d);
       await content.getByRole('button',{name:'← Назад к поручению',exact:true}).click();
       await content.locator('.lcux-summary').getByRole('heading',{name:title,exact:true}).waitFor();
       console.log('LC9_MYPLAN_OWN_TASK_EXACT_SOURCE_OK',page.viewportSize().width);
@@ -975,7 +985,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const taskRoot=content.locator('[data-lc9-linked-record] > section.panel');
       await taskRoot.waitFor();await ready(page);
       assert.equal(await taskRoot.getByRole('heading',{name:title,exact:true}).count(),1);
-      const taskText=await taskRoot.innerText();assert(taskText.includes(task.state_label)&&taskText.includes(task.due_on));
+      const taskText=await taskRoot.innerText();assert(taskText.includes(task.state_label));await assertTaskDeadline(taskRoot,task);
       assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
       await captureReleaseCard(page,taskRoot,evidenceDir,'task-week-'+page.viewportSize().width);
       const [returned]=await Promise.all([wait(page,'calendar/view','GET',{mode,from,to}),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);await checked(returned);
