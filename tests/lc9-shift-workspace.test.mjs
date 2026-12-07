@@ -65,6 +65,7 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   assert.deepEqual(week.week.flatMap(w=>w.items),week.soon);
   assert(week.soon.every(r=>![work.foreignSchedule,x.assignment,foreign.id,daily.id,outside.id].includes(r.id)));
   if(week.future!==null)assert(week.future.every(r=>!r.held_on&&(r.lesson_date||r.due_on)>day&&(r.lesson_date||r.due_on).startsWith(day.slice(0,7))));
+  assert.equal(d.matrix.basis.kind,'profession');
   assert.equal(d.totals.competency_gaps,1);
   assert.equal(d.totals.competency_unconfirmed,1);
   const people=d.matrix.people.items.map(p=>p.id),skills=d.matrix.skills.items.map(k=>k.id);
@@ -99,6 +100,44 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
    assert.equal(monthly.cells[i][0].actual,sheet.cells[j][0].actual);
    assert.equal(monthly.cells[i][0].target_level,sheet.cells[j][0].target_level);
   }
+  // The monthly worksheet was approved AFTER the initial workbench read.
+  // Its newly created scale differs from the original assessment/requirement
+  // scale; the old 1+1 counters must not be copied into the approved sheet.
+  const approved=get();
+  assert.equal(approved.matrix.basis.kind,'monthly');
+  assert.equal(approved.matrix.basis.sheet_id,sheet.id);
+  assert.equal(approved.matrix.basis.version,sheet.version_no);
+  assert.equal(approved.matrix.basis.in_sheet,monthly.roster.length);
+  assert.equal(approved.matrix.skills.items.length,monthly.columns.length);
+  assert.equal(approved.matrix.skills.items[0].id,x.skill);
+  for(const [i,p] of approved.matrix.people.items.entries()){
+   const j=monthly.roster.findIndex(r=>r.name===p.display_name);assert(j>=0);
+   assert.equal(p.in_sheet,true);
+   const v=approved.matrix.cells[i][0],m=monthly.cells[j][0];
+   assert.equal(v.actual,m.actual);
+   assert.equal(v.target,m.target_level);
+   assert.equal(v.applicability,m.applicability);
+   // No numeric fact or target from an incompatible scale may migrate.
+   assert.equal(m.actual,null);
+   assert.equal(m.target_level,null);
+  }
+  const eligible=monthly.cells.flat().filter(c=>c.target_level!==null&&!['exclude','conflict'].includes(c.applicability));
+  const met=eligible.filter(c=>c.actual!==null&&c.actual>=c.target_level).length;
+  const gaps=eligible.filter(c=>c.actual!==null&&c.actual<c.target_level).length;
+  const unknownCount=eligible.filter(c=>c.actual===null).length;
+  const conflicts=monthly.cells.flat().filter(c=>c.applicability==='conflict').length;
+  const excluded=monthly.cells.flat().filter(c=>c.applicability==='exclude').length;
+  assert.equal(eligible.length,0,'The new incompatible scale has no explicit target');
+  assert.equal(approved.matrix.basis.required,eligible.length);
+  assert.equal(approved.matrix.basis.met,met);
+  assert.equal(approved.matrix.basis.gaps,gaps);
+  assert.equal(approved.matrix.basis.unconfirmed,unknownCount);
+  assert.equal(approved.matrix.basis.conflicts,conflicts);
+  assert.equal(approved.matrix.basis.excluded,excluded);
+  // Every unrelated count must still match the original full workbench.
+  const expectedTotals={...d.totals,competency_gaps:gaps,competency_unconfirmed:unknownCount,competency_conflicts:conflicts,competency_excluded:excluded};
+  assert.deepEqual(approved.totals,expectedTotals);
+  assert.deepEqual(approved.training_activity,d.training_activity);
   assert(!Object.hasOwn(monthly,'view'));assert(!Object.hasOwn(monthly.cells[0][0],'fact'));
   assert.throws(()=>s.matrixDetail(a.id,1,sheet.id),reject(404));
   assert.equal(monthly.export_token,null,'shift read/plan does not automatically grant export');
@@ -116,11 +155,19 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   assert.equal(later.training_activity.totals.due_assigned,0);
   assert.equal(later.training_activity.totals.await_approval,activity.totals.await_approval,'Current work is independent of historical deadline filters');
   assert.equal(later.tasks.total,0);assert.equal(later.matrix.people.total,4,'matrix is as-of today, not due-date filter');
+  assert.deepEqual(later.matrix,approved.matrix,'Deadline filters cannot change an approved monthly matrix');
+  assert.deepEqual(later.qualification_coverage,approved.qualification_coverage);
   // Replacement sees the same exact shift only after separate approval.
   await replacement();
   const rr=await request(m.d.person,m.d.employment,plus(day,5)),b=await createLogin(rr,'shift-work-replacement'),sub=await approve(rr,b.rev);
   const temporary=get(b.id,{grant_id:sub.grant_id});
-  assert.equal(temporary.scope.basis,'substitute');assert.deepEqual(temporary.totals,d.totals);
+  assert.equal(temporary.scope.basis,'substitute');
+  const currentPrimary=get();
+  assert.deepEqual(currentPrimary.totals,expectedTotals);
+  assert.deepEqual(temporary.totals,expectedTotals);
+  assert.deepEqual(currentPrimary.matrix,approved.matrix);
+  assert.deepEqual(temporary.matrix,currentPrimary.matrix);
+  assert.deepEqual(temporary.qualification_coverage,currentPrimary.qualification_coverage);
   assert.deepEqual(temporary.training_activity,d.training_activity);
   assert.deepEqual(s.scopedMatrix(b.id,1,{...scoped,grant_id:sub.grant_id,id:sheet.id}),monthly);
   assert.throws(()=>s.scopedMatrix(b.id,1,{...scoped,id:sheet.id}),reject(404));
@@ -136,7 +183,9 @@ test('LC9 shift workbench: native records, scoped counts, masked cross-shift men
   const base='http://127.0.0.1:'+server.address().port+'/api/lc81/',headers={'content-type':'application/json',origin,'x-lc81-request':'1'};
   async function login(name,password){const v=await fetch(base+'login',{method:'POST',headers,body:JSON.stringify({login:name,password})});assert.equal(v.status,200);return v.headers.get('set-cookie').split(';')[0]}
   const ac=await login('shift-work-primary',a.issued_password),bc=await login('shift-work-replacement',b.issued_password),url='lc9/shift-workspace?'+new URLSearchParams(Object.entries(params).map(([k,v])=>[k,String(v)]));
-  const good=await fetch(base+url,{headers:{...headers,cookie:ac}});assert.equal(good.status,200);assert.deepEqual((await good.json()).totals,d.totals);
+  const good=await fetch(base+url,{headers:{...headers,cookie:ac}});assert.equal(good.status,200);const body=await good.json();
+  assert.deepEqual(body.totals,expectedTotals);assert.deepEqual(body.matrix,currentPrimary.matrix);
+  assert.deepEqual(body.qualification_coverage,currentPrimary.qualification_coverage);
   const foreignResponse=await fetch(base+url,{headers:{...headers,cookie:bc}});assert.equal(foreignResponse.status,404);
   await s.lc9ConsoleRevoke(access,1,{grant_id:issued.grant_id,expected_policy_revision:role.revision,note:'Отозвано исходное полномочие',confirmed:true});
   for(const cookie of [ac,bc])assert.equal((await fetch(base+'lc9/shift-workspace',{headers:{...headers,cookie}})).status,403);
