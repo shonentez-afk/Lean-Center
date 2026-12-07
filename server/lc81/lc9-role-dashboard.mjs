@@ -26,6 +26,7 @@ import {leadershipSpec} from './lc9-leadership-boundary.mjs';
 import {leadershipTree,leadershipSections} from './lc9-leadership-dashboard.mjs';
 import {leadershipTaskSection} from './lc9-leadership-management.mjs';
 import {completedOn} from './training-activity.mjs';
+import {periodAnalytics} from './lc9-period-analytics.mjs';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -94,6 +95,39 @@ export function roleWorkStatus({assigned=true,fact=false,due_on=null,closed=fals
  return all.sort((x,y)=>x.choice.title.localeCompare(y.choice.title,'ru')||x.choice.unit.localeCompare(y.choice.unit,'ru')||x.g.id.localeCompare(y.g.id));
 }
 export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
+ // Chief engineer may approve enterprise documents, but the default
+ // analytical service comes from the unique current employment, not the
+ // alphabetical first unit and not an inferred department name.
+ export function roleAnalyticsScope(db,c,choice,unitId=''){
+  if(!choice)return null;
+  let root=unitId||choice.unit_id;
+  if(!unitId&&choice.profile==='LC81_TWI_CHIEF_ENGINEER'){
+   const employment=rows(db,"SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[c.personId,c.day,c.day]);
+   if(employment.length!==1)return null;
+   root=employment[0].unit_id;
+  }
+  const rootUnit=choice.units.find(u=>u.id===root);if(!rootUnit)return null;
+  const parents=new Map(rows(db,'SELECT id,parent_id FROM org_unit WHERE archived=0').map(u=>[u.id,u.parent_id]));
+  const contains=id=>{const seen=new Set();while(id&&!seen.has(id)){if(id===root)return true;seen.add(id);id=parents.get(id)}return false};
+  const units=choice.units.filter(u=>unitId?u.id===unitId:choice.profile==='LC81_TWI_CHIEF_ENGINEER'?contains(u.id):true);
+  return {root_id:root,label:rootUnit.name,unit_ids:units.map(u=>u.id),units};
+ }
+ function rolePeriodModel(db,c,b){
+  const scope=roleAnalyticsScope(db,c,b.choice,b.scope.unit_id);
+  const planFact=[{key:'plan',label:'План по дате',field:'plan_on'},{key:'fact',label:'Факт проведения',field:'fact_on'}];
+  const specs=[];
+  const add=(id,title,basis,metrics)=>{const s=b.sections.find(x=>x.id===id);if(s)specs.push({id,title,basis,metrics,items:s.items})};
+  if(b.choice.leadership){
+   for(const s of b.sections.filter(x=>x.measures))specs.push({id:s.id,title:s.cohort.label+' · '+s.cohort.unit,basis:'Отдельная подтверждённая смена или область. Дата плана — занятие либо срок обучения, факт — зарегистрированное завершение вводной части. Не исторический снимок старого плана.',metrics:planFact,items:s.items});
+  }else{
+   add('training','Обучение: план и проведение','Текущая плановая дата занятия или срок обучения; факт по дате завершения вводной части. Факт может относиться к назначению другого месяца.',planFact);
+   add('audit','Назначенные аудиты L1','Только планы по доступным назначениям обучения и принятый факт по дате наблюдения; это не весь реестр аудитов.',[{key:'plan',label:'Назначено',field:'plan_on'},{key:'fact',label:'Принятый аудит',field:'fact_on'}]);
+   add('sop_activity','Новые редакции СОП','Зарегистрированные события создания редакции, не её согласование или ввод.',[{key:'fact',label:'Создано',field:'date',state:'fact'}]);
+   add('sop','Действующие СОП по дате ввода','Распределение только действующих на дату среза редакций по дате ввода. Прежние редакции и полная историческая динамика не включены.',[{key:'fact',label:'Действующие редакции',field:'published_on'}]);
+   add('sop_review_dates','Сроки пересмотра СОП','Текущие сроки актуализации действующих редакций в выбранном периоде; не факт выполнения пересмотра.',[{key:'plan',label:'Срок пересмотра',field:'date'}]);
+  }
+  return periodAnalytics(specs,scope,b.scope);
+ }
 const sec=(id,title,basis,items,states=WORK)=>({id,title,basis,items,states});
 const chartSections=new Set(['shift_matrix_summary','shift_coverage','sop','training','audit','practical','tasks','shift_training','production_area_training','production_area_sop','leadership_tasks','director_approvals','director_publications','sop_review_dates','training_plan_cut','training_plan_fact','training_plan_future','audit_plan_cut','audit_plan_fact','audit_plan_future']);
 // Monetary facts stay in minor units until formatting. Never add currencies.
@@ -299,7 +333,7 @@ function build(db,c,f){
  let sop=opsOK&&(history||published)?[]:null;
  if(sop){
   const current=new Map(currentSopReviewRows(db).filter(r=>units.has(r.unit_id)).map(r=>[r.id,r]));
-  const versions=rows(db,"SELECT r.id,r.state,r.version_no,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.kind='sop' AND d.archived=0 AND r.state IN('effective','draft','review','approved') ORDER BY d.code,r.version_no DESC").filter(x=>opMap.has(x.operation_id)&&(history||x.state==='effective'));
+  const versions=rows(db,"SELECT r.id,r.state,r.version_no,r.effective_at,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.kind='sop' AND d.archived=0 AND r.state IN('effective','draft','review','approved') ORDER BY d.code,r.version_no DESC").filter(x=>opMap.has(x.operation_id)&&(history||x.state==='effective'));
   for(const r of versions){
    const op=opMap.get(r.operation_id),v=a.read(history?'sop.read_history':'sop.read_effective',r.id);
    if(!v){sop=null;break}
@@ -311,7 +345,7 @@ function build(db,c,f){
     status=date&&date<a.day?'overdue':!owner?.person_id?'no_assignment':!date?'no_fact':'effective';
     detail+=' · '+(ownerName?'Ответственный: '+ownerName:'Ответственный не назначен')+' · '+(date?'Актуализация до '+date:'Нет основания срока актуализации');
    }else if(!history)detail+=' · только действующие редакции; черновики и ответственность не входят в область прав';
-   sop.push({key:r.id,label:v.data.code+' · '+v.data.title,unit_id:op.unit_id,unit:unit(op.unit_id),date,deadline_open:!!(history&&cr&&date),status,detail,route:route('sop',r.id)});
+   sop.push({key:r.id,label:v.data.code+' · '+v.data.title,unit_id:op.unit_id,unit:unit(op.unit_id),date,published_on:r.state==='effective'?r.effective_at?.slice(0,10)??null:null,deadline_open:!!(history&&cr&&date),status,detail,route:route('sop',r.id)});
   }
   if(sop)for(const op of ops)if(!versions.some(r=>r.operation_id===op.id)){
    sop.push({key:'operation:'+op.id,label:op.code+' · '+op.name,unit_id:op.unit_id,unit:unit(op.unit_id),date:null,status:'no_fact',detail:history?'Нет действующей или открытой редакции СОП':'Нет действующей СОП; состояние черновиков не раскрывается',route:route('operation',op.id)});
@@ -443,11 +477,11 @@ function planSections(b){
 }
 export function roleDashboardView(db,c,f){
  const b=build(db,c,f);
- return {day:b.day,choice:b.choice,scope:b.scope,sections:b.sections.filter(s=>!s.measures&&!s.auxiliary).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+ return {day:b.day,choice:b.choice,scope:b.scope,period_analytics:rolePeriodModel(db,c,b).view,sections:b.sections.filter(s=>!s.measures&&!s.auxiliary).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
 }
 export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter=''){
  must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000&&(unitFilter===''||isId(unitFilter)),400,'Неверный фильтр источников');
- const b=build(db,c,f),s=[...b.sections,...prioritySections(b),...planSections(b)].find(x=>x.id===section);
+ const b=build(db,c,f),s=[...b.sections,...prioritySections(b),...planSections(b),...(section.startsWith('period:')?rolePeriodModel(db,c,b).sections:[])].find(x=>x.id===section);
  if(unitFilter)must(chartSections.has(section)&&b.choice.units.some(u=>u.id===unitFilter)&&(!f.unit_id||f.unit_id===unitFilter),403,'Подразделение вне выбранного среза');
  if(s?.measures){
   const m=s.measures.find(x=>x.key===status);

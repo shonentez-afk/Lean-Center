@@ -143,7 +143,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  }
  // A shared read-only drilldown: each visible number and filtered list
  // is derived from the same authorized contribution rows, not a second API.
- function trainingActivityPanel(d,title,sub){
+ function trainingActivityPanel(d,title,sub,periodFirst=false){
   if(!d)return panel(title,empty('Недоступно по правам или неполный доступ к исходным фактам.'));
   const list=el('div'),cards=el('div'),n=panel(title,el('p','Только доступные источники. Ближайшие действия на '+d.day+'; период аналитики '+d.from+' — '+d.to,'muted'));
   let selected=null,index=0,groupKey='';
@@ -154,7 +154,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const f=select('activity_group','Подразделение / смена (текущий состав)',[['','Все доступные'],...groups]);n.append(f);
    f.querySelector('select').addEventListener('change',()=>{groupKey=f.querySelector('select').value;index=0;show();drawCards()});
   }
-  n.append(list,cards);
+  const trends=el('div');
+  if(periodFirst){n.append(trends,cards,list)}else n.append(list,cards);
   const show=()=>{
    const all=rows().filter(x=>selected?x.values[selected]>0:x.actions.length),label=selected?d.groups.flatMap(g=>g.metrics).find(([k])=>k===selected)?.[1]:'Ближайшие действия';
    const pageSize=20;index=Math.max(0,Math.min(index,Math.max(0,Math.ceil(all.length/pageSize)-1)));
@@ -186,6 +187,21 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const section=el('details');section.open=i===0;section.append(el('summary',group.label),content);cards.append(section);
    }
    cards.append(el('p','Обязательные и дополнительные наблюдения показаны отдельно. Завершение в срок: '+sum('due_on_time')+' / '+sum('due_completed')+' завершённых назначений. По СОП: '+sum('conforming_attempts')+' / '+sum('observed_attempts')+' наблюдавшихся попыток. Нет знаменателя — доля не определяется. Не является рейтингом инструктора.','muted'));
+  }
+  if(periodFirst){
+   const months=new Map();
+   const add=(x,field,key)=>{const date=x[field];if(!date||date<d.from||date>d.to)return;const m=date.slice(0,7),r=months.get(m)||{plan:[],fact:[]};r[key].push({...x,event_on:date});months.set(m,r)};
+   for(const x of d.items){if(x.values.due_assigned)add(x,'due_on','plan');if(x.values.actual_instructions)add(x,'held_on','fact')}
+   const proof=el('div'),chart=panel('Динамика обучения смены',el('p','План по сроку назначения и факт проведения по дате занятия; разные когорты не складываются в процент.','muted'));chart.dataset.lc9ShiftPeriod='';
+   const rs=[...months].sort(([a],[b])=>a.localeCompare(b)),max=Math.max(1,...rs.flatMap(([,v])=>[v.plan.length,v.fact.length]));
+   for(const [month,v] of rs){const row=el('div','','lc9-period-row');row.append(el('strong',month));
+    for(const [key,label] of [['plan','Назначений со сроком'],['fact','Занятий проведено']]){
+     const b=button('',()=>{if(!discard())return;const p=panel(month+' · '+label,el('p','Записей: '+v[key].length),v[key].length?table(['Дата','Сотрудник','Операция / СОП','Источник'],v[key].map(x=>[x.event_on,x.person,x.operation+' · '+x.sop,x.route?route(sub,x.route):'Сводка закреплённой смены'])):empty('Нет записей'));proof.replaceChildren(p);proof.scrollIntoView({block:'nearest'})},'lc9-period-bar '+key);
+     b.dataset.shiftPeriod=month+':'+key;b.dataset.count=v[key].length;const rail=el('span','','lc9-period-rail'),fill=el('i');fill.style.width=100*v[key].length/max+'%';rail.append(fill);b.append(el('small',label),rail,el('strong',String(v[key].length)));row.append(b);
+    }chart.append(row);
+   }
+   if(!rs.length)chart.append(empty('Нет плановых или фактических записей за выбранный период.'));
+   trends.append(chart,proof,el('h3','Показатели периода и текущие действия'));
   }
   show();drawCards();return n;
  }
@@ -430,7 +446,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  // Account-local UI state, no persisted records, permissions or identities.
  // Manual dates stay manual; relative periods follow the enterprise day.
  let reportSelection=null,pendingMetric=null;
- const resetReports=()=>{reportSelection=null;pendingMetric=null};
+ const profileSelections=new Map();
+ const resetReports=()=>{reportSelection=null;pendingMetric=null;profileSelections.clear()};
  const focusMetric=(id,scope)=>{pendingMetric={id,scope};const prior=reportSelection;reportSelection={...scope,preset:prior&&prior.from===scope.from&&prior.to===scope.to&&prior.unit_id===scope.unit_id?prior.preset:'custom'}};
  const presetBounds=(day,preset)=>{
   if(preset==='three'||preset==='six'){const n=preset==='three'?3:6;return {from:iso(new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7))-n,1))),to:day}}
@@ -576,12 +593,44 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(section.total&&!section.unit_breakdown?.length)line.append(track);else if(!section.total)list.append(el('span','Нет записей','dash-eyebrow'));
   line.append(list);host.append(line);return line;
  }
+ function drawPeriodAnalytics(host,model,open){
+  const n=panel('Динамика за выбранный период');n.dataset.lc9PeriodAnalytics='';
+  if(!model?.scope){n.append(empty('Нет подтверждённой области профильной аналитики.'));host.append(n);return}
+  n.append(el('p',model.scope.label+' · '+model.scope.units.length+' разрешённых подразделений','muted'));
+  for(const series of model.series){
+   const p=panel(series.title,el('p',series.basis,'muted'));p.dataset.periodSeries=series.id;
+   if(series.availability!=='available'){p.append(empty('Нет полной выборки разрешённых источников.'));n.append(p);continue}
+   const drawRows=(title,rows)=>{
+    if(!rows.length)return;
+    const max=Math.max(1,...rows.flatMap(r=>Object.values(r.values).map(v=>v.count)));
+    const block=el('div','','lc9-period-rows');block.append(el('h4',title));
+    for(const row of rows){
+     const line=el('div','','lc9-period-row');line.append(el('strong',row.label));
+     for(const m of series.metrics){
+      const v=row.values[m.key],b=button('',()=>open(v.id),'lc9-period-bar '+m.key);
+      b.dataset.periodEvidence=v.id;b.dataset.count=v.count;b.setAttribute('aria-label',row.label+' · '+m.label+' · '+v.count);
+      const rail=el('span','','lc9-period-rail'),fill=el('i');fill.style.width=100*v.count/max+'%';rail.append(fill);rail.setAttribute('aria-hidden','true');
+      b.append(el('small',m.label),rail,el('strong',String(v.count)));line.append(b);
+     }
+     block.append(line);
+    }
+    p.append(block);
+   };
+   drawRows('По месяцам',series.months);
+   if(series.units.length>1)drawRows('По подразделениям за весь период',series.units);
+   if(!series.months.length||series.months.every(r=>Object.values(r.values).every(v=>v.count===0)))p.append(empty('Нет датированных записей в периоде; это не вывод о готовности персонала.'));
+   if(series.sparse)p.append(el('p','Для длинного периода показаны только месяцы с исходными записями.','muted'));
+   n.append(p);
+  }
+  if(!model.series.length)n.append(empty('Нет доступных профильных рядов за период.'));
+  host.append(n);
+ }
  async function roleDashboard(mode='dashboard',fixedGrantId=null,assignment=null,viewKey=null){
   const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
   const selected=choices.find(x=>x.grant_id===(fixedGrantId||assignment?.grant_id));
   if(!selected)return panel('Кабинет не настроен',empty(assignment?.status==='requires_admin'?'Назначены разные рабочие роли для этого раздела. Администратор должен установить основной кабинет в настройках учётной записи.':assignment?.status==='unavailable'||fixedGrantId?'Назначенный кабинет больше недоступен. Обратитесь к администратору.':'Нет действующего полномочия для этого рабочего раздела.'));
   const unit=select('role_unit_id','Подразделение',[['','Вся закреплённая область'],...selected.units.map(x=>[x.id,x.name])]);
-  const from=date('role_from','С даты',d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
+  const from=date('role_from','С даты',viewKey==='analytics'?presetBounds(d.day,'quarter').from:d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
   const unitField=unit.querySelector('select');
   const scope=()=>({grant_id:selected.grant_id,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
   let serial=0;
@@ -595,7 +644,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const view=el('section',undefined,'lc9-ux-dashboard-content');view.dataset.lc9RoleDashboard='1';
    view.dataset.dashRole=data.choice.profile;view.dataset.dashGrant=data.choice.grant_id;
    heroTitle.textContent=title;
-   heroDay.textContent='Состояние на '+data.day;
+   heroDay.textContent=viewKey==='analytics'?'Период '+s.from+' — '+s.to:'Состояние на '+data.day;
    heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit)+(data.choice.leadership?' · подтверждённые области и смены':'');heroScope.title=heroScope.textContent+' · '+s.from+' — '+s.to;
    periodSummary.textContent=s.from.slice(8)+'.'+s.from.slice(5,7)+' — '+s.to.slice(8)+'.'+s.to.slice(5,7);
    const main=el('div','','compact-primary'),side=el('div','','compact-side'),bottom=el('div','','compact-bottom');cards.append(main,side);
@@ -688,6 +737,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     priorityBar.replaceChildren();
     const primary={calendar:['shift_training','production_area_training','leadership_tasks'],leaders:['production_leaders','production_masters','shift_leaders'],shifts:['managed_shifts','shift_leaders','shift_matrix_summary','shift_coverage'],units:['production_areas','production_area_staff','production_area_sop','commercial_leaders','managed_shifts'],tasks:['leadership_tasks'],analytics:['shift_training','production_area_training','shift_matrix_summary','shift_coverage','trainer_audit_watch']}[viewKey]||[];
     const sectionsHost=el('div','','compact-bottom');
+    if(viewKey==='analytics'){drawPeriodAnalytics(sectionsHost,data.period_analytics,id=>show(id));sectionsHost.append(el('h3','Текущее состояние · контекст отклонений'))}
     if(viewKey==='units')sectionsHost.append(panel('Закреплённые области',table(['Подразделение'],data.choice.units.filter(x=>!s.unit_id||x.id===s.unit_id).map(x=>[x.name]))));
     if(viewKey==='calendar')sectionsHost.append(panel('Сроки выбранного периода',el('p','Сроки берутся из закреплённых назначений и поручений; это не общий календарь предприятия. Открытые просроченные записи сохранены.','muted')));
     for(const id of primary){const section=by.get(id);if(!section)continue;const n=dashPanel(sectionsHost,section.title,section.basis);n.dataset.lc9RoleSection=id;
@@ -935,7 +985,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis'),periodSummary=el('span','','dash-period-caption');
   period.hidden=true;controls.classList.add('dash-assigned-controls');
   period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.dataset.dashPeriod='';toggle.setAttribute('aria-expanded','false');toggle.append(periodSummary);
-  controls.append(unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
+  controls.append(unit,toggle,button(viewKey==='analytics'?'Обновить аналитику':'Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
   hero.append(intro,controls,priorityBar);root.append(hero,out);
   if(mode==='dashboard'&&!fixedGrantId){
    const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),
@@ -947,13 +997,14 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  async function report(kind,focus=null){
   const d=await api(query('center/options',{kind})),unit=select('unit_id','Подразделение (точное)',[...(d.all?[['','Всё предприятие']]:[]),...opts(d.units)]),from=date('from','С даты',d.day.slice(0,7)+'-01'),to=date('to','По дату',d.day),out=el('div'),root=el('div');
   const compact=nativeLinks()&&kind==='analytics.read';if(compact)root.classList.add('lc9-ux-analytics');
-  let preset=reportSelection?.preset||'month';
-  const unitId=reportSelection?.unit_id;
+  const profile=compact&&!focus?d.profile_scope:null,previous=profile?profileSelections.get(profile.grant_id):reportSelection;
+  let preset=previous?.preset||(profile?'quarter':'month');
+  const unitId=previous?.unit_id;
   unit.querySelector('select').value=(unitId===''&&d.all||d.units.some(x=>x.id===unitId))?unitId:d.default_unit;
-  const dates=preset==='custom'&&reportSelection?reportSelection:presetBounds(d.day,preset);
+  const dates=preset==='custom'&&previous?previous:presetBounds(d.day,preset);
   from.querySelector('input').value=dates.from;to.querySelector('input').value=dates.to;
   const scope=()=>({unit_id:unit.querySelector('select').value,from:from.querySelector('input').value,to:to.querySelector('input').value});
-  const scopeListeners=new Set(),saveSelection=()=>{reportSelection={...scope(),preset};for(const fn of scopeListeners)fn()};
+  const scopeListeners=new Set(),saveSelection=()=>{reportSelection={...scope(),preset};if(profile)profileSelections.set(profile.grant_id,reportSelection);for(const fn of scopeListeners)fn()};
   root.lc81ReportScope={read:scope,onChange:fn=>scopeListeners.add(fn)};
   let drawSerial=0;
   async function draw(){
@@ -982,6 +1033,31 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     if(r.total>50)n.append(button('Предыдущая страница',()=>show(id,Math.max(0,offset-50),selected)),el('p',(offset+1)+'–'+Math.min(offset+50,r.total)+' из '+r.total),button('Следующая страница',()=>show(id,Math.min(Math.max(0,r.total-1),offset+50),selected)));
     evidence.replaceChildren(n);sub.replaceChildren();if(evidence.isConnected)evidence.scrollIntoView({block:'nearest'});
    };
+   const profileHost=el('div');
+   if(profile){
+    const selected={...s,grant_id:profile.grant_id,unit_id:profile.service_default&&s.unit_id===profile.root_id?'':s.unit_id};
+    if(selected.unit_id&&!profile.unit_ids.includes(selected.unit_id))profileHost.append(panel('Профильная аналитика',empty('Выбранная область не относится к основному кабинету. Ниже только общий разрешённый отчёт.')));
+    else{
+     let model;try{model=(await api(query('center/role-view',selected))).period_analytics}catch(e){model=null}
+     if(serial!==drawSerial)return;
+     const proof=el('div'),detail=el('div');
+     let seq=0;
+     const open=async(id,offset=0)=>{
+      if(!discard()||serial!==drawSerial)return;
+      const token=++seq,endpoint=query('center/role-evidence',{...selected,section:id,status:'',person_id:'',offset});
+      const current=()=>serial===drawSerial&&token===seq&&proof.isConnected;
+      const stale=()=>{if(current()){proof.replaceChildren(empty('Основание или область изменились. Обновите отчёт.'));detail.replaceChildren()}};
+      proof.replaceChildren(empty('Проверка исходных записей…'));detail.replaceChildren();
+      let v;try{v=await api(endpoint)}catch(e){stale();throw e}if(!current())return;
+      const p=panel(v.title,el('p',v.basis,'muted'),el('p','Записей: '+v.total));p.dataset.periodEvidenceList=id;
+      p.append(v.items.length?table(['Дата','Подразделение','Запись','Основание','Источник'],v.items.map(x=>[x.date,x.unit,x.label,x.detail,checkedSource(detail,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.date===b.date&&a.status===b.status,back:()=>open(id,offset),stale})])):empty('Нет записей в этом срезе.'));
+      if(offset>0)p.append(button('Предыдущие записи',()=>open(id,Math.max(0,offset-v.limit))));
+      if(offset+v.limit<v.total)p.append(button('Следующие записи',()=>open(id,offset+v.limit)));
+      proof.replaceChildren(p);proof.scrollIntoView({block:'nearest'});
+     };
+     drawPeriodAnalytics(profileHost,model,open);profileHost.append(proof,detail);
+    }
+   }
    const header=panel(focus==='roi'?'Отчёт по экономическому эффекту':kind==='center.read'?'Оперативный обзор':kind==='analytics.read'?'Аналитика за период':'Дерево показателей',el('p','Дата среза: '+data.day+' · '+s.from+' — '+s.to+' · '+(d.units.find(u=>u.id===s.unit_id)?.name||'Всё предприятие')),el('p','Отдельные показатели используют исходные определения LC7. Недоступные источники не заменяются нулями.','muted'));
    if(compact)header.classList.add('ux-analysis-summary');
    const cards=el('div',undefined,'lc81-grid');
@@ -1035,7 +1111,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const block=el('div','','ux-roi-analytics');block.dataset.uxRoiAnalytics='';host.append(block);
     if(!model){dashPanel(block,'Подтверждённые денежные факты','Нет полной подтверждённой области доступа к денежным источникам.');return}
     const actual=dashPanel(block,'Подтверждённые денежные факты · валюты не суммируются','Только действующие независимо подтверждённые факты за завершённые периоды целиком в фильтре.');
-    const grid=el('div','','ux-money-grid');actual.append(grid);
+    actual.dataset.roiGroup='confirmed';const grid=el('div','','ux-money-grid');actual.append(grid);
     if(!model.confirmed.length)grid.append(empty('Нет подтверждённых сумм за выбранный период.'));
     for(const x of model.confirmed){
      const v=x.money,card=el('div','','ux-money-card'),summary=insightButton('',x,'ux-money-total');
@@ -1048,8 +1124,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      }card.append(chart);grid.append(card)
     }
     const separate=el('div','','dash-body-grid');block.append(separate);
-    for(const [key,title,desc] of [['forecast','Ожидаемый эффект первого года','Текущие годовые сценарии, не сумма за выбранный закрытый период.'],['drafts','Денежные суммы на проверке · не подтверждённый эффект','Черновики фактов полностью в фильтре; не складываются с подтверждённым эффектом.']]){
-     const p=dashPanel(separate,title,desc),xs=model[key];
+    for(const [key,title,desc] of [['forecast','Ожидаемый эффект первого года','Текущие годовые сценарии, не сумма за выбранный закрытый период.'],['pending_calculations','Расчёты на проверке','Подмножество годового прогноза; не прибавлять к нему и не считать денежным фактом.'],['drafts','Денежные суммы на проверке · не подтверждённый эффект','Черновики фактов полностью в фильтре; не складываются с подтверждённым эффектом.']]){
+     const p=dashPanel(separate,title,desc),xs=model[key];p.dataset.roiGroup=key;
      if(xs===null)p.append(empty('Нет надёжной суммы.'));else if(!xs.length)p.append(empty('Нет записей.'));else for(const x of xs){const v=x.money,b=insightButton('',x,'ux-money-total');b.append(el('small',v.currency+' · '+v.count+' записей'),el('strong',money(v.net_minor,v.currency)),el('span','Валовой: '+money(v.gross_minor,v.currency)+' · затраты: '+money(v.cost_minor,v.currency)));p.append(b)}
     }
     const comparisons=el('div','','dash-body-grid');block.append(comparisons);
@@ -1129,7 +1205,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(focus!=='roi'&&kind!=='metrics.read'&&data.annual!==null)header.append(panel('Годовой контроль L1 · '+data.day.slice(0,4),el('p','Только подтверждённый вне портала статус. Календарный год, не выбранный месячный период.','muted'),data.annual.length?table(['Инструктор','Норма','Зачтено','Осталось','Состояние'],data.annual.map(x=>[route(sub,{type:'annual_l1',id:x.person_id,year:x.year,unit_id:s.unit_id},x.person),x.required??'—',x.actual??'—',x.remaining??'—',x.status])):empty('Нет инструкторов в выбранной области.')));
    if(focus!=='roi'&&Object.hasOwn(data,'training_activity'))header.append(trainingActivityPanel(data.training_activity,'Обучение по СОП',sub));
    if(focus!=='roi')header.append(assistant({type:'report',kind,scope:s,group:'all'},'ИИ-помощник отчёта'));
-   header.append(evidence,sub);out.replaceChildren(header);
+   header.append(evidence,sub);out.replaceChildren(...(profile?[profileHost,el('h3','Общие показатели · точное выбранное подразделение')]:[]),header);
    if(kind==='metrics.read'&&pendingMetric){
     const focus=pendingMetric;pendingMetric=null;
     if(metrics.some(m=>m.id===focus.id&&m.availability!=='restricted'))await show(focus.id);

@@ -512,7 +512,7 @@ function roiInsightProjection(db,a,b,economics=null){
  economics=economics||effectOverview(db,{day:a.day,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id});
  if(!economics.effects.every(e=>recordAccess(db,a,'roi',e.id)))return unavailable();
  const byMetric=id=>new Map(b.metrics.find(m=>m.id===id).evidence.map(e=>[e.key,e]));
- const confirmedSource=byMetric('effect_facts'),draftSource=byMetric('effect_drafts');
+ const confirmedSource=byMetric('effect_facts'),draftSource=byMetric('effect_drafts'),pendingSource=byMetric('effect_pending');
  const facts=economics.facts.filter(f=>f.eligible),drafts=economics.draftRows.filter(f=>f.period_from>=b.scope.from&&f.period_to<=b.scope.to);
  const exactFact=(f,source)=>source.get(f.id)?.options?.id===f.effect.id;
  if(facts.length!==confirmedSource.size||facts.some(f=>!exactFact(f,confirmedSource))||drafts.some(f=>!exactFact(f,draftSource)))return unavailable();
@@ -522,6 +522,10 @@ function roiInsightProjection(db,a,b,economics=null){
   const input=JSON.parse(e.plan_json),plan=calculateEffect(e.method,input),gross=Math.round(plan.annualBenefit*100),cost=Math.round((input.annualCost+input.investment)*100);
   return {key:e.id,label:e.title,unitId:e.unit_id,personId:e.owner_id,date:e.review_due,state:'Плановый сценарий',included:true,page:'roi',options:{id:e.id},currency:e.currency,gross_minor:gross,cost_minor:cost,amount_minor:gross-cost,reason:'Сценарий первого года, не денежный факт'};
  });
+ const pendingIds=new Set(economics.pendingRows.map(e=>e.id));
+ if(pendingIds.size!==pendingSource.size||economics.pendingRows.some(e=>pendingSource.get(e.id)?.options?.id!==e.id))return unavailable();
+ const calculations=forecast.filter(e=>pendingIds.has(e.key)).map(e=>({...e,state:'Расчёт на проверке',reason:'Текущий плановый сценарий первого года; расчёт требует проверки или повторной проверки. Входит в прогноз, не прибавляется к нему.'}));
+ if(calculations.length!==pendingIds.size)return unavailable();
  const groups=(entries,kind,label,definition,keyFn=()=>'',labelFn=()=>label)=>{
   const by=new Map();
   for(const r of entries){const key=JSON.stringify([r.currency,keyFn(r)]);if(!by.has(key))by.set(key,[]);by.get(key).push(r)}
@@ -537,6 +541,7 @@ function roiInsightProjection(db,a,b,economics=null){
  const actual=groups(confirmed,'confirmed','Подтверждённые денежные факты','Действующие независимо подтверждённые факты целиком в выбранном завершённом периоде. Валюты не суммируются.');
  const waiting=groups(pending,'draft','Денежные факты на подтверждении','Черновики денежных фактов целиком в фильтре. Не входят в подтверждённый итог.');
  const planned=groups(forecast,'forecast','Ожидаемый эффект первого года','Текущие действующие годовые сценарии; суммы округлены до сотых долей валюты. Это не прогноз на выбранный закрытый период и не подтверждённая экономия.');
+ const pendingCalculations=groups(calculations,'calculation_review','Расчёты на проверке','Подмножество текущих годовых сценариев. Не прибавляется к прогнозу, подтверждённому факту или черновикам денежных фактов.');
  const reconciles=(xs,ys)=>xs!==null&&xs.length===ys.length&&ys.every(v=>xs.some(x=>x.currency===v.currency&&x.money.count===v.count&&x.money.gross_minor===v.gross&&x.money.cost_minor===v.recurring+v.investment&&x.money.net_minor===v.net));
  if(!reconciles(actual,economics.currencies)||!reconciles(waiting,draftCurrencyTotals(economics,b.scope)))return unavailable();
  const timeline=groups(confirmed,'month','Динамика чистого факта','Факты группируются по последнему дню их закрытого периода; не распределяются между месяцами.',r=>r.date.slice(0,7),k=>k);
@@ -549,7 +554,7 @@ function roiInsightProjection(db,a,b,economics=null){
   if(rs.some(r=>!evidenceOK(db,a,r)))return unavailable();
   causes.push({currency:v.currency,label:v.label,shortfall_minor:v.shortfall,...insightDetail(details,insightKey('roi_ux','cause',v.currency,v.cause),v.label+' · '+v.currency,'Только сопоставимые цели с установленным недостижением; неразобранные причины отдельно.','economicReport → periodTargets',rs)});
  }
- return {view:{confirmed:actual,drafts:waiting,forecast:planned,timeline,units,causes},details};
+ return {view:{confirmed:actual,drafts:waiting,forecast:planned,pending_calculations:pendingCalculations,timeline,units,causes},details};
 }
 export function centerWorkspace(db,a,k,scope){
  const b=buildProjection(db,a,k,scope),{p,metrics,can,full}=b,available=id=>metrics.some(m=>m.id===id&&m.availability!=='restricted');

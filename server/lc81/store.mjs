@@ -27,7 +27,7 @@ import {hashPassword,verifyPassword,validHash,normalizeLogin,generatePassword,va
 import {workspaceActions} from './workspace-access.mjs';
 import {nativeNavigationPlan,dashboardAssignments,nativeScopedViews} from './lc9-navigation.mjs';
 import {nativeMenusFor,nativeMenuCatalog,publishNativeMenu} from './lc9-native-menu-store.mjs';
-import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence} from './lc9-role-dashboard.mjs';
+import {roleDashboardOptions,roleDashboardView,roleDashboardEvidence,roleAnalyticsScope} from './lc9-role-dashboard.mjs';
 import {leadershipSpec,leadershipPolicy,leadershipBasis,recordLeadershipGrant,checkLeadershipIntegrity} from './lc9-leadership-boundary.mjs';
 import {leadershipManagement,changeLeadershipManagement,checkLeadershipTaskIntegrity,leadershipResultTaskAccess} from './lc9-leadership-management.mjs';
 import {ROLE_PRESETS,LC9_FINANCE_PRESETS,rolePresetStatus,installMissingRolePresets,matchesApprovalRole} from './role-presets.mjs';
@@ -1365,7 +1365,18 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},
   createSchedule(actor,revision,input){return mutate(db=>createSchedule(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   changeSchedule(actor,revision,input,workplaceId=null){return mutate(db=>{const account=checkedAccount(db,actor,revision),a=trainingAccess(db,account,day(db));checkWorkplaceWrite(db,account,a,workplaceId,'audit',input?.id);return changeSchedule(db,a,input)})},
-  centerOptions(actor,revision,kind){return read(db=>centerOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),kind))},
+  centerOptions(actor,revision,kind){return read(db=>{
+   const account=checkedAccount(db,actor,revision),result=centerOptions(db,trainingAccess(db,account,day(db)),kind);
+   if(kind!=='analytics.read'||!isCleanLc9(db))return result;
+   const nav=sessionView(db,account).lc9_navigation,assigned=nav?.dashboard_assignments?.['center.read'];
+   if(!assigned?.grant_id)return result;
+   const c=lc9AdminContext(db,account),choice=roleDashboardOptions(db,c).choices.find(x=>!x.leadership&&x.grant_id===assigned.grant_id);
+   if(!choice)return result;
+   const preferred=roleAnalyticsScope(db,c,choice);
+   if(!preferred)return result;
+   const chief=choice.profile==='LC81_TWI_CHIEF_ENGINEER',rootAvailable=result.units.some(x=>x.id===preferred.root_id);
+   return {...result,...(chief&&rootAvailable?{default_unit:preferred.root_id}:{}),profile_scope:{grant_id:choice.grant_id,profile:choice.profile,label:preferred.label,root_id:preferred.root_id,unit_ids:choice.units.map(x=>x.id),service_default:chief&&rootAvailable}};
+  })},
   roleDashboardOptions(actor,revision){return read(db=>roleDashboardOptions(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
   roleDashboardView(actor,revision,scope){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope)})},
   roleDashboardEvidence(actor,revision,scope,section,status,person,offset,unitFilter=''){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset,unitFilter)})},
@@ -1802,7 +1813,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const x=read(context),snapshot=await checkedLibrarySource(x,readFile);
    return read(db=>{
     const now=context(db);must(canonical(now)===canonical(x),409,'Редакция или права изменились');
-    if(material==='twi')return {...x.label,...projectLibraryDetail('sop.read_twi',snapshot.raw)};
+    if(material==='twi')return {...x.label,revision_id:x.revisionId,...projectLibraryDetail('sop.read_twi',snapshot.raw)};
     if(material==='twi-learner'){
      const twi=projectLibraryDetail('sop.read_twi',snapshot.raw);
      const field=key=>twi.fields.find(f=>f.section==='prepare'&&f.key===key)?.value||'';
@@ -1923,7 +1934,9 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return read(db=>{
     const latest=detailDescriptor(db,action,id,libraryAccess(db,checkedAccount(db,actor,revision),day(db)));
     must(latest.source.sha256===desc.source.sha256,409,'Материал изменился');
-    return projectLibraryDetail(action,data.raw);
+    const material=projectLibraryDetail(action,data.raw);
+    if(action==='sop.read_twi'){const r=one(db,'SELECT r.version_no,d.code FROM document_revision r JOIN document d ON d.id=r.document_id WHERE r.id=?',[id]);must(r,404,'Редакция СОП недоступна');return {...material,revision_id:id,version_no:r.version_no,code:r.code}}
+    return material;
    });
   },
   async sopPhoto(actor,revision,id,position){

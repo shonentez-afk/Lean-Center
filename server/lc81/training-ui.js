@@ -95,7 +95,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   },'primary');
   setContent(host,panel(retrain?(repeatSame?'Повторное обучение по той же редакции СОП':'Повторное обучение по новой редакции СОП'):rollout?'Инструктаж исполнителя при внедрении СОП':matrix?'Назначение по требованию матрицы':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
  }
- function assignedTwiForm(node,material){renderTwiPlan(node,material,el)}
+ function assignedTwiForm(node,material,revisionId){renderTwiPlan(node,material,el,revisionId)}
  async function assignment(host,id,focus='overview',place=null,plan=null){
   if(!discard())return;
   const conducting=(focus==='instruction'||focus==='plan-lesson-date')&&!place;let lessonProtocol=null;
@@ -307,7 +307,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     const twi=el('details',undefined,'lc9-assigned-twi');twi.open=true;twi.append(el('summary','План TWI из СОП назначения'));show.append(twi);
     if(d.can_sop&&d.approved&&d.cap.stage){
      const status=el('div','Загрузка плана TWI…');twi.append(status);
-     const reload=()=>api('training/twi?id='+encodeURIComponent(id)).then(m=>{if(status.isConnected){status.replaceChildren();assignedTwiForm(status,m)}}).catch(()=>{if(status.isConnected)status.replaceChildren(el('p','Не удалось открыть план TWI. Общая памятка не подставляется.','lc81-notice'),button('Повторить загрузку',reload));});
+     const reload=()=>api('training/twi?id='+encodeURIComponent(id)).then(m=>{if(status.isConnected){status.replaceChildren();assignedTwiForm(status,m,d.standard.revision_id||d.standard.id||null)}}).catch(()=>{if(status.isConnected)status.replaceChildren(el('p','Не удалось открыть план TWI. Общая памятка не подставляется.','lc81-notice'),button('Повторить загрузку',reload));});
      lesson.append(show,sheet);setContent(host,lesson);void reload();
     }else{twi.append(el('p','План недоступен: проверьте назначение и редакцию СОП.','lc81-notice'));lesson.append(show,sheet);setContent(host,lesson);}
     if(d.can_record_lesson){

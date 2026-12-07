@@ -425,7 +425,7 @@ export function createLibraryUI({nativeLinks=()=>false,api,run,button,panel,tabl
     const source=await sourceSnapshot();if(source)content.append(source);
     content.append(el('h3','Связанные исследования с фактическими замерами'),measured());
    }else if(key==='twi'){
-    if(native){const {data}=await api('library/detail?action=sop.read_twi&id='+encodeURIComponent(id));renderTwiPlan(content,data,el);}
+    if(native){const {data}=await api('library/detail?action=sop.read_twi&id='+encodeURIComponent(id));renderTwiPlan(content,data,el,id);}
     else content.append(detailButton(r,'sop.read_twi','Открыть план TWI'));
    }
    else if(key==='effect')content.append(twiReport({revision_id:id,day:d.day}));

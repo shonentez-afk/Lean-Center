@@ -1130,7 +1130,7 @@ function buildNav(){
 // Only page keys in history, no personal identifiers or content. Back/Forward
 // reauthorize through render() just like menu navigation.
 // Context links do not enlarge workspace permissions or the main menu.
-const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']],'training.read':[['journal.view','Журнал инструктажей'],['retraining.view','Повторное обучение'],['assessment.read','Оценки компетенций']],'mentoring.view':[['authorization.read','Полномочия инструкторов']],'matrix.read':[['coverage.read','Покрытие компетенций'],['skill.read','Навыки'],['requirement.read','Требования по профессиям']]};
+const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей'],['roi.read','Экономическая эффективность (ROI)']],'training.read':[['journal.view','Журнал инструктажей'],['retraining.view','Повторное обучение'],['assessment.read','Оценки компетенций']],'mentoring.view':[['authorization.read','Полномочия инструкторов']],'matrix.read':[['coverage.read','Покрытие компетенций'],['skill.read','Навыки'],['requirement.read','Требования по профессиям']]};
 function appendContextLinks(){
  if(!user?.lc9_navigation||activeWorkspace||page==='plan.read'&&user.lc9_navigation.learner_only)return;
  const narrow=(user.lc9_navigation.scoped_views||[]).filter(x=>x.context===page).map(x=>[x.action,x.label+' · закреплённая область']);
@@ -1272,6 +1272,7 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null,viewKe
  const label=(x)=>states[x]||x;
  const get=()=>api('lc9/shift-workspace?'+new URLSearchParams(Object.entries(query).map(([k,v])=>[k,String(v)])));
  let d=await get();
+ if(viewKey==='analytics'){query.from=d.day.slice(0,4)+'-'+String(Math.floor((Number(d.day.slice(5,7))-1)/3)*3+1).padStart(2,'0')+'-01';query.to=d.day;d=await get()}
  const reset=()=>{for(const k of ['training_page','task_page','calendar_page','person_page','skill_page'])query[k]=0};
  async function reload(){d=await get();draw();refreshIndicator()}
  function pager(p,k){
@@ -1329,14 +1330,14 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null,viewKe
   else{const b=button(count?done+' из '+count:'Нет плана к дате',()=>showRows('cut','План к дате'),'exec-chart-row'),track=el('span','','exec-chart-track tremor-paired-track');if(count){const pp=el('i','','tremor-paired-plan'),ff=el('i','','tremor-paired-actual');pp.style.width='100%';ff.style.width=100*done/count+'%';track.append(pp,ff);b.append(track)}plan.append(b,button('Факт · '+done,()=>showRows('actual','Проведённые занятия'),'dash-all'))}
   const future=d.dashboard.future?.length,b=button('Предстоит в этом месяце: '+(future??'Нет данных'),()=>showRows('future','Будущие назначения месяца'),'exec-future');b.dataset.shiftFuture='';b.dataset.count=future??'';b.disabled=future===undefined;plan.append(b);
   plan.append(el('p','Плановая дата занятия или срок обучения. Факт — проведение вводной части.','muted'),planButton,button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));main.append(plan);
-  const activity=centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div'));
+  const activity=centerUI.trainingActivityPanel(d.training_activity,'Обучение по СОП · моя смена',el('div'),viewKey==='analytics');
   const trainingPanel=panel('Производственное обучение',...list(d.training,'training_page',['Сотрудник','Операция / редакция','Инструктор','Срок','Дата занятия','Состояние','Цель'],t=>[t.person,t.operation+' · ред. '+t.revision+(t.revision_state!=='effective'?' · прежняя':''),t.instructor||'Не раскрывается',t.date,t.lesson_date?t.lesson_date+(t.lesson_time?' '+t.lesson_time:''):'Не назначена',label(t.state)+(t.approved?'':' · без согласования')+(t.overdue?' · просрочено':'')+(t.participation_pending?' · ожидает подтверждения участия':'')+(t.observations_open?' · наблюдений открыто '+t.observations_open:''),t.target??'—']));
   const tasksPanel=panel('Задачи и мероприятия',...list(d.tasks,'task_page',['Исполнитель','Мероприятие','Срок','Состояние'],t=>[t.person,t.title,t.date,label(t.state)+(t.overdue?' · просрочено':'')]));
   const calendarPanel=panel('Календарь смены',...list(d.calendar,'calendar_page',['Дата','Вид','Сотрудник','Событие','Состояние'],t=>[t.date+(t.time?' '+t.time:''),types[t.kind],t.person,t.title,label(t.state)+(t.overdue?' · просрочено':'')]));
   const matrixPanel=panel('Матрица компетенций смены',el('p','В ячейке: подтверждённый факт / требуемый уровень. Пустая ячейка не равна нулю. Допуск показан отдельно при доступном действующем основании.','muted'),matrix.skills.total?table(['Сотрудник','Должность',...matrix.skills.items.map(s=>s.name)],rows,{wide:true}):el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page'));
   if(!viewKey){root.replaceChildren(hero,grid,detail,cards,activity,trainingPanel,tasksPanel,calendarPanel,matrixPanel);return}
   const pages={calendar:calendarPanel,training:trainingPanel,tasks:tasksPanel,matrix:matrixPanel,analytics:activity,people:panel('Сотрудники смены',...list(matrix.people,'person_page',['Сотрудник','Табельный номер','Должность'],p=>[p.display_name,p.employee_code,p.position||'—']))};
-  const heading=panel('Закреплённая смена',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':'')),filter);
+  const heading=panel('Закреплённая смена',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':'')),filter);heading.classList.add('lc9-shift-narrow-filters');
   const back=button('← Моя смена',async()=>{if(discard()){page='lc9.shift.read';await render()}});
   if(viewKey==='training')trainingPanel.prepend(planButton);
   if(viewKey==='matrix')matrixPanel.prepend(button('Утверждённые месячные матрицы смены',()=>trainingUI.scopedMatrixPanel(root,'shift',d.scope.grant_id,()=>reload())));

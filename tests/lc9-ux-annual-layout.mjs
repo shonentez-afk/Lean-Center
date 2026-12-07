@@ -38,7 +38,7 @@ const cases=[
  ['TRAINEE','demo.learner',false,'plan.read'],
  ['INSTRUCTOR','demo.mech-01',false,'plan.read']
 ].map(([profile,login,transferred,start])=>{const a=accounts.find(x=>x.login===login);assert(a,profile);return {profile,login,password:a.password,transferred,start}});
-const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-ux-annual-'));let store,server,visual;
+const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-ux-annual-'));let store,server,visual,summaryPeriodChecks=[];
 mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-02T05:00:00Z')});
 try{
  const original=await openSecureQA({dataDir:path.join(source,'data'),nativeOnly:true});
@@ -104,6 +104,33 @@ try{
      assert(chunk.items.every(x=>!x.person_id||expectedShiftPeople.includes(x.person_id)),key+' must not reveal other shifts');
     }
    }
+   // Period analytics starts from exact role / service, and every displayed
+   // count has a paged, independently reauthorized contribution list.
+   const chief=auth('demo.chief-engineer'),chiefOptions=store.centerOptions(...chief.args,'analytics.read');
+   assert.equal(chiefOptions.default_unit,byUnit('ENG'));assert.equal(chiefOptions.profile_scope.profile,'LC81_TWI_CHIEF_ENGINEER');
+   const chiefScope={grant_id:chiefOptions.profile_scope.grant_id,unit_id:'',from:'2026-01-01',to:'2026-12-02'};
+   const chiefModel=store.roleDashboardView(...chief.args,chiefScope).period_analytics;
+   assert.deepEqual(sorted(chiefModel.scope.unit_ids),sorted(['ENG','MECH','ENERGY','ELECTRO'].map(byUnit)));
+   const periodChecks=[];
+   for(const x of cases.filter(x=>['CHIEF_ENGINEER','INTERNAL_TRAINER','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_PORTAL_HEAD'].includes(x.profile))){
+    const a=auth(x.login),choice=store.roleDashboardOptions(...a.args).choices.find(v=>v.profile==='LC81_TWI_'+x.profile);assert(choice);
+    const scope={grant_id:choice.grant_id,unit_id:'',from:'2026-01-01',to:'2026-12-02'},model=store.roleDashboardView(...a.args,scope).period_analytics;
+    let checked=0;
+    for(const series of model.series.filter(s=>s.availability==='available'))for(const r of series.months)for(const [kind,v] of Object.entries(r.values)){
+     // Verify all nonzero cells (and the first empty cell) against the exact
+     // authorized evidence; dates must be inside the actual month.
+     if(!v.count&&r!==series.months[0])continue;
+     let offset=0,all=[];
+     do{const e=store.roleDashboardEvidence(...a.args,scope,v.id,'','',offset);assert.equal(e.total,v.count);all.push(...e.items);offset+=e.limit}while(offset<v.count);
+     assert.equal(all.length,v.count);assert.equal(new Set(all.map(x=>x.key)).size,all.length);
+     assert(all.every(x=>x.date.startsWith(r.key.slice(-7))&&model.scope.unit_ids.includes(x.unit_id)));
+     if(kind==='fact'&&series.id==='sop')for(const row of all){const v=sqlOne(db,'SELECT state,effective_at FROM document_revision WHERE id=?',[row.key]);assert.equal(v?.state,'effective');assert.equal(v.effective_at.slice(0,10),row.date)}
+     checked++;
+    }
+    periodChecks.push({profile:x.profile,checked});
+   }
+   assert(periodChecks.some(x=>x.checked>0));
+   summaryPeriodChecks=periodChecks;
    const competencyChecks=[];
    for(const x of cases.filter(x=>['PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].includes(x.profile))){
     const a=auth(x.login),opts=store.roleDashboardOptions(...a.args),choice=opts.choices.find(v=>v.profile==='LC81_TWI_'+x.profile);
@@ -178,6 +205,7 @@ try{
    }
    assert(competencyChecks.some(x=>x.shifts>0),'Need actual confirmed shift matrix evidence');
    await fs.writeFile(path.join(dir,'ux12-scoped-competency-readback.json'),JSON.stringify(competencyChecks,null,2)+'\n');
+   await fs.writeFile(path.join(dir,'ux13-period-readback.json'),JSON.stringify(summaryPeriodChecks,null,2)+'\n');
    console.log('LC9_UX12_SCOPED_SHIFT_MATRIX_COVERAGE_READBACK_OK',competencyChecks.length);
   }finally{db.close()}
  }
