@@ -95,6 +95,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   const section=block.locator('xpath=ancestor::details[1]');
   if(await section.count()&&!await section.evaluate(e=>e.open))await section.locator('summary').click();
  };
+ // Resolve the documented visible entry or its authorized contextual link.
+ async function nativeRoute(page,action){
+  const showMenu=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
+  await showMenu();
+  const nav=page.locator('#nav [data-action="'+action+'"]');
+  if(await nav.count()){await openSection(nav);return nav}
+  const parents={'task.read':'plan.read','sop.read_history':'sop.constructor','sop.approvals':'sop.constructor','lc9.access.request':'org.read','workplace.read':'org.read','profession.read':'org.read','position.read':'org.read','shift.read':'org.read','sop.evaluation.read':'audit.read','metrics.read':'analytics.read'};
+  const parent=parents[action];assert(parent,'Missing visible or contextual route: '+action);
+  const entry=page.locator('#nav [data-action="'+parent+'"]');await openSection(entry);await entry.click();await ready(page);
+  const contextual=page.locator('#content [data-context-action="'+action+'"]');await contextual.waitFor();return contextual;
+ }
  // Select an exact server-projected personal plan item and its action.
  async function selectPlanItem(content,item,tab='Поручения'){
   const plan=content.locator('.lcux-plan');await plan.waitFor({state:'visible'});
@@ -180,8 +191,10 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal(await content.locator('textarea[name="feedback"]:visible').count(),0);
     assert((await content.innerText()).includes('не задавайте вопросов и не подсказывайте'));
     assert(opened.assignment.sessions.every(s=>typeof s.stage_label==='string'&&s.stage_label.length>0&&s.stage_label!==s.stage_code));
-    const option=content.locator('select[name=session_id] option').filter({hasText:/\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}/});
-    assert.equal(await option.count(),opened.assignment.sessions.length);
+    const sessions=opened.assignment.sessions;
+    const options=await content.locator('select[name=session_id] option').evaluateAll(ns=>ns.filter(n=>n.value).map(n=>[n.value,n.textContent.trim()]));
+    assert.deepEqual(options,sessions.map(s=>[s.id,s.held_at.slice(0,10).split('-').reverse().join('.')+(sessions.filter(x=>x.held_at.slice(0,10)===s.held_at.slice(0,10)).length>1?' · '+s.stage_label:'')]),'Exact authorized audit facts and date-only captions');
+    if(sessions.length===1){assert.equal(await field(content,'session_id').isVisible(),false);assert.equal(await field(content,'session_id').inputValue(),sessions[0].id)}
     assert(!['sticky','fixed'].includes(await content.locator('[data-lc9-audit-actions]').evaluate(x=>getComputedStyle(x).position)));
     console.log('LC95_RELEASE5A_R3_AUDIT_STAGE_LABELS_AND_INLINE_ACTIONS_OK',page.viewportSize().width);
    }
@@ -205,11 +218,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     await field(form,'conclusion').selectOption(packet.practical.conclusion);await field(form,'feedback').fill(packet.practical.feedback);
    }else if(kind==='audit'){
     assert.equal(await form.count(),1);
-    await field(form,'session_id').selectOption(packet.audit.session_id);await field(form,'observed_on').fill(packet.audit.observed_on);
+    if(await field(form,'session_id').isVisible())await field(form,'session_id').selectOption(packet.audit.session_id);else assert.equal(await field(form,'session_id').inputValue(),packet.audit.session_id);
+    await field(form,'observed_on').fill(packet.audit.observed_on);
     // The existing draft is incomplete. Native review must refuse to
     // register an unobserved criterion rather than invent a binary mark.
     await form.getByRole('button',{name:primary,exact:true}).click();
-    await content.getByText('Проверьте этап и дату. Остались без отметки критерии:',{exact:false}).waitFor();
+    await content.getByText('Проверьте занятие и дату. Остались без отметки критерии:',{exact:false}).waitFor();
     const issues=content.locator('[data-lc9-audit-review] .ux-issues');await issues.waitFor();assert(await issues.evaluate(n=>n===document.activeElement));
     const missing=await form.locator('fieldset[data-lc95-audit-question]').evaluateAll(xs=>xs.flatMap((f,i)=>f.querySelector('input[type=radio]:checked')?[]:[i+1]));
     assert.equal(await issues.getAttribute('data-missing-count'),String(missing.length));
@@ -479,9 +493,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    await page.goto(origin);await field(page.locator('#login'),'login').fill(login);await field(page.locator('#login'),'password').fill(fixtureSecret(password));
    const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);
    await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
-   const content=page.locator('#content'),nav=page.locator('#nav [data-action="task.read"]');
-   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
-   await openSection(nav);
+   const content=page.locator('#content'),nav=await nativeRoute(page,'task.read');
    const [listed]=await Promise.all([wait(page,'resources','GET',{action:'task.read'}),nav.click()]);
    const registry=await checked(listed);
    const checkRegistry=(d,state)=>{
@@ -820,9 +832,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   try{
    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const logged=wait(page,'login','POST');await page.getByRole('button',{name:'Войти',exact:true}).click();await checked(await logged);await page.locator('#workspace').waitFor();await ready(page);
-   const nav=page.locator('#nav [data-action="lc9.access.request"]'),group=nav.locator('xpath=ancestor::details');
-   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
-   if(await group.count()&&!await group.evaluate(n=>n.open))await group.locator('summary').click();
+   const nav=await nativeRoute(page,'lc9.access.request');
    const opened=wait(page,'lc9/access-requests','GET');await nav.click();await checked(await opened);
    const form=page.locator('#content form').filter({has:page.getByRole('button',{name:'Отправить запрос',exact:true})});
    await field(form,'person_id').selectOption(personId);await field(form,'role_id').selectOption(roleId);
@@ -1867,9 +1877,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
          assert(row.status==='no_fact'||row.status==='fact');assert(!row.deadline_open);
          if(row.status==='no_fact'){assert.equal(row.date,null);assert.equal(row.route,null);assert.equal(row.status_label,'Аудитов ещё не было')}
          else{
-          assert.equal(row.route?.type,'audit');assert(row.date<=view.day);
-          const audit=await checked(await qaRead(page.request,origin+'/api/lc81/quality/detail?kind=audit&id='+encodeURIComponent(row.route.id)));
-          assert.equal(audit.id,row.route.id);assert.equal(audit.state,'final');assert(['TWI_L1_RC1','TWI_L1_APP13'].includes(audit.method));assert.equal(audit.date.slice(0,10),row.date);
+          assert(row.date<=view.day);
+          if(view.choice.leadership)assert.equal(row.route,null,'Leadership date summary cannot expose audit detail route');
+          if(row.route){
+           assert.equal(row.route.type,'audit');
+           const audit=await checked(await qaRead(page.request,origin+'/api/lc81/quality/detail?kind=audit&id='+encodeURIComponent(row.route.id)));
+           assert.equal(audit.id,row.route.id);assert.equal(audit.state,'final');assert(['TWI_L1_RC1','TWI_L1_APP13'].includes(audit.method));assert.equal(audit.date.slice(0,10),row.date);
+          }else assert.equal(row.route,null);
          }
         }
         assert.deepEqual(watch.preview,evidence.items.slice(0,4));
@@ -2315,13 +2329,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const content=page.locator('#content');
    const go=async(action,endpoint,query)=>{
     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
-    let nav=page.locator('#nav [data-action="'+action+'"]');
-    if(!await nav.count()){
-     const parents={'sop.read_history':'sop.constructor','sop.approvals':'sop.constructor','lc9.access.request':'org.read','workplace.read':'org.read','profession.read':'org.read','position.read':'org.read','shift.read':'org.read','sop.evaluation.read':'audit.read','metrics.read':'analytics.read'};
-     const parent=parents[action];assert(parent,'Нет контекстного маршрута '+action);
-     const entry=page.locator('#nav [data-action="'+parent+'"]');await openSection(entry);await entry.click();await ready(page);
-     nav=content.locator('[data-context-action="'+action+'"]');await nav.waitFor();
-    }else await openSection(nav);
+    const nav=await nativeRoute(page,action);
     const [response]=await Promise.all([wait(page,endpoint,'GET',query),nav.click()]);
     const result=await checked(response);await ready(page);return result;
    };
@@ -3054,9 +3062,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   try{
    await page.goto(origin);await page.locator('#login [name=login]').fill(login);await page.locator('#login [name=password]').fill(fixtureSecret(password));
    const [logged]=await Promise.all([wait(page,'login','POST'),page.getByRole('button',{name:'Войти',exact:true}).click()]);await checked(logged);await page.locator('#workspace').waitFor();await ready(page);
-   const content=page.locator('#content'),nav=page.locator('#nav [data-action="sop.evaluation.read"]');
-   if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
-   await openSection(nav);await nav.click();await content.getByRole('heading',{name:'Оценки СОП',exact:true}).waitFor();
+   const content=page.locator('#content'),nav=await nativeRoute(page,'sop.evaluation.read');
+   await nav.click();await content.getByRole('heading',{name:'Оценки СОП',exact:true}).waitFor();
    const result=await fn(page,content);assert.deepEqual(errors,[]);return result;
   }finally{await ctx.close()}
  }

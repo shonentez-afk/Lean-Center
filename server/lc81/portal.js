@@ -1124,9 +1124,9 @@ function buildNav(){
 // Only page keys in history, no personal identifiers or content. Back/Forward
 // reauthorize through render() just like menu navigation.
 // Context links do not enlarge workspace permissions or the main menu.
-const contextRoutes={'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']]};
+const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']]};
 function appendContextLinks(){
- if(!user?.lc9_navigation||activeWorkspace||!contextRoutes[page])return;
+ if(!user?.lc9_navigation||activeWorkspace||!contextRoutes[page]||page==='plan.read'&&user.lc9_navigation.learner_only)return;
  const links=contextRoutes[page].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]'));
  if(!links.length)return;
  const bar=el('div',undefined,'row');

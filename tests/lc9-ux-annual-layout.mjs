@@ -74,7 +74,8 @@ try{
      const expected=audits.filter(q=>q.auditor_id===row.person_id&&q.unit_id===row.unit_id);
      const last=expected.map(q=>q.observed_at.slice(0,10)).sort().at(-1)??null;
      assert.equal(row.date,last);assert.equal(row.status,last?'fact':'no_fact');
-     if(last&&row.route)assert(expected.some(q=>q.id===row.route.id&&q.observed_at.slice(0,10)===last));else if(!last)assert.equal(row.route,null);
+     if(last&&row.route)assert(expected.some(q=>q.id===row.route.id&&q.observed_at.slice(0,10)===last));else assert.equal(row.route,null);
+     if(choice.leadership)assert.equal(row.route,null,'Management-only summary cannot expose audit IDs');
     }
     checks.push({profile:x.profile,availability:'available',total:e.total,facts:e.items.filter(r=>r.status==='fact').length});
    }
