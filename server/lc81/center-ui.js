@@ -62,10 +62,10 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  };
  const query=(p,params)=>p+'?'+new URLSearchParams(params);
  const save=async(path,data,message)=>{await api(path,data);note(message);await render()};
- async function scheduleEditor(host,initialType='audit'){
+ async function scheduleEditor(host,initialType='audit',fixed=false){
   if(!discard())return;
   if(initialType==='self_eval')return selfAssign(host);
-  const type=pick('type','Вид планового события',Object.entries(scheduleNames),initialType),out=el('div');
+  const type=pick('type','Вид планового события',fixed?[[initialType,scheduleNames[initialType]]]:Object.entries(scheduleNames),initialType),out=el('div');
   const choose=button('Выбрать вид',async()=>{
    if(!discard())return;const t=type.querySelector('select').value,d=await api(query('calendar/options',{type:t}));
    if(!d.sources.length){out.replaceChildren(empty('Нет доступных источников для планирования. Проверьте назначение обучения и роли.'));return}
@@ -261,8 +261,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const body=el('section',undefined,'lcux-summary'),facts=el('dl',undefined,'lcux-card-facts');
    const field=(k,v)=>{if(v===null||v===undefined||v==='')return;const n=el('div');n.append(el('dt',k),el('dd',v));facts.append(n)};
    body.append(el('div',row.type,'lcux-kind'),el('h2',row.title));const flag=el('span',row.overdue?'Просрочено':row.pending?'В плане':'История','lcux-card-badge');if(row.overdue)flag.dataset.late='1';body.append(flag);
-   field('Ответственный',row.owner);field('Обучаемый',row.participant);field('Инструктор',row.instructor);field('Рабочее место',row.workplace);field('Срок',row.no_deadline?'Не назначен':dateText(row.due_on||row.date));
-   if(row.source){field('Занятие',row.lesson?dateText(row.lesson)+(row.lesson_time?' в '+row.lesson_time:''):'Дата не назначена');field('Проведено',row.held_on?dateText(row.held_on):null);field('Обучение завершено',row.completion_on?dateText(row.completion_on):null);}
+   if(row.source==='learning'||row.source==='teaching'){field('Обучаемый',row.participant);field('Инструктор',row.instructor);}else{field('Ответственный',row.owner);field('Обучаемый',row.participant);field('Инструктор',row.instructor);}field('Рабочее место',row.workplace);field('Срок',row.no_deadline?'Не назначен':dateText(row.due_on||row.date));
+   if(row.source){field('Занятие по плану',row.lesson?dateText(row.lesson)+(row.lesson_time?' в '+row.lesson_time:''):row.held_on?'Плановая дата не указана':'Дата не назначена');field('Проведено',row.held_on?dateText(row.held_on):null);field('Обучение завершено',row.completion_on?dateText(row.completion_on):null);}
    field('Редакция / раунд',row.approval_context);field('Состояние',row.state_label||state[row.state]||row.state);body.append(facts);
    for(const k of ['sop_ref','previous_ref'])if(row[k]?.route)body.append(button(row[k].label,()=>openRecord(row,origin,k),'lcux-doc-link'));
    if(row.actions?.length){const list=el('ul');for(const a of row.actions)list.append(el('li',a.label));body.append(list);}
@@ -284,9 +284,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const setPeriod=key=>async()=>{if(!discard())return;period=key==='upcoming'?upcoming(data?.day||today()):planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
   toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Ближайшие 30 дней',setPeriod('upcoming')),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
   data=await read();const correct=planBounds(data.day,'month');if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
-  if(data.can_plan)toolbar.append(button('Назначить аудит',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'audit')}}),button('Назначить оценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');scheduleEditor(detail,'practical')}}));
-  if(data.can_self_plans)toolbar.append(button('Самооценки TWI',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfPlansPanel(detail)}}));
-  if(data.can_self_assign)toolbar.append(button('Назначить самооценку',()=>{if(discard()){returnList();root.classList.add('lcux-full-record','lcux-has-detail');selfAssign(detail)}}));
+  root.lcSelectPlanGroup=id=>{if(discard()&&groups(data).some(x=>x.id===id)){selected=id;draw();tabs.querySelector('[aria-pressed="true"]')?.focus();}};
   selected=groups(data).find(x=>x.id==='teaching'&&x.items.some(y=>y.pending))?.id||groups(data).find(x=>x.items.some(y=>y.pending))?.id||'tasks';draw();return root;
  }
  async function calendar(mode,personId=null){
@@ -1230,5 +1228,5 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(user.lc9){root.append(n,host);return root}
   n.append(host);return n;
  }
- return {resetReports,focusMetric,calendar,report,roleDashboard,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id,focus=null)=>type==='schedule'?scheduleCard(host,id,null,focus):roiCard(host,id,focus)};
+ return {resetReports,focusMetric,calendar,report,roleDashboard,scheduleEditor,trainingActivityPanel,roiPanel,workplaceAudit:(host,id,place)=>scheduleCard(host,id,place),open:(host,type,id,focus=null)=>type==='schedule'?scheduleCard(host,id,null,focus):roiCard(host,id,focus)};
 }

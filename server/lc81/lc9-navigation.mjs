@@ -49,14 +49,14 @@ export const LC9_NATIVE_PROFILES=Object.freeze(Object.fromEntries(Object.entries
  EMPLOYEE:native('employee',80,['plan.read','person.read_basic']),
  TRAINEE:native('learner',70,['plan.read','person.read_basic']),
  INSTRUCTOR:native('instructor',60,['plan.read','instruction.view','person.read_basic']),
- INTERNAL_TRAINER:native('internal_trainer',20,['center.read','plan.read']),
+ INTERNAL_TRAINER:native('internal_trainer',18,['center.read','plan.read']),
  LINE_MANAGER:native('line_manager',20,['center.read','plan.read']),
  SHIFT_HEAD:native('shift_head',10,['lc9.shift.read','plan.read']),
  UNIT_HEAD:native('unit_head',20,['center.read','plan.read']),
  HR:native('hr',45,['person.read_directory','org.read']),
  CHANGE_AGENT:native('change_agent',45,['analytics.read','center.read']),
  SAFETY_HEAD:native('safety_head',20,['center.read','plan.read','sop.approvals']),
- CHIEF_ENGINEER:native('chief_engineer',20,['center.read','plan.read','sop.approvals']),
+ CHIEF_ENGINEER:native('chief_engineer',15,['center.read','plan.read','sop.approvals']),
  DIRECTOR:native('director',20,['center.read','plan.read','sop.approvals']),
  SOP_AUTHOR:native('sop_author',75,['sop.constructor','plan.read']),
  OBSERVER:native('observer',45,['center.read','analytics.read']),
@@ -64,12 +64,12 @@ export const LC9_NATIVE_PROFILES=Object.freeze(Object.fromEntries(Object.entries
  TWI_PORTAL_HEAD:native('twi_portal_head',20,['center.read','plan.read']),
  REFERENCE_ADMIN:native('reference_admin',5,['org.read','import.view']),
  ACCESS_ADMIN:native('access_admin',0,['lc9.admin.overview']),
- PRODUCTION_HEAD:native('production_head',30,['lc9.leadership.read','plan.read']),
+ PRODUCTION_HEAD:native('production_head',19,['lc9.leadership.read','plan.read']),
  PRODUCTION_DIRECTOR:native('production_director',30,['lc9.leadership.read','plan.read']),
  COMMERCIAL_DIRECTOR:native('commercial_director',30,['lc9.leadership.read','plan.read']),
- TWI_EFFECT_PLANNER:native('economic_capability',90,[]),
- TWI_FACT_REGISTRAR:native('economic_capability',91,[]),
- TWI_FACT_VERIFIER:native('economic_capability',92,[])
+ TWI_EFFECT_PLANNER:native('economic_capability',90,['roi.read']),
+ TWI_FACT_REGISTRAR:native('economic_capability',91,['roi.read']),
+ TWI_FACT_VERIFIER:native('economic_capability',92,['roi.read'])
 }).map(([code,p])=>['LC81_TWI_'+code,p])));
 const nativeDashboardProfiles=new Set(['INTERNAL_TRAINER','LINE_MANAGER','UNIT_HEAD','SAFETY_HEAD','CHIEF_ENGINEER','DIRECTOR','TWI_PORTAL_HEAD'].map(k=>'LC81_TWI_'+k));
 // CLEAN-4D2C1: main-menu order uses existing live route IDs, not imaginary
@@ -113,7 +113,7 @@ export const LC9_NATIVE_MENU_GROUPS=Object.freeze(['Рабочие раздел�
 export function nativeMenuDefinition(code){
  if(!Object.hasOwn(LC9_NATIVE_MENUS,code))return [];
  const group=code==='LC81_TWI_TRAINEE'?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы';
- return LC9_NATIVE_MENUS[code].map(action=>({action,group,place:'main'}));
+ return LC9_NATIVE_MENUS[code].map(action=>({action,group,place:({LC81_TWI_EMPLOYEE:['person.read_basic','task.read','remarks.read'],LC81_TWI_INSTRUCTOR:['instruction.view','task.read'],LC81_TWI_UNIT_HEAD:['lc9.access.request','workplace.read'],LC81_TWI_CHIEF_ENGINEER:['workplace.read'],LC81_TWI_SOP_AUTHOR:['sop.read_history'],LC81_TWI_REFERENCE_ADMIN:['profession.read','position.read','shift.read']}[code]||[]).includes(action)?'hidden':'main'}));
 }
 export function validNativeMenu(code,items){
  if(!Object.hasOwn(LC9_NATIVE_MENUS,code)||!Array.isArray(items))return false;
@@ -130,16 +130,16 @@ function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus){
  for(const code of effectiveCodes){
   const customized=Object.hasOwn(roleMenus,code)&&validNativeMenu(code,roleMenus[code]);
   const entries=customized?roleMenus[code]:nativeMenuDefinition(code).map(x=>({...x,group:learnerOnly?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы'}));
+  if(!customized&&code==='LC81_TWI_INTERNAL_TRAINER'&&allowed.has('sop.approvals'))entries.push({action:'sop.approvals',group:'Рабочие разделы',place:'main'});
   for(const entry of entries){
    if(!allowed.has(entry.action)||entry.action==='roi.read'&&!['TWI_EFFECT_PLANNER','TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER'].some(k=>codes.has('LC81_TWI_'+k)))continue;
    const old=primary.get(entry.action);
    if(!old||rank[entry.place]>rank[old.place])primary.set(entry.action,entry);
   }
  }
- const strict=learnerOnly||ordered.every(code=>['LC81_TWI_REFERENCE_ADMIN','LC81_TWI_ACCESS_ADMIN'].includes(code));
- // Non-primary authorized tools remain reachable in "More" except for the
- // deliberately compact personal/administrative modes.
- return [...primary.values(),...available.filter(action=>!primary.has(action)).map(action=>({action,group:'Дополнительные инструменты',place:strict?'hidden':'more'}))];
+ // Authorization is not a request to publish a menu item. Explicitly published
+ // menus may still place an allowed item in More; never generate that group.
+ return [...primary.values(),...available.filter(action=>!primary.has(action)).map(action=>({action,group:'Дополнительные инструменты',place:'hidden'}))];
 }
 // Inputs are produced by sessionView from live grants and the actual
 // server-computed workspace list. Never use profile aliases or HR positions.
@@ -178,6 +178,11 @@ export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[]
   if(!g||g.code!=='LC81_TWI_SHIFT_HEAD'||g.scope!=='shift'||!visible('lc9.shift.read'))continue;
   contexts.push({grant_id:g.id,profile:g.code,title:'Моя смена',label:'Начальник смены · '+x.unit+' · '+x.shift+(x.basis==='substitute'?' · замещение':''),area_label:x.unit+' · '+x.shift+(x.basis==='substitute'?' · замещение':''),start:'lc9.shift.read',actions:['lc9.shift.read'],unit_id:x.unit_id,shift_id:x.shift_id});
  }
+ // Keep exact secondary contexts for links, but show just the shop dashboard
+ // for a shop head with an additional department/line manager grant.
+ if(start==='lc9.leadership.read'&&choices.some(g=>g.code==='LC81_TWI_PRODUCTION_HEAD')){
+  const secondary=defaults.find(x=>x.action==='center.read');if(secondary&&!custom.has('center.read'))defaults[defaults.indexOf(secondary)]={...secondary,place:'hidden'};
+ }
  const counts=new Map();
  for(const x of contexts)counts.set(x.grant_id,(counts.get(x.grant_id)||0)+1);
  return {profiles,start,learner_only:learnerOnly,menu:defaults,contexts:contexts.filter(x=>counts.get(x.grant_id)===1).sort((a,b)=>a.label.localeCompare(b.label,'ru')||a.grant_id.localeCompare(b.grant_id))};
@@ -193,7 +198,11 @@ export function dashboardAssignments(contexts=[],settings={rev:0,grants:{}}){
   const candidates=contexts.filter(x=>x.actions.includes(route));
   const configured=settings.grants?.[route]??null;
   const profiles=new Set(candidates.map(x=>x.profile));
-  const selected=configured?candidates.find(x=>x.grant_id===configured):profiles.size===1?candidates[0]:null;
+  // The explicitly specified chief engineer + department/line manager
+  // combination has a chief-engineer default. A published assignment still
+  // takes precedence, and a revoked assignment must never fall back.
+  const chief='LC81_TWI_CHIEF_ENGINEER',chiefDefault=route==='center.read'&&profiles.has(chief)&&[...profiles].every(k=>[chief,'LC81_TWI_UNIT_HEAD','LC81_TWI_LINE_MANAGER'].includes(k))?candidates.find(x=>x.profile===chief):null;
+  const selected=configured?candidates.find(x=>x.grant_id===configured):profiles.size===1?candidates[0]:chiefDefault;
   return [route,{status:selected?(configured?'configured':'automatic'):configured?'unavailable':profiles.size>1?'requires_admin':'none',
    grant_id:selected?.grant_id??null,profile:selected?.profile??null,
    areas:selected?candidates.filter(x=>x.profile===selected.profile).map(x=>x.grant_id):[]}];

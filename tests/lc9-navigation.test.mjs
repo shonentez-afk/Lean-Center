@@ -30,7 +30,7 @@ test('CLEAN-4D2A native crosswalk covers all canonical presets, not aliases or a
  const presets=[...ROLE_PRESETS,...LC9_LEADERSHIP_PRESETS,LC9_EFFECT_PRESET,...LC9_FINANCE_PRESETS];
  assert.equal(presets.length,24);
  assert.deepEqual(Object.keys(LC9_NATIVE_PROFILES).sort(),presets.map(p=>p.code).sort());
- assert.deepEqual(LC9_NATIVE_PROFILES.LC81_TWI_TWI_EFFECT_PLANNER.starts,[]);
+ assert.deepEqual(LC9_NATIVE_PROFILES.LC81_TWI_TWI_EFFECT_PLANNER.starts,['roi.read']);
  for(const p of presets){
   const g={id:p.code,code:p.code,scope:p.scope};
   const nav=nativeNavigationPlan({grants:[g],available:[]});
@@ -106,7 +106,7 @@ test('CLEAN-4D2C1 all native menus have unique known destinations and use only a
  assert.equal(main(v(['TRAINEE','INSTRUCTOR'])).filter(a=>a==='plan.read').length,1);
  assert.deepEqual(main(v(['ACCESS_ADMIN'])),['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal']);
  assert(v(['ACCESS_ADMIN']).menu.filter(x=>!main(v(['ACCESS_ADMIN'])).includes(x.action)).every(x=>x.place==='hidden'));
- assert.deepEqual(main(v(['REFERENCE_ADMIN'])),['org.read','profession.read','position.read','shift.read','import.view']);
+ assert.deepEqual(main(v(['REFERENCE_ADMIN'])),['org.read','import.view']);
  assert.deepEqual(main(v(['TWI_PORTAL_HEAD'])),['center.read','task.read','analytics.read','org.read','plan.read','calendar.read']);
  assert.deepEqual(main(v(['TWI_PORTAL_HEAD','TWI_EFFECT_PLANNER'])),['center.read','roi.read','task.read','analytics.read','org.read','plan.read','calendar.read']);
  assert(!main(v(['INSTRUCTOR'])).includes('center.read'));
@@ -170,4 +170,33 @@ import {taskRecipientLabel} from '../server/lc81/lc9-org-links.mjs';
 test('UX-6 recipient label distinguishes confirmed schedule from unavailable data',()=>{
  assert.equal(taskRecipientLabel('Иванов И.И.','Механики','График 5/2'),'Иванов И.И. · Механики · График 5/2');
  assert.equal(taskRecipientLabel('Иванов И.И.',null,null),'Иванов И.И. · Подразделение недоступно · График не подтверждён / недоступен');
+});
+
+test('UX-8 native defaults do not promote incidental authorized routes to More',()=>{
+ const available=['plan.read','calendar.read','sop.read_effective','person.read_basic','task.read','instruction.view','assistant.read','audit.history.read','sop.constructor','frv.read'];
+ const v=nativeNavigationPlan({grants:[grant('INSTRUCTOR','assigned')],available});
+ assert.deepEqual(v.menu.filter(x=>x.place!=='hidden').map(x=>x.action),['plan.read','calendar.read','person.read_basic','sop.read_effective','sop.constructor','frv.read']);
+ assert.deepEqual(v.menu.filter(x=>x.place==='hidden').map(x=>x.action).sort(),['assistant.read','audit.history.read','instruction.view','task.read'].sort());
+ assert.equal(v.start,'plan.read');
+ for(const code of Object.keys(LC9_NATIVE_MENUS)){
+  const a=Object.keys(LC9_NATIVE_PROFILES).includes(code);
+  assert(a);
+  const x=nativeNavigationPlan({grants:[{id:code,code,scope:'unit_tree'}],available:[...new Set([...LC9_NATIVE_MENUS[code],'assistant.read','audit.history.read'])]});
+  assert.equal(x.menu.find(m=>m.action==='assistant.read').place,'hidden',code);
+  assert(!x.menu.some(m=>m.place==='more'),code);
+ }
+});
+test('UX-8 shop and chief engineer combined starts preserve the exact grants',()=>{
+ const head=grant('PRODUCTION_HEAD','unit_tree','shop'),unit=grant('UNIT_HEAD','unit_tree','unit'),chief=grant('CHIEF_ENGINEER','unit_tree','chief');
+ const choice=(g,leadership)=>({grant_id:g.id,profile:g.code,role:g.code,title:g.code,unit:g.id,unit_id:g.id,leadership,instructors:false});
+ const available=['plan.read','center.read','lc9.leadership.read','calendar.read','org.read','sop.read_effective','analytics.read','task.read'];
+ const shop=nativeNavigationPlan({grants:[unit,head],available,dashboardChoices:[choice(unit,false),choice(head,true)]});
+ assert.equal(shop.start,'lc9.leadership.read');
+ assert.equal(shop.menu.find(x=>x.action==='center.read').place,'hidden');
+ assert.equal(shop.contexts.length,2);
+ const engineering=nativeNavigationPlan({grants:[unit,chief],available,dashboardChoices:[choice(unit,false),choice(chief,false)]});
+ assert.equal(engineering.start,'center.read');
+ assert.equal(dashboardAssignments(engineering.contexts)['center.read'].grant_id,'chief');
+ assert.equal(dashboardAssignments(engineering.contexts,{rev:1,grants:{'center.read':'unit'}})['center.read'].grant_id,'unit');
+ assert.equal(dashboardAssignments(engineering.contexts,{rev:2,grants:{'center.read':'revoked'}})['center.read'].status,'unavailable');
 });

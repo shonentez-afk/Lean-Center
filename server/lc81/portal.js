@@ -1387,7 +1387,7 @@ async function render(){
    const d=await api('resources?action=training.read');if(serial===sequence)$('content').replaceChildren(trainingUI.training(d.items,user,'instruction'));return;
   }
   if(page==='mentoring.view'){
-   if(user.lc9&&user.role_dashboards?.some(x=>x.instructors)){const n=await centerUI.roleDashboard('instructors',scopedWorkspace()?.grant_id,assignedDashboard(page));if(serial===sequence)$('content').replaceChildren(n);return}
+   if(user.lc9&&user.role_dashboards?.some(x=>x.instructors)){const n=await centerUI.roleDashboard('instructors',scopedWorkspace()?.grant_id,assignedDashboard(page));if(serial===sequence){if(!scopedWorkspace()&&(user.permissions.includes('self.read')||user.permissions.includes('calendar.plan'))){const host=el('div');n.append(panel('Самооценки TWI',button('Открыть самооценки',()=>trainingUI.selfPlansPanel(host),'primary'),host));} $('content').replaceChildren(n);}return}
    const d=await api('mentor/workspace'),host=el('div'),root=panel('Инструкторы и внутренние тренеры',el('p','Роли, полномочия по операциям и открытые обучения по доступным данным. Количества не включают скрытые записи.'),
     table(['Сотрудник','Подразделение','Доступные роли','Действующие права обучать','Открытые обучения','Действия'],d.items.map(x=>[x.name,x.unit,x.roles.join(', '),x.authorizations.filter(r=>r.valid).length,x.training,x.can_card?button('Карточка сотрудника',()=>trainingUI.card(host,x.id)):'—'])),host);
    const links=el('div',undefined,'row');
@@ -1419,7 +1419,7 @@ async function render(){
   }
   if(['calendar.read','plan.read'].includes(page)){
    const content=await centerUI.calendar(page==='plan.read'?'plan':'calendar');if(serial!==sequence)return;
-   if(page==='plan.read'&&user.lc9_navigation?.learner_only&&user.person_id){
+   if(page==='plan.read'&&user.lc9_navigation?.profiles.some(x=>['LC81_TWI_TRAINEE','LC81_TWI_EMPLOYEE'].includes(x.code))&&user.person_id){
     const links=el('div',undefined,'row'),host=el('div'),id=user.person_id;
     if(user.workspace_actions.includes('person.read_basic')&&user.permissions.includes('person.read_card')){
      links.append(button('История и результаты',()=>trainingUI.card(host,id,'training')),
@@ -1427,7 +1427,7 @@ async function render(){
       button('Мои рабочие места',()=>trainingUI.card(host,id,'overview')));
      if(['person.read_basic','assessment.read','development.read'].every(k=>user.permissions.includes(k)))links.append(button('Мои месячные матрицы',()=>trainingUI.scopedMatrixPanel(host)));
     }
-    if(user.workspace_actions.includes('task.read'))links.append(button('Мои поручения',async()=>{if(discard()){page='task.read';await render()}}));
+    if(content.lcSelectPlanGroup)links.append(button('Мои поручения',()=>content.lcSelectPlanGroup('tasks')));
     if(links.childElementCount)content.prepend(panel('Мои записи',links,host));
    }
    $('content').replaceChildren(content);return;
@@ -1440,7 +1440,9 @@ async function render(){
   if(['employment.read','role_assignment.read'].includes(page)){$('content').replaceChildren(trainingUI.personnelPanel(page,data.items,user));return}
   if(page==='roi.read'){$('content').replaceChildren(centerUI.roiPanel(data.items,user));return}
   if(['development.read','audit.read','self.read','bank.read'].includes(page)||page==='task.read'&&(user.permissions.includes('task.detail')||user.permissions.includes('task.create'))){
-   $('content').replaceChildren(trainingUI.qualityPanel(page,data.items,user));return;
+   const view=trainingUI.qualityPanel(page,data.items,user);
+   if(user.lc9&&page==='audit.read'&&user.permissions.includes('calendar.plan')){const host=el('div');view.prepend(panel('Назначение аудита',button('Назначить аудит',()=>centerUI.scheduleEditor(host,'audit',true),'primary'),host));}
+   $('content').replaceChildren(view);return;
   }
   if(page==='authorization.read'){
    const kind=page.split('.')[0],info=user.person_id&&user.permissions.includes(kind+'.register')?await api('mentor/options?kind='+kind):null;
@@ -1450,7 +1452,9 @@ async function render(){
    $('content').replaceChildren(trainingUI.competencyPanel(page,data.items,user));return;
   }
   if(page==='training.read'||page==='matrix.read'){
-   $('content').replaceChildren(page==='training.read'?trainingUI.training(data.items,user):trainingUI.matrices(data.items,user));return;
+   const view=page==='training.read'?trainingUI.training(data.items,user):trainingUI.matrices(data.items,user);
+   if(user.lc9&&page==='training.read'&&user.permissions.includes('calendar.plan')){const host=el('div');view.prepend(panel('Практическая оценка',button('Назначить оценку',()=>centerUI.scheduleEditor(host,'practical',true),'primary'),host));}
+   $('content').replaceChildren(view);return;
   }
   if(page==='person.read_basic'){
    const host=el('div'),content=panel(titleFor('person.read_basic'),data.items.length?table(['Сотрудник','Действия'],data.items.map(r=>[r.display_name,r.can_card?button('Карточка',()=>trainingUI.card(host,r.id)):'Только чтение'])):el('p','Нет доступных записей'),host);
