@@ -58,6 +58,7 @@ jobs:
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
           npx playwright install --with-deps chromium
+          node tests/lc9-ux16-layout.mjs
           umask 077
           temp="$(mktemp -d "$RUNNER_TEMP/lc9-myplan-XXXXXXXX")"
           trap 'rm -rf -- "$temp"' EXIT
@@ -110,6 +111,9 @@ jobs:
           npx playwright install --with-deps chromium
       # Report every independent scenario even if another browser test fails.
       # Failures still fail the job; no continue-on-error and no skipped checks.
+      - name: Scoped competency register responsive layout
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        run: node tests/lc9-ux16-layout.mjs
       - name: Full approval route and exact frozen sheet
         if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
         run: node tests/lc83-sop-approval-browser.mjs

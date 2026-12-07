@@ -2418,6 +2418,18 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return result;
   }finally{await ctx.close()}
  }
+ // Never suppress page overflow or compare only the final opened section.
+ // The compact summary must keep every value and action in its own region.
+ async function assertUx16Layout(panel,width,tag,wide=false){
+  const m=await panel.evaluate((n,wide)=>{
+   const w=n.querySelector(':scope > .tablewrap'),row=w?.querySelector('tbody tr');
+   return {page:document.documentElement.scrollWidth,viewport:innerWidth,client:w?.clientWidth??null,scroll:w?.scrollWidth??null,mode:row?getComputedStyle(row).display:null,labels:row?[...row.cells].every(c=>!!c.dataset.label&&c.getBoundingClientRect().width>0):false,overflow:w?getComputedStyle(w).overflowX:null};
+  },wide);
+  assert(m.page<=m.viewport+2,tag+' document overflow '+width+' '+JSON.stringify(m));
+  assert(m.labels,tag+' cells '+width);
+  if(wide)assert(['auto','scroll'].includes(m.overflow),tag+' own scrolling region');
+  else if(width<=1024){assert.equal(m.mode,'grid',tag+' responsive register');assert(m.scroll<=m.client+2,tag+' register overflow '+width+' '+JSON.stringify(m))}
+ }
  async function inspectUx16Competency({chief,shift,grantId,bindingId,matrix,coverage,gap,missing},dir,phase){
   const checks=[];
   for(const width of [1440,1024,390,320]){
@@ -2428,6 +2440,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const sums=await checked(r);assert(sums.items.some(x=>x.key===bindingId));await ready(page);
     const summary=content.locator('[data-scoped-competency-summary="shift_matrix_summary"]'),row=summary.locator('tbody tr').filter({has:page.locator('[data-lc9-role-record="'+bindingId+'"]')});
     for(const k of ['required','met','gaps','unconfirmed','conflicts','excluded'])assert.equal(await row.locator('[data-competency-metric="'+k+'"]').getAttribute('data-value'),String(matrix[k]));
+    await assertUx16Layout(summary,width,'chief matrix summary');
     await summary.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-chief-matrix-summary-'+phase+'-'+width+'.png'),animations:'disabled'});
     const section='shift_matrix:'+bindingId,[detail]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:scope,section}),row.getByRole('button',{name:'Открыть матрицу смены',exact:true}).click()]);
     await checked(detail);const reader=content.locator('[data-scoped-competency-evidence="'+section+'"]');await reader.waitFor();await ready(page);
@@ -2438,12 +2451,14 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      for(const [key,x] of expected){const rr=reader.locator('tbody tr').filter({has:page.locator('[data-competency-row="'+key+'"]')});if(await rr.count()){assert.equal(await rr.locator('[data-competency-actual]').getAttribute('data-competency-actual'),String(x.actual??''));assert.equal(await rr.locator('[data-competency-target]').getAttribute('data-competency-target'),String(x.target));assert.equal(await rr.locator('[data-competency-state]').getAttribute('data-competency-state'),x.status);found.add(key)}}
      if(found.size===expected.size)break;const next=reader.getByRole('button',{name:'Следующие записи',exact:true});assert(await next.count(),'Missing expected cells in paged shift evidence');const [p]=await Promise.all([wait(page,'center/role-evidence','GET',{section}),next.click()]);await checked(p);await ready(page);
     }
+    await assertUx16Layout(reader,width,'chief matrix detail',true);
     await reader.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-chief-matrix-detail-'+phase+'-'+width+'.png'),animations:'disabled'});
     const [back]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'shift_matrix_summary'}),reader.getByRole('button',{name:'← Назад к своду',exact:true}).click()]);await checked(back);await ready(page);
     const cb=content.locator('[data-lc9-role-section="shift_coverage"]');const [cr]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'shift_coverage'}),cb.getByRole('button',{name:'Все записи · '+d.sections.find(s=>s.id==='shift_coverage').total,exact:true}).click()]);await checked(cr);
     const panel=content.locator('[data-scoped-competency-summary="shift_coverage"]'),cov=panel.locator('tbody tr').filter({has:page.locator('[data-lc9-role-record="'+coverage.key+'"]')});
     for(const k of ['minimum','qualified','qualification_shortfall','qualification_reserve'])assert.equal(await cov.locator('[data-competency-metric="'+k+'"]').getAttribute('data-value'),String(coverage[k]));
     assert((await panel.innerText()).includes('Доступность по графику не проверена'));
+    await assertUx16Layout(panel,width,'chief coverage');
     await panel.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-chief-coverage-'+phase+'-'+width+'.png'),animations:'disabled'});
    });
    await withLibraryProfile({...shift,width},async({page,content,go})=>{
@@ -2454,6 +2469,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const panel=content.locator('[data-shift-coverage]'),row=panel.locator('tbody tr').filter({has:page.locator('[data-coverage-key="'+coverage.key+'"]')});
     for(const k of ['minimum','qualified','qualification_shortfall','qualification_reserve'])assert.equal(await row.locator('[data-coverage-metric="'+k+'"]').getAttribute('data-value'),String(coverage[k]));
     assert((await panel.innerText()).includes('Доступность по графику не проверена'));
+    await assertUx16Layout(panel,width,'shift coverage');
     await panel.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-shift-coverage-'+phase+'-'+width+'.png'),animations:'disabled'});
    });
    checks.push({width,phase,exact:true});console.log('LC9_UX16_NONZERO_BOTH_CABINETS_OK',phase,width);

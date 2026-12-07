@@ -678,3 +678,35 @@ dialog.lc82-compact::backdrop{background:transparent}
 /* UX-13: period evidence rows, shared quantitative scale, no overflow. */
 .lc9-period-rows{display:grid;gap:8px;margin:12px 0}.lc9-period-row{display:grid;grid-template-columns:minmax(90px,1fr) repeat(2,minmax(0,2fr));gap:8px;align-items:center;margin:5px 0}.lc9-period-row>strong{overflow-wrap:anywhere}.lc9-period-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(30px,1fr) auto;gap:6px;align-items:center;text-align:left;background:#f8fafc;border:1px solid var(--line);border-radius:8px;min-width:0;padding:7px}.lc9-period-bar small{overflow-wrap:anywhere}.lc9-period-rail{display:block;height:10px;border-radius:4px;background:#e2e8f0;overflow:hidden}.lc9-period-rail i{display:block;height:100%;background:#64748b;border-radius:4px}.lc9-period-bar.fact .lc9-period-rail i{background:#207b6b}.lc9-shift-narrow-filters form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}.lc9-shift-narrow-filters form>*{min-width:0}.lc9-twi-reader{min-width:0}.lc9-twi-reader .lc9-twi-part{padding:18px;border-radius:16px}.lc9-twi-reader .lc9-twi-grid dd{min-height:44px;background:white;border:1px solid var(--line)}
 @media(max-width:700px){.lc9-period-row{grid-template-columns:1fr}.lc9-shift-narrow-filters form{grid-template-columns:repeat(2,minmax(0,1fr))}.lc9-shift-narrow-filters form>:first-child{grid-column:1/-1}.lc9-twi-reader .lc9-twi-part{padding:10px}}
+
+/* UX-16b: keep the one-column role evidence layout within its work area.
+   Summary registers reflow by available panel width, not viewport width.
+   Wide detail matrices retain their own accessible scrolling region. */
+.lc9-ux-dash[data-ux-shift]:has([data-shift-matrix-basis]),
+.lc9-ux-dash:has([data-scoped-competency-summary], [data-scoped-competency-evidence]),
+.lc9-ux-dash:has([data-scoped-competency-summary], [data-scoped-competency-evidence]) :is(.lc9-ux-dashboard-content,.compact-bottom){grid-template-columns:minmax(0,1fr)}
+.lc9-ux-dash[data-ux-shift]:has([data-shift-matrix-basis]) > *,
+.lc9-ux-dash:has([data-scoped-competency-summary], [data-scoped-competency-evidence]) > *,
+.lc9-ux-dash:has([data-scoped-competency-summary], [data-scoped-competency-evidence]) .lc9-ux-dashboard-content > *{min-width:0;max-width:100%}
+:is([data-scoped-competency-summary],[data-scoped-competency-evidence],[data-shift-coverage]){min-width:0;max-width:100%;overflow-wrap:anywhere}
+:is([data-scoped-competency-summary],[data-scoped-competency-evidence],[data-shift-coverage]) > .tablewrap{min-width:0;max-width:100%;width:100%;box-sizing:border-box}
+:is([data-scoped-competency-summary],[data-shift-coverage]){container-type:inline-size;container-name:lc9-competency-register}
+:is([data-scoped-competency-summary],[data-shift-coverage]) th{white-space:normal;overflow-wrap:anywhere}
+:is([data-scoped-competency-summary],[data-shift-coverage]) td button{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+@container lc9-competency-register (max-width:900px){
+ :is([data-scoped-competency-summary],[data-shift-coverage]) > .tablewrap{overflow:visible;max-height:none}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) :is(table,tbody){display:block;width:100%;min-width:0}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px;min-width:0}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:6px;min-width:0;max-width:100%;padding:5px;border:0;white-space:normal;overflow-wrap:anywhere}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td::before{content:attr(data-label);font-size:12px;color:var(--muted)}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td>*{min-width:0;max-width:100%}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td:first-child{grid-column:1/-1;font-weight:650;grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td.lc81-action-cell{grid-column:1/-1;order:1;display:flex;flex-wrap:wrap;gap:6px}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td.lc81-action-cell::before{display:none}
+}
+@container lc9-competency-register (max-width:540px){
+ :is([data-scoped-competency-summary],[data-shift-coverage]) tbody tr{grid-template-columns:minmax(0,1fr)}
+ :is([data-scoped-competency-summary],[data-shift-coverage]) td:first-child{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+:is([data-scoped-competency-evidence], [data-ux-shift]) .lc81-wide-table{min-width:0;max-width:100%;width:100%;overflow:auto}
