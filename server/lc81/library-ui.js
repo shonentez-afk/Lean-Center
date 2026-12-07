@@ -450,6 +450,8 @@ export function createLibraryUI({api,run,button,panel,table,el,input,select,form
     mountSopSheet(sheet,{mode:d.can_preview_draft?'approval':'library',id,workplace_id:place?.id},{el,button});
    }),sheet);
   }
+  const previous=d.versions.filter(x=>x.version_no<r.version_no&&x.effective_at).sort((a,b)=>b.version_no-a.version_no)[0];
+  if(previous)n.append(button('Предыдущая действовавшая редакция · v'+previous.version_no,()=>card(host,previous.revision_id,'steps',[...trail,{id,version:r.version_no}],false,null,true)));
   n.append(tabs,body,nested,assistant({type:'sop',id},'ИИ-помощник СОП'));
   // An explicitly selected historical revision remains a historical view.
   // Normal current SOP cards (QR, catalog and exact current links) use

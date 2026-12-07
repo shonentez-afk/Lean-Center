@@ -4,7 +4,7 @@ import {one,rows} from '../../core/primitives.js';
 // All acknowledgments after recording are derived from immutable assignment
 // events. The original training_session is never updated.
 export const INSTRUCTION_OUTCOMES=Object.freeze({
- ready:'Выполнено',needs_work:'Требуется отработка',not_checked:'Не проверено',
+ conducted:'Занятие проведено (без оценки навыка)',ready:'Выполнено',needs_work:'Требуется отработка',not_checked:'Не проверено',
  independent:'Самостоятельно',with_help:'С помощью',assigned:'Задание выдано',
  conforms:'Выполняет по СОП',needs_help:'Нужна помощь',not_observed:'Не удалось наблюдать'
 });
@@ -13,6 +13,7 @@ export function instructionOutcomes(stage){
  return codes.map(k=>[k,INSTRUCTION_OUTCOMES[k]]);
 }
 export function instructionOutcomeResult(stage,code){
+ if(code==='conducted')return stage&&!stage.additional&&!['support','followup'].includes(stage.phase)?'completed':null;
  if(!stage||!instructionOutcomes(stage).some(([k])=>k===code))return null;
  return ['ready','independent','assigned','conforms'].includes(code)?'completed':'incomplete';
 }

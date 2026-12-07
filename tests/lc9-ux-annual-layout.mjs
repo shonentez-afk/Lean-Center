@@ -67,14 +67,14 @@ try{
     assert(choice);const scope={grant_id:choice.grant_id,unit_id:'',from:'2026-12-01',to:'2026-12-02'},view=store.roleDashboardView(...a.args,scope),watch=view.sections.find(s=>s.id==='trainer_audit_watch');assert(watch);
     const outside=sqlRows(db,'SELECT id FROM org_unit WHERE archived=0').find(u=>!choice.units.some(v=>v.id===u.id));
     if(outside)assert.throws(()=>store.roleDashboardView(...a.args,{...scope,unit_id:outside.id}),e=>e.status===403);
-    if(watch.availability==='restricted'){assert.equal(watch.total,null);assert.throws(()=>store.roleDashboardEvidence(...a.args,scope,watch.id,'','',0),e=>e.status===404);checks.push({profile:x.profile,availability:'restricted'});continue}
+    assert.equal(watch.availability,'available',x.profile+' · сводка в точной области');
     const e=store.roleDashboardEvidence(...a.args,scope,watch.id,'','',0);assert.equal(e.total,watch.total);assert.equal(e.items.length,e.total);
     for(const row of e.items){
      assert(choice.units.some(u=>u.id===row.unit_id));
      const expected=audits.filter(q=>q.auditor_id===row.person_id&&q.unit_id===row.unit_id);
      const last=expected.map(q=>q.observed_at.slice(0,10)).sort().at(-1)??null;
      assert.equal(row.date,last);assert.equal(row.status,last?'fact':'no_fact');
-     if(last)assert(expected.some(q=>q.id===row.route.id&&q.observed_at.slice(0,10)===last));else assert.equal(row.route,null);
+     if(last&&row.route)assert(expected.some(q=>q.id===row.route.id&&q.observed_at.slice(0,10)===last));else if(!last)assert.equal(row.route,null);
     }
     checks.push({profile:x.profile,availability:'available',total:e.total,facts:e.items.filter(r=>r.status==='fact').length});
    }

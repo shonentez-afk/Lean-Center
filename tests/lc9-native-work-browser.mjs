@@ -1053,7 +1053,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      assert.equal(await nav.locator('[data-action="remarks.read"]').count(),0);
      console.log('LC95_CLEAN4D2C1_NATIVE_LEARNER_PERSONAL_PLAN_AND_CATALOG_BROWSER_OK',width);
     }else{
-     assert.equal(await nav.locator('[data-action="instruction.view"]').count(),1);
+     assert.equal(await nav.locator('[data-action="instruction.view"]').count(),0);assert(session.workspace_actions.includes('instruction.view'));
      assert.equal(await nav.locator('[data-action="sop.constructor"]').count(),1);
     }
     await inspectCatalogCard(page,person.revisionId,person.learner?'learner':'instructor');
@@ -1694,7 +1694,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
   const expected=xs=>xs.map(x=>[x.id,x.label||x.name]);
   await withLibraryProfile({...creator,width:1440},async({page,content,go})=>{
    await go('task.read','resources',{action:'task.read'});
-   const [options]=await Promise.all([wait(page,'tasks/options','POST'),content.getByRole('button',{name:'Создать мероприятие',exact:true}).click()]);
+   const [options]=await Promise.all([wait(page,'tasks/options','POST'),content.getByRole('button',{name:'Поставить задачу',exact:true}).click()]);
    const d=await checked(options),form=content.locator('form').filter({has:page.locator('[name=owner_id]')});await form.waitFor();
    const select=field(form,'owner_id');assert.deepEqual(await selectRows(select),expected(d.owners));
    assert(d.owners.some(x=>x.id===ownerId)&&d.owners.some(x=>x.id===foreignId));assert(!d.owners.some(x=>x.id===outsiderId));
@@ -2315,7 +2315,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const content=page.locator('#content');
    const go=async(action,endpoint,query)=>{
     if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
-    const nav=page.locator('#nav [data-action="'+action+'"]');await openSection(nav);
+    let nav=page.locator('#nav [data-action="'+action+'"]');
+    if(!await nav.count()){
+     const parents={'sop.read_history':'sop.constructor','sop.approvals':'sop.constructor','lc9.access.request':'org.read','workplace.read':'org.read','profession.read':'org.read','position.read':'org.read','shift.read':'org.read','sop.evaluation.read':'audit.read','metrics.read':'analytics.read'};
+     const parent=parents[action];assert(parent,'Нет контекстного маршрута '+action);
+     const entry=page.locator('#nav [data-action="'+parent+'"]');await openSection(entry);await entry.click();await ready(page);
+     nav=content.locator('[data-context-action="'+action+'"]');await nav.waitFor();
+    }else await openSection(nav);
     const [response]=await Promise.all([wait(page,endpoint,'GET',query),nav.click()]);
     const result=await checked(response);await ready(page);return result;
    };

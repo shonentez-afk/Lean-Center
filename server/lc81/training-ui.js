@@ -321,7 +321,12 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
      const reload=()=>api('training/twi?id='+encodeURIComponent(id)).then(m=>{if(status.isConnected){status.replaceChildren();assignedTwiForm(status,m)}}).catch(()=>{if(status.isConnected)status.replaceChildren(el('p','Не удалось открыть план TWI. Общая памятка не подставляется.','lc81-notice'),button('Повторить загрузку',reload));});
      lesson.append(show,sheet);setContent(host,lesson);void reload();
     }else{twi.append(el('p','План недоступен: проверьте назначение и редакцию СОП.','lc81-notice'));lesson.append(show,sheet);setContent(host,lesson);}
-    if(lessonProtocol)show.append(lessonProtocol);
+    if(d.can_record_lesson){
+     show.append(form([dt('held_on','Фактическая дата занятия','')],'Зарегистрировать проведение',async f=>{
+      await api(writePath('training/protocol'),{id:d.id,expected_revision:d.rev,held_on:value(f,'held_on')});await afterSave(f,'Занятие зарегистрировано; обучаемому направлено подтверждение участия');
+     }),el('p','Фиксируется проведение занятия, а не оценка навыка или допуск.','muted'));
+     if(lessonProtocol){const more=el('details');more.append(el('summary','Подробный протокол (при необходимости)'),lessonProtocol);show.append(more)}
+    }else if(lessonProtocol)show.append(lessonProtocol);
     else show.append(el('p','Регистрация этапа сейчас недоступна.','lc81-notice'));
     const context=el('details');context.append(el('summary','История и другие действия по назначению'),n);show.append(context);return;
    }
@@ -1416,8 +1421,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   setContent(host,n);
  }
  function qualityPanel(page,items,user){
-  const titles={'development.read':'Планы развития','audit.read':user.lc9?'Аудит первого уровня':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
-  const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create','Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
+  const titles={'development.read':'Планы развития','audit.read':user.lc9?'Аудит первого уровня':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
+  const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create','Поставить задачу',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
   const [permission,label,fn]=specs[page];if(user.person_id&&user.permissions.includes(permission))n.append(button(label,fn,'primary'));
   if(page==='audit.read'){
    n.append(el('p','Единая рабочая форма: 20 вопросов, четыре этапа TWI. Аудит проводится из назначенного события.'));
@@ -1428,7 +1433,15 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   else if(page==='audit.read')n.append(table(['Инструктор','Операция','Дата','Состояние','Действия'],items.map(r=>[r.mentor_name,r.operation_name,r.observed_at,r.state==='void'?'Аннулирован':r.historical?'Исторический':'Зарегистрирован',r.can_history?button('Исторический аудит',()=>openLinked(host,{type:'rc1_history',id:r.id})):r.can_detail?button('Открыть аудит',()=>qualityCard(host,'audit',r.id)):'—'])));
   else if(page==='self.read')n.append(table(['Сотрудник','Дата','Действия'],items.map(r=>[r.person_name,r.evaluated_on,r.can_detail?button('Открыть самооценку',()=>qualityCard(host,'self',r.id)):'—'])));
   else if(page==='bank.read')n.append(table(['Профессия','Версия','Дата','Действия'],items.map(r=>[r.profession,r.version_no,r.reviewed_on,r.can_detail?button('Открыть банк',()=>bankCard(host,r.id)):'—'])));
-  else n.append(table(['Мероприятие','Вид','Исполнитель','Срок','Состояние','Действия'],items.map(r=>[r.title,taskKinds[r.kind],r.owner,r.due_on,r.result_review_label||taskStates[r.state]||r.state,r.can_detail?button('Открыть мероприятие',()=>taskCard(host,r.id)):r.can_implement?button('Выполнить',()=>setContent(host,panel(r.title,form([input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:r.id,expected_revision:r.rev,result:value(f,'result')});note('Выполнение подтверждено');await render()})))):'—'])));
+  else {
+   const registry=el('div'),filters=el('div',undefined,'row');
+   const draw=list=>registry.replaceChildren(table(['Мероприятие','Вид','Исполнитель','Срок','Состояние','Действия'],list.map(r=>[r.title,taskKinds[r.kind],r.owner,r.due_on,r.result_review_label||taskStates[r.state]||r.state,r.can_detail?button('Открыть мероприятие',()=>taskCard(host,r.id)):r.can_implement?button('Выполнить',()=>setContent(host,panel(r.title,form([input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:r.id,expected_revision:r.rev,result:value(f,'result')});note('Выполнение подтверждено');await render()})))):'—'])));
+   const modes=[['all','Все доступные',items],['mine','Поставленные мной',items.filter(r=>r.created_by_me)],['review','На проверке',items.filter(r=>r.review_for_me)]];
+   const buttons=modes.map(([key,label,list])=>button(label+' · '+list.length,()=>{if(!discard())return;host.replaceChildren();draw(list);for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.taskFilter===key))}));
+   buttons.forEach((b,i)=>{b.dataset.taskFilter=modes[i][0];b.setAttribute('aria-pressed',String(i===0));filters.append(b)});
+   if(user.lc9&&user.permissions.includes('task.create'))n.append(filters);
+   n.append(registry);draw(items);
+  }
   n.append(host);return n;
  }
  const competencyStates={rated:'Подтверждённый уровень',not_observed:'Не наблюдалось',not_applicable:'Неприменимо'};

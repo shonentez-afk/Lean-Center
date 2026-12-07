@@ -421,7 +421,9 @@ export function qualityView(db,a,action,data){
   const t=find(db,'action_item',data.id),r=taskResource(db,t,a.day);
   const full=actionRows(db,t.id)[0];
   const can_detail=allowed(a,'task.detail',data.id,r),review=can_detail?taskResultReview(db,t.id):null,status=full?actionStatus(db,full):data.state;
-  return {...data,state:status,kind:t.kind,owner:name(a,t.owner_id),subject:name(a,t.subject_id),can_detail,...(review?{result_review_state:review.state,result_review_label:status==='verified'?ACTION_STATES[status]:reviewLabels[review.state]}:{})};
+  const origin=can_detail&&isCleanLc9(db)?one(db,"SELECT ac.person_id FROM change_event e JOIN lc81_audit l ON l.target_id=e.id AND l.action='task.create' JOIN lc81_account ac ON ac.id=l.actor_account_id WHERE e.entity_type='action_item' AND e.entity_id=? AND e.operation='create' LIMIT 1",[t.id]):null;
+  const canReview=can_detail&&!!a.personId&&(review&&taskReviewCanDecide(db,a,t,r,review)||(!review||review.state==='accepted')&&allowed(a,'task.verify',t.id,r)&&a.personId!==t.owner_id&&!previousTaskOwner(db,t.id,a.personId)&&status==='implemented');
+  return {...data,state:status,kind:t.kind,owner:name(a,t.owner_id),subject:name(a,t.subject_id),can_detail,created_by_me:!!a.personId&&origin?.person_id===a.personId,review_for_me:!!canReview,...(review?{result_review_state:review.state,result_review_label:status==='verified'?ACTION_STATES[status]:reviewLabels[review.state]}:{})};
  }
  if(action==='audit.read'){const t=find(db,'audit_session',data.id);return {...data,mentor_name:name(a,t.mentor_id),operation_name:a.read('operation.read',t.operation_id)?.data.name??null,historical:!!isHistoricalRC1(db,t.id),can_history:historyAllowed(db,a,t.id),can_detail:!isHistoricalRC1(db,t.id)&&allowed(a,'audit.detail',t.id,auditResource(db,t,a.day))}}
  const s=find(db,'mentor_self_evaluation',data.id);return {...data,person_name:s.person_name,can_detail:allowed(a,'self.detail',s.id,selfResource(db,s,a.day))};

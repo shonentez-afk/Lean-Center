@@ -561,7 +561,7 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal(reviewerSession.lc9_navigation.start,'center.read');
   const mainActions=u=>u.lc9_navigation.menu.filter(x=>x.place==='main').map(x=>x.action);
   assert.deepEqual(mainActions(instructorSession).slice(0,4),['plan.read','calendar.read','person.read_basic','sop.read_effective']);
-  assert(mainActions(instructorSession).includes('instruction.view'));assert(!mainActions(instructorSession).includes('center.read'));
+  assert(!mainActions(instructorSession).includes('instruction.view'));assert(instructorSession.workspace_actions.includes('instruction.view'));assert(!mainActions(instructorSession).includes('center.read'));
   assert.deepEqual(mainActions(reviewerSession).slice(0,4),['center.read','plan.read','calendar.read','mentoring.view']);
   const adminSession=(await ok('session',admin.cookie)).user;
   assert.deepEqual(mainActions(adminSession).slice(0,5),['lc9.admin.overview','lc9.admin.accounts','lc9.access.manage','lc9.admin.integrations','lc9.admin.journal']);

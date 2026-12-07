@@ -481,6 +481,7 @@ export function applyTrainingEvent(db,e,old){
   if(structured){
    const q=p.protocol;exact(q,['observation','step_position','next_action','summary']);
    invariant(p.trainee_ack===false&&instructionOutcomeResult(stage,q.observation)===p.result&&text(q.next_action,500),'Неверное наблюдение для этапа методики');
+   if(q.observation==='conducted')invariant(dateOnly&&a.method_variant==='classic'&&!jiConfig(a)?.hazardous&&p.witness_id===null&&q.step_position===null&&q.summary===null&&q.next_action===''&&p.result==='completed','Нейтральный факт допустим только для обычного занятия без оценки');
    invariant(q.step_position===null||integer(q.step_position,1)&&!!one(db,'SELECT position FROM document_step WHERE revision_id=? AND position=?',[a.sop_revision_id,q.step_position]),'Выберите точный шаг закреплённой редакции СОП');
    invariant(!['with_help','needs_help'].includes(q.observation)||q.step_position!==null,'Укажите шаг СОП, на котором потребовалась помощь');
    invariant(p.result==='completed'||required(q.next_action,500),'Укажите, что повторить или сделать дальше');

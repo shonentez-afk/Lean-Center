@@ -1123,6 +1123,16 @@ function buildNav(){
 }
 // Only page keys in history, no personal identifiers or content. Back/Forward
 // reauthorize through render() just like menu navigation.
+// Context links do not enlarge workspace permissions or the main menu.
+const contextRoutes={'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']]};
+function appendContextLinks(){
+ if(!user?.lc9_navigation||activeWorkspace||!contextRoutes[page])return;
+ const links=contextRoutes[page].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]'));
+ if(!links.length)return;
+ const bar=el('div',undefined,'row');
+ for(const [act,label] of links){const b=button(label,async()=>{if(!discard())return;page=act;setMobileMenu(false);await render()});b.dataset.contextAction=act;bar.append(b)}
+ $('content').prepend(bar);
+}
 function rememberPage(){
  const state={lc81Page:page};
  if(!navigationStarted||historyReplay){history.replaceState(state,'');navigationStarted=true;historyReplay=false}
@@ -1478,7 +1488,7 @@ async function render(){
    $('content').replaceChildren(directory);return;
   }
   $('content').replaceChildren(resourcePanel(data.items));
- }catch(e){succeeded=false;if(serial===sequence)$('content').replaceChildren();throw e}finally{if(serial===sequence){checking=false;if(succeeded&&clearOldError&&oldStatus===statusVersion&&!saveFailed)note('');refreshIndicator()}}
+ }catch(e){succeeded=false;if(serial===sequence)$('content').replaceChildren();throw e}finally{if(serial===sequence){checking=false;if(succeeded&&user&&!user.first_setup&&!user.password_change_required)appendContextLinks();if(succeeded&&clearOldError&&oldStatus===statusVersion&&!saveFailed)note('');refreshIndicator()}}
 }
 // Hide cached protected views while a returning tab is being checked.
 // A successful unchanged check preserves dirty forms and local editor state.
