@@ -715,16 +715,30 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      }
      const state=el('span',r.status_label);state.dataset.lc9RoleState=r.status;
      const label=el('span',r.label);label.dataset.lc9RoleRecord=r.key;
-     return [label,r.unit,r.person,state,r.date,r.detail,action.childNodes.length?action:'—'];
+     const sourceAction=action.childNodes.length?action:'—';
+     const metric=k=>{const n=el('strong',r[k]??'—');n.dataset.competencyMetric=k;n.dataset.value=r[k]??'';return n};
+     if(id==='shift_matrix_summary')return [label,r.unit,r.goal_basis==='monthly'?'Утверждённый лист · v'+r.sheet_version:'Требования профессий',metric('matrix_people'),metric('required'),metric('met'),metric('gaps'),metric('unconfirmed'),metric('conflicts'),metric('excluded'),sourceAction];
+     if(id==='shift_coverage')return [label,r.unit,metric('minimum'),metric('competent'),metric('qualified'),metric('unconfirmed'),metric('qualification_shortfall'),metric('qualification_reserve'),sourceAction];
+     return [label,r.unit,r.person,state,r.date,r.detail,sourceAction];
     });
     if(v.items.some(r=>Object.hasOwn(r,'amount_minor')&&r.currency)){
      const money=(x,c)=>(x/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+c;
      n.append(table(['Запись','Валовой эффект','Затраты','Чистый эффект'],v.items.map(r=>[r.label,money(r.gross_minor,r.currency),money(r.cost_minor,r.currency),money(r.amount_minor,r.currency)])));
     }
     if((id.startsWith('shift_matrix:')||id.startsWith('shift_coverage:'))&&v.items.length){
-     const rows=v.items.map(r=>[r.person,r.label,r.actual??'—',r.target??'—',r.admission??'Нет подтверждённых данных',r.status_label,id.startsWith('shift_matrix:')?(r.goal_basis==='monthly'?'Утверждённый лист':'Требования профессии'):'Норма смены']);
+     const rows=v.items.map(r=>{
+      const person=el('span',r.person);person.dataset.competencyRow=r.key;
+      const actual=el('span',r.actual??'—'),target=el('span',r.target??'—'),state=el('span',r.status_label);
+      actual.dataset.competencyActual=r.actual??'';target.dataset.competencyTarget=r.target??'';state.dataset.competencyState=r.status;
+      return [person,r.label,actual,target,r.admission??'Нет подтверждённых данных',state,id.startsWith('shift_matrix:')?(r.goal_basis==='monthly'?'Утверждённый лист':'Требования профессии'):'Норма смены'];
+     });
      n.dataset.scopedCompetencyEvidence=id;
      n.append(table(['Сотрудник','Компетенция','Факт','Цель / требование','Допуск','Состояние','Основание'],rows,{wide:true}),button('← Назад к своду',()=>show(id.startsWith('shift_matrix:')?'shift_matrix_summary':'shift_coverage')));
+    }else if(id==='shift_matrix_summary'||id==='shift_coverage'){
+     n.dataset.scopedCompetencySummary=id;
+     const headers=id==='shift_matrix_summary'?['Смена','Подразделение','Основание','В листе','Целей','Достигнуто','Дефицит','Без оценки','Конфликт','Н/П','Источник']:['Навык / смена','Подразделение','Минимум','Уровень подтверждён','С допуском','Без оценки','Недостача','Квалификационный резерв','Источник'];
+     n.append(records.length?table(headers,records):empty('Нет записей по этому состоянию.'));
+     if(id==='shift_coverage')n.append(el('p','Квалификационный резерв не означает доступного заместителя. Доступность по графику не проверена.','muted'));
     }else n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
     const paging=el('div',undefined,'row');
     if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit),unitFilter)));

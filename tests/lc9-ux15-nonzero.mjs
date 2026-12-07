@@ -82,6 +82,14 @@ export async function inspectUx15Nonzero({store,auth,readFacts,visual,dir}){
  for(const cell of [gap,missing]){
   const i=sheet.roster.findIndex(r=>r.person_id===cell.person_id);assert(i>=0);assert.equal(sheet.cells[i][col].target_level,cell.target);assert.equal(sheet.cells[i][col].actual,cell.actual);
  }
+ const compareShift=coverage=>{
+  const d=store.lc9ShiftWorkspace(...shift.args,{...filters,grant_id:grant});assert.equal(d.matrix.basis.kind,'monthly');assert.equal(d.matrix.basis.sheet_id,matrix.sheet_id);
+  for(const k of ['required','met','gaps','unconfirmed','conflicts','excluded'])assert.equal(d.matrix.basis[k],matrix[k],k);
+  const c=d.qualification_coverage.find(x=>x.key===coverage.key);assert(c);for(const k of ['minimum','competent','qualified','unconfirmed','qualification_shortfall','qualification_reserve'])assert.equal(c[k],coverage[k],k);
+  for(const x of [gap,missing]){const i=d.matrix.people.items.findIndex(p=>p.id===x.person_id),j=d.matrix.skills.items.findIndex(s=>s.id===x.skill_id);assert(i>=0&&j>=0);assert.equal(d.matrix.cells[i][j].actual,x.actual);assert.equal(d.matrix.cells[i][j].target,x.target)}
+ };
+ const browserArgs={chief:{login:chief.login,password:chief.password},shift:{login:shift.login,password:shift.password},grantId:grant,bindingId:basis.binding,matrix,gap,missing};
+ compareShift(initial);const screens=await visual.inspectUx16Competency({...browserArgs,coverage:initial},dir,'deficit');
  const reserveReq=await store.competencyChange(...trainer.args,{command:'coverage.save',fields:{...packet,id:requirement.id,rev:requirement.rev,min_people:1}});
  assert.equal(reserveReq.id,requirement.id);
  const reserve=findCoverage();assert.equal(reserve.minimum,1);assert.equal(reserve.qualified,2);assert.equal(reserve.qualification_shortfall,0);assert.equal(reserve.qualification_reserve,1);assert(reserve.detail.includes('доступность по графику не проверена'));
@@ -95,9 +103,11 @@ export async function inspectUx15Nonzero({store,auth,readFacts,visual,dir}){
   const oldAdm=one(db,"SELECT revision_id FROM admission_decision WHERE person_id=? AND operation_id=? ORDER BY decided_on DESC,recorded_at DESC,id DESC LIMIT 1",[old.person,source.operation_id]);assert(oldAdm&&oldAdm.revision_id!==source.sop_revision_id);
   assert.equal(one(db,"SELECT state FROM document_revision WHERE id=?",[oldAdm.revision_id]).state,'superseded');
  });
+ compareShift(reserve);screens.push(...await visual.inspectUx16Competency({...browserArgs,coverage:reserve},dir,'reserve'));assert.equal(screens.length,8);
+ const admin=auth('demo.access'),menuChecks=await visual.inspectUx16MenuCycle({admin:{login:admin.login,password:admin.password},shift:{login:shift.login,password:shift.password},personId:shift.person},dir);assert.equal(menuChecks.length,4);
  const foreign=store.lc9ShiftWorkspace(...otherShift.args,filters);
  assert.throws(()=>store.lc9ShiftWorkspace(...otherShift.args,{...filters,grant_id:grant}),e=>e.status===404);
  assert(!foreign.matrix.people.items.some(x=>x.id===learner.person));
  console.log('LC9_UX15_NONZERO_MONTHLY_GAP_ADMISSION_AND_RESERVE_OK',matrix.required,matrix.gaps,matrix.unconfirmed,reserve.qualified,reserve.qualification_reserve);
- return {twi:twiChecks,monthly:{required:matrix.required,gaps:matrix.gaps,unconfirmed:matrix.unconfirmed},coverage:{minimum_before:3,qualified:2,shortfall:1,minimum_after:1,qualification_reserve:1,old_revision_excluded:true},foreign_shift_denied:true};
+ return {twi:twiChecks,ux16_screens:screens,ux16_menu:menuChecks,monthly:{required:matrix.required,gaps:matrix.gaps,unconfirmed:matrix.unconfirmed},coverage:{minimum_before:3,qualified:2,shortfall:1,minimum_after:1,qualification_reserve:1,old_revision_excluded:true},foreign_shift_denied:true};
 }

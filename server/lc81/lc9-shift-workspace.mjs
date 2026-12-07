@@ -4,9 +4,9 @@ import {one,rows,isId} from '../../src/core/primitives.js';
 import {grantStatus} from './admin-commands.mjs';
 import {safeShiftPolicy,shiftBasisRecord} from './lc9-shift-grants.mjs';
 import {shiftDirectoryAllows} from './lc9-shift-boundary.mjs';
-import {confirmedRegime} from './lc9-org-links.mjs';
-import {trainingAssignmentResource,assessmentResource,taskResource,scheduleResource} from './read-policy.mjs';
-import {matrixData} from '../../src/modules/training/domain.js';
+import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
+import {trainingAssignmentResource,taskResource,scheduleResource} from './read-policy.mjs';
+import {shiftCompetency} from './lc9-shift-competencies.mjs';
 import {lessonSchedule,lessonCandidatesSql,observationProgress,supportCandidatesSql} from '../../src/modules/training/training-facts.js';
 import {participationFor} from '../../src/modules/training/instruction-records.js';
 import {trainingActivity,activityAssignments} from './training-activity.mjs';
@@ -104,28 +104,16 @@ export function shiftWorkspace(db,c,f){
  // The same native deadline is used in each view; do not generate or save
  // shadow calendar rows. Count calendar entries by distinct type + ID.
  const calendar=[...trainingRows.filter(x=>x.state!=='cancelled').map(x=>({...x,title:x.operation,kind:'training'})),...lessons,...observations,...taskRows.filter(x=>x.state!=='cancelled').map(x=>({...x,kind:'task'})),...scheduled].map(({id,date,time,person_id,person,title,state,kind,overdue})=>({id,date,...(time?{time}:{}),person_id,person,title,state,kind,overdue})).sort(byDate);
- // Reuse canonical LC7 fact/target calculations, then apply shift evidence
- // authorization per cell. A hidden or non-comparable fact is NEVER zero.
- const native=matrixData(db,day,{personIds:new Set(persons.keys()),skillFilter:k=>!k.operation_id||operation.has(k.operation_id)});
- const facts=new Map(),cells=new Map(),usedSkills=new Set();
- function visibleFact(f,person){
-  if(!f||!date(dayOf(f.assessed_at))||!currentMember(person,dayOf(f.assessed_at)))return false;
-  const k=f.session_id+':'+person;if(facts.has(k))return facts.get(k);
-  const v=one(db,'SELECT * FROM assessment_session WHERE id=?',[f.session_id]);
-  const ok=!!v&&v.person_id===person&&(!v.assignment_id||trainingById(v.assignment_id)?.person_id===person)&&allLocal(assessmentResource(db,v,day),s);
-  facts.set(k,ok);return ok;
- }
- for(const p of people)for(const k of native.skills){
-  const c=native.cells.get(p.id+':'+k.id);
-  if(!c)continue;
-  const goal=c.goal,visible=visibleFact(c.fact,p.id);
-  if(!goal&&!visible)continue;
-  usedSkills.add(k.id);
-  const actual=visible&&c.valid&&c.revisionCurrent&&c.same?c.fact.level:null,target=goal?.required_level??null;
-  const adm=c.admission?.record;
-  const admission=adm&&adm.person_id===p.id&&adm.operation_id===k.operation_id&&currentMember(p.id,adm.decided_on)&&trainingById(adm.assignment_id)?.person_id===p.id?c.admission.status:null;
-  cells.set(p.id+':'+k.id,{actual,target,gap:actual!==null&&target!==null?actual<target:null,state:actual!==null?'rated':visible?'not_comparable':'unconfirmed',admission});
- }
+ // The same approved-sheet targets and qualification evidence as the
+ // production leader, with this independently checked exact shift.
+ const binding=shiftUnitAt(db,s.unit_id,s.shift_id,day);
+ must(binding,404,'Закрепление смены недоступно');
+ const matrixModel=shiftCompetency(db,c,{unit_id:s.unit_id,shift_id:s.shift_id,unit:g.unit,label:g.shift},binding,people.map(p=>({...p,person_id:p.id})),(id,on)=>currentMember(id,on)&&shiftUnitAt(db,s.unit_id,s.shift_id,on)?.id===binding.id,(id,person)=>trainingById(id)?.person_id===person);
+ const cells=new Map(matrixModel.cells.map(x=>{
+  const excluded=x.status==='not_applicable'||x.status==='conflict';
+  return [x.key,{actual:x.actual,target:x.target,gap:!excluded&&x.actual!==null&&x.target!==null?x.actual<x.target:null,state:excluded?x.status:x.actual!==null?'rated':x.fact_visible?'not_comparable':'unconfirmed',admission:x.admission,applicability:x.applicability,goal_basis:x.goal_basis}];
+ }));
+ const skills=matrixModel.skills,sheetPeople=new Set(matrixModel.sheetPeople),ms=matrixModel.summary;
  // Exact shift authorization remains separate from generic training grants.
  // A historical fact needs current and dated membership of the learner;
  // names and evidence outside the shift remain masked.
@@ -133,8 +121,7 @@ export function shiftWorkspace(db,c,f){
   describe:(t,standard)=>{const v=training(t);return v?{person:v.person,instructor:v.instructor,operation:v.operation,workplace:null,sop:'Редакция '+v.revision,route:null}:null},
   allowFact:(t,f)=>currentMember(t.trainee_id,dayOf(f.held_at))&&allLocal(trainingAssignmentResource(db,t.id,day,[f.witness_id].filter(Boolean),dayOf(f.held_at)),s),
   showDifficulties:false});
- const skills=native.skills.filter(k=>usedSkills.has(k.id));
- const totals={people:people.length,training:trainingRows.length,training_completed:trainingRows.filter(x=>x.state==='completed').length,training_open:trainingRows.filter(x=>trainingOpen(x.state)).length,training_overdue:trainingRows.filter(x=>x.overdue).length,participation_pending:trainingRows.filter(x=>x.participation_pending>0).length,observations_open:observations.filter(x=>x.state==='planned').length,observations_overdue:observations.filter(x=>x.overdue).length,observations_need_help:observations.filter(x=>x.needs_help).length,tasks_open:taskRows.filter(x=>taskOpen(x.state)).length,tasks_overdue:taskRows.filter(x=>x.overdue).length,calendar_today:calendar.filter(x=>x.date===day).length,competency_gaps:[...cells.values()].filter(x=>x.gap===true).length,competency_unconfirmed:[...cells.values()].filter(x=>x.target!==null&&x.actual===null).length};
+ const totals={people:people.length,training:trainingRows.length,training_completed:trainingRows.filter(x=>x.state==='completed').length,training_open:trainingRows.filter(x=>trainingOpen(x.state)).length,training_overdue:trainingRows.filter(x=>x.overdue).length,participation_pending:trainingRows.filter(x=>x.participation_pending>0).length,observations_open:observations.filter(x=>x.state==='planned').length,observations_overdue:observations.filter(x=>x.overdue).length,observations_need_help:observations.filter(x=>x.needs_help).length,tasks_open:taskRows.filter(x=>taskOpen(x.state)).length,tasks_overdue:taskRows.filter(x=>x.overdue).length,calendar_today:calendar.filter(x=>x.date===day).length,competency_gaps:ms.gaps,competency_unconfirmed:ms.unconfirmed,competency_conflicts:ms.conflicts,competency_excluded:ms.excluded};
  function page(list,n,size){const index=Math.min(n,Math.max(0,Math.ceil(list.length/size)-1));return {page:index,total:list.length,items:list.slice(index*size,index*size+size),size}}
  // The compact dashboard uses the same restricted shift projection, never
  // the broad calendar/detail endpoints. A truncated time window is not zero.
@@ -151,5 +138,6 @@ export function shiftWorkspace(db,c,f){
  const dashboard={late,soon,cut,actual,future,week};
  const pp=page(people,f.person_page,PEOPLE),sp=page(skills,f.skill_page,SKILLS);
  return {day,from,to,scope:g,grants,totals,training_activity,dashboard,training:page(trainingRows,f.training_page,PAGE),tasks:page(taskRows,f.task_page,PAGE),calendar:page(calendar,f.calendar_page,PAGE),
-  matrix:{people:{...pp,items:pp.items.map(({id,employee_code,display_name,position})=>({id,employee_code,display_name,position}))},skills:{...sp,items:sp.items.map(({id,name,category})=>({id,name,category}))},cells:pp.items.map(p=>sp.items.map(k=>cells.get(p.id+':'+k.id)||{actual:null,target:null,gap:null,state:'unconfirmed',admission:null}))}};
+  matrix:{basis:{kind:ms.goal_basis,sheet_id:ms.sheet_id,version:ms.sheet_version,people:ms.people,in_sheet:ms.matrix_people,required:ms.required,met:ms.met,gaps:ms.gaps,unconfirmed:ms.unconfirmed,conflicts:ms.conflicts,excluded:ms.excluded},people:{...pp,items:pp.items.map(({id,employee_code,display_name,position})=>({id,employee_code,display_name,position,in_sheet:ms.goal_basis==='monthly'?sheetPeople.has(id):null}))},skills:{...sp,items:sp.items.map(({id,name,category})=>({id,name,category}))},cells:pp.items.map(p=>sp.items.map(k=>cells.get(p.id+':'+k.id)||{actual:null,target:null,gap:null,state:'unconfirmed',admission:null}))},
+  qualification_coverage:matrixModel.coverage.map(({key,label,minimum,competent,qualified,unconfirmed,qualification_shortfall,qualification_reserve})=>({key,label,minimum,competent,qualified,unconfirmed,qualification_shortfall,qualification_reserve}))};
 }

@@ -2418,6 +2418,93 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return result;
   }finally{await ctx.close()}
  }
+ async function inspectUx16Competency({chief,shift,grantId,bindingId,matrix,coverage,gap,missing},dir,phase){
+  const checks=[];
+  for(const width of [1440,1024,390,320]){
+   await withLibraryProfile({...chief,width},async({page,content,go})=>{
+    const d=await go('lc9.leadership.view.shifts','center/role-view',{}),scope=d.choice.grant_id;
+    const block=content.locator('[data-lc9-role-section="shift_matrix_summary"]');await block.waitFor();
+    const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:scope,section:'shift_matrix_summary'}),block.getByRole('button',{name:'Все записи · '+d.sections.find(s=>s.id==='shift_matrix_summary').total,exact:true}).click()]);
+    const sums=await checked(r);assert(sums.items.some(x=>x.key===bindingId));await ready(page);
+    const summary=content.locator('[data-scoped-competency-summary="shift_matrix_summary"]'),row=summary.locator('tbody tr').filter({has:page.locator('[data-lc9-role-record="'+bindingId+'"]')});
+    for(const k of ['required','met','gaps','unconfirmed','conflicts','excluded'])assert.equal(await row.locator('[data-competency-metric="'+k+'"]').getAttribute('data-value'),String(matrix[k]));
+    await summary.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-chief-matrix-summary-'+phase+'-'+width+'.png'),animations:'disabled'});
+    const section='shift_matrix:'+bindingId,[detail]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:scope,section}),row.getByRole('button',{name:'Открыть матрицу смены',exact:true}).click()]);
+    await checked(detail);const reader=content.locator('[data-scoped-competency-evidence="'+section+'"]');await reader.waitFor();await ready(page);
+    // Exact row IDs may be on later pages. Verify the visible rows without
+    // changing the selected scope, then verify every expected cell via pages.
+    const expected=new Map([gap,missing].map(x=>[x.key,x]));let found=new Set();
+    while(true){
+     for(const [key,x] of expected){const rr=reader.locator('tbody tr').filter({has:page.locator('[data-competency-row="'+key+'"]')});if(await rr.count()){assert.equal(await rr.locator('[data-competency-actual]').getAttribute('data-competency-actual'),String(x.actual??''));assert.equal(await rr.locator('[data-competency-target]').getAttribute('data-competency-target'),String(x.target));assert.equal(await rr.locator('[data-competency-state]').getAttribute('data-competency-state'),x.status);found.add(key)}}
+     if(found.size===expected.size)break;const next=reader.getByRole('button',{name:'Следующие записи',exact:true});assert(await next.count(),'Missing expected cells in paged shift evidence');const [p]=await Promise.all([wait(page,'center/role-evidence','GET',{section}),next.click()]);await checked(p);await ready(page);
+    }
+    await reader.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-chief-matrix-detail-'+phase+'-'+width+'.png'),animations:'disabled'});
+    const [back]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'shift_matrix_summary'}),reader.getByRole('button',{name:'← Назад к своду',exact:true}).click()]);await checked(back);await ready(page);
+    const cb=content.locator('[data-lc9-role-section="shift_coverage"]');const [cr]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'shift_coverage'}),cb.getByRole('button',{name:'Все записи · '+d.sections.find(s=>s.id==='shift_coverage').total,exact:true}).click()]);await checked(cr);
+    const panel=content.locator('[data-scoped-competency-summary="shift_coverage"]'),cov=panel.locator('tbody tr').filter({has:page.locator('[data-lc9-role-record="'+coverage.key+'"]')});
+    for(const k of ['minimum','qualified','qualification_shortfall','qualification_reserve'])assert.equal(await cov.locator('[data-competency-metric="'+k+'"]').getAttribute('data-value'),String(coverage[k]));
+    assert((await panel.innerText()).includes('Доступность по графику не проверена'));
+    await panel.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-chief-coverage-'+phase+'-'+width+'.png'),animations:'disabled'});
+   });
+   await withLibraryProfile({...shift,width},async({page,content,go})=>{
+    const d=await go('lc9.shift.view.matrix','lc9/shift-workspace',{grant_id:grantId});assert.equal(d.scope.grant_id,grantId);
+    const block=content.locator('[data-shift-matrix-basis="monthly"]');await block.waitFor();
+    for(const k of ['required','met','gaps','unconfirmed','conflicts','excluded'])assert.equal(await block.locator('[data-shift-matrix-metric="'+k+'"]').getAttribute('data-value'),String(matrix[k]));
+    await block.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-shift-matrix-'+phase+'-'+width+'.png'),animations:'disabled'});
+    const panel=content.locator('[data-shift-coverage]'),row=panel.locator('tbody tr').filter({has:page.locator('[data-coverage-key="'+coverage.key+'"]')});
+    for(const k of ['minimum','qualified','qualification_shortfall','qualification_reserve'])assert.equal(await row.locator('[data-coverage-metric="'+k+'"]').getAttribute('data-value'),String(coverage[k]));
+    assert((await panel.innerText()).includes('Доступность по графику не проверена'));
+    await panel.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-shift-coverage-'+phase+'-'+width+'.png'),animations:'disabled'});
+   });
+   checks.push({width,phase,exact:true});console.log('LC9_UX16_NONZERO_BOTH_CABINETS_OK',phase,width);
+  }
+  return checks;
+ }
+ async function inspectUx16MenuCycle({admin,shift,personId},dir){
+  const code='LC81_TWI_SHIFT_HEAD',target='lc9.shift.view.matrix',results=[];
+  const session=async(width,expected=null)=>withLibraryProfile({...shift,width},async({page,user,go})=>{
+   const layout=user.lc9_navigation.menu.filter(x=>x.place!=='hidden'),keys=await page.locator('#nav [data-action]').evaluateAll(xs=>xs.map(n=>n.dataset.action));
+   assert.deepEqual([...keys].sort(),layout.map(x=>x.action).sort());assert.equal(new Set(keys).size,keys.length);
+   if(expected){
+    assert.deepEqual(user.permissions,expected.permissions);assert.deepEqual(user.lc9_navigation.menu,expected.menu);
+    assert.deepEqual(user.lc9_navigation.scoped_views,expected.views);assert.deepEqual(user.workspace_actions,expected.actions);
+   }
+   return {permissions:user.permissions,menu:user.lc9_navigation.menu,views:user.lc9_navigation.scoped_views,actions:user.workspace_actions};
+  });
+  const original=await session(1440);assert(original.menu.some(x=>x.action===target&&x.place==='main'));
+  const publish=async(width,restore=null)=>withLibraryProfile({...admin,width},async({page,content,go})=>{
+   const link=await nativeRoute(page,'lc9.access.manage');await link.click();await ready(page);
+   await content.getByRole('button',{name:'Настройка штатных меню',exact:true}).click();await ready(page);
+   await content.locator('[name="native_menu_code"]').selectOption(code);await content.getByRole('button',{name:'Открыть меню',exact:true}).click();
+   const row=content.locator('.lc81-menu-editor-row[data-action="'+target+'"]');await row.waitFor();
+   if(restore===null){
+    assert.equal(await row.locator('select').nth(1).inputValue(),'auto');await row.locator('select').nth(1).selectOption('hidden');
+   }else await content.getByRole('button',{name:'Вернуть версию '+restore,exact:true}).click();
+   const label=restore===null?'Опубликовать меню':'Опубликовать восстановление',form=content.locator('form').filter({has:page.getByRole('button',{name:label,exact:true})});
+   await form.locator('[name=note]').fill('QA UX16 '+(restore===null?'publish':'restore'));await form.locator('[name=confirmed]').check();
+   const [r]=await Promise.all([wait(page,'lc9/native-menu','POST'),form.getByRole('button',{name:label,exact:true}).click()]);const result=await checked(r);await ready(page);
+   assert.equal(result.default_layout,restore!==null);
+   await content.locator('[name=person_id]').selectOption(personId);const [read]=await Promise.all([wait(page,'admin/lc9-effective-access','GET',{person_id:personId}),content.getByRole('button',{name:'Проверить фактическое меню',exact:true}).click()]);const effective=await checked(read);
+   const preview=content.getByRole('heading',{name:'Фактическое меню сотрудника',exact:true}).locator('xpath=..');await preview.waitFor();
+   const names=await preview.locator('[data-preview=desktop] [data-action]').evaluateAll(xs=>xs.map(n=>n.dataset.action));
+   assert.equal(names.includes(target),restore!==null);assert.deepEqual([...names].sort(),effective.navigation.menu.filter(x=>x.place!=='hidden').map(x=>x.action).sort());
+   await preview.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-menu-'+(restore===null?'published':'restored')+'-'+width+'.png'),animations:'disabled'});
+   return result;
+  });
+  const published=await publish(1440);assert.equal(published.items.find(x=>x.action===target).place,'hidden');
+  for(const width of [1440,1024,390,320]){const v=await session(width);assert.deepEqual(v.permissions,original.permissions);assert(v.menu.find(x=>x.action===target).place==='hidden');assert(v.views.find(x=>x.action===target).place==='hidden');results.push({width,hidden:true})}
+  const restored=await publish(390,0);assert.equal(restored.restored_from,0);
+  for(const width of [1440,1024,390,320]){await session(width,original);results.find(x=>x.width===width).restored=true}
+  // Both administrative events must be found in the protected journal,
+  // with no mutation of the shift grant or policy.
+  await withLibraryProfile({...admin,width:1440},async({page,content,go})=>{
+   const data=await go('lc9.admin.journal','lc9/admin-journal',{});assert(data.some(x=>x.note==='QA UX16 publish'));assert(data.some(x=>x.note==='QA UX16 restore'));
+   await content.locator('[name=journal_action]').fill('menu.publish');await content.locator('[data-journal-count]').waitFor();await ready(page);
+   await page.screenshot({path:path.join(dir,'ux16-menu-journal-1440.png'),animations:'disabled'});
+  });
+  console.log('LC9_UX16_SCOPED_MENU_PUBLISH_RESTORE_FOUR_WIDTHS_OK',results.length);
+  return results;
+ }
  async function inspectUx15TwiRoutes({trainer,mentor,revisionId,assignmentId,fields},dir){
   const expect=fields.map(f=>[f.section+'.'+f.key,f.label,f.value.trim()?f.value:'Не заполнено в СОП']);
   assert.equal(expect.length,15);
@@ -3243,5 +3330,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

@@ -251,4 +251,6 @@ test('UX-14 scoped menu extensions are validated, role-bound and preserve old pu
  assert.deepEqual(nativeScopedViews(nav,{}, {[code]:items}),[]);
  assert.deepEqual(nativeScopedViews(nav,{'lc9.shift.read':{grant_id:'x',profile:'LC81_TWI_PRODUCTION_HEAD'}}, {[code]:items}),[]);
  assert.equal(nativeScopedMenuEntries('LC81_TWI_TRAINEE').length,0);
+ const auto=[...base,...nativeScopedMenuEntries(code,{defaultLayout:true}).map(({action,group,place})=>({action,group,place}))];
+ assert(validNativeMenu(code,auto));assert.deepEqual(nativeScopedViews(nav,a,{[code]:auto}).map(({action,place})=>({action,place})),nativeScopedViews(nav,a).map(({action,place})=>({action,place})));
 });
