@@ -2552,7 +2552,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const geometry=await sheet.evaluate(w=>{
      const row=w.querySelector('tbody tr'),first=row.cells[0],last=row.cells[row.cells.length-1],left=first.getBoundingClientRect().left;
      w.scrollLeft=w.scrollWidth;const end=w.getBoundingClientRect(),r=last.getBoundingClientRect();
-     return {sticky:getComputedStyle(first).position,delta:Math.abs(first.getBoundingClientRect().left-left),scroll:w.scrollLeft,lastVisible:r.right<=end.right+2&&r.left>=first.getBoundingClientRect().right-2};
+     return {sticky:getComputedStyle(first).position,delta:Math.abs(first.getBoundingClientRect().left-left),scroll:w.scrollLeft,lastVisible:r.right<=end.left+w.clientLeft+w.clientWidth+2&&r.left>=first.getBoundingClientRect().right-2,firstWidth:first.getBoundingClientRect().width,lastWidth:r.width,clientWidth:w.clientWidth};
     });
     assert.equal(geometry.sticky,'sticky');
     if(geometry.scroll>0){assert(geometry.delta<=2,JSON.stringify(geometry));assert(geometry.lastVisible,JSON.stringify(geometry));await sheet.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux17-shift-matrix-right-'+phase+'-'+width+'.png'),animations:'disabled'})}

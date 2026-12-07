@@ -731,3 +731,12 @@ dialog.lc82-compact::backdrop{background:transparent}
  .lc9-shift-matrix-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
  .lc9-shift-date-clock{display:block}
 }
+
+/* UX final: bound both frozen name and data column to the scrollport, so
+   even a long operation fits beside the name at 320px. Widths are not
+   expanded by the intrinsic text width. Only this summary table changes. */
+.lc9-shift-worksheet{container-type:inline-size;--lc9-shift-name:172px;--lc9-shift-col:144px}
+.lc9-shift-worksheet table{width:calc(var(--lc9-shift-name) + var(--lc9-shift-col) * var(--lc9-shift-columns));min-width:100%;table-layout:fixed}
+.lc9-shift-worksheet :is(th,td){width:var(--lc9-shift-col);min-width:0;max-width:none;overflow-wrap:anywhere;word-break:normal}
+.lc9-shift-worksheet :is(th,td):first-child{width:var(--lc9-shift-name);min-width:0;max-width:none}
+@media(max-width:768px){.lc9-shift-worksheet{--lc9-shift-name:min(118px,42cqw);--lc9-shift-col:min(138px,56cqw)}.lc9-shift-worksheet :is(th,td){font-size:12px;line-height:1.25}.lc9-shift-worksheet [data-shift-cell] p{font-size:11px}}
