@@ -1421,7 +1421,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   n.classList.add('lcux-plan','lc9-task-workspace');n.dataset.lc9TaskWorkspace='';
   let selected=null,filter='all';
   const reset=()=>{
-   n.classList.remove('lcux-has-detail');host.replaceChildren(empty('Выберите задачу для просмотра'));
+   n.classList.remove('lcux-has-detail');host.replaceChildren(el('p',modes.find(x=>x[0]===filter)[2].length?'Выберите задачу':'Нет доступных записей','muted'));
    back.hidden=true;registry.querySelectorAll('tr[data-selected]').forEach(x=>x.removeAttribute('data-selected'));
    const old=selected;selected=null;
    if(old)Array.from(registry.querySelectorAll('button[data-task-record]')).find(x=>x.dataset.taskRecord===old)?.focus({preventScroll:true});
@@ -1443,10 +1443,10 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     }):null;
     if(action)action.dataset.taskRecord=r.id;
     return [r.title,taskKinds[r.kind],r.owner,r.due_on?.split('-').reverse().join('.')||'—',r.result_review_label||taskStates[r.state]||r.state,action||'—'];
-   })):empty('В этом списке нет задач'));
+   })):el('p','В этом списке нет задач','muted'));
   };
   for(const [key,label,list] of modes){
-   const b=button(label+' · '+list.length,()=>{if(!discard())return;reset();filter=key;draw();for(const t of tabs.querySelectorAll('[data-task-filter]'))t.setAttribute('aria-pressed',String(t.dataset.taskFilter===key))},'lcux-tab');
+   const b=button(label+' · '+list.length,()=>{if(!discard())return;filter=key;reset();draw();for(const t of tabs.querySelectorAll('[data-task-filter]'))t.setAttribute('aria-pressed',String(t.dataset.taskFilter===key))},'lcux-tab');
    b.dataset.taskFilter=key;b.setAttribute('aria-pressed',String(key===filter));tabs.append(b);
   }
   if(canCreate)tabs.append(button('Поставить задачу',async()=>{if(enter())await taskEditor(host)},'primary'));

@@ -82,6 +82,28 @@ try{
    assert(checks.some(x=>x.availability==='available'&&x.facts>0),'At least one permitted real L1 date must be independently verified');
    await fs.writeFile(path.join(dir,'ux7f-trainer-watch-readback.json'),JSON.stringify(checks,null,2)+'\n');
    console.log('LC9_UX7F_TRAINER_WATCH_INDEPENDENT_ANNUAL_READBACK_OK',checks.length);
+   // Exact expected year structure from the scenario, independent of dashboard choices.
+   const byUnit=key=>{const u=sqlOne(db,'SELECT id FROM org_unit WHERE code=? AND archived=0',['DEMO-'+key]);assert(u,key);return u.id};
+   const byShift=key=>{const s=sqlOne(db,'SELECT id FROM work_shift WHERE code=? AND archived=0',['DEMO-SHOP-'+key]);assert(s,key);return s.id};
+   const sorted=xs=>[...xs].sort();
+   const shiftA=auth('demo.shift-a'),shiftB=auth('demo.shift-b');
+   const shiftFilter={grant_id:'',from:'2026-01-01',to:'2026-12-02',training_page:0,task_page:0,calendar_page:0,person_page:0,skill_page:0};
+   const shiftView=store.lc9ShiftWorkspace(...shiftA.args,shiftFilter),otherShiftView=store.lc9ShiftWorkspace(...shiftB.args,shiftFilter);
+   assert.equal(shiftView.scope.unit_id,byUnit('SHOP'));assert.equal(shiftView.scope.shift_id,byShift('A'));
+   assert.equal(otherShiftView.scope.shift_id,byShift('B'));
+   assert(shiftView.grants.every(g=>g.unit_id===byUnit('SHOP')&&g.shift_id===byShift('A')));
+   assert.throws(()=>store.lc9ShiftWorkspace(...shiftA.args,{...shiftFilter,grant_id:otherShiftView.scope.grant_id}),e=>e.status===404);
+   const expectedShiftPeople=sqlRows(db,"SELECT DISTINCT a.person_id FROM person_assignment a JOIN person p ON p.id=a.person_id JOIN lc9_work_regime r ON r.employment_id=a.id WHERE a.unit_id=? AND a.shift_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND p.archived=0 AND r.mode='shift'",[byUnit('SHOP'),byShift('A'),shiftView.day,shiftView.day]).map(r=>r.person_id);
+   assert(expectedShiftPeople.length>0);
+   const personIds=[];
+   for(let p=0;p<Math.ceil(shiftView.matrix.people.total/shiftView.matrix.people.size);p++)personIds.push(...store.lc9ShiftWorkspace(...shiftA.args,{...shiftFilter,person_page:p}).matrix.people.items.map(x=>x.id));
+   assert.deepEqual(sorted(personIds),sorted(expectedShiftPeople));assert.equal(shiftView.totals.people,expectedShiftPeople.length);
+   for(const [key,field] of [['training','training_page'],['tasks','task_page'],['calendar','calendar_page']]){
+    const first=shiftView[key];for(let p=0;p<Math.ceil(first.total/first.size);p++){
+     const chunk=store.lc9ShiftWorkspace(...shiftA.args,{...shiftFilter,[field]:p})[key];
+     assert(chunk.items.every(x=>!x.person_id||expectedShiftPeople.includes(x.person_id)),key+' must not reveal other shifts');
+    }
+   }
    const competencyChecks=[];
    for(const x of cases.filter(x=>['PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR'].includes(x.profile))){
     const a=auth(x.login),opts=store.roleDashboardOptions(...a.args),choice=opts.choices.find(v=>v.profile==='LC81_TWI_'+x.profile);
@@ -94,6 +116,16 @@ try{
      do{const page=store.roleDashboardEvidence(...a.args,scopeFilter,section,'','',offset);total=page.total;result.push(...page.items);offset+=page.limit;}while(offset<total);
      assert.equal(result.length,total);assert.equal(new Set(result.map(r=>r.key)).size,result.length);return result;
     };
+    if(x.profile==='PRODUCTION_HEAD'){
+     const shop=byUnit('SHOP'),areas=[byUnit('WASTE'),byUnit('INSUL')];
+     assert.deepEqual(sorted(choice.units.map(u=>u.id)),sorted([shop,...areas]));
+     const managed=collect('managed_shifts'),productionAreas=collect('production_areas');
+     assert.deepEqual(sorted(productionAreas.map(r=>r.unit_id)),sorted(areas));
+     assert.equal(managed.length,3);assert(managed.every(r=>r.unit_id===shop));
+     const shiftIds=managed.map(r=>sqlOne(db,'SELECT shift_id FROM lc9_shift_unit WHERE id=?',[r.source.id])?.shift_id);
+     assert.deepEqual(sorted(shiftIds),sorted(['A','B','C'].map(byShift)));
+     assert.equal(matrix.availability,'available','The confirmed shop shifts must not be masked in this synthetic year');
+    }
     if(matrix.availability==='restricted'){assert.equal(matrix.total,null);continue}
     const summaries=collect(matrix.id),covered=collect(coverage.id);
     assert.equal(matrix.total,summaries.length);assert.equal(coverage.total,covered.length);
@@ -104,6 +136,15 @@ try{
      assert.equal(row.people,memberIds.size);assert(cells.every(r=>memberIds.has(r.person_id)&&r.unit_id===binding.unit_id&&r.route===null));
      assert.equal(row.required,required.length);assert.equal(row.met,required.filter(r=>r.actual!==null&&r.actual>=r.target).length);assert.equal(row.gaps,required.filter(r=>r.actual!==null&&r.actual<r.target).length);assert.equal(row.unconfirmed,required.filter(r=>r.actual===null).length);
      assert.equal(row.required,row.met+row.gaps+row.unconfirmed);
+     for(const cell of cells){
+      const target=sqlOne(db,"SELECT r.* FROM role_requirement r JOIN person_assignment a ON a.profession_id=r.profession_id WHERE a.person_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND r.skill_id=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[cell.person_id,view.day,view.day,cell.skill_id,view.day,view.day]);
+      assert.equal(cell.target,target?.required_level??null);
+      if(cell.actual!==null){
+       const fact=sqlOne(db,"SELECT i.*,s.standard_revision_id,s.assessed_at FROM assessment_item i JOIN assessment_session s ON s.id=i.session_id WHERE s.person_id=? AND i.skill_id=? AND s.state='confirmed' AND substr(s.assessed_at,1,10)<=? ORDER BY s.assessed_at DESC,coalesce(s.recorded_at,'') DESC,s.id DESC LIMIT 1",[cell.person_id,cell.skill_id,view.day]);
+       assert(fact);assert.equal(cell.actual,fact.level);assert.equal(fact.observation_state,'rated');assert(!fact.valid_until||fact.valid_until>=view.day);
+       if(target)assert.equal(fact.scale_id,target.scale_id);
+      }
+     }
      const outside=choice.units.find(u=>u.id!==binding.unit_id);
      if(outside)assert.throws(()=>collect('shift_matrix:'+binding.id,{...scope,unit_id:outside.id}),e=>e.status===404);
     }
@@ -111,6 +152,25 @@ try{
      const req=sqlOne(db,'SELECT * FROM coverage_requirement WHERE id=?',[row.source.id]),evidence=collect('shift_coverage:'+row.source.id);
      assert(req&&req.unit_id===row.unit_id&&req.shift_code);
      assert.equal(row.minimum,req.min_people);assert.equal(row.competent,evidence.filter(r=>r.meets).length);assert.equal(row.qualified,evidence.filter(r=>r.qualified).length);assert.equal(row.unconfirmed,evidence.filter(r=>r.actual===null).length);assert(row.qualified<=row.competent);
+     assert.equal(row.qualification_shortfall,Math.max(0,req.min_people-row.qualified));
+     assert.equal(row.qualification_reserve,Math.max(0,row.qualified-req.min_people));
+     const shift=sqlOne(db,'SELECT id FROM work_shift WHERE code=? AND archived=0',[req.shift_code]);assert(shift);
+     const expected=sqlRows(db,"SELECT DISTINCT a.person_id FROM person_assignment a JOIN person p ON p.id=a.person_id JOIN lc9_work_regime r ON r.employment_id=a.id WHERE a.unit_id=? AND a.shift_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND p.archived=0 AND r.mode='shift'",[req.unit_id,shift.id,view.day,view.day]).map(r=>r.person_id);
+     assert.deepEqual(sorted(evidence.map(r=>r.person_id)),sorted(expected));
+     const skill=sqlOne(db,'SELECT operation_id FROM skill WHERE id=?',[req.skill_id]);assert(skill);
+     for(const cell of evidence){
+      assert.equal(cell.target,req.required_level);
+      assert.equal(cell.meets,cell.actual!==null&&cell.actual>=req.required_level);
+      if(cell.actual!==null){
+       const fact=sqlOne(db,"SELECT i.*,s.standard_revision_id FROM assessment_item i JOIN assessment_session s ON s.id=i.session_id WHERE s.person_id=? AND i.skill_id=? AND s.state='confirmed' AND substr(s.assessed_at,1,10)<=? ORDER BY s.assessed_at DESC,coalesce(s.recorded_at,'') DESC,s.id DESC LIMIT 1",[cell.person_id,req.skill_id,view.day]);
+       assert(fact);assert.equal(cell.actual,fact.level);assert.equal(fact.scale_id,req.scale_id);assert.equal(fact.observation_state,'rated');assert(!fact.valid_until||fact.valid_until>=view.day);
+       if(cell.qualified&&skill.operation_id){
+        const adm=sqlOne(db,"SELECT * FROM admission_decision WHERE person_id=? AND operation_id=? AND decided_on<=? ORDER BY decided_on DESC,recorded_at DESC,id DESC LIMIT 1",[cell.person_id,skill.operation_id,view.day]);
+        assert(adm);assert.equal(adm.decision,'granted');assert.equal(adm.revision_id,fact.standard_revision_id);assert(!adm.valid_until||adm.valid_until>=view.day);
+       }
+      }
+      if(cell.qualified)assert(cell.meets);
+     }
     }
     const foreign=sqlRows(db,'SELECT id FROM lc9_shift_unit').find(b=>!summaries.some(s=>s.source.id===b.id));
     if(foreign)assert.throws(()=>collect('shift_matrix:'+foreign.id),e=>e.status===404);

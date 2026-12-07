@@ -174,8 +174,9 @@ function shiftCompetency(db,c,cohort,binding,people,member){
     detail:scopeText+' · оценка '+(actual??'—')+' / требование '+r.required_level+' · '+(qualified?'Подтверждённое основание':actual===null?'Нет сопоставимого факта':meets?'Не подтверждён действующий допуск':'Уровень ниже требования'),route:null};
   });
   const competent=workerRows.filter(x=>x.meets).length,actual=workerRows.filter(x=>x.qualified).length,unknown=workerRows.filter(x=>x.actual===null).length;
-  coverage.push({key:r.id,label:skill.name+' · '+label,unit_id,unit,person:null,date:null,status:actual>=r.min_people?'fact':unknown?'no_fact':'gap',minimum:r.min_people,competent,qualified:actual,unconfirmed:unknown,
-   detail:'Минимум '+r.min_people+' · подтверждённый уровень '+competent+' · с необходимым допуском '+actual+' · без сопоставимого факта '+unknown+' · подтверждённый резерв '+Math.max(0,actual-r.min_people),
+  const qualificationShortfall=Math.max(0,r.min_people-actual),qualificationReserve=Math.max(0,actual-r.min_people);
+  coverage.push({key:r.id,label:skill.name+' · '+label,unit_id,unit,person:null,date:null,status:actual>=r.min_people?'fact':unknown?'no_fact':'gap',minimum:r.min_people,competent,qualified:actual,unconfirmed:unknown,qualification_shortfall:qualificationShortfall,qualification_reserve:qualificationReserve,
+   detail:'Минимум '+r.min_people+' · подтверждённый уровень '+competent+' · с необходимым допуском '+actual+' · без сопоставимого факта '+unknown+' · недостача подтверждённых квалификаций '+qualificationShortfall+' · квалификационный резерв '+qualificationReserve+' (доступность по графику не проверена)',
    source:{type:'shift_coverage',id:r.id},route:null});
   evidence.push({...section('shift_coverage:'+r.id,'Основания покрытия · '+skill.name+' · '+label,'Действующая норма покрытия этой смены, уровень и допуск проверены отдельно. Это не назначение подмены.',workerRows,['no_fact','gap','fact']),auxiliary:true});
  }
@@ -290,6 +291,6 @@ export function leadershipSections(db,c,tree,f){
  sections.push(section('shift_staff','Сотрудники закреплённых смен','Текущая и датированная принадлежность к той же смене; отсутствие назначения только в выбранном срезе, не отсутствие навыка.',complete?members:null,['no_assignment','no_fact','overdue','fact']));
  sections.push(section('shift_training','Обучение по СОП в закреплённых сменах','Текущие открытые назначения и завершённые с основанием в периоде. Только точные источники, без личных оценок, заметок, подписей и чужих смен.',complete?training:null,['no_fact','overdue','fact']));
  sections.push(section('shift_matrix_summary','Свод матриц закреплённых смен','Цели и факты текущего состава по каждой подтверждённой смене. Участки 5/2 не включены, смены не суммируются с подразделениями.',matrixComplete?matrixSummary:null,['no_assignment','no_fact','gap','fact']));
- sections.push(section('shift_coverage','Квалификационное покрытие и резерв подмены','Только зарегистрированные минимумы покрытия для точной смены. Подтверждённый резерв не означает назначенного или доступного по графику заместителя. Если норм нет, готовность не вычисляется.',matrixComplete?coverageSummary:null,['no_fact','gap','fact']));
+ sections.push(section('shift_coverage','Квалификационное покрытие и резерв','Только зарегистрированные минимумы покрытия для точной смены. Подтверждённый резерв не означает назначенного или доступного по графику заместителя. Если норм нет, готовность не вычисляется.',matrixComplete?coverageSummary:null,['no_fact','gap','fact']));
  return sections;
 }

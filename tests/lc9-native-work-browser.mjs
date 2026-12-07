@@ -512,6 +512,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     if(state)assert.equal(found[0].state,state);
    };
    checkRegistry(registry);await ready(page);
+   const idleTask=content.locator('[data-lc9-task-workspace] .lcux-detail');
+   assert.equal(await idleTask.getByText('Выберите задачу',{exact:true}).count(),1);
+   assert.equal(await idleTask.getByText('Нет доступных записей',{exact:true}).count(),0);
    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Мероприятие"]').filter({has:page.getByText(title,{exact:true})})});
    const card=content.getByRole('heading',{name:title,exact:true}).locator('xpath=..');
    const open=async()=>{
@@ -528,6 +531,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    if(width===390){
     const back=content.getByRole('button',{name:'← Назад к списку задач',exact:true});await back.click();await ready(page);
     assert(await row.isVisible());assert.equal(await row.getByRole('button',{name:'Открыть мероприятие',exact:true}).getAttribute('data-task-record'),id);
+    assert.equal(await idleTask.getByText('Выберите задачу',{exact:true}).count(),1);
     const same=await open();assert.equal(same.rev,before.rev);assert.equal(same.id,before.id);
    }
    const result=await fn({page,card,before,open,checkRegistry});
