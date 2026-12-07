@@ -215,7 +215,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   if(person_id&&!people.includes(person_id))return;
   if(personal){if(!people.includes(self))return}
   else if(!r||!allowed(a,'calendar.read',x.anchor,r))return;
-  const {anchor,...item}=x;items.push({...item,overdue:!!x.pending&&!x.no_deadline&&(x.date<a.day||!!x.observation_overdue)});
+  const {anchor,...item}=x;items.push({...item,...(a.calendarFilter?{calendar_filter:a.calendarFilter(anchor,r,people)}:{}),overdue:!!x.pending&&!x.no_deadline&&(x.date<a.day||!!x.observation_overdue)});
  };
  for(const s of rows(db,'SELECT * FROM schedule_event WHERE '+[...dateWhere('due_on'),...(wanted?['owner_id=?']:[])].join(' AND ')+' ORDER BY due_on,id',[...dateArgs(),...(wanted?[wanted]:[])])){
   const v=a.read('calendar.read',s.id);if(!v||personal&&s.owner_id!==self||person_id&&s.owner_id!==person_id)continue;
@@ -223,7 +223,7 @@ export function calendarWorkspace(db,a,{mode,from,to,person_id=null}){
   const r=scheduleResource(db,s,a.day);
   if(!r){
    // A legacy self row already passed the original owner-only projection.
-   if(s.owner_id===a.personId&&s.due_on<=to&&(s.due_on>=from||personal&&s.state==='planned'))items.push({key:'schedule:'+s.id,date:s.due_on,type:'Исторический план',title:'Плановое событие',owner:name(a,s.owner_id),state:s.state,pending:s.state==='planned',overdue:s.state==='planned'&&s.due_on<a.day,route:null});
+   if(s.owner_id===a.personId&&s.due_on<=to&&(s.due_on>=from||personal&&s.state==='planned'))items.push({key:'schedule:'+s.id,date:s.due_on,type:'Исторический план',title:'Плановое событие',owner:name(a,s.owner_id),state:s.state,pending:s.state==='planned',overdue:s.state==='planned'&&s.due_on<a.day,route:null,...(a.calendarFilter?{calendar_filter:a.calendarFilter(s.id,null,[s.owner_id])}:{})});
    continue;
   }
   const view=scheduleView(db,a,v.data);

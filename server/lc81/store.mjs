@@ -174,7 +174,7 @@ function sessionView(db,a,withWorkspace=true){
  const lc9_menu=effectiveTemplateMenu(db,liveGrants,sec.policies,workspace_actions);
  if(isCleanLc9(db)){
   const grants=liveGrants.map(g=>({id:g.id,code:roleRow(db,g.role_id)?.code??'',scope:g.scope.kind}));
-  const nav=nativeNavigationPlan({grants,available:workspace_actions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus:nativeMenusFor(db,grants.map(g=>g.code))});
+  const nav=nativeNavigationPlan({grants,available:workspace_actions,permissions:view.permissions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus:nativeMenusFor(db,grants.map(g=>g.code))});
   const settings=dashboardSettings(db,a.id);
   view.lc9_navigation={...nav,dashboard_settings:settings,dashboard_assignments:dashboardAssignments(nav.contexts,settings)};
  }
@@ -375,6 +375,21 @@ function libraryOptions(db,a,kind,d){
 }
 function libraryPeople(db,a,d){
  return directoryPeople(db,d).filter(p=>p.id===a.person_id||readFor(db,a,'person.read_directory',p.id,d)).map(({id,employee_code,display_name,position,unit})=>({id,employee_code,display_name,position,unit,roles:[]}));
+}
+// Presentation-only calendar filters, never a new record read surface.
+// Each published context is one live grant with its own calendar permission.
+function calendarFilterAccess(db,a,access){
+ const c=lc9AdminContext(db,a),choices=[];
+ for(const g of c.security.grants){
+  if(g.scope?.kind!=='unit_tree'||grantStatus(db,g,c.day,c.site)!=='effective')continue;
+  const policy=c.security.policies.find(p=>p.role_id===g.role_id&&p.revision===g.policy_revision);
+  if(!policy?.permissions.includes('calendar.read'))continue;
+  const exactSecurity={...c.security,grants:[g]},area=readAuthorized(db,exactSecurity,c.accountId,'org.read',g.scope.unit_id,c.day),role=roleRow(db,g.role_id);
+  if(!area||!role)continue;
+  choices.push({id:g.id,label:role.name+' · '+area.data.name,allows:(anchor,r)=>!!r&&canUseTrainingResource(db,exactSecurity,c.accountId,'calendar.read',anchor,c.day,r)});
+ }
+ const calendar_contexts=choices.map(({id,label})=>({id,label})).sort((a,b)=>a.label.localeCompare(b.label,'ru')||a.id.localeCompare(b.id));
+ return {calendar_contexts,calendarFilter:(anchor,resource,people)=>({mine:!!access.personId&&people.includes(access.personId),contexts:choices.filter(g=>g.allows(anchor,resource)).map(g=>g.id).sort()})};
 }
 function trainingAccess(db,a,d){
  const clock=siteClock(db);d=clock.day;
@@ -1324,6 +1339,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
   changeMentor(actor,revision,input){return mutate(db=>changeMentor(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),input))},
   calendarWorkspace(actor,revision,query){return read(db=>{
    const a=checkedAccount(db,actor,revision),d=day(db),access=trainingAccess(db,a,d),approval=approvalAccess(db,a,d),id=query.person_id||null;
+   if(isCleanLc9(db)&&query.mode==='calendar'&&!id)Object.assign(access,calendarFilterAccess(db,a,access));
    const own=query.mode==='plan'&&(!id||id===a.person_id),native=workspaceActions(db,access,a.bootstrap===1).includes('plan.read');
    const personal=own&&(native||sopPersonalPlanAvailable(db,approval,access));
    if(id)must(isId(id)&&cardAllowed(db,a,id,d)&&(personal||access.permissions.includes('calendar.read')),404,'План сотрудника недоступен');
@@ -1339,7 +1355,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const shiftContexts=personal&&isCleanLc9(db)&&access.permissions.includes('lc9.shift.approve')?shiftWorkspaceGrants(db,lc9AdminContext(db,a)).filter(x=>x.can_plan).map(x=>shiftPlanAccess(db,lc9AdminContext(db,a),access,x.grant_id)).filter(Boolean):[];
    const planDecisions=personal?productionPlanApprovalItems(db,access,shiftContexts,{...query,person_id:id}):[];
    const remarks=personal?remarkPlanItems(db,remarkAccess(db,a,d),{...query,person_id:id}):[];
-   return {...result,...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','training.approve_responsible','training.approve_head','lc9.shift.approve'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices,...planDecisions,...remarks].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
+   return {...result,...(access.calendarFilter?{calendar_contexts:access.calendar_contexts}:{}),...selfPlanVisibility(db,access,id),can_see_approvals:personal&&access.permissions.some(k=>['sop.approval.safety','sop.approval.engineering','sop.approval.twi','training.approve_responsible','training.approve_head','lc9.shift.approve'].includes(k)),can_see_director_approval:personal&&access.permissions.includes('sop.approval.director'),items:[...result.items,...extra,...decisions,...reviews,...matrices,...planDecisions,...remarks].sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key))};
   })},
   calendarOptions(actor,revision,type,sourceId=null){return read(db=>calendarOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),type,sourceId))},
   calendarDetail(actor,revision,id,workplaceId=null){return read(db=>{const account=checkedAccount(db,actor,revision),d=day(db),a=trainingAccess(db,account,d),item=workplaceId!==null?requireWorkplaceWork(db,workplaceAccess(db,account,d),a,workplaceId,'audit',id):null;return {...calendarDetail(db,a,id),...(item?{workplace_work:item}:{})}})},

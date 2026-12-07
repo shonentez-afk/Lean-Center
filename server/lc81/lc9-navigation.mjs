@@ -113,7 +113,7 @@ export const LC9_NATIVE_MENU_GROUPS=Object.freeze(['Рабочие раздел�
 export function nativeMenuDefinition(code){
  if(!Object.hasOwn(LC9_NATIVE_MENUS,code))return [];
  const group=code==='LC81_TWI_TRAINEE'?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы';
- return LC9_NATIVE_MENUS[code].map(action=>({action,group,place:({LC81_TWI_EMPLOYEE:['person.read_basic','task.read','remarks.read'],LC81_TWI_INSTRUCTOR:['instruction.view','task.read'],LC81_TWI_UNIT_HEAD:['lc9.access.request','workplace.read'],LC81_TWI_CHIEF_ENGINEER:['workplace.read'],LC81_TWI_SOP_AUTHOR:['sop.read_history'],LC81_TWI_REFERENCE_ADMIN:['profession.read','position.read','shift.read']}[code]||[]).includes(action)?'hidden':'main'}));
+ return LC9_NATIVE_MENUS[code].map(action=>({action,group,place:({LC81_TWI_EMPLOYEE:['person.read_basic','task.read','remarks.read'],LC81_TWI_INSTRUCTOR:['instruction.view','task.read'],LC81_TWI_UNIT_HEAD:['lc9.access.request','workplace.read'],LC81_TWI_CHIEF_ENGINEER:['workplace.read'],LC81_TWI_SOP_AUTHOR:['sop.read_history','sop.approvals'],LC81_TWI_REFERENCE_ADMIN:['profession.read','position.read','shift.read']}[code]||[]).includes(action)?'hidden':'main'}));
 }
 export function validNativeMenu(code,items){
  if(!Object.hasOwn(LC9_NATIVE_MENUS,code)||!Array.isArray(items))return false;
@@ -123,7 +123,7 @@ export function validNativeMenu(code,items){
 // Only use the native compact layout when all live grants are known. A
 // configured copy or unknown role retains the previous layout and may
 // still override presentation via its separately published menu.
-function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus){
+function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus,permissions){
  if(admin||!known.length||known.length!==grants.length)return [];
  const codes=new Set(known.map(g=>g.code)),ordered=[...codes].sort((a,b)=>LC9_NATIVE_PROFILES[a].priority-LC9_NATIVE_PROFILES[b].priority||a.localeCompare(b));
  const effectiveCodes=learnerOnly?['LC81_TWI_TRAINEE']:ordered,allowed=new Set(available),primary=new Map(),rank={hidden:0,more:1,main:2};
@@ -131,6 +131,9 @@ function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus){
   const customized=Object.hasOwn(roleMenus,code)&&validNativeMenu(code,roleMenus[code]);
   const entries=customized?roleMenus[code]:nativeMenuDefinition(code).map(x=>({...x,group:learnerOnly?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы'}));
   if(!customized&&code==='LC81_TWI_INTERNAL_TRAINER'&&allowed.has('sop.approvals'))entries.push({action:'sop.approvals',group:'Рабочие разделы',place:'main'});
+  if(!customized&&code==='LC81_TWI_INSTRUCTOR'&&permissions.includes('task.create')){
+   const task=entries.find(x=>x.action==='task.read');if(task)task.place='main';
+  }
   for(const entry of entries){
    if(!allowed.has(entry.action)||entry.action==='roi.read'&&!['TWI_EFFECT_PLANNER','TWI_FACT_REGISTRAR','TWI_FACT_VERIFIER'].some(k=>codes.has('LC81_TWI_'+k)))continue;
    const old=primary.get(entry.action);
@@ -145,11 +148,17 @@ function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus){
 // server-computed workspace list. Never use profile aliases or HR positions.
 // No per-grant action/scope union is constructed here. The exact dashboard
 // choice must exist for that grant before it becomes a proposed landing.
-export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],shiftChoices=[],admin=false,menu=[],roleMenus={}}={}){
+export function nativeNavigationPlan({grants=[],available=[],dashboardChoices=[],shiftChoices=[],admin=false,menu=[],roleMenus={},permissions=[]}={}){
  const actions=new Set(available),custom=new Map((menu||[]).map(x=>[x.action,x]));
  const known=grants.filter(g=>Object.hasOwn(LC9_NATIVE_PROFILES,g.code));
  const learnerOnly=!admin&&grants.length>0&&grants.some(g=>g.code==='LC81_TWI_TRAINEE')&&grants.every(g=>g.scope==='self'&&['LC81_TWI_TRAINEE','LC81_TWI_EMPLOYEE'].includes(g.code));
- const defaults=nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus);
+ const defaults=nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus,permissions);
+ // Both personnel registries remain authorized, but the wider readable
+ // directory already supplies the staff entry. Personal records remain in
+ // the plan. Preserve deliberately published role/account overrides.
+ const explicit=act=>custom.has(act)||known.some(g=>Object.hasOwn(roleMenus,g.code)&&validNativeMenu(g.code,roleMenus[g.code])&&roleMenus[g.code].some(x=>x.action===act));
+ const basic=defaults.find(x=>x.action==='person.read_basic'),directory=defaults.find(x=>x.action==='person.read_directory');
+ if(basic?.place==='main'&&directory?.place==='main'&&!explicit('person.read_basic')&&!explicit('person.read_directory'))basic.place='hidden';
  const hidden=new Set([...defaults,...(menu||[])].filter(x=>x.place==='hidden'&&(custom.get(x.action)?.place??x.place)==='hidden').map(x=>x.action));
  const visible=a=>actions.has(a)&&!hidden.has(a);
  const choices=[...known].sort((a,b)=>LC9_NATIVE_PROFILES[a.code].priority-LC9_NATIVE_PROFILES[b.code].priority||a.code.localeCompare(b.code)||a.id.localeCompare(b.id));
@@ -201,8 +210,8 @@ export function dashboardAssignments(contexts=[],settings={rev:0,grants:{}}){
   // The explicitly specified chief engineer + department/line manager
   // combination has a chief-engineer default. A published assignment still
   // takes precedence, and a revoked assignment must never fall back.
-  const chief='LC81_TWI_CHIEF_ENGINEER',chiefDefault=route==='center.read'&&profiles.has(chief)&&[...profiles].every(k=>[chief,'LC81_TWI_UNIT_HEAD','LC81_TWI_LINE_MANAGER'].includes(k))?candidates.find(x=>x.profile===chief):null;
-  const selected=configured?candidates.find(x=>x.grant_id===configured):profiles.size===1?candidates[0]:chiefDefault;
+  const priorityProfile=['LC81_TWI_CHIEF_ENGINEER','LC81_TWI_SAFETY_HEAD'].find(code=>route==='center.read'&&profiles.has(code)&&[...profiles].every(k=>[code,'LC81_TWI_UNIT_HEAD','LC81_TWI_LINE_MANAGER'].includes(k)));
+  const selected=configured?candidates.find(x=>x.grant_id===configured):profiles.size===1?candidates[0]:priorityProfile?candidates.find(x=>x.profile===priorityProfile):null;
   return [route,{status:selected?(configured?'configured':'automatic'):configured?'unavailable':profiles.size>1?'requires_admin':'none',
    grant_id:selected?.grant_id??null,profile:selected?.profile??null,
    areas:selected?candidates.filter(x=>x.profile===selected.profile).map(x=>x.grant_id):[]}];

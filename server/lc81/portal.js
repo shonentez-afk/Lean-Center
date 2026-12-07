@@ -41,6 +41,8 @@ const directorSopView=()=>!!user?.permissions?.includes('sop.approval.director')
 const titleFor=key=>{
  if(user?.lc9){
   if(user.lc9_navigation&&key==='task.read')return 'Задачи';
+  if(user.lc9_navigation&&key==='person.read_directory')return 'Сотрудники';
+  if(user.lc9_navigation&&key==='org.read'&&user.lc9_navigation.profiles.every(x=>['LC81_TWI_REFERENCE_ADMIN','LC81_TWI_ACCESS_ADMIN'].includes(x.code)))return 'Справочники';
   if(user.lc9_navigation&&key==='roi.read')return 'Экономическая эффективность (ROI)';
   if(user.lc9_navigation?.learner_only&&key==='person.read_basic')return 'Мои компетенции и рабочие места';
   if(user.lc9_navigation&&key==='remarks.read')return 'Замечания по СОП';
@@ -1126,10 +1128,10 @@ function buildNav(){
 // Only page keys in history, no personal identifiers or content. Back/Forward
 // reauthorize through render() just like menu navigation.
 // Context links do not enlarge workspace permissions or the main menu.
-const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']]};
+const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей']],'training.read':[['journal.view','Журнал инструктажей'],['retraining.view','Повторное обучение'],['assessment.read','Оценки компетенций']],'mentoring.view':[['authorization.read','Полномочия инструкторов']],'matrix.read':[['coverage.read','Покрытие компетенций'],['skill.read','Навыки'],['requirement.read','Требования по профессиям']]};
 function appendContextLinks(){
  if(!user?.lc9_navigation||activeWorkspace||!contextRoutes[page]||page==='plan.read'&&user.lc9_navigation.learner_only)return;
- const links=contextRoutes[page].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]'));
+ const links=contextRoutes[page].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]')&&(page!=='mentoring.view'||user.role_dashboards?.some(x=>x.instructors)));
  if(!links.length)return;
  const bar=el('div',undefined,'row');
  for(const [act,label] of links){const b=button(label,async()=>{if(!discard())return;page=act;setMobileMenu(false);await render()});b.dataset.contextAction=act;bar.append(b)}

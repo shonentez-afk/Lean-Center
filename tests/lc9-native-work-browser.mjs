@@ -1290,6 +1290,13 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal(await cell.getAttribute('data-count'),'5');
     assert.deepEqual(await cell.locator('.ux-cal-event').evaluateAll(xs=>xs.map(n=>n.dataset.calendarKey)),rows.slice(0,2).map(x=>x.key));
     assert.equal(await cell.locator('.ux-cal-extra').textContent(),'Ещё 3');
+    const scope=field(content,'calendar_scope');
+    const selectScope=async value=>{const [r]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar',from,to}),scope.selectOption(value)]);await checked(r);await ready(page);};
+    assert(rows.every(x=>x.calendar_filter.mine));
+    await selectScope('service');await cell.waitFor();assert.equal(await cell.getAttribute('data-count'),'0');
+    await selectScope('mine');await cell.waitFor();assert.equal(await cell.getAttribute('data-count'),'5');
+    const kind=field(content,'calendar_type');const [filtered]=await Promise.all([wait(page,'calendar/view','GET',{mode:'calendar',from,to}),kind.selectOption(rows[0].type)]);await checked(filtered);await ready(page);
+    assert.equal(await cell.getAttribute('data-count'),'5');
     assert.equal(await cell.locator('.ux-cal-event').first().isVisible(),width>390);
     if(width<=390){assert(await cell.locator('.ux-cal-count').isVisible());assert.equal(await cell.locator('.ux-cal-count').textContent(),'5')}
     await cell.click();assert.equal(await cell.getAttribute('aria-pressed'),'true');
@@ -1311,6 +1318,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.deepEqual(after.items.filter(x=>x.date===day).map(x=>x.key),rows.map(x=>x.key));
     assert.equal(await content.locator('[data-lc9-linked-record]').count(),0);
     assert(await cell.evaluate(n=>n===document.activeElement),'Calendar day focus must be restored');
+    assert.equal(await scope.inputValue(),'mine');assert.equal(await kind.inputValue(),rows[0].type);
     assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));assert.deepEqual(errors,[]);
     await cell.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux6-calendar-return-'+width+'.png'),animations:'disabled'});
     report.push({width,day,visible:5,foreignDenied:true,openedHiddenRecord:true,returnedToDay:true});

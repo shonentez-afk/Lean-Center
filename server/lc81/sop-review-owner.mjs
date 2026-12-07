@@ -207,7 +207,7 @@ export function sopReviewCalendar(db,a,approval,q,personal){
    if(!ownCalendar&&(!a.read('sop.read_history',r.id)||!a.scope('calendar.read',r.id,unitResource(r))))return [];
   }
   const v=a.read('sop.read_history',r.id),title=v?.data.title??approval.reviewTitle?.(r.id)??r.code,draft=activeDraft(db,r);
-  return [{key:'sop:'+c.id,date:on,due_on:c.due_on,type:'Актуализация СОП',title:r.code+' · '+title,owner:owner.person_id===approval.personId?approval.name:visibleName(a,owner.person_id),state:closed?closureLabel(c):c.state==='in_progress'?(reviewStatusLabel[revisionStatus(db,draft)]||'Пересмотр в работе'):owner.person_id?'Требуется пересмотр':'Не назначен ответственный',pending:!closed,overdue:!closed&&on<a.day,primary_action:'sop-review',route:{type:'sop',id:r.id,review_cycle:c.id},sop_ref:{label:'Действующая редакция v'+r.version_no,route:{type:'sop',id:r.id}}}];
+  return [{key:'sop:'+c.id,date:on,due_on:c.due_on,type:'Актуализация СОП',title:r.code+' · '+title,owner:owner.person_id===approval.personId?approval.name:visibleName(a,owner.person_id),state:closed?closureLabel(c):c.state==='in_progress'?(reviewStatusLabel[revisionStatus(db,draft)]||'Пересмотр в работе'):owner.person_id?'Требуется пересмотр':'Не назначен ответственный',pending:!closed,overdue:!closed&&on<a.day,...(a.calendarFilter?{calendar_filter:a.calendarFilter(r.id,unitResource(r),[owner.person_id])}:{}),primary_action:'sop-review',route:{type:'sop',id:r.id,review_cycle:c.id},sop_ref:{label:'Действующая редакция v'+r.version_no,route:{type:'sop',id:r.id}}}];
  });
  if(!personal||q.mode!=='plan'||!approval.personId)return active;
  const history=[];

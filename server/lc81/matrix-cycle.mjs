@@ -114,7 +114,7 @@ export function matrixPlanItems(db,a,q,personal){
   if(due>q.to||due<q.from&&!(q.mode==='plan'&&due<a.day)||q.person_id&&q.person_id!==o?.person_id)return [];
   if(personal?!ownPending(db,a,r):!readUnit(a,r.unit_id)||!a.scope('calendar.read',r.unit_id,unitResource(r.unit_id)))return [];
   const title=a.read('org.read',r.unit_id)?.data.name;if(!title)return [];
-  return [{key:'matrix_period:'+r.id,date:due,type:'Месячная матрица',title:title+' · '+r.month,owner:o?readablePerson(a,o.person_id)?.data.display_name??null:null,state:o?'Требуется проверка и подтверждение':'Нет действующего ответственного',pending:true,overdue:due<a.day,route:{type:'matrix_period',id:r.id}}];
+  return [{key:'matrix_period:'+r.id,date:due,type:'Месячная матрица',title:title+' · '+r.month,owner:o?readablePerson(a,o.person_id)?.data.display_name??null:null,state:o?'Требуется проверка и подтверждение':'Нет действующего ответственного',pending:true,overdue:due<a.day,route:{type:'matrix_period',id:r.id},...(a.calendarFilter?{calendar_filter:a.calendarFilter(r.unit_id,unitResource(r.unit_id),[o?.person_id])}:{})}];
  });
 }
 export function matrixReminderTargets(db,clock,until){

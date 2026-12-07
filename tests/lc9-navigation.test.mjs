@@ -200,3 +200,23 @@ test('UX-8 shop and chief engineer combined starts preserve the exact grants',()
  assert.equal(dashboardAssignments(engineering.contexts,{rev:1,grants:{'center.read':'unit'}})['center.read'].grant_id,'unit');
  assert.equal(dashboardAssignments(engineering.contexts,{rev:2,grants:{'center.read':'revoked'}})['center.read'].status,'unavailable');
 });
+
+test('UX-11 combined native menus separate task creation, author returns and staff directory',()=>{
+ const available=['plan.read','calendar.read','sop.read_effective','person.read_basic','person.read_directory','task.read','sop.constructor','sop.approvals','frv.read','center.read','org.read','analytics.read'];
+ const main=x=>x.menu.filter(m=>m.place==='main').map(m=>m.action);
+ const instruction=grant('INSTRUCTOR','assigned'),author=grant('SOP_AUTHOR','unit_tree'),head=grant('UNIT_HEAD','unit_tree');
+ const own=nativeNavigationPlan({grants:[instruction],available});
+ assert(!main(own).includes('task.read'));assert(own.menu.some(x=>x.action==='task.read'&&x.place==='hidden'));
+ const setter=nativeNavigationPlan({grants:[instruction],available,permissions:['task.create']});
+ assert(main(setter).includes('task.read'));
+ const draft=nativeNavigationPlan({grants:[author],available});assert(!main(draft).includes('sop.approvals'));assert(draft.menu.some(x=>x.action==='sop.approvals'&&x.place==='hidden'));
+ const combined=nativeNavigationPlan({grants:[instruction,head],available});
+ assert(main(combined).includes('person.read_directory'));assert(!main(combined).includes('person.read_basic'));assert(combined.menu.some(x=>x.action==='person.read_basic'&&x.place==='hidden'));
+ assert.equal(main(combined).filter(x=>x==='plan.read').length,1);
+});
+test('UX-11 safety head combined with line manager keeps the exact safety dashboard by default',()=>{
+ const a={grant_id:'safety',profile:'LC81_TWI_SAFETY_HEAD',actions:['center.read']},b={grant_id:'line',profile:'LC81_TWI_LINE_MANAGER',actions:['center.read']};
+ assert.equal(dashboardAssignments([a,b])['center.read'].grant_id,'safety');
+ assert.equal(dashboardAssignments([a,b],{rev:1,grants:{'center.read':'line'}})['center.read'].grant_id,'line');
+ assert.equal(dashboardAssignments([a,b],{rev:2,grants:{'center.read':'revoked'}})['center.read'].status,'unavailable');
+});

@@ -322,7 +322,7 @@ export function familiarizationCalendar(db,a,t,{mode,from,to,person_id=null},per
   else if(!canManage(db,managed,x)||!t.scope('calendar.read',x.operation_id,managerResource(db,t,x)))continue;
   const v=itemFor(db,a,managed,x,false),pending=['pending','scope_changed'].includes(v.state),date=v.due_on||(!pending?v.confirmed_at?.slice(0,10):null);
   if(!date&&(!pending||mode!=='plan')||date&&(date>to||date<from&&!(mode==='plan'&&pending)))continue;
-  items.push({key:'familiarization:'+v.id,date:date??null,type:'Ознакомление с СОП',title:v.code+' · v'+v.version_no+' · '+v.title,owner:v.person,state:v.state_label,pending,overdue:v.overdue,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id}});
+  items.push({key:'familiarization:'+v.id,date:date??null,type:'Ознакомление с СОП',title:v.code+' · v'+v.version_no+' · '+v.title,owner:v.person,state:v.state_label,pending,overdue:v.overdue,route:{type:'familiarization',id:v.revision_id,person_id:v.person_id},...(t.calendarFilter?{calendar_filter:t.calendarFilter(x.operation_id,managerResource(db,t,x),[v.person_id])}:{})});
  }
  return items;
 }

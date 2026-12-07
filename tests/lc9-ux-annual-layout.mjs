@@ -102,6 +102,14 @@ try{
  assert.deepEqual(new Set(calendarRowsOnDay(trainer).map(x=>x.route?.id)),new Set([...ids,other.id]));assert.equal(calendarRowsOnDay(trainer).length,6);
  assert.deepEqual(new Set(calendarRowsOnDay(owner).map(x=>x.route?.id)),new Set(ids));assert.equal(calendarRowsOnDay(owner).length,5);
  assert.equal(calendarRowsOnDay(foreign).length,1);assert.equal(calendarRowsOnDay(foreign)[0].route?.id,other.id);
+ const trainerCalendar=store.calendarWorkspace(...trainer.args,q),ownerCalendar=store.calendarWorkspace(...owner.args,q),trainerChoices=trainerCalendar.calendar_contexts;
+ assert(Array.isArray(trainerChoices)&&trainerChoices.length>0);
+ const productionGrant=store.roleDashboardOptions(...trainer.args).choices.find(x=>x.profile==='LC81_TWI_INTERNAL_TRAINER');assert(productionGrant);
+ assert(trainerChoices.some(x=>x.id===productionGrant.grant_id));
+ assert(calendarRowsOnDay(trainer).every(x=>x.calendar_filter.mine===false&&x.calendar_filter.contexts.includes(productionGrant.grant_id)));
+ assert(calendarRowsOnDay(owner).every(x=>x.calendar_filter.mine===true));
+ for(const a of [trainerCalendar,ownerCalendar])for(const x of a.items){assert.equal(typeof x.calendar_filter?.mine,'boolean',x.key);assert(x.calendar_filter.contexts.every(g=>a.calendar_contexts.some(c=>c.id===g)));}
+ console.log('LC9_UX11_CALENDAR_PERSONAL_AND_EXACT_GRANT_PROJECTION_OK');
  assert.throws(()=>store.taskDetail(...owner.args,other.id),e=>e.status===404);
  const exactCalendar=await visual.inspectUx6Calendar({login:owner.login,password:owner.password,day,ids,foreignId:other.id},dir);
  assert.equal(exactCalendar.length,4);
