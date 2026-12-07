@@ -1059,21 +1059,25 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   if(d.can_revise)n.append(button('Создать новую редакцию',()=>bankEditor(host,d),'primary'));
   appendExports(n,d);setContent(host,n);
  }
+ function auditLessonCard(l){
+  const n=panel('Объект аудита',el('p',l?.label||'Уточните занятие'),el('p','Инструктор: '+(l?.instructor||'—')),el('p','СОП: '+(l?.sop?[l.sop.code,l.sop.title,'ред. '+l.sop.version_no].join(' · '):'—')));
+  n.dataset.auditLesson=l?.id||'';n.dataset.auditLessonState=l?.state||'needs_lesson';if(l?.session_id)n.dataset.auditSession=l.session_id;if(l?.sop)n.dataset.auditSopRevision=l.sop.revision_id;
+  return n;
+ }
  async function plannedAuditListPanel(host){
   if(!discard())return;
   const d=await api('quality/planned-audits'),n=panel((d.lc9?'Аудит первого уровня':'Аудит 1-го уровня')+' · Запланировано',el('p','Запланированные наблюдения не являются зарегистрированными аудитами.','muted'));
   if(!d.items.length)n.append(empty());
-  else n.append(table(['Срок','Источник','Ответственный','Действие'],d.items.map(r=>[r.date,r.title,r.owner,r.can_conduct?button('Провести аудит',()=>plannedAuditEditor(host,{schedule_id:r.id,workplace_id:null,back:()=>plannedAuditListPanel(host)}),'primary'):button('Открыть план',()=>openLinked(host,{type:'schedule',id:r.id}))])));
+  else n.append(table(['Срок','Источник',...(d.lc9?['Занятие TWI']:[]),'Ответственный','Действие'],d.items.map(r=>[r.date,r.title,...(d.lc9?[r.lesson?.label||'Уточните занятие']:[]),r.owner,r.can_conduct?button('Провести аудит',()=>plannedAuditEditor(host,{schedule_id:r.id,workplace_id:null,back:()=>plannedAuditListPanel(host)}),'primary'):button('Открыть план',()=>openLinked(host,{type:'schedule',id:r.id}))])));
   if(d.more)n.append(el('p','Показаны первые 100 доступных планов; остальные доступны в календаре.','muted'));
   setContent(host,n);
  }
  async function plannedAuditEditor(host,context){
   if(!discard())return;
   const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',()=>{if(d.lc9&&n.querySelector('[data-lc9-audit-pending="1"]')&&!discard())return;return context.back()}),el('p',d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
-  if(!d.method||!d.assignment){n.append(el('p','Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа. План остаётся открытым.','lc81-notice'));setContent(host,n);return}
-  const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=pick('session_id',d.lc9?'Занятие по дате':'Фактический этап',a.sessions.map(s=>[s.id,d.lc9?s.held_at.slice(0,10).split('-').reverse().join('.')+(a.sessions.filter(x=>x.held_at.slice(0,10)===s.held_at.slice(0,10)).length>1?' · '+(s.stage_label||'Занятие'):''):s.stage_code+' · '+s.held_at]),prior?.session_id||(d.lc9&&a.sessions.length===1?a.sessions[0].id:'')),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),responses=[];
-  const uniqueSession=d.lc9&&a.sessions.length===1&&(!prior?.session_id||prior.session_id===a.sessions[0].id);if(uniqueSession)session.hidden=true;
-  const sessionDate=uniqueSession?el('p','Занятие: '+a.sessions[0].held_at.slice(0,10).split('-').reverse().join('.')):null;
+  if(d.lc9)n.append(auditLessonCard(d.lesson));
+  if(!d.method||!d.assignment){const message=d.lc9?(d.lesson?.state==='needs_lesson'?'Уточните занятие в карточке назначения.':d.lesson?.state==='planned'?'Занятие ещё не проведено.':'Проведение недоступно: требуется утверждённая методика и факт именно закреплённого занятия TWI.'):'Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа.';n.append(el('p',message+' План остаётся открытым.','lc81-notice'));setContent(host,n);return}
+  const a=d.assignment,m=d.method,prior=d.draft?.audit,progress=el('p'),review=el('div'),groups=new Map(),session=d.lc9?null:pick('session_id','Фактический этап',a.sessions.map(s=>[s.id,s.stage_code+' · '+s.held_at]),prior?.session_id||''),observed=dt('observed_on','Дата наблюдения',prior?.observed_on||d.day),responses=[];
   const feedback=d.lc9?el('label','Общий вывод тренера','field'):fill(input('feedback','Обратная связь по результатам'),prior?.feedback||'');
   const feedbackText=d.lc9?el('textarea'):feedback.querySelector('input');let autoConclusion=null;
   if(d.lc9){feedbackText.name='feedback';feedbackText.rows=5;feedbackText.maxLength=2000;feedbackText.required=true;feedbackText.value=prior?.feedback||'';feedback.append(feedbackText);}
@@ -1116,7 +1120,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   for(const det of sections)det.addEventListener('toggle',()=>{if(det.open&&window.matchMedia('(max-width: 700px)').matches)for(const other of sections)if(other!==det)other.open=false});
   let rev=d.draft_revision,requestId=crypto.randomUUID(),lastReview=null,pending=null,uncertainAttempts=0,locked=[];
-  const audit=f=>({assignment_id:a.id,assignment_rev:a.rev,method_id:m.id,session_id:value(f,'session_id')||null,observed_on:value(f,'observed_on')||null,responses:m.criteria.map((q,i)=>{const x=f.elements.namedItem('answer_'+i).value;return {criterion_id:q.id,value:x===''?null:x==='0'||x==='1'?Number(x):x,note:value(f,'note_'+i)}}),feedback:value(f,'feedback')});
+  const audit=f=>({assignment_id:a.id,assignment_rev:a.rev,method_id:m.id,session_id:d.lc9?d.lesson.session_id:value(f,'session_id')||null,observed_on:value(f,'observed_on')||null,responses:m.criteria.map((q,i)=>{const x=f.elements.namedItem('answer_'+i).value;return {criterion_id:q.id,value:x===''?null:x==='0'||x==='1'?Number(x):x,note:value(f,'note_'+i)}}),feedback:value(f,'feedback')});
   const envelope=(f,b)=>({schedule_id:d.plan.id,expected_revision:d.plan.rev,workplace_id:context.workplace_id??null,expected_draft_revision:rev,audit:audit(f),...b});
   // R5A-02: freeze the exact reviewed submission (including both revisions
   // and receipt key) before sending. No automatic retry or second result.
@@ -1146,7 +1150,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   };
   const reviewStamp=x=>JSON.stringify(d.lc9?{...x,feedback:undefined}:x);
   const reviewFeedbackStatus=el('p',undefined,'lc81-notice');reviewFeedbackStatus.setAttribute('role','status');reviewFeedbackStatus.hidden=true;
-  const f=form([el('p',a.label),...(d.lc9?[el('p','Наблюдайте за занятием молча: не задавайте вопросов и не подсказывайте. Если критерий не удалось проверить, оставьте его без отметки, сохраните черновик и дополните наблюдение. Инструктору эта форма не отправляется.','lc81-notice'),...(legacyExclusions?[el('p','В старом черновике были исключения: они остались без оценки. Проверьте эти критерии, прежде чем завершить аудит.','lc81-notice')]:[])]:[]),...(sessionDate?[sessionDate]:[]),session,observed,progress,...sections,...(d.lc9?[reviewShell]:[feedback,review])],d.lc9?'Проверить наблюдения':'Проверить и завершить',async f=>{
+  const f=form([el('p',a.label),...(d.lc9?[el('p','Наблюдайте за занятием молча: не задавайте вопросов и не подсказывайте. Если критерий не удалось проверить, оставьте его без отметки, сохраните черновик и дополните наблюдение. Инструктору эта форма не отправляется.','lc81-notice'),...(legacyExclusions?[el('p','В старом черновике были исключения: они остались без оценки. Проверьте эти критерии, прежде чем завершить аудит.','lc81-notice')]:[])]:[]),...(session?[session]:[]),observed,progress,...sections,...(d.lc9?[reviewShell]:[feedback,review])],d.lc9?'Проверить наблюдения':'Проверить и завершить',async f=>{
    if(pending)return;
    const x=audit(f),missing=x.responses.flatMap((r,i)=>r.value===null||!d.lc9&&r.value!==1&&!r.note.trim()?[i]:[]);
    review.replaceChildren();reviewActions.replaceChildren();review.classList.remove('ux-issues');reviewShell.classList.remove('audit-review-card');reviewFeedbackStatus.hidden=true;reviewFeedbackStatus.textContent='';
@@ -1156,7 +1160,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     if(d.lc9){
      review.classList.add('ux-issues');review.dataset.missingCount=String(missing.length);
      review.prepend(el('h3','Проверка наблюдений'));
-     if(!x.session_id)review.append(button('К занятию',()=>session.querySelector('select').focus()));
+     if(!x.session_id&&session)review.append(button('К занятию',()=>session.querySelector('select').focus()));
      if(!x.observed_on)review.append(button('К дате наблюдения',()=>observed.querySelector('input').focus()));
     }
     for(const i of missing){
@@ -1255,6 +1259,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  async function qualityCard(host,kind,id){
   if(!discard())return;const d=await api('quality/detail?kind='+kind+'&id='+encodeURIComponent(id)),observation=kind==='audit'&&d.method==='TWI_L1_RC1'&&d.method_label==='Аудит первого уровня',sub=el('div'),n=panel(kind==='audit'?'Аудит · '+(d.mentor||''):'Самооценка · '+(d.person_name||''),el('p',d.date+' · v'+d.version+' · '+(kind==='audit'?(d.method_label||d.method)+' · '+d.operation:'Место: '+d.place)));
   if(kind==='audit'){
+   if(d.lesson)n.append(auditLessonCard(d.lesson));
    n.append(el('p','Наблюдалось '+d.stats.observed+' / '+d.stats.expected+' · '+(observation?'Выполнено ':'Да ')+d.stats.yes+' · '+(observation?'Не выполнено ':'Нет ')+d.stats.no+' · Результат '+(d.stats.pct===null?'нет сопоставимого факта':d.stats.pct.toFixed(1)+'%')+' · '+(d.state==='void'?'Аннулирован':'Зарегистрирован')),table(['№','Раздел','Критерий',observation?'Отметка наблюдения':'Ответ','Комментарий',observation?'Рекомендация тренеру':'Рекомендация','Действие'],d.questions.map(q=>[q.position,q.section,q.question,(observation?{yes:'Выполнено',no:'Не выполнено'}[q.response]:null)||d.labels[q.response]||q.response,q.note,q.recommendation,d.can_task&&q.response==='no'?button(observation?'Назначить действие по развитию':'Создать мероприятие',()=>taskEditor(sub,{kind:'audit',id:d.id,criterion_id:q.id},observation?'Улучшить проведение обучения по критерию: '+q.question:'')):'—'])));if(d.summary){const conclusion=el('p',d.summary);conclusion.style.whiteSpace='pre-wrap';n.append(observation?panel('Общий вывод тренера',conclusion):conclusion);}
    if(d.can_void)n.append(groups('Аннулировать ошибочную запись',[input('reason','Основание')],'Аннулировать',async f=>{await api('quality/void',{id:d.id,expected_revision:d.rev,reason:value(f,'reason')});note('Запись аннулирована');await render()}));
    if(d.void_reason)n.append(el('p','Основание аннулирования: '+d.void_reason));

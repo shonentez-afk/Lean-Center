@@ -334,14 +334,15 @@ try{
  const auditSource=matches[0],training=store.trainingDetail(...trainer.args,auditSource.id);
  assert(training.approved&&training.instruction_held&&training.facts.length>0);assert.equal(training.mentor,manifest(trainingSpec.instructor).name);assert.equal(training.trainee,manifest(trainingSpec.learner).name);
  const assignmentOptions=store.calendarOptions(...trainer.args,'audit',auditSource.id);assert(assignmentOptions.owners.some(x=>x.id===trainer.person));
- const auditPlan=await store.createSchedule(...trainer.args,{type:'audit',source_id:auditSource.id,source_rev:auditSource.rev,owner_id:trainer.person,due_on:available.day});
+ const selectedLesson=assignmentOptions.lessons.find(x=>x.state==='held'&&x.session_id===training.facts.find(v=>v.stage_code==='try4')?.id);assert(selectedLesson);
+ const auditPlan=await store.createSchedule(...trainer.args,{type:'audit',source_id:auditSource.id,source_rev:auditSource.rev,owner_id:trainer.person,due_on:available.day,lesson_id:selectedLesson.id});
  assert(auditPlan.id);
  const auditOptions=store.plannedAuditOptions(...trainer.args,auditPlan.id);
  assert(auditOptions.lc9&&auditOptions.assignment?.id===auditSource.id&&auditOptions.method?.method_code==='TWI_L1_RC1');
  assert.equal(auditOptions.method.criteria.length,20);
  assert.deepEqual(auditOptions.method.criteria.map(x=>[x.position,x.question]),RC1_CRITERIA.map(x=>[x.code,x.question]));
- assert(auditOptions.assignment.sessions.length>0);
- const missing=19,session=auditOptions.assignment.sessions.at(-1);
+ assert(!Object.hasOwn(auditOptions.assignment,'sessions'));assert.equal(auditOptions.lesson.id,selectedLesson.id);
+ const missing=19,session={id:auditOptions.lesson.session_id,held_at:auditOptions.lesson.held_at};
  assert(session.held_at.slice(0,10)<=auditOptions.day);
  const partial={assignment_id:auditOptions.assignment.id,assignment_rev:auditOptions.assignment.rev,method_id:auditOptions.method.id,session_id:session.id,observed_on:auditOptions.day,responses:auditOptions.method.criteria.map((x,i)=>({criterion_id:x.id,value:i===missing?null:i%2,note:''})),feedback:''};
  const draftSaved=await store.savePlannedAuditDraft(...trainer.args,{schedule_id:auditPlan.id,expected_revision:auditOptions.plan.rev,workplace_id:null,expected_draft_revision:auditOptions.draft_revision,audit:partial});
@@ -411,14 +412,14 @@ try{
   // need not have a second negative for this exact criterion/context.
   // On the disposable copy only, record one explicit QA observation of
   // another pre-correction instruction fact with ordinary native commands.
-  const options=store.calendarOptions(...engineeringTrainer.args,'audit'),candidate=basis.candidates.find(x=>options.sources.some(s=>s.id===x.assignment_id));
+  const options=store.calendarOptions(...engineeringTrainer.args,'audit'),candidate=basis.candidates.find(x=>options.sources.some(s=>s.id===x.assignment_id)&&store.calendarOptions(...engineeringTrainer.args,'audit',x.assignment_id).lessons.some(l=>l.session_id===x.id));
   assert(candidate,'No genuine additional pre-correction instruction fact available');assert.notEqual(candidate.id,basis.initialFact);assert.notEqual(candidate.id,basis.positiveFact);
-  const source=options.sources.find(x=>x.id===candidate.assignment_id),owners=store.calendarOptions(...engineeringTrainer.args,'audit',source.id).owners;
-  assert(owners.some(x=>x.id===engineeringTrainer.person));
-  const planned=await store.createSchedule(...engineeringTrainer.args,{type:'audit',source_id:source.id,source_rev:source.rev,owner_id:engineeringTrainer.person,due_on:options.day});
+  const source=options.sources.find(x=>x.id===candidate.assignment_id),chosen=store.calendarOptions(...engineeringTrainer.args,'audit',source.id),lesson=chosen.lessons.find(l=>l.session_id===candidate.id);
+  assert(chosen.owners.some(x=>x.id===engineeringTrainer.person)&&lesson);
+  const planned=await store.createSchedule(...engineeringTrainer.args,{type:'audit',source_id:source.id,source_rev:source.rev,owner_id:engineeringTrainer.person,due_on:options.day,lesson_id:lesson.id});
   const form=store.plannedAuditOptions(...engineeringTrainer.args,planned.id);
   assert.equal(form.assignment.id,source.id);assert.equal(form.method.id,basis.versionId);assert.equal(form.method.criteria.length,20);
-  assert(form.assignment.sessions.some(x=>x.id===candidate.id&&x.held_at===candidate.held_at));
+  assert.equal(form.lesson.id,lesson.id);assert.equal(form.lesson.session_id,candidate.id);assert.equal(form.lesson.held_at,candidate.held_at);
   const feedback='UX-7 QA: отдельное синтетическое наблюдение ранее зарегистрированного факта; не производственная запись';
   const payload={schedule_id:planned.id,expected_revision:form.plan.rev,workplace_id:null,expected_draft_revision:form.draft_revision,audit:{assignment_id:form.assignment.id,assignment_rev:form.assignment.rev,method_id:form.method.id,session_id:candidate.id,observed_on:form.day,responses:form.method.criteria.map(q=>({criterion_id:q.id,value:q.id===basis.criterionId?0:1,note:''})),feedback}};
   const draft=await store.savePlannedAuditDraft(...engineeringTrainer.args,payload);

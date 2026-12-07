@@ -624,8 +624,35 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('quality/planned-practical/submit',author.cookie,practicalPayload(earlyPractical))).status,422);
   assert.equal((await planDetail(author)).state,'planned');
   const liveStages=ji2Stages('classic',liveConfig);
-  const liveStage=async x=>trainingCommand(author,'stage',{stage_code:x.code,held_at:saved.day+'T01:00',duration_minutes:10,result:'completed',notes:'Фактическое наблюдение '+x.label,witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:x.phase==='practice'?'independent':x.phase==='support'?'assigned':x.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
-  for(const x of liveStages.filter(x=>x.phase!=='followup'))await liveStage(x);
+  const stageFields=x=>({stage_code:x.code,held_at:saved.day+'T01:00',duration_minutes:10,result:'completed',notes:'Фактическое наблюдение '+x.label,witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:x.phase==='practice'?'independent':x.phase==='support'?'assigned':x.phase==='followup'?'conforms':'ready',step_position:null,next_action:'',summary:null}});
+  const liveStage=async x=>trainingCommand(author,'stage',stageFields(x));
+  const optionsL1=()=>ok('calendar/options?type=audit&source_id='+liveTraining.id,reviewer.cookie);
+  const moveLesson=(scheduled_on,scheduled_time)=>trainingCommand(reviewer,'schedule_lesson',{scheduled_on,scheduled_time,reason:'QA: точная привязка занятия'});
+  const planL1=async(lesson_id,due_on)=>ok('calendar/create',reviewer.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(reviewer)).rev,owner_id:trainer.person.id,due_on,lesson_id});
+  const readL1=p=>ok('quality/planned-audit?id='+p.id,reviewer.cookie);
+  const cancelL1=async p=>{const d=await ok('calendar/detail?id='+p.id,reviewer.cookie);return ok('calendar/change',reviewer.cookie,{id:p.id,expected_revision:d.rev,command:'cancel',fields:{}})};
+  await moveLesson(plus(saved.day,1),'09:00');
+  const futureLesson=(await optionsL1()).lessons.find(x=>x.state==='planned');assert(futureLesson);
+  const futureAudit=await planL1(futureLesson.id,plus(saved.day,6));
+  const futureView=await readL1(futureAudit);assert.equal(futureView.lesson.id,futureLesson.id);assert.equal(futureView.lesson.state,'planned');assert.equal(futureView.assignment,null);
+  await moveLesson(plus(saved.day,2),'10:00');
+  const transferred=await readL1(futureAudit);assert.equal(transferred.lesson.id,futureLesson.id);assert.equal(transferred.lesson.planned_on,plus(saved.day,2));assert.equal(transferred.lesson.planned_time,'10:00');assert.equal(transferred.assignment,null);
+  await moveLesson(null,null);
+  const cancelledLesson=await readL1(futureAudit);assert.equal(cancelledLesson.lesson.id,futureLesson.id);assert.equal(cancelledLesson.lesson.state,'cancelled');assert.equal(cancelledLesson.assignment,null);
+  await moveLesson(saved.day,'11:00');
+  const nextLesson=(await optionsL1()).lessons.find(x=>x.state==='planned');assert(nextLesson&&nextLesson.id!==futureLesson.id);
+  const firstLessonPlan=await planL1(nextLesson.id,plus(saved.day,8));
+  const introStages=liveStages.filter(x=>x.phase!=='followup');assert(introStages.length>3);
+  const recordLesson=async stages=>ok('training/protocol',author.cookie,{id:liveTraining.id,expected_revision:(await liveDetail(author)).rev,facts:stages.map(stageFields)});
+  const firstProtocol=await recordLesson(introStages.slice(0,2));assert.deepEqual(firstProtocol.lesson_ids,[nextLesson.id]);
+  const firstLesson=(await readL1(firstLessonPlan)).lesson;assert.equal(firstLesson.id,nextLesson.id);assert.equal(firstLesson.state,'held');assert.equal(firstLesson.fact_count,2);assert(firstLesson.session_id);
+  const secondProtocol=await recordLesson(introStages.slice(2));assert.equal(secondProtocol.lesson_ids.length,1);
+  const secondLessonId=secondProtocol.lesson_ids[0];assert.notEqual(secondLessonId,firstLesson.id);
+  const bothLessons=(await optionsL1()).lessons.filter(x=>x.state==='held');assert.equal(bothLessons.length,2);
+  assert(bothLessons.every(x=>x.held_at.slice(0,10)===saved.day));
+  assert.equal((await readL1(futureAudit)).lesson.state,'cancelled');assert.equal((await readL1(futureAudit)).assignment,null);
+  await cancelL1(futureAudit);await cancelL1(firstLessonPlan);
+  console.log('LC9_L1_FUTURE_LESSON_MOVE_CANCEL_EXACT_FACT_AND_TWO_PROTOCOLS_OK');
   const readyPractical=await ownPractical();assert(readyPractical.ready);
   const practicalPacket=practicalPayload(readyPractical);
   const priorTraining=await liveDetail(author);assert.equal(priorTraining.practical,null);assert.equal(priorTraining.qualification,null);
@@ -688,7 +715,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const nativeAuditOptions=await ok('calendar/options?type=audit&source_id='+liveTraining.id,auditOwner.cookie);
   assert(nativeAuditOptions.owners.some(x=>x.id===trainer.person.id));
   assert(!nativeAuditOptions.owners.some(x=>x.id===instructor.person.id||x.id===traineePerson.id));
-  const liveAuditPlan=await ok('calendar/create',auditOwner.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(auditOwner)).rev,owner_id:trainer.person.id,due_on:saved.day});
+  assert(nativeAuditOptions.lessons.some(x=>x.id===secondLessonId&&x.state==='held'));
+  const liveAuditPlan=await ok('calendar/create',auditOwner.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(auditOwner)).rev,owner_id:trainer.person.id,due_on:saved.day,lesson_id:secondLessonId});
   const auditPlanDetail=u=>ok('calendar/detail?id='+liveAuditPlan.id,u.cookie);
   const openAudit=()=>ok('quality/planned-audit?id='+liveAuditPlan.id,auditOwner.cookie);
   const auditAgenda=async mode=>(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),auditOwner.cookie)).items.filter(x=>x.key==='schedule:'+liveAuditPlan.id);
@@ -700,7 +728,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   for(const u of [author,learner,registrarLogin])assert.equal((await req('quality/planned-audit?id='+liveAuditPlan.id,u.cookie)).status,403);
   const auditOpen=await openAudit();assert.equal(auditOpen.plan.id,liveAuditPlan.id);assert.equal(auditOpen.assignment.id,liveTraining.id);assert.equal(auditOpen.method.criteria.length,20);
   assert.equal(auditOpen.assignment.rev,completedNative.rev);
-  const observedSession=auditOpen.assignment.sessions.find(x=>x.stage_code==='try4');assert(observedSession);
+  assert(!Object.hasOwn(auditOpen.assignment,'sessions'));assert.equal(auditOpen.lesson.id,secondLessonId);assert.equal(auditOpen.lesson.state,'held');assert.equal(auditOpen.lesson.instructor,completedNative.mentor);assert.equal(auditOpen.lesson.sop.revision_id,nativeRevision);
+  const observedSession={id:auditOpen.lesson.session_id,held_at:auditOpen.lesson.held_at};assert.notEqual(observedSession.id,firstLesson.session_id);
   // Native LC9 observation requires all twenty binary marks, without asking
   // the instructor questions. Retain the note from an existing draft; do
   // not simulate editing a hidden legacy field in the new browser form.
@@ -715,6 +744,12 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,incompleteAudit)).status,422);
   assert.equal((await auditPlanDetail(auditOwner)).state,'planned');
   const finalAuditPacket={...incompleteAudit,request_id:randomUUID(),audit:{...auditDraft.audit,responses:auditAnswers}};
+  const substitution={...finalAuditPacket,request_id:randomUUID(),audit:{...finalAuditPacket.audit,session_id:firstLesson.session_id}};
+  const {request_id:ignoredSubstitution,...substitutionDraft}=substitution;
+  assert.equal((await req('quality/planned-audit/draft',auditOwner.cookie,substitutionDraft)).status,409);
+  assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,substitution)).status,409);
+  assert.equal((await openAudit()).lesson.id,secondLessonId);assert.deepEqual((await openAudit()).draft.audit,auditDraft.audit);
+  console.log('LC9_L1_SAME_DAY_OTHER_LESSON_REJECTED_DRAFT_AND_SUBMIT');
   // Explicit negative controls: old exception answers are not legal new
   // LC9 observations. Neither an invalid draft nor submission may mutate
   // the existing plan or accepted partial draft.
@@ -737,6 +772,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert(auditReplay.duplicate);assert.equal(auditReplay.audit_id,recordedAudit.audit_id);
   assert.equal((await req('quality/planned-audit/submit',auditOwner.cookie,{...acceptedAuditPacket,audit:{...acceptedAuditPacket.audit,feedback:'Подмена принятого результата'}})).status,409);
   assert.equal((await auditPlanDetail(auditOwner)).fact.id,recordedAudit.audit_id);
+  assert.equal((await auditPlanDetail(auditOwner)).lesson.id,secondLessonId);
+  const registeredLesson=await ok('quality/detail?kind=audit&id='+recordedAudit.audit_id,auditOwner.cookie);assert.equal(registeredLesson.lesson.id,secondLessonId);assert.equal(registeredLesson.lesson.session_id,observedSession.id);assert.equal(registeredLesson.lesson.sop.revision_id,nativeRevision);
   for(const mode of ['plan','calendar']){const entries=await auditAgenda(mode);assert.equal(entries.length,1);assert.equal(entries[0].state,'done');assert(!entries[0].pending)}
   const audited=await ok('quality/detail?kind=audit&id='+recordedAudit.audit_id,auditOwner.cookie);
   assert.equal(audited.method_label,'Аудит первого уровня');
@@ -754,18 +791,45 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   }
   assert.equal((await req(foreignAnnual,registrarLogin.cookie)).status,403);
   console.log('LC95_CLEAN4B3_NATIVE_PLANNED_L1_20_DRAFT_ATOMIC_ANNUAL_3_1_2_OK');
-  const cancelPlan=await ok('calendar/create',auditOwner.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(auditOwner)).rev,owner_id:trainer.person.id,due_on:plus(saved.day,3)});
+  const cancelPlan=await ok('calendar/create',auditOwner.cookie,{type:'audit',source_id:liveTraining.id,source_rev:(await liveDetail(auditOwner)).rev,owner_id:trainer.person.id,due_on:plus(saved.day,3),lesson_id:secondLessonId});
   const auditMove={id:cancelPlan.id,expected_revision:cancelPlan.rev,command:'reschedule',fields:{due_on:plus(saved.day,4),reason:'Перенос учебного аудита'}};
   const movedAudit=await ok('calendar/change',auditOwner.cookie,auditMove);assert.equal(movedAudit.id,cancelPlan.id);
   assert.equal((await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie)).date,auditMove.fields.due_on);
   const cancelledAudit=await ok('calendar/change',auditOwner.cookie,{id:cancelPlan.id,expected_revision:movedAudit.rev,command:'cancel',fields:{}});
   const cancelledDetail=await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie);
-  assert.equal(cancelledDetail.state,'cancelled');assert.equal(cancelledDetail.rev,cancelledAudit.rev);assert.equal(cancelledDetail.moves.length,1);assert(!cancelledDetail.cap.reschedule);
+  assert.equal(cancelledDetail.lesson.id,secondLessonId);assert.equal(cancelledDetail.state,'cancelled');assert.equal(cancelledDetail.rev,cancelledAudit.rev);assert.equal(cancelledDetail.moves.length,1);assert(!cancelledDetail.cap.reschedule);
   for(const mode of ['plan','calendar']){
    const entries=(await ok('calendar/view?mode='+mode+'&from='+saved.day+'&to='+plus(saved.day,7),auditOwner.cookie)).items.filter(x=>x.key==='schedule:'+cancelPlan.id);
    assert(entries.every(x=>!x.pending));
   }
   console.log('LC95_CLEAN6L_AUDIT_MOVE_CANCEL_HISTORY_OK');
+  // A historical open assignment can exist without a lesson binding. Create
+  // only that historical event on a disposable checkpoint; never backfill
+  // the source checkpoint or rewrite an accepted observation.
+  {
+   const oldAuditCopy=path.join(root,'qa-old-unbound-l1'),legacyPlanId=randomUUID();
+   await s.copyCheckpoint(oldAuditCopy);
+   const file=path.join(oldAuditCopy,'secure.lc81'),magic=Buffer.from('LC81QA1\n'),original=await fs.readFile(file),{SQL}=await pilotSql();
+   const db=new SQL.Database(new Uint8Array(original.subarray(magic.length+65)));
+   try{
+    const originalEvent=one(db,"SELECT * FROM change_event WHERE entity_type='schedule_event' AND entity_id=? AND operation='create'",[liveAuditPlan.id]);
+    const oldPayload=JSON.parse(originalEvent.payload_json);delete oldPayload.lesson_id;
+    applyEvent(db,{id:randomUUID(),entity_type:'schedule_event',entity_id:legacyPlanId,operation:'create',expected_revision:0,payload:{...oldPayload,due_on:plus(saved.day,10)},occurred_at:originalEvent.occurred_at});
+    const body=Buffer.from(db.export());await fs.writeFile(file,Buffer.concat([magic,Buffer.from(createHash('sha256').update(body).digest('hex')+'\n'),body]));
+   }finally{db.close()}
+   const oldStore=await openSecureQA({dataDir:oldAuditCopy});
+   try{
+    const args=[trainer.account.id,reviewer.user.credential_revision];
+    const legacyDetail=oldStore.calendarDetail(...args,legacyPlanId),legacyForm=oldStore.plannedAuditOptions(...args,legacyPlanId);
+    assert.equal(legacyDetail.lesson.state,'needs_lesson');assert.equal(legacyDetail.lesson.label,'Уточните занятие');assert.equal(legacyDetail.lesson.id,null);
+    assert.equal(legacyDetail.cap.conduct_audit,false);assert.equal(legacyDetail.cap.bind_lesson,true);assert.equal(legacyForm.assignment,null);assert.equal(legacyForm.lesson.id,null);
+    assert.deepEqual(oldStore.qualityDetail(...args,'audit',recordedAudit.audit_id).lesson,registeredLesson.lesson);
+    await oldStore.changeSchedule(...args,{id:legacyPlanId,expected_revision:legacyDetail.rev,command:'bind_lesson',fields:{lesson_id:secondLessonId}});
+    const clarified=oldStore.plannedAuditOptions(...args,legacyPlanId);assert.equal(clarified.lesson.id,secondLessonId);assert.equal(clarified.lesson.session_id,observedSession.id);assert(!Object.hasOwn(clarified.assignment,'sessions'));
+    await assert.rejects(oldStore.changeSchedule(...args,{id:legacyPlanId,expected_revision:clarified.plan.rev,command:'bind_lesson',fields:{lesson_id:firstLesson.id}}),e=>e?.status===403);
+   }finally{await oldStore.close()}
+   console.log('LC9_L1_LEGACY_UNBOUND_EXPLICIT_CLARIFICATION_ONLY_OK');
+  }
   const selfChoices=await ok('quality/self-plan-options',auditOwner.cookie);
   const selfChoice=selfChoices.choices.find(x=>x.person_id===instructor.person.id&&x.role==='instructor');assert(selfChoice?.reviewers.some(x=>x.id===trainer.person.id));
   const liveSelfPlan=await ok('quality/self-plan/create',auditOwner.cookie,{person_id:instructor.person.id,role:'instructor',reviewer_id:trainer.person.id,due_on:saved.day});
@@ -2356,6 +2420,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
     assert.equal(rows(db,'SELECT id FROM assessment_item WHERE session_id IN(SELECT id FROM assessment_session WHERE assignment_id=?)',[liveTraining.id]).length,1);
     assert.equal(rows(db,"SELECT id FROM admission_decision WHERE assignment_id=? AND decision='granted'",[liveTraining.id]).length,1);
     assert.deepEqual(one(db,'SELECT state,completed_audit_id FROM schedule_event WHERE id=?',[liveAuditPlan.id]),{state:'done',completed_audit_id:recordedAudit.audit_id});
+    assert.equal(one(db,'SELECT training_session_id FROM audit_session WHERE id=?',[recordedAudit.audit_id]).training_session_id,observedSession.id);
+    assert.equal(JSON.parse(one(db,"SELECT payload_json FROM change_event WHERE entity_type='schedule_event' AND entity_id=? AND operation='create'",[liveAuditPlan.id]).payload_json).lesson_id,secondLessonId);
     assert.equal(rows(db,'SELECT id FROM audit_response WHERE audit_id=?',[recordedAudit.audit_id]).length,20);
     assert.deepEqual(one(db,'SELECT revision_id,method_id,source_sha256 FROM sop_evaluation WHERE id=?',[nativeEvaluation.id]),{revision_id:nativeRevision,method_id:evaluationMethod.id,source_sha256:evaluationRevision.source_sha256});
     assert.equal(one(db,'SELECT count(*) n FROM sop_evaluation_response WHERE evaluation_id=?',[nativeEvaluation.id]).n,20);

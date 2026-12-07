@@ -75,9 +75,14 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const info=await api(query('calendar/options',{type:t,source_id:id}));
     const owners=info.owners;
     if(!owners.length){sub.replaceChildren(empty('Нет доступного ответственного'));return}
-    sub.replaceChildren(form([pick('owner_id','Ответственный',opts(owners)),date('due_on','Плановая дата',info.day)],'Запланировать',async f=>{
+    const bound=info.lc9&&t==='audit',due=date('due_on',bound?'Плановая дата аудита':'Плановая дата',info.day);
+    const lesson=bound?pick('lesson_id','Конкретное занятие TWI',opts(info.lessons,'label')):null;
+    if(bound&&!info.lessons.length){sub.replaceChildren(empty('Нет проведённого или назначенного в расписании занятия TWI. Сначала назначьте дату занятия.'));return}
+    if(lesson)lesson.querySelector('select').addEventListener('change',()=>{const x=info.lessons.find(x=>x.id===lesson.querySelector('select').value),on=x?.held_at?.slice(0,10)||x?.planned_on;if(on&&due.querySelector('input').value<on)due.querySelector('input').value=on});
+    const meta=bound&&info.source_meta?el('p','Инструктор: '+info.source_meta.instructor+' · СОП: '+info.source_meta.sop,'muted'):null;
+    sub.replaceChildren(form([...(meta?[meta]:[]),...(lesson?[lesson]:[]),pick('owner_id','Ответственный',opts(owners)),due],'Запланировать',async f=>{
      if(type.querySelector('select').value!==t||source.querySelector('select').value!==id)throw Error('Источник изменился. Повторите выбор.');
-     await save('calendar/create',{type:t,source_id:id,source_rev:x.rev,owner_id:value(f,'owner_id'),due_on:value(f,'due_on')},'План зарегистрирован');
+     await save('calendar/create',{type:t,source_id:id,source_rev:info.sources.find(v=>v.id===id).rev,owner_id:value(f,'owner_id'),due_on:value(f,'due_on'),...(bound?{lesson_id:value(f,'lesson_id')}:{})},'План зарегистрирован');
     }));
    });
    out.replaceChildren(source,chooseSource,sub);
@@ -123,6 +128,16 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    f?.lcResetForm?.();note('План обновлён');await place.back();
   };
   const n=panel(d.label+' · '+d.title,el('p',d.date+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
+  if(d.lc9&&d.type==='audit'&&d.lesson){
+   const l=d.lesson,context=panel('Объект аудита',el('p',l.label),el('p','Инструктор: '+(l.instructor||'—')),el('p','СОП: '+(l.sop?[l.sop.code,l.sop.title,'ред. '+l.sop.version_no].join(' · '):'—')));
+   context.dataset.auditLesson=l.id||'';context.dataset.auditLessonState=l.state;n.append(context);
+   if(l.state==='planned')context.append(empty('Занятие ещё не проведено. Форма откроется после регистрации его факта.'));
+   if(['cancelled','unresolved','unavailable'].includes(l.state))context.append(empty('Проведение недоступно. Другая запись автоматически не подставляется.'));
+   if(l.state==='needs_lesson'){
+    context.append(empty('Уточните занятие в назначении. Сохранение аудита до уточнения недоступно.'));
+    if(d.cap.bind_lesson&&!place&&d.lesson_options?.length)context.append(section('Уточнить занятие',[pick('lesson_id','Конкретное занятие TWI',opts(d.lesson_options,'label'))],'Закрепить занятие',f=>cmd('bind_lesson',{lesson_id:value(f,'lesson_id')},f)));
+   }
+  }
   if(place){
    const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая'),'lc81-notice'));
    if(w.can_record&&d.cap.conduct_audit&&!d.candidates.length)n.append(button(d.lc9?'Провести аудит первого уровня':'Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:place.id,schedule_id:id,back:place.back}),'primary'));

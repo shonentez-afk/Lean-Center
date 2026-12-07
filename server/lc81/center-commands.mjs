@@ -18,7 +18,7 @@ import {centerAttention,scopedAttention} from '../../src/modules/training/center
 import {metricScopeValid,METRIC_RELATIONS,RELATION_LABELS} from '../../src/modules/training/metric-catalog.js';
 import {annualAuditCoverage,auditRegistry,summarizeAudits} from '../../src/modules/training/audit-analytics.js';
 import {annualReadable,annualCohort,annualRow} from './lc9-annual-coverage.mjs';
-import {isCurrentStandard,practicalMethods} from '../../src/modules/training/domain.js';
+import {isCurrentStandard,currentStandard,practicalMethods} from '../../src/modules/training/domain.js';
 import {qualityOptions,taskReviewCanDecide,taskReviewReviewerAuthorized} from './quality-commands.mjs';
 import {taskResultReview,reviewedTaskIds} from '../../src/modules/training/task-ownership.js';
 import {effectOverview,effectFacts,twiBasis,effectPending,effectStatus,calculateEffect,factNet} from '../../src/modules/effect/domain.js';
@@ -30,6 +30,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {civilPayload} from './site-clock.mjs';
 import {personalPlanWorkspace,reportScope} from './workspace-scope.mjs';
 import {currentSopReviewRow,sopReviewOwner} from './sop-review-owner.mjs';
+import {twiLessons,lessonView,auditLessonId,boundAuditLesson} from '../../src/modules/training/twi-lessons.js';
 const must=(x,s,m)=>{if(!x)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -90,7 +91,8 @@ function sourceLink(db,a,s){const q=sourceOf(s);return q.length?recordAccess(db,
 function factLink(db,a,s){const q=factOf(s);return q.length?recordAccess(db,a,...q):null}
 function scheduleCandidates(db,a,s){
  const type=scheduleKind(s);
- const list=type==='audit'?plannedAuditFacts(db,s,a.day):plannedAssessmentFacts(db,s,a.day);
+ const bound=type==='audit'&&isCleanLc9(db)?boundAuditLesson(db,s):null;
+ const list=type==='audit'?plannedAuditFacts(db,s,a.day).filter(x=>!isCleanLc9(db)||bound?.state==='held'&&x.training_session_id===bound.session_id):plannedAssessmentFacts(db,s,a.day);
  return list.flatMap(f=>{
   const link=recordAccess(db,a,type==='audit'?'audit':type==='practical'?'assessment':'self',f.id);
   if(!link)return [];
@@ -136,15 +138,36 @@ export function scheduleMoveAllowed(db,a,s,on=a.day){
  if(!p||!current||!ownerRole(k,p)||!ownerRole(k,current)||!practicalOwner(db,a,k,t,p,on)||!practicalOwner(db,a,k,t,current,a.day))return false;
  return plan(trainingAssignmentResource(db,t.id,a.day,[s.owner_id],on));
 }
+function readableLesson(db,a,t,r){
+ if(!t||!r||!recordAccess(db,a,'training',t.id))return false;
+ if(r.state==='planned')return allowed(a,'training.detail',t.id,trainingAssignmentResource(db,t.id,a.day,[],r.planned_on));
+ if(r.state==='held')return r.fact_ids.length>0&&r.fact_ids.every(id=>{const f=find(db,'training_session',id);return !!f&&f.assignment_id===t.id&&allowed(a,'training.detail',t.id,trainingAssignmentResource(db,t.id,a.day,[f.witness_id].filter(Boolean),f.held_at.slice(0,10)))});
+ return true;
+}
+function lessonOptions(db,a,t){return t?twiLessons(db,t.id).filter(r=>['held','planned'].includes(r.state)&&readableLesson(db,a,t,r)).map(lessonView):[]}
+function auditLessonContext(db,a,s,source){
+ const id=auditLessonId(db,s.id),t=source&&find(db,'training_assignment',s.source_id),r=id&&t?boundAuditLesson(db,s):null;
+ if(!t)return {id,state:'unavailable',label:'Занятие недоступно'};
+ const revision=currentStandard(db,t.sop_revision_id);
+ const info={instructor:activityLabels(db,t,revision).instructor,sop:revision?{revision_id:t.sop_revision_id,code:revision.code,title:revision.title,version_no:revision.version_no}:null};
+ if(!id){if(s.completed_audit_id){const fact=one(db,'SELECT training_session_id,observed_at FROM audit_session WHERE id=?',[s.completed_audit_id]);return {...info,id:null,state:'historical',label:'Исторический аудит · исходный факт сохранён',session_id:fact?.training_session_id??null}}return {...info,id:null,state:'needs_lesson',label:'Уточните занятие'};}
+ if(!r||!readableLesson(db,a,t,r))return {...info,id,state:'unavailable',label:'Закреплённое занятие недоступно'};
+ return {...lessonView(r),...info};
+}
 export function calendarDetail(db,a,id){
  const s=find(db,'schedule_event',id),r=scheduleResource(db,s,a.day);
  must(s&&detail(a,'calendar.read','calendar.detail',id,r),404,'План недоступен');
  const source=sourceLink(db,a,s),fact=factLink(db,a,s),state=scheduleDisplayState(db,s),cap=k=>!!a.personId&&allowed(a,k,id,r);
  const nativePractical=scheduleKind(s)==='practical'&&isCleanLc9(db);
  const conductPractical=nativePractical&&state==='planned'&&a.personId===s.owner_id&&!!source&&!!a.assignedPractical?.(s.source_id);
- const complete=state==='planned'&&!nativePractical&&scheduleKind(s)!=='self_eval'&&cap('calendar.complete')&&a.personId===s.owner_id&&!!source;
+ const nativeAudit=isCleanLc9(db)&&scheduleKind(s)==='audit',lesson=nativeAudit?auditLessonContext(db,a,s,source):null;
+ const owner=state==='planned'&&!nativePractical&&scheduleKind(s)!=='self_eval'&&cap('calendar.complete')&&a.personId===s.owner_id&&!!source;
+ const participants=nativeAudit&&find(db,'training_assignment',s.source_id);
+ const auditOwner=nativeAudit&&owner&&participants&&a.personId!==participants.mentor_id&&a.personId!==participants.trainee_id&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail');
+ const complete=owner&&(!nativeAudit||auditOwner&&lesson?.state==='held');
+ const bindLesson=nativeAudit&&state==='planned'&&!auditLessonId(db,s.id)&&!!source&&scheduleMoveAllowed(db,a,s);
  const moves=a.lc9?rows(db,"SELECT occurred_at,payload_json FROM change_event WHERE entity_type='schedule_event' AND entity_id=? AND json_extract(payload_json,'$.command')='reschedule' ORDER BY expected_revision,id",[s.id]).map(e=>{const p=JSON.parse(e.payload_json);return {from:p.previous_due_on,to:p.due_on,reason:p.reason,at:e.occurred_at}}):[];
- return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabel(db,s),owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),moves,candidates:complete?scheduleCandidates(db,a,s):[],cap:{reschedule:scheduleMoveAllowed(db,a,s),complete,conduct_practical:conductPractical,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
+ return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabel(db,s),owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),moves,...(nativeAudit?{lesson,lesson_options:bindLesson?lessonOptions(db,a,find(db,'training_assignment',s.source_id)):[]}:{}),candidates:complete?scheduleCandidates(db,a,s):[],cap:{bind_lesson:!!bindLesson,audit_owner:!!auditOwner,reschedule:scheduleMoveAllowed(db,a,s),complete,conduct_practical:conductPractical,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
 }
 const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':'practical_assignment',source_id:source,owner_id:owner,due_on:due,state:'planned'});
 function planResource(db,a,type,source,owner,due){return scheduleResource(db,makePlan(type,source,owner,due),a.day)}
@@ -159,13 +182,15 @@ export function calendarOptions(db,a,type,sourceId=null){
  const assignments=rows(db,"SELECT * FROM training_assignment WHERE state<>'cancelled' AND approval_json IS NOT NULL AND source_sha256 IS NOT NULL ORDER BY assigned_on DESC,id").filter(t=>recordAccess(db,a,'training',t.id)&&people.some(p=>p.id!==t.trainee_id&&(type!=='audit'||p.id!==t.mentor_id)&&practicalOwner(db,a,type,t,p)&&planAllowed(a,t.id,planResource(db,a,type,t.id,p.id,a.day))));
  if(sourceId!==null)must(assignments.some(t=>t.id===sourceId),404,'Назначение недоступно');
  const t=assignments.find(x=>x.id===sourceId);
- return {day:a.day,type,sources:assignments.map(x=>({id:x.id,rev:x.rev,label:[a.read('operation.read',x.operation_id)?.data.name||'Операция',name(a,x.trainee_id)||'Обучаемый',x.assigned_on].join(' · ')})),owners:t?people.filter(p=>p.id!==t.trainee_id&&(type!=='audit'||p.id!==t.mentor_id)&&practicalOwner(db,a,type,t,p)&&planAllowed(a,t.id,planResource(db,a,type,t.id,p.id,a.day))).map(p=>({id:p.id,name:p.display_name})):[]};
+ return {day:a.day,type,lc9:isCleanLc9(db),...(type==='audit'&&isCleanLc9(db)?{lessons:lessonOptions(db,a,t),source_meta:t?activityLabels(db,t,currentStandard(db,t.sop_revision_id)):null}:{}),sources:assignments.map(x=>({id:x.id,rev:x.rev,label:[a.read('operation.read',x.operation_id)?.data.name||'Операция',name(a,x.trainee_id)||'Обучаемый',x.assigned_on].join(' · ')})),owners:t?people.filter(p=>p.id!==t.trainee_id&&(type!=='audit'||p.id!==t.mentor_id)&&practicalOwner(db,a,type,t,p)&&planAllowed(a,t.id,planResource(db,a,type,t.id,p.id,a.day))).map(p=>({id:p.id,name:p.display_name})):[]};
 }
 export function createSchedule(db,a,f){
- must(a.personId&&exact(f,['type','source_id','source_rev','owner_id','due_on'])&&['audit','practical'].includes(f.type)&&isId(f.source_id)&&isId(f.owner_id)&&validDate(f.due_on)&&f.due_on>=a.day,400,'Неверный план');
+ const bound=isCleanLc9(db)&&f?.type==='audit';
+ must(a.personId&&exact(f,['type','source_id','source_rev','owner_id','due_on',...(bound?['lesson_id']:[])])&&['audit','practical'].includes(f.type)&&isId(f.source_id)&&isId(f.owner_id)&&validDate(f.due_on)&&f.due_on>=a.day,400,'Неверный план');
  const options=calendarOptions(db,a,f.type,f.source_id);
  const source=options.sources.find(x=>x.id===f.source_id);
  must(source&&options.owners.some(x=>x.id===f.owner_id),403,'Источник или ответственный недоступен');
+ if(bound)must(isId(f.lesson_id)&&options.lessons.some(x=>x.id===f.lesson_id&&f.due_on>=(x.held_at?.slice(0,10)||x.planned_on)),422,'Выберите конкретное доступное занятие TWI и срок не ранее занятия');
  must(source.rev===f.source_rev,409,'Назначение изменилось');
  const owner=directoryPeople(db,f.due_on).find(p=>p.id===f.owner_id);
  must(owner&&ownerRole(f.type,owner),422,'На плановую дату у ответственного нет действующего назначения нужной роли');
@@ -175,24 +200,28 @@ export function createSchedule(db,a,f){
   must(!one(db,"SELECT id FROM schedule_event WHERE kind='assessment' AND source_type='practical_assignment' AND source_id=? AND state='planned'",[f.source_id]),409,'Открытая практическая оценка уже назначена');
  }
  must(planAllowed(a,f.source_id,planResource(db,a,f.type,f.source_id,f.owner_id,f.due_on)),403,'План выходит за область полномочий');
- const p=f.type==='audit'?{assignment_id:f.source_id,owner_id:f.owner_id,due_on:f.due_on}:{command:'plan_assessment',type:f.type,source_id:f.source_id,owner_id:f.owner_id,due_on:f.due_on};
+ const p=f.type==='audit'?{assignment_id:f.source_id,owner_id:f.owner_id,due_on:f.due_on,...(bound?{lesson_id:f.lesson_id}:{})}:{command:'plan_assessment',type:f.type,source_id:f.source_id,owner_id:f.owner_id,due_on:f.due_on};
  return emit(db,a,'schedule_event',uuid(),'create',0,p,'calendar.plan');
 }
 export function changeSchedule(db,a,f){
- must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['complete','cancel','replan','reschedule'].includes(f.command),400,'Неверная команда плана');
- const s=find(db,'schedule_event',f.id),r=scheduleResource(db,s,a.day),k='calendar.'+(f.command==='reschedule'?'plan':f.command);
+ must(a.personId&&exact(f,['id','expected_revision','command','fields'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&['complete','cancel','replan','reschedule','bind_lesson'].includes(f.command),400,'Неверная команда плана');
+ const s=find(db,'schedule_event',f.id),r=scheduleResource(db,s,a.day),k='calendar.'+(['reschedule','bind_lesson'].includes(f.command)?'plan':f.command);
  must(s&&detail(a,'calendar.read','calendar.detail',s.id,r)&&allowed(a,k,s.id,r),403,'План недоступен');
  must(s.rev===f.expected_revision,409,'План изменился');
  must(scheduleKind(s)!=='self_eval'||['cancel','reschedule'].includes(f.command),403,'Самооценка завершается только из назначенной формы');
  must(!(isCleanLc9(db)&&scheduleKind(s)==='practical'&&f.command==='complete'),403,'Практическая оценка завершается только из назначенной формы');
  let p;
- if(f.command==='reschedule'){
+ if(f.command==='bind_lesson'){
+  must(isCleanLc9(db)&&scheduleKind(s)==='audit'&&s.state==='planned'&&!auditLessonId(db,s.id)&&scheduleMoveAllowed(db,a,s),403,'Уточнение занятия недоступно');
+  must(exact(f.fields,['lesson_id'])&&isId(f.fields.lesson_id)&&lessonOptions(db,a,find(db,'training_assignment',s.source_id)).some(x=>x.id===f.fields.lesson_id),422,'Выберите точное занятие TWI');
+  p={command:'bind_lesson',lesson_id:f.fields.lesson_id};
+ }else if(f.command==='reschedule'){
   must(a.lc9===true&&scheduleMoveAllowed(db,a,s),403,'Перенос назначения недоступен');
   must(exact(f.fields,['due_on','reason'])&&validDate(f.fields.due_on)&&f.fields.due_on>=a.day&&f.fields.due_on!==s.due_on&&typeof f.fields.reason==='string'&&f.fields.reason.trim().length>0&&f.fields.reason.length<=1000,422,'Укажите новую дату и основание переноса');
   must(scheduleMoveAllowed(db,a,s,f.fields.due_on),403,'На новую дату изменились роль, источник или область полномочий');
   p={command:'reschedule',previous_due_on:s.due_on,due_on:f.fields.due_on,reason:f.fields.reason.trim()};
  }else if(f.command==='cancel'){must(exact(f.fields,[])&&s.state==='planned',422,'Отменяется только открытый план');p={command:'cancel'}}
- else if(f.command==='replan'){must(exact(f.fields,['due_on'])&&validDate(f.fields.due_on)&&f.fields.due_on>=a.day&&scheduleDisplayState(db,s)==='needs_replan'&&sourceLink(db,a,s),422,'Требуется новая дата аннулированного плана');p={command:'replan',due_on:f.fields.due_on}}
+ else if(f.command==='replan'){must(exact(f.fields,['due_on'])&&validDate(f.fields.due_on)&&f.fields.due_on>=a.day&&scheduleDisplayState(db,s)==='needs_replan'&&sourceLink(db,a,s),422,'Требуется новая дата аннулированного плана');p={command:'replan',due_on:f.fields.due_on,...(isCleanLc9(db)&&auditLessonId(db,s.id)?{lesson_id:auditLessonId(db,s.id)}:{})}}
  else{
   must(a.personId===s.owner_id&&exact(f.fields,['fact_id'])&&sourceLink(db,a,s)&&scheduleCandidates(db,a,s).some(x=>x.id===f.fields.fact_id),403,'Выберите доступный факт того же ответственного и источника');
   p=scheduleKind(s)==='audit'?{command:'complete',audit_id:f.fields.fact_id}:{command:'complete_assessment',fact_id:f.fields.fact_id};

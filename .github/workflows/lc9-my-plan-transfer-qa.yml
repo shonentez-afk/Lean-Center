@@ -179,7 +179,7 @@ jobs:
           node --check server/lc81/lc9-org-ui.js
           node --check tests/lc9-organisation-browser.mjs
           node --check tests/lc9-first-setup-browser.mjs
-          node --test tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-native-menu-restore.test.mjs tests/lc9-org-links.test.mjs tests/lc9-transfer.test.mjs tests/lc9-access-requests.test.mjs tests/lc9-templates.test.mjs tests/lc9-admin-console.test.mjs tests/lc9-workbook-import.test.mjs tests/lc9-initial-person.test.mjs tests/lc9-transfer-requests.test.mjs tests/lc9-task-handoff.test.mjs tests/lc9-first-setup.test.mjs tests/lc9-shift-access.test.mjs tests/lc9-shift-workspace.test.mjs
+          node --test tests/lc9-twi-lessons.test.mjs tests/lc81-read-policy.test.mjs tests/lc9-navigation.test.mjs tests/lc9-native-menu-restore.test.mjs tests/lc9-org-links.test.mjs tests/lc9-transfer.test.mjs tests/lc9-access-requests.test.mjs tests/lc9-templates.test.mjs tests/lc9-admin-console.test.mjs tests/lc9-workbook-import.test.mjs tests/lc9-initial-person.test.mjs tests/lc9-transfer-requests.test.mjs tests/lc9-task-handoff.test.mjs tests/lc9-first-setup.test.mjs tests/lc9-shift-access.test.mjs tests/lc9-shift-workspace.test.mjs
       - name: RELEASE-5B exact UNIT_HEAD appointment and succession
         shell: bash
         run: |

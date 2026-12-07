@@ -282,9 +282,10 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
    const pending=(await tr(learner)).participation.pending;assert.equal(pending.length,stages.length);
    await command(learner,'confirm_participation',{fact_ids:pending,note:'Подтверждаю собственное участие'});
    const trained=await tr(learner);assert.equal(trained.state,'completed');assert.equal(trained.qualification.level,2);assert.equal(trained.practical.id,practical.practical_id);assert(trained.complete);
-   const auditPlan=await ok('calendar/create',trainer,{type:'audit',source_id:training.id,source_rev:(await tr(trainer)).rev,owner_id:trainer.person.id,due_on:on});
+   const auditLesson=(await ok('calendar/options?type=audit&source_id='+training.id,trainer)).lessons.find(x=>x.session_id===trained.facts.find(v=>v.stage_code==='try4')?.id);assert(auditLesson);
+   const auditPlan=await ok('calendar/create',trainer,{type:'audit',source_id:training.id,source_rev:(await tr(trainer)).rev,owner_id:trainer.person.id,due_on:on,lesson_id:auditLesson.id});
    const auditOpen=await ok('quality/planned-audit?id='+auditPlan.id,trainer);assert.equal(auditOpen.method.criteria.length,20);
-   const observation=auditOpen.assignment.sessions.find(x=>x.stage_code==='try4');assert(observation);
+   assert(!Object.hasOwn(auditOpen.assignment,'sessions'));assert.equal(auditOpen.lesson.id,auditLesson.id);const observation={id:auditOpen.lesson.session_id,held_at:auditOpen.lesson.held_at};
    const answers=auditOpen.method.criteria.map((q,j)=>({criterion_id:q.id,value:j===0?0:1,note:j===0?'Учебное отклонение':''}));
    const auditDraft={schedule_id:auditPlan.id,expected_revision:auditOpen.plan.rev,workplace_id:null,expected_draft_revision:auditOpen.draft_revision,audit:{assignment_id:training.id,assignment_rev:auditOpen.assignment.rev,method_id:auditOpen.method.id,session_id:observation.id,observed_on:on,responses:answers,feedback:'Аудит первого уровня '+month}};
    const savedDraft=await ok('quality/planned-audit/draft',trainer,auditDraft);
@@ -294,7 +295,7 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
     const original=await ok(url,trainer);
     const live=(await ok('session',instructor)).user;
     assert(live.permissions.includes('audit.create'));
-    await deny('calendar/create',instructor,403,{type:'audit',source_id:training.id,source_rev:(await tr(instructor)).rev,owner_id:instructor.person.id,due_on:on});
+    await deny('calendar/create',instructor,403,{type:'audit',source_id:training.id,source_rev:(await tr(instructor)).rev,owner_id:instructor.person.id,due_on:on,lesson_id:auditLesson.id});
     for(const actor of [instructor,manager,director]){
      await deny(url,actor,403);
      await deny('quality/planned-audit/submit',actor,403,packet);
@@ -354,8 +355,9 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
       const pending=(await etr(extra)).participation.pending;assert.equal(pending.length,stages.length);
       await ecmd(extra,'confirm_participation',{fact_ids:pending,note:'Подтверждаю собственное участие'});
       const done=await etr(extra);assert.equal(done.state,'completed');assert.equal(done.qualification.level,2);assert.equal(done.practical.id,practical_id);
-      const ap=await ok('calendar/create',trainer,{type:'audit',source_id:et.id,source_rev:(await etr(trainer)).rev,owner_id:trainer.person.id,due_on:on});
-      const ao=await ok('quality/planned-audit?id='+ap.id,trainer),observed=ao.assignment.sessions.find(x=>x.stage_code==='try4');
+      const extraLesson=(await ok('calendar/options?type=audit&source_id='+et.id,trainer)).lessons.find(x=>x.session_id===done.facts.find(v=>v.stage_code==='try4')?.id);assert(extraLesson);
+      const ap=await ok('calendar/create',trainer,{type:'audit',source_id:et.id,source_rev:(await etr(trainer)).rev,owner_id:trainer.person.id,due_on:on,lesson_id:extraLesson.id});
+      const ao=await ok('quality/planned-audit?id='+ap.id,trainer),observed={id:ao.lesson.session_id};assert.equal(ao.lesson.id,extraLesson.id);
       assert(observed);assert.equal(ao.method.criteria.length,20);
       const packet={schedule_id:ap.id,expected_revision:ao.plan.rev,workplace_id:null,expected_draft_revision:ao.draft_revision,audit:{assignment_id:et.id,assignment_rev:ao.assignment.rev,method_id:ao.method.id,session_id:observed.id,observed_on:on,responses:ao.method.criteria.map(c=>({criterion_id:c.id,value:1,note:''})),feedback:'Дополнительное учебное наблюдение '+month}};
       const ad=await ok('quality/planned-audit/draft',trainer,packet);
@@ -479,8 +481,9 @@ test('LC9 CLEAN-6D: twelve real monthly histories, scoped mixed HTTP load and cl
      if(x.code==='try4')break;
     }
     const repeated=await rt(trainer);assert.equal(repeated.state,'in_progress');
-    const repeatPlan=await ok('calendar/create',trainer,{type:'audit',source_id:repeatedTraining.id,source_rev:repeated.rev,owner_id:trainer.person.id,due_on:repeatOn});
-    const repeatOpen=await ok('quality/planned-audit?id='+repeatPlan.id,trainer),repeatSession=repeatOpen.assignment.sessions.find(x=>x.stage_code==='try4');
+    const repeatLesson=(await ok('calendar/options?type=audit&source_id='+repeatedTraining.id,trainer)).lessons.find(x=>x.session_id===repeated.facts.find(v=>v.stage_code==='try4')?.id);assert(repeatLesson);
+    const repeatPlan=await ok('calendar/create',trainer,{type:'audit',source_id:repeatedTraining.id,source_rev:repeated.rev,owner_id:trainer.person.id,due_on:repeatOn,lesson_id:repeatLesson.id});
+    const repeatOpen=await ok('quality/planned-audit?id='+repeatPlan.id,trainer),repeatSession={id:repeatOpen.lesson.session_id,held_at:repeatOpen.lesson.held_at};assert.equal(repeatOpen.lesson.id,repeatLesson.id);
     assert(repeatSession&&repeatSession.id!==observation.id);assert.equal(repeatSession.held_at.slice(0,10),repeatOn);assert.equal(repeatOpen.method.id,auditOpen.method.id);
     const repeatPacket={schedule_id:repeatPlan.id,expected_revision:repeatOpen.plan.rev,workplace_id:null,expected_draft_revision:repeatOpen.draft_revision,audit:{assignment_id:repeatedTraining.id,assignment_rev:repeatOpen.assignment.rev,method_id:repeatOpen.method.id,session_id:repeatSession.id,observed_on:repeatOn,responses:repeatOpen.method.criteria.map((q,j)=>({criterion_id:q.id,value:i===2&&j===0?0:1,note:i===2&&j===0?'Отклонение сохраняется':''})),feedback:'Новое независимое наблюдение после меры'}};
     const repeatDraft=await ok('quality/planned-audit/draft',trainer,repeatPacket);

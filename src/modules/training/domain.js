@@ -21,6 +21,7 @@ import {PREPARATION_FACT_TYPES,applyPreparationEvent,preparationFinishAllowed,pr
 import {equivalentRevisions} from './revision-impact.js';
 import {validateJi2,ji2Stages,jiConfig} from './ji-v03.js';
 import {instructionOutcomeResult,participationFor} from './instruction-records.js';
+import {validateLessonFact} from './twi-lessons.js';
 export const TRAINING_TYPES=Object.freeze({...LC5_TYPES,...STANDARD_TYPES,...PREPARATION_FACT_TYPES,
  competency_matrix:'Матрица компетенций',audit_session:'Аудит инструктора',mentor_self_evaluation:'Самооценка наставника',mentor_order:'Групповой приказ',mentor_credential:'Документы о подготовке',mentor_appointment:'Приказы о назначении',mentor_authorization:'Полномочия наставника',
  training_program:'Программа обучения',training_enrollment:'Персональная программа',training_task_result:'Результат задания программы',
@@ -468,8 +469,9 @@ export function applyTrainingEvent(db,e,old){
   exact(p,['command','reason']);invariant(p.command==='cancel'&&required(p.reason),'Укажите причину отмены');update(db,t,id,{state:'cancelled',change_reason:p.reason});return
  }
  if(t==='training_session'){
-  createOnly(e,old);const structured=Object.hasOwn(p,'protocol');exact(p,['assignment_id','assignment_rev','stage_code','held_at','duration_minutes','result','notes','witness_id','mentor_ack','trainee_ack',...(structured?['protocol']:[])]);
+  createOnly(e,old);const structured=Object.hasOwn(p,'protocol');exact(p,['assignment_id','assignment_rev','stage_code','held_at','duration_minutes','result','notes','witness_id','mentor_ack','trainee_ack',...(structured?['protocol']:[]),...(Object.hasOwn(p,'lesson_id')?['lesson_id']:[])]);
   const a=freshAssignment(db,p),day=String(p.held_at).slice(0,10),pr=progressFor(db,a),stage=pr.stages.find(x=>x.code===p.stage_code);
+  if(Object.hasOwn(p,'lesson_id')){invariant(isCleanLc9(db),'Связь занятия TWI предназначена для LC9');validateLessonFact(db,a.id,p.lesson_id,p.held_at,p.stage_code)}
   invariant(a.state!=='cancelled'&&a.approval_json&&isCurrentStandard(db,a.sop_revision_id),'Сначала согласуйте актуальное назначение. Для изменённого СОП требуется пересмотр.');
   const dateOnly=structured&&isCleanLc9(db)&&date(p.held_at)&&p.duration_minutes===null;
   invariant(stage&&(dateOnly||validClock(p.held_at)&&integer(p.duration_minutes,1,1440))&&day>=a.assigned_on&&day>=JSON.parse(a.approval_json).approved_on&&day<=eventDay(e)&&['completed','incomplete'].includes(p.result)&&required(p.notes),'Укажите этап, фактическую дату и результат');

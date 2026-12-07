@@ -18,6 +18,8 @@ import {getReceipt,addReceipt} from './library-receipts.mjs';
 import {confirmedWorkSchedule,taskRecipientLabel} from './lc9-org-links.mjs';
 import {siteClock,zoneOffset} from './site-clock.mjs';
 import {taskOwnershipEvents,previousTaskOwner,taskReviewEmployment,taskResultReview} from '../../src/modules/training/task-ownership.js';
+import {boundAuditLesson,lessonView} from '../../src/modules/training/twi-lessons.js';
+import {currentStandard} from '../../src/modules/training/training-facts.js';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -162,7 +164,11 @@ export function qualityDetail(db,a,kind,id){
   const t=find(db,'audit_session',id),r=auditResource(db,t,a.day);
   must(t&&!isHistoricalRC1(db,t.id)&&a.read('audit.read',id)&&allowed(a,'audit.detail',id,r),404,'Аудит недоступен; исторический RC1 открывается в архиве');
   const d=auditDetails(db,id);
-  return {id,rev:t.rev,state:t.state,date:t.observed_at,mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?auditTitle(db):d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:isCleanLc9(db)&&d.method_code===AUDIT_CODE?(q.response==='no'?trainerAuditTip(q.position,q.question):''):q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r),...(isCleanLc9(db)?{related_tasks:auditRelatedTasks(db,a,id)}:{})};
+  // Only new bound plans get the extra display projection. Never rewrite a
+  // historical audit or infer an earlier lesson from a matching date.
+  const plan=isCleanLc9(db)&&one(db,'SELECT * FROM schedule_event WHERE completed_audit_id=?',[id]),bound=plan&&boundAuditLesson(db,plan),standard=bound&&currentStandard(db,t.standard_revision_id);
+  const lesson=bound&&bound.session_id===t.training_session_id&&bound.state==='held'?{...lessonView(bound),instructor:name(a,t.mentor_id),sop:standard?{revision_id:t.standard_revision_id,code:standard.code,title:standard.title,version_no:standard.version_no}:null}:null;
+  return {id,rev:t.rev,state:t.state,date:t.observed_at,...(lesson?{lesson}:{}),mentor:name(a,t.mentor_id),auditor:name(a,t.auditor_id),operation:a.read('operation.read',t.operation_id)?.data.name??null,method:d.method_code,method_label:d.method_code===AUDIT_CODE?auditTitle(db):d.method_code===AUDIT_STANDARD_CODE?'Историческая оценка · приложение 13':'Историческая методика',version:d.version_no,summary:t.summary,void_reason:t.void_reason,stats:d.stats,questions:d.questions.map(q=>({id:q.id,position:q.position,section:q.section_code,question:q.question,response:q.response,note:q.note,recommendation:isCleanLc9(db)&&d.method_code===AUDIT_CODE?(q.response==='no'?trainerAuditTip(q.position,q.question):''):q.recommendation,response_id:q.response_id})),labels:RESPONSE_LABELS,can_void:!!a.personId&&t.state==='final'&&a.personId!==t.mentor_id&&a.personId!==t.trainee_id&&allowed(a,'audit.void',id,r),can_task:!!a.personId&&t.state==='final'&&allowed(a,'task.create',id,r),...(isCleanLc9(db)?{related_tasks:auditRelatedTasks(db,a,id)}:{})};
  }
  must(kind==='self',400,'Неизвестный вид');
  const s=find(db,'mentor_self_evaluation',id),r=selfResource(db,s,a.day);

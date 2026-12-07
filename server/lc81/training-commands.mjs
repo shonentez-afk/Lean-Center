@@ -4,6 +4,7 @@ import {one,rows,isId,uuid,canonical,applyEvent} from '../../src/core/db.js';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
 import {activeEmployment,activeAuthorizations,practicalMethods,practicalCriteria,admissionStatus,conclusions,verificationSourceId,verificationPass} from '../../src/modules/training/domain.js';
 import {progressFor,currentStandard,latestVerification,latestAssessment,variants,lessonSchedule,lessonScheduleHistory,observationProgress,observationHistory,additionalObservationStages,MAX_ADDITIONAL_OBSERVATIONS,retrainingSource,retrainingChildren} from '../../src/modules/training/training-facts.js';
+import {pendingTwiLesson,lessonStage,twiLessons,lessonView} from '../../src/modules/training/twi-lessons.js';
 import {directoryPeople} from '../../src/modules/master-data/people-directory.js';
 import {instructionOutcomes,instructionOutcomeResult,instructionMeta,instructionOutcomeLabel,participationFor} from '../../src/modules/training/instruction-records.js';
 import {trainingResource,trainingAssignmentResource} from './read-policy.mjs';
@@ -465,15 +466,24 @@ export function recordInstructionProtocol(db,a,f){
   must(simpleLessonAvailable(db,a,t,pr),422,'Для этого назначения требуется подробный протокол');
   const stages=pr.stages.filter(s=>!s.additional&&!['support','followup'].includes(s.phase));
   must(stages.length>0&&stages.length<=40,422,'Нет этапов обычного занятия');
-  let rev=t.rev,result;
-  for(const s of stages){result=changeTraining(db,{id:t.id,expected_revision:rev,command:'stage',fields:{stage_code:s.code,held_at:f.held_on,duration_minutes:null,result:'completed',notes:'Занятие проведено; отдельная оценка навыка не выполнялась.',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:'conducted',step_position:null,next_action:'',summary:null}}},a,{lessonFact:true});rev=result.rev}
-  return {...result,recorded:stages.length};
+  let rev=t.rev,result;const lessonId=pendingTwiLesson(db,t.id)?.id??uuid();
+  for(const s of stages){result=changeTraining(db,{id:t.id,expected_revision:rev,command:'stage',fields:{stage_code:s.code,held_at:f.held_on,duration_minutes:null,result:'completed',notes:'Занятие проведено; отдельная оценка навыка не выполнялась.',witness_id:null,mentor_ack:true,trainee_ack:false,protocol:{observation:'conducted',step_position:null,next_action:'',summary:null}}},a,{lessonFact:true,lessonId});rev=result.rev}
+  return {...result,recorded:stages.length,lesson_id:lessonId};
  }
  if(Object.hasOwn(f||{},'draft_revision'))return submitInstructionDraft(db,a,f);
  must(exact(f,['id','expected_revision','facts'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&Array.isArray(f.facts)&&f.facts.length>=1&&f.facts.length<=40,400,'Укажите от 1 до 40 фактических этапов');
- let rev=f.expected_revision,result;
- for(const fact of f.facts){result=changeTraining(db,{id:f.id,expected_revision:rev,command:'stage',fields:fact},a);rev=result.rev}
- return {...result,recorded:f.facts.length};
+ let rev=f.expected_revision,result,lastDay=null,lessonId=null;const lessons=[];
+ // Group only within this explicit submission. Separate submissions on
+ // the same date remain independent; never match a schedule by date.
+ const pending=isCleanLc9(db)?pendingTwiLesson(db,f.id)?.id??null:null;
+ for(const fact of f.facts){
+  if(isCleanLc9(db)&&lessonStage(fact?.stage_code)){
+   const day=String(fact.held_at).slice(0,10);
+   if(day!==lastDay){lessonId=lessons.length?uuid():pending??uuid();lessons.push(lessonId);lastDay=day}
+  }
+  result=changeTraining(db,{id:f.id,expected_revision:rev,command:'stage',fields:fact},a,{lessonId:lessonStage(fact?.stage_code)?lessonId:null});rev=result.rev
+ }
+ return {...result,recorded:f.facts.length,...(isCleanLc9(db)?{lesson_ids:lessons}:{})};
 }
 export function recordAssessmentResult(db,a,f){
  must(exact(f,['id','expected_revision','practical','qualification'])&&isId(f.id)&&Number.isSafeInteger(f.expected_revision)&&exact(f.practical,['assessed_on','method_id','responses','conclusion','feedback',...(Object.hasOwn(f.practical||{},'rapid_control')?['rapid_control']:[])])&&exact(f.qualification,['observation_state','level','valid_until','evidence']),400,'Неверный протокол оценки');
@@ -481,7 +491,7 @@ export function recordAssessmentResult(db,a,f){
  const q=changeTraining(db,{id:f.id,expected_revision:p.rev,command:'qualify',fields:{...f.qualification,assessed_on:f.practical.assessed_on,practical_id:p.event_entity_id,feedback:f.practical.feedback}},a);
  return {...q,practical_id:p.event_entity_id,qualification_id:q.event_entity_id};
 }
-export function changeTraining(db,input,access,{practicalPlanId=null,lessonFact=false}={}){
+export function changeTraining(db,input,access,{practicalPlanId=null,lessonFact=false,lessonId=null}={}){
  must(exact(input,['id','expected_revision','command','fields'])&&Object.hasOwn(kinds,input.command)&&Number.isSafeInteger(input.expected_revision)&&access.personId,400,'Неверная команда обучения');
  const a=visible(db,access,input.id),p=input.fields,command=input.command,action=kinds[command];
  must(a.rev===input.expected_revision,409,'Назначение изменилось. Откройте актуальную карточку');
@@ -526,6 +536,7 @@ export function changeTraining(db,input,access,{practicalPlanId=null,lessonFact=
    must(p.mentor_ack===true&&p.trainee_ack===false,422,'Инструктор не подтверждает участие за обучаемого');
    must(p.protocol?.observation!=='conducted'||lessonFact,422,'Факт занятия регистрируется только целиком по дате');
    type='training_session';payload={...common,...p};
+   if(isCleanLc9(db)&&lessonStage(p.stage_code))payload.lesson_id=lessonId??pendingTwiLesson(db,a.id)?.id??id;
   }else if(command==='verify'){
    must(exact(p,['kind','evaluated_on','result','evidence','feedback']),400,'Неверные поля проверки');
    type='training_verification';payload={...common,...p,evaluator_id:access.personId};
@@ -598,7 +609,7 @@ export function trainingDetail(db,access,id){
  const admission=admissionStatus(db,a.trainee_id,a.operation_id,access.day);
  const methods=cap.practical&&method?[{id:method.id,criteria:practicalCriteria(db,method.id).map(x=>({id:x.id,question:x.question,section:x.section_code}))}]:[];
  const witnesses=cap.stage?directoryPeople(db,access.day).filter(p=>allowedPerson(db,access,p.id)&&allowed(db,access,a,'training.stage',[p.id])).map(p=>({id:p.id,name:p.display_name})):[];
- return {id:a.id,rev:a.rev,can_record_lesson:simpleLessonAvailable(db,access,a,pr),date_only_protocol:isCleanLc9(db),state:a.state,retraining_source:origin?link(origin):null,retraining_children:children.flatMap(v=>{const x=link(v.id);return x?[{...x,state:v.state}]:[]}),repeat_context:repeatContext,lesson:lessonSchedule(db,a),lesson_history:lessonScheduleHistory(db,a.id),instruction_held:pr.intro,support:{started_on:pr.supportOn,deadline:pr.followupDue,required:pr.followupRequired,done:pr.followup},observations:observationProgress(db,a,access.day,pr),observation_history:observationHistory(db,a.id),scenario:scenarioFor(db,a.id),scenario_label:TWI_SCENARIOS[scenarioFor(db,a.id)]??null,plan_pending:!!plan,safety_required:a.method_variant==='hazardous'||!!JSON.parse(a.method_config_json||'null')?.hazardous,trainee:label(db,a.trainee_id),mentor:label(db,a.mentor_id),assigned_on:a.assigned_on,due_on:a.due_on,operation:one(db,'SELECT name FROM operation WHERE id=?',[a.operation_id])?.name,method_variant:a.method_variant,method_version:a.method_version,approved:approved(a),pending_approvals:decisions,standard:standard?{revision_id:a.sop_revision_id,code:standard.code,title:standard.title,version_no:standard.version_no,current:standard.state==='effective'}:null,workplace:one(db,'SELECT w.name FROM operation o JOIN workplace w ON w.id=o.workplace_id WHERE o.id=?',[a.operation_id])?.name??null,can_sop:canSop,steps:canSop&&cap.stage?rows(db,'SELECT position,action_text FROM document_step WHERE revision_id=? ORDER BY position',[a.sop_revision_id]):[],draft:draftView(db,access,a),participation:{pending:participation.pending,total:participation.total,confirmed:participation.confirmed},stages:pr.stages.map(s=>({code:s.code,label:s.label,phase:s.phase,additional:!!s.additional,outcomes:instructionOutcomes(s),done:pr.done.has(s.code)})),next:pr.next?.code??null,completed:pr.completed,complete:pr.complete,
+ return {id:a.id,rev:a.rev,can_record_lesson:simpleLessonAvailable(db,access,a,pr),date_only_protocol:isCleanLc9(db),state:a.state,retraining_source:origin?link(origin):null,retraining_children:children.flatMap(v=>{const x=link(v.id);return x?[{...x,state:v.state}]:[]}),repeat_context:repeatContext,lesson:lessonSchedule(db,a),...(isCleanLc9(db)?{twi_lessons:twiLessons(db,a.id).map(lessonView)}:{}),lesson_history:lessonScheduleHistory(db,a.id),instruction_held:pr.intro,support:{started_on:pr.supportOn,deadline:pr.followupDue,required:pr.followupRequired,done:pr.followup},observations:observationProgress(db,a,access.day,pr),observation_history:observationHistory(db,a.id),scenario:scenarioFor(db,a.id),scenario_label:TWI_SCENARIOS[scenarioFor(db,a.id)]??null,plan_pending:!!plan,safety_required:a.method_variant==='hazardous'||!!JSON.parse(a.method_config_json||'null')?.hazardous,trainee:label(db,a.trainee_id),mentor:label(db,a.mentor_id),assigned_on:a.assigned_on,due_on:a.due_on,operation:one(db,'SELECT name FROM operation WHERE id=?',[a.operation_id])?.name,method_variant:a.method_variant,method_version:a.method_version,approved:approved(a),pending_approvals:decisions,standard:standard?{revision_id:a.sop_revision_id,code:standard.code,title:standard.title,version_no:standard.version_no,current:standard.state==='effective'}:null,workplace:one(db,'SELECT w.name FROM operation o JOIN workplace w ON w.id=o.workplace_id WHERE o.id=?',[a.operation_id])?.name??null,can_sop:canSop,steps:canSop&&cap.stage?rows(db,'SELECT position,action_text FROM document_step WHERE revision_id=? ORDER BY position',[a.sop_revision_id]):[],draft:draftView(db,access,a),participation:{pending:participation.pending,total:participation.total,confirmed:participation.confirmed},stages:pr.stages.map(s=>({code:s.code,label:s.label,phase:s.phase,additional:!!s.additional,outcomes:instructionOutcomes(s),done:pr.done.has(s.code)})),next:pr.next?.code??null,completed:pr.completed,complete:pr.complete,
  facts:pr.facts.map(f=>({id:f.id,stage_code:f.stage_code,held_at:f.held_at,duration_minutes:f.duration_minutes,result:f.result,outcome:instructionOutcomeLabel(f),notes:f.notes,protocol:instructionMeta(f),trainee_confirmed:participation.confirmedIds.has(f.id),confirmed_at:participation.confirmedAt.get(f.id)??null})),
  verification,rapid_control:rapid?{samples:JSON.parse(rapid.samples_json),note:rapid.note}:null,standard_seconds:one(db,'SELECT sum(duration_seconds) n FROM document_step WHERE revision_id=?',[a.sop_revision_id])?.n??null,practical:practical?{id:practical.id,conclusion:practical.conclusion,can_task:!!access.personId&&allowed(db,access,a,'task.create'),negative:JSON.parse(practical.responses_json||'[]').filter(x=>x.value===0).map(x=>({id:x.criterion_id,question:one(db,'SELECT question FROM checklist_criterion WHERE id=?',[x.criterion_id])?.question??''}))}:null,qualification:item||null,admission:!admission.record||admission.record.assignment_id===a.id?admission.status:'По этому назначению нет текущего решения',cap,methods,witnesses,conclusions,levels:rows(db,'SELECT value,label FROM rating_level WHERE scale_id=? ORDER BY value',[a.scale_id]),day:access.day};
 }
