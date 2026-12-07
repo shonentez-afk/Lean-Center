@@ -2418,6 +2418,41 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    return result;
   }finally{await ctx.close()}
  }
+ async function inspectUx15TwiRoutes({trainer,mentor,revisionId,assignmentId,fields},dir){
+  const expect=fields.map(f=>[f.section+'.'+f.key,f.label,f.value.trim()?f.value:'Не заполнено в СОП']);
+  assert.equal(expect.length,15);
+  const checkReader=async(content,page,tag,width)=>{
+   const reader=content.locator('[data-twi-revision="'+revisionId+'"]');await reader.waitFor();
+   assert.equal(await reader.locator('[data-twi-field]').count(),15);
+   const displayed=await reader.locator('[data-twi-field]').evaluateAll(xs=>xs.map(n=>[n.dataset.twiField,n.querySelector('dt').textContent,n.querySelector('dd').textContent]));
+   assert.deepEqual(displayed,expect);
+   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' overflow');
+   await reader.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux15-twi-'+tag+'-'+width+'.png'),animations:'disabled'});
+   return displayed;
+  };
+  const checks=[];
+  for(const width of [1440,1024,390,320]){
+   const catalogFields=await withLibraryProfile({...trainer,width},async({page,content,go,valueRow})=>{
+    const d=await go('sop.read_effective','resources',{action:'sop.read_effective'}),r=d.items.find(x=>(x.revision_id??x.id)===revisionId);assert(r);
+    const row=await valueRow('Код',r.code),opened=wait(page,'library/current-card','GET',{document_id:r.document_id});await row.getByRole('button',{name:'Открыть СОП',exact:true}).click();
+    const card=await checked(await opened);assert.equal(card.revision.revision_id,revisionId);
+    const pending=wait(page,'library/detail','GET',{action:'sop.read_twi',id:revisionId});await content.locator('[data-tab="twi"]').click();
+    const response=await checked(await pending);assert.equal(response.data.revision_id,revisionId);assert.deepEqual(response.data.fields,fields);
+    await ready(page);return checkReader(content,page,'sop',width);
+   });
+   const assignedFields=await withLibraryProfile({...mentor,width},async({page,content,go})=>{
+    const d=await go('plan.read','calendar/view',{mode:'plan'}),x=d.training_roles?.teaching?.items.find(x=>x.id===assignmentId);assert(x,'Expected assigned training is in My Plan');
+    const item={key:'teaching:'+x.id,title:x.operation},selection=await selectPlanItem(content,item,'Я обучаю');
+    const action=selection.locator('button.lcux-open');assert(['Назначить дату','Провести занятие'].includes(await action.innerText()));
+    const pending=wait(page,'training/twi','GET',{id:assignmentId});await action.click();const material=await checked(await pending);
+    assert.equal(material.revision_id,revisionId);assert.deepEqual(material.fields,fields);
+    await ready(page);return checkReader(content,page,'assignment',width);
+   });
+   assert.deepEqual(assignedFields,catalogFields);checks.push({width,fields:15,same_revision:true});
+   console.log('LC9_UX15_TWI_EXACT_TWO_ROUTES_OK',width);
+  }
+  return checks;
+ }
  async function waitLibraryEditor(page){
   const host=page.locator('#lc81-library-host'),frame=host.locator('#lc81-editor-frame');
   await frame.waitFor();assert.equal(await frame.getAttribute('sandbox'),'allow-scripts allow-modals');
@@ -3208,5 +3243,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

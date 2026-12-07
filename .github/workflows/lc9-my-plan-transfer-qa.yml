@@ -85,6 +85,7 @@ jobs:
             ${{ runner.temp }}/lc9-ux-evidence/ux-annual-layout.json
             ${{ runner.temp }}/lc9-ux-evidence/ux12-scoped-competency-readback.json
             ${{ runner.temp }}/lc9-ux-evidence/ux13-period-readback.json
+            ${{ runner.temp }}/lc9-ux-evidence/ux15-nonzero-readback.json
             ${{ runner.temp }}/lc9-ux-evidence/ux7f-trainer-watch-readback.json
           if-no-files-found: warn
           retention-days: 14

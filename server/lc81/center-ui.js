@@ -722,9 +722,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      n.append(table(['Запись','Валовой эффект','Затраты','Чистый эффект'],v.items.map(r=>[r.label,money(r.gross_minor,r.currency),money(r.cost_minor,r.currency),money(r.amount_minor,r.currency)])));
     }
     if((id.startsWith('shift_matrix:')||id.startsWith('shift_coverage:'))&&v.items.length){
-     const rows=v.items.map(r=>[r.person,r.label,r.actual??'—',r.target??'—',r.admission??'Нет подтверждённых данных',r.status_label]);
+     const rows=v.items.map(r=>[r.person,r.label,r.actual??'—',r.target??'—',r.admission??'Нет подтверждённых данных',r.status_label,id.startsWith('shift_matrix:')?(r.goal_basis==='monthly'?'Утверждённый лист':'Требования профессии'):'Норма смены']);
      n.dataset.scopedCompetencyEvidence=id;
-     n.append(table(['Сотрудник','Компетенция','Факт','Цель / требование','Допуск','Состояние'],rows,{wide:true}),button('← Назад к своду',()=>show(id.startsWith('shift_matrix:')?'shift_matrix_summary':'shift_coverage')));
+     n.append(table(['Сотрудник','Компетенция','Факт','Цель / требование','Допуск','Состояние','Основание'],rows,{wide:true}),button('← Назад к своду',()=>show(id.startsWith('shift_matrix:')?'shift_matrix_summary':'shift_coverage')));
     }else n.append(records.length?table(['Запись','Подразделение','Сотрудник','Состояние','Срок / дата','Основание','Источник'],records):empty('Нет записей по этому состоянию.'));
     const paging=el('div',undefined,'row');
     if(v.offset>0)paging.append(button('Предыдущие записи',()=>show(id,status,personId,Math.max(0,offset-v.limit),unitFilter)));

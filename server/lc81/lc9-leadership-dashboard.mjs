@@ -8,6 +8,8 @@ import {confirmedRegime,shiftUnitAt} from './lc9-org-links.mjs';
 import {progressFor,lessonSchedule} from '../../src/modules/training/training-facts.js';
 import {trainingAssignmentResource,assessmentResource} from './read-policy.mjs';
 import {matrixData} from '../../src/modules/training/domain.js';
+import {matrixFromRecord,matrixProjection} from '../../src/modules/training/matrix-view.js';
+import {currentMonthlyMatrixId} from './lc9-training-planning.mjs';
 import {activityAssignments,trainingActivity,completedOn} from './training-activity.mjs';
 import {ROLE_PRESETS} from './role-presets.mjs';
 import {isRequestedWorkingGrant} from './lc9-access-requests.mjs';
@@ -125,6 +127,21 @@ function shiftCompetency(db,c,cohort,binding,people,member){
  const operations=new Set(rows(db,'SELECT id FROM operation WHERE unit_id=? AND archived=0',[unit_id]).map(x=>x.id));
  const persons=new Map(people.map(p=>[p.person_id,p]));
  const native=matrixData(db,day,{personIds:new Set(persons.keys()),skillFilter:k=>!k.operation_id||operations.has(k.operation_id)});
+ // A current approved monthly sheet includes actual personal development
+ // targets and applicability, not just the global profession requirements.
+ // The leadership boundary is still the exact current AND dated shift.
+ const sheetId=currentMonthlyMatrixId(db,unit_id,day),raw=sheetId&&one(db,"SELECT * FROM competency_matrix WHERE id=? AND unit_id=? AND state='active' AND base_on<=?",[sheetId,unit_id,day]);
+ const sheet=raw?matrixFromRecord(raw):null;
+ const skillsById=new Map(native.skills.map(k=>[k.id,k]));
+ const sheetPeople=sheet?sheet.roster.filter(r=>persons.has(r.person_id)&&member(r.person_id,sheet.base_on)):[];
+ const sheetColumns=sheet?sheet.columns.filter(col=>{
+  const skill=skillsById.get(col.skill_id);
+  if(!skill)return false;
+  if(!col.document_id)return !skill.operation_id;
+  const doc=one(db,"SELECT operation_id FROM document WHERE id=? AND kind='sop' AND archived=0",[col.document_id]);
+  return !!doc&&doc.operation_id===skill.operation_id&&operations.has(skill.operation_id);
+ }):[];
+ const sheetCells=sheet?matrixProjection(db,{...sheet,roster:sheetPeople,columns:sheetColumns},day).cells:null;
  const trainingCache=new Map(),factCache=new Map();
  const localTraining=(id,person)=>{
   const key=id+':'+person;if(trainingCache.has(key))return trainingCache.get(key);
@@ -150,16 +167,23 @@ function shiftCompetency(db,c,cohort,binding,people,member){
   const admission=admissionVisible?cell.admission.status:null;
   const qualified=!!(visible&&cell.valid&&cell.revisionCurrent&&(!skill.operation_id||admissionVisible&&cell.admission.current&&adm.revision_id===cell.fact.standard_revision_id));
   proof.set(p.id+':'+skill.id,{fact:visible&&cell.valid&&cell.revisionCurrent?cell.fact:null,qualified,admission});
-  if(!goal&&!visible)continue;
-  const actual=comparable?cell.fact.level:null,target=goal?.required_level??null;
-  const state=target===null?'no_assignment':actual===null?'no_fact':actual<target?'gap':'fact';
-  cells.push({key:p.id+':'+skill.id,label:skill.name,person:persons.get(p.id)?.display_name,person_id:p.id,unit_id,unit,date:null,status:state,
-   skill_id:skill.id,person_code:p.employee_code,actual,target,admission,detail:scopeText+' · факт '+(actual??'—')+' / цель '+(target??'—')+' · допуск: '+(admission??'Нет подтверждённых данных'),route:null});
+  const key=p.id+':'+skill.id,m=sheetCells?.get(key),applicability=m?.applicability?.status??null;
+  // A monthly cell is counted only in the approved roster and column set.
+  // Never reinterpret the displayed target (= max of fact and goal) as a
+  // prescribed target. targetLevel is the explicit approved-sheet goal.
+  if(sheet&&!m||!sheet&&!goal&&!visible)continue;
+  const actual=sheet?visible&&m.fact?.session_id===cell.fact?.session_id?m.actual:null:comparable?cell.fact.level:null;
+  const target=sheet?m.targetLevel:goal?.required_level??null;
+  const state=applicability==='exclude'?'not_applicable':applicability==='conflict'?'conflict':target===null?'no_assignment':actual===null?'no_fact':actual<target?'gap':'fact';
+  cells.push({key,label:skill.name,person:persons.get(p.id)?.display_name,person_id:p.id,unit_id,unit,date:null,status:state,
+   skill_id:skill.id,person_code:p.employee_code,actual,target,admission,applicability,goal_basis:sheet?'monthly':'profession',
+   detail:scopeText+' · '+(sheet?'Лист '+sheet.target_on.slice(0,7)+' v'+sheet.version_no:'Требования профессии')+' · факт '+(actual??'—')+' / цель '+(target??'—')+' · допуск: '+(admission??'Нет подтверждённых данных'),route:null});
  }
- const required=cells.filter(x=>x.target!==null),gaps=required.filter(x=>x.status==='gap').length,unconfirmed=required.filter(x=>x.status==='no_fact').length;
- const summary={key:binding.id,label,unit_id,unit,person:null,date:null,status:!required.length?'no_assignment':gaps?'gap':unconfirmed?'no_fact':'fact',
-  people:people.length,required:required.length,met:required.filter(x=>x.status==='fact').length,gaps,unconfirmed,
-  detail:'Сотрудников: '+people.length+' · целей: '+required.length+' · достигнуто: '+required.filter(x=>x.status==='fact').length+' · дефицит: '+gaps+' · без сопоставимого факта: '+unconfirmed,
+ const required=cells.filter(x=>x.target!==null&&!['conflict','not_applicable'].includes(x.status)),gaps=required.filter(x=>x.status==='gap').length,unconfirmed=required.filter(x=>x.status==='no_fact').length;
+ const conflicts=cells.filter(x=>x.status==='conflict').length,excluded=cells.filter(x=>x.status==='not_applicable').length,met=required.filter(x=>x.status==='fact').length;
+ const summary={key:binding.id,label,unit_id,unit,person:null,date:null,status:gaps?'gap':unconfirmed||conflicts?'no_fact':!required.length?'no_assignment':'fact',
+  people:people.length,matrix_people:sheet?sheetPeople.length:people.length,sheet_id:sheet?.id??null,sheet_version:sheet?.version_no??null,goal_basis:sheet?'monthly':'profession',required:required.length,met,gaps,unconfirmed,conflicts,excluded,
+  detail:(sheet?'Утверждённый лист '+sheet.target_on.slice(0,7)+' · v'+sheet.version_no+' · в листе '+sheetPeople.length+' из '+people.length+' сотрудников смены':'Нет утверждённого листа месяца · требования профессий · сотрудников '+people.length)+' · целей: '+required.length+' · достигнуто: '+met+' · дефицит: '+gaps+' · без сопоставимого факта: '+unconfirmed+' · конфликты применимости: '+conflicts+' · Н/П: '+excluded,
   source:{type:'shift_matrix',id:binding.id},route:null};
  const code=one(db,'SELECT code FROM work_shift WHERE id=? AND archived=0',[shift_id])?.code;
  const coverage=[],evidence=[];
@@ -261,7 +285,7 @@ export function leadershipSections(db,c,tree,f){
   if(cohortComplete){
    const matrix=shiftCompetency(db,c,cohort,binding,people,member);
    matrixSummary.push(matrix.summary);coverageSummary.push(...matrix.coverage);
-   sections.push({...section('shift_matrix:'+binding.id,'Матрица компетенций · '+label+' · '+unit,'Текущий состав точной закреплённой смены. Сопоставимые факты, цели и допуски раздельно; скрытый факт не ноль.',matrix.cells,['no_assignment','no_fact','gap','fact']),auxiliary:true});
+   sections.push({...section('shift_matrix:'+binding.id,'Матрица компетенций · '+label+' · '+unit,'Утверждённый лист текущего месяца в точном составе смены либо явно обозначенные требования профессий при отсутствии листа. Цели, факты, Н/П, конфликты и допуски раздельно.',matrix.cells,['no_assignment','no_fact','gap','fact','not_applicable','conflict']),auxiliary:true});
    sections.push(...matrix.evidence);
   }else matrixComplete=false;
   const candidate=activityAssignments(db,'o.unit_id=?',[scope.unit_id]);
@@ -290,7 +314,7 @@ export function leadershipSections(db,c,tree,f){
  sections.push(section('managed_shifts','Закреплённые смены','Только штатные сменные гранты подтверждённых подчинённых, один источник на смену. Не все смены подразделения.',shifts,['no_fact','fact']));
  sections.push(section('shift_staff','Сотрудники закреплённых смен','Текущая и датированная принадлежность к той же смене; отсутствие назначения только в выбранном срезе, не отсутствие навыка.',complete?members:null,['no_assignment','no_fact','overdue','fact']));
  sections.push(section('shift_training','Обучение по СОП в закреплённых сменах','Текущие открытые назначения и завершённые с основанием в периоде. Только точные источники, без личных оценок, заметок, подписей и чужих смен.',complete?training:null,['no_fact','overdue','fact']));
- sections.push(section('shift_matrix_summary','Свод матриц закреплённых смен','Цели и факты текущего состава по каждой подтверждённой смене. Участки 5/2 не включены, смены не суммируются с подразделениями.',matrixComplete?matrixSummary:null,['no_assignment','no_fact','gap','fact']));
+ sections.push(section('shift_matrix_summary','Свод матриц закреплённых смен','Цели и факты утверждённого месячного листа по каждой подтверждённой смене; без листа — требования профессии. Состав на дату листа и сегодня; участки 5/2 не включены.',matrixComplete?matrixSummary:null,['no_assignment','no_fact','gap','fact']));
  sections.push(section('shift_coverage','Квалификационное покрытие и резерв','Только зарегистрированные минимумы покрытия для точной смены. Подтверждённый резерв не означает назначенного или доступного по графику заместителя. Если норм нет, готовность не вычисляется.',matrixComplete?coverageSummary:null,['no_fact','gap','fact']));
  return sections;
 }

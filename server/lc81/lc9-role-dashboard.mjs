@@ -140,7 +140,7 @@ const chartSections=new Set(['shift_matrix_summary','shift_coverage','sop','trai
   }
   return [...groups.values()].sort((a,b)=>a.currency.localeCompare(b.currency));
  }
- const statusLabel=(s,k)=>s.id.startsWith('shift_matrix')?({no_assignment:'Нет цели',no_fact:'Нет сопоставимого факта',gap:'Есть дефицит',fact:'Цель достигнута'}[k]||STATUS[k]):s.id.startsWith('shift_coverage')?({no_fact:'Не все основания подтверждены',gap:'Недостаточно подтверждённых оснований',fact:'Минимум подтверждён'}[k]||STATUS[k]):s.id==='trainer_audit_watch'?({no_fact:'Аудитов ещё не было',fact:'Завершённый аудит'}[k]||STATUS[k]):STATUS[k];
+ const statusLabel=(s,k)=>s.id.startsWith('shift_matrix')?({no_assignment:'Нет цели',no_fact:'Нет сопоставимого факта',gap:'Есть дефицит',fact:'Цель достигнута',not_applicable:'Н/П',conflict:'Конфликт применимости'}[k]||STATUS[k]):s.id.startsWith('shift_coverage')?({no_fact:'Не все основания подтверждены',gap:'Недостаточно подтверждённых оснований',fact:'Минимум подтверждён'}[k]||STATUS[k]):s.id==='trainer_audit_watch'?({no_fact:'Аудитов ещё не было',fact:'Завершённый аудит'}[k]||STATUS[k]):STATUS[k];
  const counts=(s,items)=>s.states.map(k=>({key:k,label:statusLabel(s,k),count:items===null?null:items.filter(x=>x.status===k).length}));
 function summarize(s,b){
  const summary={id:s.id,title:s.title,basis:s.basis,availability:s.items===null?'restricted':'available',total:s.items===null?null:s.items.length,statuses:counts(s,s.items)};

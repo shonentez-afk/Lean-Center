@@ -15,6 +15,7 @@ import {one as sqlOne,rows as sqlRows} from '../src/core/primitives.js';
 import {auditDetails,actionRows} from '../src/modules/training/audit-domain.js';
 import {auditRegistry} from '../src/modules/training/audit-analytics.js';
 import {RC1_CRITERIA} from '../src/modules/training/builtin-forms.js';
+import {inspectUx15Nonzero} from './lc9-ux15-nonzero.mjs';
 const source=path.resolve(process.argv[2]||''),dir=path.resolve(process.argv[3]||'');
 assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&await fs.realpath(source)===source);
 assert(path.basename(dir)==='lc9-ux-evidence'&&!dir.startsWith(source+path.sep),'Separate evidence directory required');
@@ -159,17 +160,24 @@ try{
     for(const row of summaries){
      const binding=sqlOne(db,'SELECT * FROM lc9_shift_unit WHERE id=?',[row.source.id]);assert(binding&&binding.unit_id===row.unit_id&&choice.units.some(u=>u.id===binding.unit_id));
      const members=sqlRows(db,"SELECT DISTINCT a.person_id FROM person_assignment a JOIN person p ON p.id=a.person_id JOIN lc9_work_regime r ON r.employment_id=a.id WHERE a.unit_id=? AND a.shift_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND p.archived=0 AND r.mode='shift'",[binding.unit_id,binding.shift_id,view.day,view.day]);
-     const memberIds=new Set(members.map(p=>p.person_id)),cells=collect('shift_matrix:'+binding.id),required=cells.filter(r=>r.target!==null);
+     const memberIds=new Set(members.map(p=>p.person_id)),cells=collect('shift_matrix:'+binding.id),required=cells.filter(r=>r.target!==null&&!['conflict','not_applicable'].includes(r.status));
      assert.equal(row.people,memberIds.size);assert(cells.every(r=>memberIds.has(r.person_id)&&r.unit_id===binding.unit_id&&r.route===null));
      assert.equal(row.required,required.length);assert.equal(row.met,required.filter(r=>r.actual!==null&&r.actual>=r.target).length);assert.equal(row.gaps,required.filter(r=>r.actual!==null&&r.actual<r.target).length);assert.equal(row.unconfirmed,required.filter(r=>r.actual===null).length);
      assert.equal(row.required,row.met+row.gaps+row.unconfirmed);
      for(const cell of cells){
       const target=sqlOne(db,"SELECT r.* FROM role_requirement r JOIN person_assignment a ON a.profession_id=r.profession_id WHERE a.person_id=? AND a.valid_from<=? AND coalesce(a.valid_to,'9999-12-31')>=? AND r.skill_id=? AND r.valid_from<=? AND coalesce(r.valid_to,'9999-12-31')>=?",[cell.person_id,view.day,view.day,cell.skill_id,view.day,view.day]);
-      assert.equal(cell.target,target?.required_level??null);
+      if(row.goal_basis==='monthly'){
+       const sheet=sqlOne(db,'SELECT * FROM competency_matrix WHERE id=?',[row.sheet_id]);assert(sheet&&sheet.state==='active'&&sheet.unit_id===row.unit_id);
+       assert(JSON.parse(sheet.roster_json).some(r=>r.person_id===cell.person_id));assert(JSON.parse(sheet.columns_json).some(c=>c.skill_id===cell.skill_id));
+       const explicit=sqlRows(db,"SELECT g.target_json FROM development_goal g JOIN development_plan p ON p.id=g.plan_id WHERE p.person_id=? AND g.skill_id=? AND p.state='active' AND g.state='open' AND p.start_on<=? AND g.due_on<=?",[cell.person_id,cell.skill_id,view.day,sheet.target_on]).map(x=>JSON.parse(x.target_json)).filter(x=>x.scale_id===sheet.scale_id&&[1,2,3,4].includes(x.target_level)).map(x=>x.target_level);
+       const levels=[...explicit,...(target?.scale_id===sheet.scale_id&&[1,2,3,4].includes(target.required_level)?[target.required_level]:[])];
+       assert.equal(cell.target,cell.applicability==='exclude'?null:levels.length?Math.max(...levels):null);
+      }else assert.equal(cell.target,target?.required_level??null);
       if(cell.actual!==null){
        const fact=sqlOne(db,"SELECT i.*,s.standard_revision_id,s.assessed_at FROM assessment_item i JOIN assessment_session s ON s.id=i.session_id WHERE s.person_id=? AND i.skill_id=? AND s.state='confirmed' AND substr(s.assessed_at,1,10)<=? ORDER BY s.assessed_at DESC,coalesce(s.recorded_at,'') DESC,s.id DESC LIMIT 1",[cell.person_id,cell.skill_id,view.day]);
        assert(fact);assert.equal(cell.actual,fact.level);assert.equal(fact.observation_state,'rated');assert(!fact.valid_until||fact.valid_until>=view.day);
-       if(target)assert.equal(fact.scale_id,target.scale_id);
+       if(row.goal_basis==='monthly')assert.equal(fact.scale_id,sqlOne(db,'SELECT scale_id FROM competency_matrix WHERE id=?',[row.sheet_id]).scale_id);
+       else if(target)assert.equal(fact.scale_id,target.scale_id);
       }
      }
      const outside=choice.units.find(u=>u.id!==binding.unit_id);
@@ -441,6 +449,9 @@ try{
  assert.deepEqual(store.qualityDetail(...engineeringTrainer.args,'audit',initialId),initial);assert.deepEqual(store.qualityDetail(...engineeringTrainer.args,'audit',laterId),subsequent);
  summary.ux7_repeat_chain={checks:chainChecks,distinctNegativeFacts:facts,addedSyntheticObservation:addedObservation,addedOnSeparateAssignment:addedObservation?separateAssignment:null};
  await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
+ summary.ux15=await inspectUx15Nonzero({store,auth,readFacts,visual,dir});
+ await fs.writeFile(reportPath,JSON.stringify(summary,null,2)+'\n');
+ await fs.writeFile(path.join(dir,'ux15-nonzero-readback.json'),JSON.stringify(summary.ux15,null,2)+'\n');
  console.log('LC9_UX1_ANNUAL_FOUR_WIDTHS_LAYOUT_OK',cases.length,60);
 }finally{
  if(visual)await visual.close();
