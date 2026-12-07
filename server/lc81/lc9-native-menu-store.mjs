@@ -2,7 +2,7 @@
 // mutation or schema migration. Version zero is the shipped default.
 import {one,rows} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
-import {LC9_NATIVE_MENUS,LC9_NATIVE_MENU_GROUPS,nativeMenuDefinition,validNativeMenu} from './lc9-navigation.mjs';
+import {LC9_NATIVE_MENUS,LC9_NATIVE_MENU_GROUPS,nativeMenuDefinition,validNativeMenu,nativeScopedMenuEntries} from './lc9-navigation.mjs';
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const prefix='lc9.native.menu:';
@@ -29,7 +29,7 @@ function history(db,code){
  return rows(db,'SELECT value FROM lc81_meta WHERE substr(key,1,?)=? ORDER BY CAST(substr(key,?) AS INTEGER) DESC LIMIT 50',[p.length,p,p.length+1]).map(r=>decode(code,r));
 }
 export function nativeMenuCatalog(db,presets){
- return {groups:LC9_NATIVE_MENU_GROUPS,roles:presets.filter(p=>ready(presets,p.code)).map(p=>({code:p.code,title:p.name,...current(db,p.code),history:history(db,p.code)}))};
+ return {groups:LC9_NATIVE_MENU_GROUPS,roles:presets.filter(p=>ready(presets,p.code)).map(p=>({code:p.code,title:p.name,...current(db,p.code),scoped_entries:nativeScopedMenuEntries(p.code),history:history(db,p.code)}))};
 }
 export function publishNativeMenu(db,c,presets,f,journal){
  must(exact(f,['code','expected_version','items','restore_version','note','confirmed'])&&typeof f.code==='string'&&Number.isSafeInteger(f.expected_version)&&f.expected_version>=0&&typeof f.note==='string'&&f.note.trim().length>0&&f.note.length<=500&&f.confirmed===true,400,'Подтвердите публикацию меню и основание');

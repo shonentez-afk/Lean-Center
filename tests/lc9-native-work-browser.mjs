@@ -2025,6 +2025,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       const openPage=async route=>{await showNav();const action=nav.locator('[data-action="'+route+'"]');await openSection(action);await action.click()};
       const openReport=wait(page,'center/view','GET',{kind:'analytics.read'});await openPage('analytics.read');await checked(await openReport);await ready(page);
       const load=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
+      const periodChart=content.locator('[data-lc9-period-analytics]');await periodChart.waitFor();
+      await periodChart.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux13-period-'+tag+'.png'),animations:'disabled'});
+      const pbar=periodChart.locator('[data-period-evidence]').first();if(await pbar.count()){const section=await pbar.getAttribute('data-period-evidence'),count=Number(await pbar.getAttribute('data-count'));const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{section}),pbar.click()]);const e=await checked(r);assert.equal(e.total,count);await content.locator('[data-period-evidence-list="'+section+'"]').waitFor();await ready(page)}
       const model=analysis.audit_insights;assert(model);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
       const versionTabs=content.locator('[data-ux-audit-analytics] button[data-version]');
       assert.deepEqual(await versionTabs.evaluateAll(xs=>xs.map(n=>[n.dataset.version,n.textContent.trim()])),model.groups.map(v=>[v.version_id,(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version]));
@@ -2070,7 +2073,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        const model=finances.roi_insights;if(finances.currencies!==null)assert(model,'Authorized money report must not lose the projection');
        if(model){
         for(const v of finances.currencies){const group=model.confirmed.find(x=>x.currency===v.currency);assert(group);assert.equal(group.money.net_minor,v.net);assert.equal(group.money.cost_minor,v.recurring+v.investment);assert.equal(group.money.gross_minor,v.gross)}
-        for(const q of [model.confirmed[0],model.forecast?.[0],model.drafts[0],model.timeline?.[0],model.units?.[0],model.causes[0]].filter(Boolean)){
+        for(const key of ['confirmed','forecast','pending_calculations','drafts'])assert.equal(await content.locator('[data-roi-group="'+key+'"]').count(),1);
+        for(const q of [model.confirmed[0],model.forecast?.[0],model.pending_calculations?.[0],model.drafts[0],model.timeline?.[0],model.units?.[0],model.causes[0]].filter(Boolean)){
          const b=content.locator('[data-ux-insight-id="'+q.id+'"]');assert.equal(await b.getAttribute('data-count'),String(q.count));
          const [r]=await Promise.all([wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);
          if(q.money){assert.deepEqual(e.money,q.money);if(e.total<=50)assert.equal(e.items.reduce((n,x)=>n+x.amount_minor,0),q.money.net_minor)}
@@ -2090,6 +2094,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        report.analytics.push({profile:x.profile,width,mode:'roi',availability:model?'available':'restricted',currencies:model?.confirmed.length??null});await save();
       }
       assert.deepEqual(errors,[]);
+     }
+     if(x.profile==='CHIEF_ENGINEER'&&u.workspace_actions.includes('analytics.read')){
+      if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+      const link=nav.locator('[data-action="analytics.read"]');await openSection(link);const [rr]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);await checked(rr);await ready(page);
+      const chart=content.locator('[data-lc9-period-analytics]');await chart.waitFor();assert((await chart.innerText()).toLowerCase().includes('главного инженера'));assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux13-engineering-'+tag+'.png'),animations:'disabled'});
      }
      // Compact inbox uses the same annual account and actual protected feed.
      // Screens and tests are independent of dashboard/MP visual acceptance.

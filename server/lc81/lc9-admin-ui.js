@@ -115,7 +115,7 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   let catalog=await api('lc9/native-menu'),mobile=false,drag=null;
   const root=el('div'),out=el('div'),actual=el('div');
   const picker=select('native_menu_code','Штатная роль',catalog.roles.map(r=>[r.code,r.title]));
-  const label=k=>actionTitle(k)||k,placeNames={main:'В левом меню',more:'В «Ещё»',hidden:'Не показывать'};
+  const label=k=>catalog.roles.find(r=>r.code===picker.querySelector('select').value)?.scoped_entries?.find(x=>x.action===k)?.label||actionTitle(k)||k,placeNames={main:'В левом меню',more:'В «Ещё»',hidden:'Не показывать'};
   const preview=(items,phone)=>{
    const n=el('div',undefined,'lc81-template-preview');n.dataset.preview=phone?'mobile':'desktop';n.style.maxWidth=phone?'320px':'100%';
    n.append(el('strong',phone?'Меню телефона':'Lean Center · ПК'));
@@ -128,7 +128,7 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
   };
   function edit(code){
    const role=catalog.roles.find(x=>x.code===code);if(!role){out.replaceChildren();return}
-   const menu=role.items.map(x=>({...x})),rows=el('div'),visual=el('div'),marker=input('native_menu_order','Порядок','hidden',false),field=marker.querySelector('input');
+   const menu=[...role.items.map(x=>({...x})),...(role.scoped_entries||[]).filter(x=>!role.items.some(y=>y.action===x.action)).map(({action,group,place})=>({action,group,place}))],rows=el('div'),visual=el('div'),marker=input('native_menu_order','Порядок','hidden',false),field=marker.querySelector('input');
    field.value=JSON.stringify(menu);
    const sync=()=>{field.value=JSON.stringify(menu);field.dispatchEvent(new Event('input',{bubbles:true}));refresh()};
    const move=(a,b)=>{if(a===null||a===b||b<0||b>=menu.length)return;menu.splice(b,0,menu.splice(a,1)[0]);draw();sync()};
@@ -160,7 +160,7 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
     dialog(restore,'Восстановление версии '+v.version,role.title,[],'Опубликовать восстановление',async rf=>{verified(rf);await update({...base(),items:null,restore_version:v.version,note:value(rf,'note'),confirmed:true});rf.lcResetForm?.()});
    })])),restore);
    const modes=el('div',undefined,'row');modes.append(button('ПК',()=>{mobile=false;visual.replaceChildren(preview(menu,mobile))}),button('Телефон',()=>{mobile=true;visual.replaceChildren(preview(menu,mobile))}));
-   const split=el('div',undefined,'lc81-template-layout');split.append(f,panel('Предпросмотр штатной раскладки',modes,visual,el('p','Это настройки профиля. Фактические пункты зависят от действующих полномочий сотрудника.','muted')));
+   const split=el('div',undefined,'lc81-template-layout');split.append(f,panel('Предпросмотр штатной раскладки',modes,visual,el('p','Это настройки профиля. Узкие разделы доступны только назначенному действующему кабинету; в редакторе старой версии они добавляются как скрытые. Публикация изменяет раскладку, а не права.','muted')));
    out.replaceChildren(panel(role.title+' · версия '+role.version,split,history));draw();f.lcResetForm?.();refresh();
   }
   const who=select('person_id','Сотрудник',[['','— Выберите —'],...d.accounts.filter(x=>x.account?.state==='active').map(x=>[x.person_id,x.display_name+' · '+x.employee_code])]);
@@ -212,11 +212,19 @@ export function createAdminConsoleUI({api,button,panel,table,el,input,select,for
  async function journal(){
   const d=await api('lc9/admin-journal'),root=panel('Журнал администрирования',el('p','До 1000 последних административных событий. Для прежних записей без структурированных данных показан доступный факт и основание. Секреты, токены и рабочие записи не включаются.','muted')),out=el('div');
   const who=search('journal_person','Сотрудник'),actor=search('journal_actor','Инициатор'),action=search('journal_action','Действие'),unit=search('journal_unit','Подразделение'),from=input('journal_from','С','date',false),to=input('journal_to','По','date',false);
+  const fields=[who,actor,action,unit,from,to],filters=el('div',undefined,'lc9-journal-filters'),pageSize=50;let offset=0;
   function draw(){
    const a=from.querySelector('input').value,b=to.querySelector('input').value;
-   out.replaceChildren(table(['Дата','Инициатор','Сотрудник','Область','Действие','Было','Стало','Основание'],d.filter(r=>match([r.person],q(who))&&match([r.actor],q(actor))&&match([r.action],q(action))&&match([r.unit],q(unit))&&(!a||r.changed_at.slice(0,10)>=a)&&(!b||r.changed_at.slice(0,10)<=b)).map(r=>[r.changed_at,r.actor,r.person||'—',r.unit||'—',r.action,r.before?JSON.stringify(r.before):'—',r.after?JSON.stringify(r.after):'—',r.note||'—'])));
+   if(a&&b&&a>b){out.replaceChildren(el('p','Начало периода не может быть позже окончания.','lc81-notice'));return}
+   const records=d.filter(r=>match([r.person],q(who))&&match([r.actor],q(actor))&&match([r.action],q(action))&&match([r.unit],q(unit))&&(!a||r.changed_at.slice(0,10)>=a)&&(!b||r.changed_at.slice(0,10)<=b));
+   offset=Math.min(offset,Math.max(0,Math.floor((records.length-1)/pageSize)*pageSize));
+   const count=el('p','Найдено: '+records.length+' из '+d.length+' доступных событий.','muted');count.dataset.journalCount=String(records.length);
+   const pager=el('div',undefined,'row');if(records.length>pageSize){const prev=button('← Назад',()=>{offset-=pageSize;draw()}),next=button('Далее →',()=>{offset+=pageSize;draw()});prev.disabled=offset===0;next.disabled=offset+pageSize>=records.length;pager.append(prev,el('span',(offset+1)+'–'+Math.min(offset+pageSize,records.length)+' из '+records.length),next)}
+   const structured=v=>{if(!v)return '—';const details=el('details');details.append(el('summary','Смотреть значения'),el('pre',JSON.stringify(v,null,2)));return details};
+   out.replaceChildren(count,records.length?table(['Дата','Инициатор','Сотрудник','Область','Действие','Было','Стало','Основание'],records.slice(offset,offset+pageSize).map(r=>[r.changed_at,r.actor,r.person||'—',r.unit||'—',r.action,structured(r.before),structured(r.after),r.note||'—'])):el('p','Нет событий среди доступных записей по заданному фильтру.','muted'),pager);
   }
-  for(const f of [who,actor,action,unit,from,to])f.querySelector('input').addEventListener('input',draw);root.append(who,actor,action,unit,from,to,out);draw();return root;
+  for(const f of fields)f.querySelector('input').addEventListener('input',()=>{offset=0;draw()});
+  filters.append(...fields,button('Сбросить фильтры',()=>{for(const f of fields)f.querySelector('input').value='';offset=0;draw()}));root.append(filters,out);draw();return root;
  }
  return {overview,accounts,access,integrations,journal};
 }

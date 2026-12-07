@@ -1,7 +1,7 @@
 import {automaticPushLabel} from '../server/lc81/push-ui.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan,dashboardAssignments,nativeScopedViews} from '../server/lc81/lc9-navigation.mjs';
+import {LC9_PROFILES,composeLc9Navigation,LC9_NATIVE_PROFILES,LC9_NATIVE_MENUS,nativeMenuDefinition,validNativeMenu,nativeNavigationPlan,dashboardAssignments,nativeScopedViews,nativeScopedMenuEntries} from '../server/lc81/lc9-navigation.mjs';
 test('LC9 target profiles have distinct starts, no duplicated sections and no legacy workflow',()=>{
  assert.equal(Object.keys(LC9_PROFILES).length,14);
  for(const p of Object.values(LC9_PROFILES)){
@@ -236,4 +236,19 @@ test('UX-12 narrow work views are presentation-only, scoped to assigned live cab
   const v=nativeScopedViews(leader,{'lc9.leadership.read':{grant_id:'l',profile:'LC81_TWI_'+role,areas:['l']}});
   assert.deepEqual(v.map(x=>x.view),wanted);assert(v.every(x=>x.base==='lc9.leadership.read'&&x.place==='main'));
  }
+});
+
+test('UX-14 scoped menu extensions are validated, role-bound and preserve old publications',()=>{
+ const code='LC81_TWI_SHIFT_HEAD',base=nativeMenuDefinition(code),ext=nativeScopedMenuEntries(code);
+ const items=[...base,...ext.map(({action,group,place})=>({action,group,place:action.endsWith('.matrix')?'main':place}))];
+ assert.equal(validNativeMenu(code,base),true);assert.equal(validNativeMenu(code,items),true);
+ assert.equal(validNativeMenu(code,items.slice(0,-1)),false);
+ assert.equal(validNativeMenu(code,[...items.slice(0,-1),{action:'lc9.leadership.view.units',group:'Рабочие разделы',place:'main'}]),false);
+ const nav={start:'lc9.shift.read',menu:[{action:'lc9.shift.read',place:'main'}]},a={'lc9.shift.read':{grant_id:'s',profile:code,areas:['s']}};
+ assert.deepEqual(nativeScopedViews(nav,a,{[code]:base}),[]);
+ const views=nativeScopedViews(nav,a,{[code]:items});
+ assert.equal(views.length,ext.length);assert.equal(views.find(v=>v.view==='matrix').place,'main');assert.equal(views.filter(v=>v.place==='main').length,1);
+ assert.deepEqual(nativeScopedViews(nav,{}, {[code]:items}),[]);
+ assert.deepEqual(nativeScopedViews(nav,{'lc9.shift.read':{grant_id:'x',profile:'LC81_TWI_PRODUCTION_HEAD'}}, {[code]:items}),[]);
+ assert.equal(nativeScopedMenuEntries('LC81_TWI_TRAINEE').length,0);
 });

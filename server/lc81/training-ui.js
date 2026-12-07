@@ -307,7 +307,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
     const twi=el('details',undefined,'lc9-assigned-twi');twi.open=true;twi.append(el('summary','План TWI из СОП назначения'));show.append(twi);
     if(d.can_sop&&d.approved&&d.cap.stage){
      const status=el('div','Загрузка плана TWI…');twi.append(status);
-     const reload=()=>api('training/twi?id='+encodeURIComponent(id)).then(m=>{if(status.isConnected){status.replaceChildren();assignedTwiForm(status,m,d.standard.revision_id||d.standard.id||null)}}).catch(()=>{if(status.isConnected)status.replaceChildren(el('p','Не удалось открыть план TWI. Общая памятка не подставляется.','lc81-notice'),button('Повторить загрузку',reload));});
+     const reload=()=>api('training/twi?id='+encodeURIComponent(id)).then(m=>{if(status.isConnected){status.replaceChildren();assignedTwiForm(status,m,d.standard.revision_id)}}).catch(()=>{if(status.isConnected)status.replaceChildren(el('p','Не удалось открыть план TWI. Общая памятка не подставляется.','lc81-notice'),button('Повторить загрузку',reload));});
      lesson.append(show,sheet);setContent(host,lesson);void reload();
     }else{twi.append(el('p','План недоступен: проверьте назначение и редакцию СОП.','lc81-notice'));lesson.append(show,sheet);setContent(host,lesson);}
     if(d.can_record_lesson){

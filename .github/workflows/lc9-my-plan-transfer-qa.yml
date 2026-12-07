@@ -70,7 +70,7 @@ jobs:
           fi
           node tools/lc9-demo-readback.mjs "$demo"
           node tests/lc9-myplan-annual-check.mjs "$demo"
-          node --test tests/lc9-demo-matrix-materials.test.mjs
+          node --test tests/lc9-demo-matrix-materials.test.mjs tests/lc9-period-analytics.test.mjs
           node .github/qa/lc9-demo-approval-queues.mjs "$demo" "$demo/approval-qa-result.json"
           node .github/qa/lc9-demo-materials.mjs "$demo"
           node tests/lc9-ux-annual-layout.mjs "$demo" "$RUNNER_TEMP/lc9-ux-evidence"
@@ -83,6 +83,9 @@ jobs:
           path: |
             ${{ runner.temp }}/lc9-ux-evidence/*.png
             ${{ runner.temp }}/lc9-ux-evidence/ux-annual-layout.json
+            ${{ runner.temp }}/lc9-ux-evidence/ux12-scoped-competency-readback.json
+            ${{ runner.temp }}/lc9-ux-evidence/ux13-period-readback.json
+            ${{ runner.temp }}/lc9-ux-evidence/ux7f-trainer-watch-readback.json
           if-no-files-found: warn
           retention-days: 14
   browser-regression:

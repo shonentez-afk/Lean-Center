@@ -117,7 +117,9 @@ export function nativeMenuDefinition(code){
 }
 export function validNativeMenu(code,items){
  if(!Object.hasOwn(LC9_NATIVE_MENUS,code)||!Array.isArray(items))return false;
- const allowed=LC9_NATIVE_MENUS[code];
+ const base=LC9_NATIVE_MENUS[code],extension=nativeScopedMenuEntries(code).map(x=>x.action);
+ // Old layouts remain valid. New layouts enumerate all approved narrow entries.
+ const allowed=items.length===base.length?base:[...base,...extension];
  return items.length===allowed.length&&new Set(items.map(x=>x?.action)).size===allowed.length&&items.every(x=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===3&&['action','group','place'].every(k=>Object.hasOwn(x,k))&&allowed.includes(x.action)&&LC9_NATIVE_MENU_GROUPS.includes(x.group)&&['main','more','hidden'].includes(x.place))&&items.some(x=>x.place==='main')&&(code!=='LC81_TWI_ACCESS_ADMIN'||items.some(x=>x.action==='lc9.access.manage'&&x.place==='main'));
 }
 // Only use the native compact layout when all live grants are known. A
@@ -237,17 +239,28 @@ const leadershipViews=profile=>[
 // Preserve explicitly published layouts, including deliberate omissions.
 // The default missing business entries become views, and where a generic
 // entry is already visible the exact narrow view is reached from it.
+export function nativeScopedMenuEntries(profile){
+ const shift=profile==='LC81_TWI_SHIFT_HEAD',lead=['LC81_TWI_PRODUCTION_HEAD','LC81_TWI_PRODUCTION_DIRECTOR','LC81_TWI_COMMERCIAL_DIRECTOR'].includes(profile);
+ if(!shift&&!lead)return [];
+ const base=shift?'lc9.shift.read':'lc9.leadership.read';
+ return (shift?SHIFT_VIEWS:leadershipViews(profile)).map(([view,label])=>({action:base.replace('.read','.view.')+view,label,group:'Рабочие разделы',place:'hidden'}));
+}
 export function nativeScopedViews(nav,assignments,roleMenus={},menu=[]){
  if(!nav.menu?.length)return [];
  const base=nav.start;
  if(!['lc9.shift.read','lc9.leadership.read'].includes(base))return [];
  const selected=assignments[base];
- if(!selected?.grant_id||!selected.profile||Object.hasOwn(roleMenus,selected.profile))return [];
+ if(!selected?.grant_id||!selected.profile)return [];
+ const allowed=nativeScopedMenuEntries(selected.profile);
+ if(!allowed.length||allowed.some(x=>!x.action.startsWith(base.replace('.read','.view.'))))return [];
+ const published=Object.hasOwn(roleMenus,selected.profile)?roleMenus[selected.profile]:null;
+ if(published&&(!validNativeMenu(selected.profile,published)||!published.some(x=>allowed.some(a=>a.action===x.action))))return [];
  const layout=new Map([...nav.menu,...menu].map(x=>[x.action,x]));
  if(layout.get(base)?.place==='hidden')return [];
  const entries=base==='lc9.shift.read'?SHIFT_VIEWS:leadershipViews(selected.profile);
- return entries.map(([view,label,context])=>{
-  const action=base.replace('.read','.view.')+view,existing=context&&layout.get(context)?.place;
-  return {action,base,view,label,context:existing&&existing!=='hidden'?context:null,place:existing&&existing!=='hidden'?'hidden':'main'};
+ const views=entries.map(([view,label,context])=>{
+  const action=base.replace('.read','.view.')+view,existing=context&&layout.get(context)?.place,item=published?.find(x=>x.action===action);
+  return {action,base,view,label,context:existing&&existing!=='hidden'?context:null,place:item?.place??(existing&&existing!=='hidden'?'hidden':'main'),...(item?{group:item.group}:{})};
  });
+ return published?published.flatMap(x=>views.filter(v=>v.action===x.action)):views;
 }

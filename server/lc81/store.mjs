@@ -177,7 +177,17 @@ function sessionView(db,a,withWorkspace=true){
   const roleMenus=nativeMenusFor(db,grants.map(g=>g.code));
   const nav=nativeNavigationPlan({grants,available:workspace_actions,permissions:view.permissions,dashboardChoices:view.role_dashboards,shiftChoices,admin:view.admin,menu:lc9_menu,roleMenus});
   const settings=dashboardSettings(db,a.id),assignments=dashboardAssignments(nav.contexts,settings),scoped_views=nativeScopedViews(nav,assignments,roleMenus,lc9_menu||[]);
-  for(const x of scoped_views){workspace_actions.push(x.action);nav.menu.push({action:x.action,group:'Рабочие разделы',place:x.place});}
+  for(const x of scoped_views){
+   workspace_actions.push(x.action);
+   const item={action:x.action,group:x.group||'Рабочие разделы',place:x.place};
+   const published=roleMenus[assignments[x.base]?.profile],at=published?.findIndex(v=>v.action===x.action)??-1;
+   if(at<0){nav.menu.push(item);continue}
+   const previous=published.slice(0,at).reverse().find(v=>nav.menu.some(m=>m.action===v.action));
+   const next=published.slice(at+1).find(v=>nav.menu.some(m=>m.action===v.action));
+   if(previous)nav.menu.splice(nav.menu.findIndex(m=>m.action===previous.action)+1,0,item);
+   else if(next)nav.menu.splice(nav.menu.findIndex(m=>m.action===next.action),0,item);
+   else nav.menu.push(item);
+  }
   for(const context of nav.contexts)for(const x of scoped_views)if(context.start===x.base&&assignments[x.base]?.areas.includes(context.grant_id))context.actions.push(x.action);
   workspace_actions.sort();
   view.lc9_navigation={...nav,scoped_views,dashboard_settings:settings,dashboard_assignments:assignments};
