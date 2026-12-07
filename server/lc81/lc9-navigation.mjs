@@ -84,7 +84,7 @@ export const LC9_NATIVE_MENUS=Object.freeze(Object.fromEntries(Object.entries({
  EMPLOYEE:[...agenda,...sop,'person.read_basic','task.read','remarks.read'],
  TRAINEE:[...agenda,...sop],
  INSTRUCTOR:[...agenda,'person.read_basic',...sop,...authorRoutes,'instruction.view','task.read'],
- INTERNAL_TRAINER:['center.read',...agenda,'mentoring.view','person.read_directory','org.read','training.read','matrix.read','audit.read',...sop,'remarks.read','task.read','analytics.read',...authorRoutes],
+ INTERNAL_TRAINER:['center.read',...agenda,'mentoring.view','person.read_directory','org.read','training.read','matrix.read','audit.read',...sop,'remarks.read','task.read','analytics.read',...authorRoutes,'sop.approvals'],
  LINE_MANAGER:[...managerRoutes,'mentoring.view'],
  SHIFT_HEAD:['lc9.shift.read',...agenda,'person.read_directory','org.read','workplace.read','training.read','matrix.read',...sop,'task.read'],
  UNIT_HEAD:[...managerRoutes,'lc9.access.request','workplace.read'],
@@ -119,7 +119,8 @@ export function validNativeMenu(code,items){
  if(!Object.hasOwn(LC9_NATIVE_MENUS,code)||!Array.isArray(items))return false;
  const base=LC9_NATIVE_MENUS[code],extension=nativeScopedMenuEntries(code).map(x=>x.action);
  // Old layouts remain valid. New layouts enumerate all approved narrow entries.
- const allowed=items.length===base.length?base:[...base,...extension];
+ const legacyTrainer=code==='LC81_TWI_INTERNAL_TRAINER'&&items.length===base.length-1;
+ const allowed=legacyTrainer?base.filter(x=>x!=='sop.approvals'):items.length===base.length?base:[...base,...extension];
  return items.length===allowed.length&&new Set(items.map(x=>x?.action)).size===allowed.length&&items.every(x=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===3&&['action','group','place'].every(k=>Object.hasOwn(x,k))&&allowed.includes(x.action)&&LC9_NATIVE_MENU_GROUPS.includes(x.group)&&(['main','more','hidden'].includes(x.place)||extension.includes(x.action)&&x.place==='auto'))&&items.some(x=>x.place==='main')&&(code!=='LC81_TWI_ACCESS_ADMIN'||items.some(x=>x.action==='lc9.access.manage'&&x.place==='main'));
 }
 // Only use the native compact layout when all live grants are known. A
@@ -131,8 +132,8 @@ function nativeDefaultMenu(known,grants,available,admin,learnerOnly,roleMenus,pe
  const effectiveCodes=learnerOnly?['LC81_TWI_TRAINEE']:ordered,allowed=new Set(available),primary=new Map(),rank={hidden:0,more:1,main:2};
  for(const code of effectiveCodes){
   const customized=Object.hasOwn(roleMenus,code)&&validNativeMenu(code,roleMenus[code]);
-  const entries=customized?roleMenus[code]:nativeMenuDefinition(code).map(x=>({...x,group:learnerOnly?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы'}));
-  if(!customized&&code==='LC81_TWI_INTERNAL_TRAINER'&&allowed.has('sop.approvals'))entries.push({action:'sop.approvals',group:'Рабочие разделы',place:'main'});
+  const entries=customized?roleMenus[code].map(x=>({...x})):nativeMenuDefinition(code).map(x=>({...x,group:learnerOnly?'Ежедневная работа':code==='LC81_TWI_ACCESS_ADMIN'?'Администрирование':'Рабочие разделы'}));
+  if(code==='LC81_TWI_INTERNAL_TRAINER'&&allowed.has('sop.approvals')&&!entries.some(x=>x.action==='sop.approvals'))entries.push({action:'sop.approvals',group:'Рабочие разделы',place:'main'});
   if(!customized&&code==='LC81_TWI_INSTRUCTOR'&&permissions.includes('task.create')){
    const task=entries.find(x=>x.action==='task.read');if(task)task.place='main';
   }

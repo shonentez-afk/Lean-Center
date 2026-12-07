@@ -586,6 +586,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   const help=el('p','Красная рамка — разрыв или цель без факта; не является назначением обучения. — нет оценки / сопоставимого факта; Н/П — не применяется. Допуск проверяется отдельно.','muted');
   const out=el('div',undefined,'lc9-matrix-legend-block');out.append(legend,help);return out;
  }
+ const scopedCivil=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)?v.split('-').reverse().join('.'):v??'—';
  async function scopedMatrixPanel(host,kind='self',grantId=null,onBack=null,id=null){
   if(!discard())return;
   const query=new URLSearchParams({kind,...(grantId?{grant_id:grantId}:{}),...(id?{id}:{})}),d=await api('matrix/scoped?'+query),title=kind==='self'?'Мои месячные матрицы':'Месячные матрицы моей смены';
@@ -594,12 +595,12 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   else if(onBack)n.append(button('← Назад',onBack));
   if(!id){n.append(d.items.length?table(['Подразделение','Месяц','Версия','Состояние',''],d.items.map(r=>[r.unit,r.month,'v'+r.version+(r.correction?' · корректировка':''),r.state==='active'?'Действует':'Архив',button('Открыть разрешённый лист',()=>scopedMatrixPanel(host,kind,grantId,onBack,r.id))])):el('p','Нет подтверждённых листов с доступными строками.','muted'),el('p','Показано до '+d.limit+' последних доступных версий.','muted'));setContent(host,n);return}
   const total=(x,k)=>x[k+'Count']?x[k]:'—';
-  n.append(el('p',d.unit+' · '+d.month+' · v'+d.version+' · факт '+d.day+(d.closed_on?' · закрыто '+d.closed_on:'')+(d.correction?' · архивная корректировка':'')));
+  n.append(el('p',d.unit+' · '+d.month+' · v'+d.version+' · факт '+scopedCivil(d.day)+(d.closed_on?' · закрыто '+scopedCivil(d.closed_on):'')+(d.correction?' · архивная корректировка':'')));
   const keys=['base','actual','target','need'];
   const lines=d.roster.map((p,i)=>[i+1,el('span',p.name+(p.instructor?' · И':''),p.instructor?'lc9-matrix-instructor':''),p.position,...d.cells[i].map(x=>{const c=el('div',x.applicability==='exclude'?'Н/П':(x.actual??'—')+(x.target_level!==null?' / '+x.target_level:'')+(x.applicability==='conflict'?' ⚠':''),'lc81-matrix-cell');if(x.actual!==null)c.dataset.level=String(x.actual);c.title=x.reason+' · '+(x.admission||'Нет решения о допуске');return c}),...keys.map(k=>total(d.byPerson[i],k))]);
-  const footer=[['Состояние · '+d.base_on,'base'],['Фактическое состояние · '+d.day,'actual'],['Целевое состояние · '+d.target_on,'target'],['Потребности процесса','need']];
+  const footer=[['Состояние · '+scopedCivil(d.base_on),'base'],['Фактическое состояние · '+scopedCivil(d.day),'actual'],['Целевое состояние · '+scopedCivil(d.target_on),'target'],['Потребности процесса','need']];
   for(const [label,k] of footer)lines.push(['',label,'',...d.bySkill.map(x=>total(x,k)),...keys.map(v=>v===k?total(d.totals,k):'')]);
-  const sheet=table(['№','ФИО','Должность',...d.columns.map(c=>c.title),d.base_on+' · исходный',d.day+' · факт',d.target_on+' · цель','Потребности сотрудника'],lines,{wide:true});
+  const sheet=table(['№','ФИО','Должность',...d.columns.map(c=>c.title),scopedCivil(d.base_on)+' · исходный',scopedCivil(d.day)+' · факт',scopedCivil(d.target_on)+' · цель','Потребности сотрудника'],lines,{wide:true});
   sheet.classList.add('lc9-full-matrix');sheet.dataset.matrixSheet='scoped';corporateMatrixStyle(sheet,d);const axes=bindMatrixAxes(sheet,d);n.append(corporateMatrixHeader(d,d.shift_label||(kind==='self'?'Личный разрез':'Своя смена')),sheet,axes,corporateMatrixLegend(d),el('p','И — инструктор. Факт / цель · Н/П — исключено по правилу · ⚠ — конфликт применимости. Целей без факта: '+d.totals.unknown+' · Исключено: '+(d.totals.excluded??0)+' · Конфликтов: '+(d.totals.applicabilityConflicts??0),'muted'),panel('Расшифровка ячеек',table(['Сотрудник','Компетенция','Факт','Цель','Основание','Допуск'],d.roster.flatMap((p,i)=>d.columns.map((c,j)=>{const x=d.cells[i][j];return [p.name,c.title,x.applicability==='exclude'?'Н/П':x.actual??'—',x.target_level??'—',x.reason||'Сопоставимая оценка',x.admission||'—']})))));
   if(d.export_token)n.append(button('Скачать разрешённый разрез XLSX',()=>downloadForm('matrix_scoped',{scope_kind:kind,grant_id:grantId,id,token:d.export_token})));
   setContent(host,n);

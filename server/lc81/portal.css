@@ -710,3 +710,24 @@ dialog.lc82-compact::backdrop{background:transparent}
  :is([data-scoped-competency-summary],[data-shift-coverage]) td:first-child{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 }
 :is([data-scoped-competency-evidence], [data-ux-shift]) .lc81-wide-table{min-width:0;max-width:100%;width:100%;overflow:auto}
+
+/* Scoped shift summary only: keep the frozen name column and header. */
+.lc9-shift-worksheet{--lc9-shift-name:172px;max-height:62vh;overflow:auto;isolation:isolate}
+.lc9-shift-worksheet table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;table-layout:auto}
+.lc9-shift-worksheet :is(th,td){box-sizing:border-box;min-width:112px;max-width:176px;padding:5px 7px;white-space:normal;overflow-wrap:anywhere;vertical-align:top;background:var(--surface,#fff);border-bottom:1px solid var(--line);border-right:1px solid var(--line)}
+.lc9-shift-worksheet thead th{position:sticky;top:0;z-index:3;background:var(--surface-alt,#f3f4f6)}
+.lc9-shift-worksheet :is(th,td):first-child{position:sticky;left:0;z-index:2;min-width:var(--lc9-shift-name);width:var(--lc9-shift-name);max-width:var(--lc9-shift-name);font-weight:600;box-shadow:1px 0 0 var(--line)}
+.lc9-shift-worksheet thead th:first-child{z-index:4}
+.lc9-shift-worksheet [data-shift-cell] p{margin:2px 0;font-size:.85em}
+.lc9-shift-matrix-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.lc9-shift-matrix-summary>.panel{padding:8px;min-width:0;overflow-wrap:anywhere;margin:0}
+.lc9-shift-matrix-summary h2{font-size:.84em;margin:0 0 4px;line-height:1.2}
+.lc9-shift-date{white-space:nowrap;overflow-wrap:normal;word-break:normal;font-variant-numeric:tabular-nums}
+.lc9-shift-date-clock{display:inline-block}
+@media(max-width:768px){
+ .lc9-shift-worksheet{--lc9-shift-name:118px;font-size:.84em}
+ .lc9-shift-worksheet :is(th,td){padding:4px 5px}
+ .lc9-shift-worksheet::before{display:none}
+ .lc9-shift-matrix-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .lc9-shift-date-clock{display:block}
+}

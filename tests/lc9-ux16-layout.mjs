@@ -16,7 +16,7 @@ const coverageValues=['ДЕМО-СОП-023 · Сверка макета изде
 const summaryHeaders=['Смена','Подразделение','Основание','В листе','Целей','Достигнуто','Дефицит','Без оценки','Конфликт','Н/П','Источник'];
 const summaryValues=['Смена А','Производственный цех','Утверждённый лист · v1',12,2,0,1,1,0,0,null];
 const detail=table(['Сотрудник','Компетенция','Факт','Цель / требование','Допуск','Состояние','Основание'],['Сотрудник контрольной смены','Длинное название операции',2,3,'Действующий допуск','Есть дефицит','Утверждённый лист'],true);
-const shiftDetail=table(['Сотрудник','Должность',...Array.from({length:7},(_,i)=>'Длинное название операции '+i)],['Сотрудник','Оператор',...Array(7).fill('2 / 3')],true);
+const shiftDetail=table(['Сотрудник','Должность',...Array.from({length:7},(_,i)=>'Длинное название операции '+i)],['Сотрудник','Оператор',...Array(7).fill('2 / 3')],true).replace('lc81-wide-table','lc81-wide-table lc9-shift-worksheet');
 const role=content=>'<div class="exec-dash compact-dash lc9-ux-dash" data-scoped-work-view="shifts"><section class="exec-hero"><h2>Закреплённые смены</h2></section><div><section class="lc9-ux-dashboard-content"><div class="compact-bottom"><section class="dash-panel"><div class="dash-panel-head"><h2>Квалификационное покрытие и резерв</h2><p>Только зарегистрированные минимумы покрытия для точной смены.</p></div><div class="dash-track">1</div></section><button class="primary">Управление подчинёнными и замещением</button></div><div>'+content+'</div><div></div></section></div></div>';
 const cases=[
  ['coverage',role('<section class="panel" data-scoped-competency-summary="shift_coverage">'+table(coverageHeaders,coverageValues)+'</section>')],
@@ -36,6 +36,15 @@ try{
     assert(r.labels,name+' labels '+width);
     if(r.wide){assert(['auto','scroll'].includes(r.overflow));if(width<=390)assert(r.scroll>r.client,'wide table must retain internal scrolling')}
     else if(width<=1024){assert.equal(r.mode,'grid');assert(r.scroll<=r.client+2,name+' internal summary overflow '+width)}
+   }
+   if(name==='shift'){
+    const geometry=await page.locator('.lc9-shift-worksheet').evaluate(w=>{
+     const row=w.querySelector('tbody tr'),first=row.cells[0],last=row.cells[row.cells.length-1],left=first.getBoundingClientRect().left;
+     w.scrollLeft=w.scrollWidth;const end=w.getBoundingClientRect(),r=last.getBoundingClientRect();
+     const g={sticky:getComputedStyle(first).position,delta:Math.abs(first.getBoundingClientRect().left-left),scroll:w.scrollLeft,lastVisible:r.right<=end.right+2&&r.left>=first.getBoundingClientRect().right-2};
+     w.scrollLeft=0;return g;
+    });
+    assert.equal(geometry.sticky,'sticky');if(width<=390){assert(geometry.scroll>0);assert(geometry.delta<=2);assert(geometry.lastVisible,JSON.stringify(geometry))}
    }
    const action=page.getByRole('button',{name:'Открыть источник',exact:true});
    if(await action.count()){await action.evaluate(n=>n.addEventListener('click',()=>n.dataset.clicked='yes'));await action.click();assert.equal(await action.getAttribute('data-clicked'),'yes')}

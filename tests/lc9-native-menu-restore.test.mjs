@@ -23,3 +23,21 @@ test('UX-16 restore the shipped dynamic layout, including after an older restore
   assert(write(null,0).default_layout);assert.deepEqual(visible(),initial);assert.equal(journal.length,6);
  }finally{db.close()}
 });
+
+test('UX final trainer legacy menu edit and restore expose approval without rewriting history',async()=>{
+ const {SQL}=await pilotSql(),db=new SQL.Database();
+ try{
+  db.run('CREATE TABLE lc81_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
+  const code='LC81_TWI_INTERNAL_TRAINER',presets=[{code,name:'Внутренний тренер',status:'ready'}],c={at:'2026-12-07T05:00:00Z'},journal=[];
+  const base=nativeMenuDefinition(code),legacy=base.filter(x=>x.action!=='sop.approvals');
+  const read=()=>nativeMenuCatalog(db,presets).roles[0];
+  const write=(items,restore_version=null)=>publishNativeMenu(db,c,presets,{code,expected_version:read().version,items,restore_version,note:'QA UX final',confirmed:true},(before,after)=>journal.push([before,after]));
+  const first=write(legacy);assert.equal(first.version,1);assert.deepEqual(first.items,base);
+  assert.deepEqual(first.history[0].items,legacy);assert.deepEqual(nativeMenusFor(db,[code])[code],legacy);
+  const hidden=read().items.map(x=>x.action==='sop.approvals'?{...x,place:'hidden'}:x);
+  assert.equal(write(hidden).items.find(x=>x.action==='sop.approvals').place,'hidden');
+  assert.equal(write(null,1).items.find(x=>x.action==='sop.approvals').place,'main');
+  assert.deepEqual(read().history.find(x=>x.version===1).items,legacy);
+  assert(write(null,0).default_layout);assert.deepEqual(nativeMenusFor(db,[code]),{});assert.equal(journal.length,4);
+ }finally{db.close()}
+});

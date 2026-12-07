@@ -2543,6 +2543,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const d=await go('lc9.shift.view.matrix','lc9/shift-workspace',{grant_id:grantId});assert.equal(d.scope.grant_id,grantId);
     const block=content.locator('[data-shift-matrix-basis="monthly"]');await block.waitFor();
     for(const k of ['required','met','gaps','unconfirmed','conflicts','excluded'])assert.equal(await block.locator('[data-shift-matrix-metric="'+k+'"]').getAttribute('data-value'),String(matrix[k]));
+    const sheet=content.locator('[data-shift-matrix-table]');await sheet.waitFor();
+    assert.equal(await sheet.locator('tbody tr').count(),d.matrix.people.items.length);
+    assert.deepEqual(await sheet.locator('tbody tr td:first-child').allTextContents(),d.matrix.people.items.map(p=>p.display_name));
+    const cells=await sheet.locator('[data-shift-cell]').evaluateAll(ns=>ns.map(n=>[n.dataset.shiftCell,n.dataset.actual,n.dataset.target,n.dataset.state]));
+    assert.deepEqual(cells,d.matrix.people.items.flatMap((p,i)=>d.matrix.skills.items.map((skill,j)=>{const c=d.matrix.cells[i][j];return [p.id+':'+skill.id,String(c.actual??''),String(c.target??''),c.state]})));
+    assert((await content.innerText()).includes('Срез на '+d.day.split('-').reverse().join('.')));
+    const geometry=await sheet.evaluate(w=>{
+     const row=w.querySelector('tbody tr'),first=row.cells[0],last=row.cells[row.cells.length-1],left=first.getBoundingClientRect().left;
+     w.scrollLeft=w.scrollWidth;const end=w.getBoundingClientRect(),r=last.getBoundingClientRect();
+     return {sticky:getComputedStyle(first).position,delta:Math.abs(first.getBoundingClientRect().left-left),scroll:w.scrollLeft,lastVisible:r.right<=end.right+2&&r.left>=first.getBoundingClientRect().right-2};
+    });
+    assert.equal(geometry.sticky,'sticky');
+    if(geometry.scroll>0){assert(geometry.delta<=2,JSON.stringify(geometry));assert(geometry.lastVisible,JSON.stringify(geometry));await sheet.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux17-shift-matrix-right-'+phase+'-'+width+'.png'),animations:'disabled'})}
+    await sheet.evaluate(w=>{w.scrollLeft=0});await sheet.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux17-shift-matrix-left-'+phase+'-'+width+'.png'),animations:'disabled'});
     await block.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux16-shift-matrix-'+phase+'-'+width+'.png'),animations:'disabled'});
     const panel=content.locator('[data-shift-coverage]'),row=panel.locator('tbody tr').filter({has:page.locator('[data-coverage-key="'+coverage.key+'"]')});
     for(const k of ['minimum','qualified','qualification_shortfall','qualification_reserve'])assert.equal(await row.locator('[data-coverage-metric="'+k+'"]').getAttribute('data-value'),String(coverage[k]));

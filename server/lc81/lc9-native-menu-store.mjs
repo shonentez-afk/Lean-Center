@@ -27,7 +27,13 @@ function usesDefault(db,code,v){
  }
  return v.version===0;
 }
-function presentation(db,code,v){const default_layout=usesDefault(db,code,v);return {default_layout,scoped_entries:nativeScopedMenuEntries(code,{defaultLayout:default_layout})}}
+function presentation(db,code,v){
+ const default_layout=usesDefault(db,code,v);
+ // The old trainer catalogue could not configure approval. Expose its
+ // previous automatic item in the editor without rewriting stored history.
+ const items=code==='LC81_TWI_INTERNAL_TRAINER'&&!v.items.some(x=>x.action==='sop.approvals')?[...v.items,nativeMenuDefinition(code).find(x=>x.action==='sop.approvals')]:v.items;
+ return {items,default_layout,scoped_entries:nativeScopedMenuEntries(code,{defaultLayout:default_layout})};
+}
 export function nativeMenusFor(db,codes){
  const out={};
  for(const code of new Set(codes))if(Object.hasOwn(LC9_NATIVE_MENUS,code)){

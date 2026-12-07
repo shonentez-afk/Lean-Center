@@ -254,3 +254,18 @@ test('UX-14 scoped menu extensions are validated, role-bound and preserve old pu
  const auto=[...base,...nativeScopedMenuEntries(code,{defaultLayout:true}).map(({action,group,place})=>({action,group,place}))];
  assert(validNativeMenu(code,auto));assert.deepEqual(nativeScopedViews(nav,a,{[code]:auto}).map(({action,place})=>({action,place})),nativeScopedViews(nav,a).map(({action,place})=>({action,place})));
 });
+
+test('UX final trainer approval is configurable, legacy menus keep previously automatic route, no permission change',()=>{
+ const code='LC81_TWI_INTERNAL_TRAINER',base=nativeMenuDefinition(code),legacy=base.filter(x=>x.action!=='sop.approvals');
+ assert(validNativeMenu(code,base));assert(validNativeMenu(code,legacy));
+ assert(!validNativeMenu(code,base.filter(x=>x.action!=='audit.read')));
+ const hidden=base.map(x=>x.action==='sop.approvals'?{...x,place:'hidden'}:x);
+ const available=base.map(x=>x.action),grants=[grant('INTERNAL_TRAINER','unit_tree')];
+ const get=(items,allowed=available)=>nativeNavigationPlan({grants,available:allowed,roleMenus:items?{[code]:items}:{}});
+ for(const items of [null,legacy,base])assert.equal(get(items).menu.filter(x=>x.action==='sop.approvals'&&x.place==='main').length,1);
+ assert.equal(get(hidden).menu.find(x=>x.action==='sop.approvals').place,'hidden');
+ assert(!get(base,available.filter(x=>x!=='sop.approvals')).menu.some(x=>x.action==='sop.approvals'));
+ const combined=nativeNavigationPlan({grants:[...grants,grant('SOP_AUTHOR')],available,roleMenus:{[code]:legacy}});
+ assert.equal(combined.menu.filter(x=>x.action==='sop.approvals'&&x.place==='main').length,1);
+ assert.deepEqual(legacy,base.filter(x=>x.action!=='sop.approvals'),'Legacy input must not be mutated');
+});
