@@ -229,7 +229,15 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      const response=wait(page,'quality/planned-audit','GET',{id});await row.getByRole('button',{name:'Провести аудит',exact:true}).click();const actual=await checked(await response);
      const lesson=content.locator('[data-audit-lesson="'+opened.lesson.id+'"][data-audit-session="'+packet.audit.session_id+'"]');await lesson.waitFor({state:'visible'});await ready(page);
      assert.deepEqual(actual.lesson,opened.lesson);assert.equal(actual.plan.id,id);assert.deepEqual(actual.draft,opened.draft);assert.equal(await content.locator('[name="session_id"],[name="lesson_id"]').count(),0);assert.equal(await lesson.count(),1);
-     await captureReleaseCard(page,content.getByRole('heading',{name:spec.heading,exact:true}).locator('xpath=..'),evidenceDir,'audit-bound-registry-'+page.viewportSize().width);
+     // The registry heading remains visible when its nested editor opens.
+     // Anchor the capture to the exact lesson/session card, not the heading.
+     const auditFormRoot=lesson.locator('xpath=..');
+     assert.equal(await auditFormRoot.count(),1);
+     assert.equal(await auditFormRoot.getByRole('heading',{name:spec.heading,exact:true}).count(),1);
+     assert.equal(await auditFormRoot.locator('fieldset[data-lc95-audit-question]').count(),20);
+     assert.equal(await auditFormRoot.locator('[name="observed_on"]').count(),1);
+     assert.equal(await auditFormRoot.locator('[name="session_id"],[name="lesson_id"]').count(),0);
+     await captureReleaseCard(page,auditFormRoot,evidenceDir,'audit-bound-registry-'+page.viewportSize().width);
      console.log('LC9_L1_SAME_LESSON_FROM_REGISTRY_AND_MYPLAN_OK');
     }
     assert.deepEqual(errors,[]);return null
