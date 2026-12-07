@@ -1421,8 +1421,8 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   setContent(host,n);
  }
  function qualityPanel(page,items,user){
-  const titles={'development.read':'Планы развития','audit.read':user.lc9?'Аудит первого уровня':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':'Задачи','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
-  const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create','Поставить задачу',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
+  const titles={'development.read':'Планы развития','audit.read':user.lc9?'Аудит первого уровня':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':user.lc9?'Задачи':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
+  const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create',user.lc9?'Поставить задачу':'Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
   const [permission,label,fn]=specs[page];if(user.person_id&&user.permissions.includes(permission))n.append(button(label,fn,'primary'));
   if(page==='audit.read'){
    n.append(el('p','Единая рабочая форма: 20 вопросов, четыре этапа TWI. Аудит проводится из назначенного события.'));
