@@ -1,4 +1,4 @@
-import {mountSopSheet} from './sop-sheet-ui.js';
+import {mountSopSheet,renderTwiPlan} from './sop-sheet-ui.js';
 // Protected forms and corporate fact tables. All authority, status, scores and
 // actor identities are determined by the server.
 // The detailed list remains the source. Keep the saved conclusion within the form limit.
@@ -95,18 +95,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   },'primary');
   setContent(host,panel(retrain?(repeatSame?'Повторное обучение по той же редакции СОП':'Повторное обучение по новой редакции СОП'):rollout?'Инструктаж исполнителя при внедрении СОП':matrix?'Назначение по требованию матрицы':personId?'Назначение обучения выбранному сотруднику':'Новое назначение',op,load,out));
  }
- const constructorTwiLayout=[["1. Подготовить работника",["Цель обучения","Что работник уже знает / умеет","Что подготовить до начала","Как поставить задачу и заинтересовать"]],["2. Представить работу",["Показ работы целиком","Разбор каждого Important Step","Проверка понимания"]],["3. Пробное выполнение",["Самостоятельное выполнение","Объяснение при выполнении","Что проверяет инструктор","Как исправлять ошибки"]],["4. Сопровождение",["К кому обращаться за помощью","Что контролировать после обучения","Какие признаки наблюдать","Как понять, что работник освоил работу"]]];
- function assignedTwiForm(node,material){
-  const sections=['prepare','present','tryOut','followUp'];
-  if(!material.exists){node.append(el('p','В этой редакции СОП план TWI не заполнен. Откройте СОП или уточните план у ответственного.','lc81-notice'));return;}
-  if(material.outdated||material.status==='Требует проверки')node.append(el('p','План TWI: '+material.status.toLowerCase()+'. Сверьте его с этой редакцией СОП.','lc81-notice'));
-  for(const [i,[heading,labels]] of constructorTwiLayout.entries()){
-   const wrap=el('section',undefined,'lc9-twi-part'),grid=el('dl',undefined,'lc9-twi-grid');
-   const fields=material.fields.filter(f=>f.section===sections[i]);
-   for(const [j,label] of labels.entries()){const cell=el('div');cell.append(el('dt',label),el('dd',fields[j]?.value.trim()?fields[j].value:'Не заполнено в СОП'));grid.append(cell);}
-   wrap.append(el('h3',heading),grid);node.append(wrap);
-  }
- }
+ function assignedTwiForm(node,material){renderTwiPlan(node,material,el)}
  async function assignment(host,id,focus='overview',place=null,plan=null){
   if(!discard())return;
   const conducting=(focus==='instruction'||focus==='plan-lesson-date')&&!place;let lessonProtocol=null;
@@ -1351,13 +1340,15 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  async function taskCard(host,id,focus=null){
   if(!discard())return;const d=await api('tasks/detail?id='+encodeURIComponent(id)),sub=el('div'),parties=el('div','','lc9-task-participants');
   parties.dataset.taskParticipants='';parties.append(...taskPartyLabels(d).map(s=>el('p',s)));
-  const n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+d.due_on),parties,el('p','Источник: '+d.source));
+  const n=panel(d.title,el('p',d.kind_label+' · '+d.state_label+' · срок '+(Object.hasOwn(d,'source_link')?d.due_on.split('-').reverse().join('.'):d.due_on)),parties,el('p','Источник: '+d.source));
+  if(Object.hasOwn(d,'source_link')&&!d.result_review)n.append(panel('Что необходимо выполнить',el('p',d.title)));
   const checkedAt=v=>{
    if(!v.checked_at_local)return el('span','Дата проверки недоступна');
    const t=el('time',v.checked_at_local,'lc9-verification-time');t.setAttribute('datetime',v.checked_at);
    t.title=d.verification_time_zone?'Часовой пояс предприятия: '+d.verification_time_zone:'Часовой пояс предприятия не задан; показано UTC';
    return t;
   };
+  if(d.sop_ref)n.append(button('Связанный СОП · '+d.sop_ref.label,()=>mountSopSheet(sub,{mode:'library',id:d.sop_ref.id},{el,button}),'lcux-doc-link'));
   if(d.remark_id)n.append(button('Открыть исходное замечание',()=>openLinked(sub,{type:'remark',id:d.remark_id})));
   if(d.source_link)n.append(button(d.source_link.type==='audit'?'Открыть исходный аудит':'Открыть исходную оценку СОП',()=>openLinked(sub,d.source_link)));
   const q=d.result_review;
@@ -1420,7 +1411,46 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
   }
   setContent(host,n);
  }
+ // The native task registry uses the same left-list/right-card geometry
+ // as the accepted personal plan. Legacy contours retain their old table.
+ function nativeTaskWorkspace(items,user){
+  const n=panel('Задачи'),tabs=el('div',undefined,'lcux-tabs'),layout=el('div',undefined,'lcux-columns'),registry=el('div',undefined,'lcux-queue'),detail=el('section',undefined,'lcux-detail'),host=el('div');
+  n.classList.add('lcux-plan','lc9-task-workspace');n.dataset.lc9TaskWorkspace='';
+  let selected=null,filter='all';
+  const reset=()=>{
+   n.classList.remove('lcux-has-detail');host.replaceChildren(empty('Выберите задачу для просмотра'));
+   back.hidden=true;registry.querySelectorAll('tr[data-selected]').forEach(x=>x.removeAttribute('data-selected'));
+   const old=selected;selected=null;
+   if(old)Array.from(registry.querySelectorAll('button[data-task-record]')).find(x=>x.dataset.taskRecord===old)?.focus({preventScroll:true});
+  };
+  const back=button('← Назад к списку задач',()=>{if(discard())reset()},'lcux-quiet');back.hidden=true;
+  const enter=(id=null)=>{
+   if(!discard())return false;
+   selected=id;registry.querySelectorAll('tr[data-selected]').forEach(x=>x.removeAttribute('data-selected'));
+   if(id)Array.from(registry.querySelectorAll('button[data-task-record]')).find(x=>x.dataset.taskRecord===id)?.closest('tr')?.setAttribute('data-selected','');
+   n.classList.add('lcux-has-detail');back.hidden=false;return true;
+  };
+  const canCreate=!!user.person_id&&user.permissions.includes('task.create');
+  const modes=[['all','Все доступные',items],...(canCreate?[['mine','Поставленные мной',items.filter(r=>r.created_by_me)],['review','На проверке',items.filter(r=>r.review_for_me)]]:[])];
+  const draw=()=>{
+   const list=modes.find(x=>x[0]===filter)[2];
+   registry.replaceChildren(list.length?table(['Мероприятие','Вид','Исполнитель','Срок','Состояние','Действия'],list.map(r=>{
+    const action=r.can_detail?button('Открыть мероприятие',async()=>{if(enter(r.id))await taskCard(host,r.id)}):r.can_implement?button('Выполнить',()=>{
+     if(!enter(r.id))return;setContent(host,panel(r.title,form([input('result','Фактический результат')],'Подтвердить выполнение',async f=>{await api('tasks/implement',{id:r.id,expected_revision:r.rev,result:value(f,'result')});note('Выполнение подтверждено');await render()})))
+    }):null;
+    if(action)action.dataset.taskRecord=r.id;
+    return [r.title,taskKinds[r.kind],r.owner,r.due_on?.split('-').reverse().join('.')||'—',r.result_review_label||taskStates[r.state]||r.state,action||'—'];
+   })):empty('В этом списке нет задач'));
+  };
+  for(const [key,label,list] of modes){
+   const b=button(label+' · '+list.length,()=>{if(!discard())return;reset();filter=key;draw();for(const t of tabs.querySelectorAll('[data-task-filter]'))t.setAttribute('aria-pressed',String(t.dataset.taskFilter===key))},'lcux-tab');
+   b.dataset.taskFilter=key;b.setAttribute('aria-pressed',String(key===filter));tabs.append(b);
+  }
+  if(canCreate)tabs.append(button('Поставить задачу',async()=>{if(enter())await taskEditor(host)},'primary'));
+  detail.append(back,host);layout.append(registry,detail);n.append(tabs,layout);draw();reset();return n;
+ }
  function qualityPanel(page,items,user){
+  if(page==='task.read'&&user.lc9)return nativeTaskWorkspace(items,user);
   const titles={'development.read':'Планы развития','audit.read':user.lc9?'Аудит первого уровня':'Аудит 1-го уровня','self.read':'Самооценка TWI','task.read':user.lc9?'Задачи':'Задачи и корректирующие мероприятия','bank.read':'Банк вопросов'},host=el('div'),n=panel(titles[page]);
   const specs={'development.read':['development.create','Создать план',()=>developmentEditor(host)],'audit.read':['calendar.read','Запланировано',()=>plannedAuditListPanel(host)],'self.read':['self.read','Назначения и история',()=>selfPlansPanel(host)],'task.read':['task.create',user.lc9?'Поставить задачу':'Создать мероприятие',()=>taskEditor(host)],'bank.read':['bank.save','Создать редакцию',()=>bankEditor(host)]};
   const [permission,label,fn]=specs[page];if(user.person_id&&user.permissions.includes(permission))n.append(button(label,fn,'primary'));

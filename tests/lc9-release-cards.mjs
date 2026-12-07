@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 export const sopTabs=d=>[
- ['steps',d.can_steps],['passport',true],['versions',true],
+ ['sheet',d.can_steps||d.can_public||d.can_preview_draft],['passport',true],['steps',d.can_steps],['versions',true],
  ['frv',d.can_linked_frv||d.measured.length>0||!!d.origin],
  ['twi',d.can_twi],['effect',d.can_effectiveness],
  ['evaluation',d.can_evaluation],['materials',d.can_public||d.measured.length>0||!!d.origin],
@@ -42,6 +42,7 @@ export async function inspectCardTabs({page,root,expected,bodyOffset=1,ready,evi
  assert.equal(new Set(keys).size,keys.length,tag+' duplicate tabs');
  assert(keys.length>0,tag+' empty tab set');
  const initial=await tabs.locator('button[aria-pressed=true]').getAttribute('data-tab');
+ if(expected.includes('sheet')){assert.equal(initial,'sheet',tag+' common SOP view first');assert.equal(await root.getByRole('button',{name:'Предпросмотр СОП',exact:true}).count(),0,tag+' no duplicate preview entry')}
  assert(keys.includes(initial));
  const assertTab=async key=>{
   await ready(page);
@@ -50,6 +51,7 @@ export async function inspectCardTabs({page,root,expected,bodyOffset=1,ready,evi
   assert.equal(await selected.getAttribute('aria-pressed'),'true');
   assert(await body.isVisible(),tag+' tab body not visible: '+key);
   assert(await body.evaluate(e=>e.childElementCount>0),tag+' blank body: '+key);
+  if(key==='sheet'){const sheet=body.locator('iframe.lcux-sop-frame');await sheet.waitFor();assert.equal(await sheet.count(),1);assert.equal(await sheet.getAttribute('sandbox'),'allow-scripts');assert((await sheet.getAttribute('src')).startsWith('/sop/preview?'));}
   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),tag+' overflow '+key);
   const error=page.locator('#status.error:visible');
   assert.equal(await error.count(),0,tag+' visible error '+key);

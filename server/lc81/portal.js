@@ -40,6 +40,8 @@ const isAdminPage=key=>Object.hasOwn(adminPages,key);
 const directorSopView=()=>!!user?.permissions?.includes('sop.approval.director')&&!['safety','engineering','twi'].some(k=>user.permissions.includes('sop.approval.'+k));
 const titleFor=key=>{
  if(user?.lc9){
+  if(user.lc9_navigation&&key==='task.read')return 'Задачи';
+  if(user.lc9_navigation&&key==='roi.read')return 'Экономическая эффективность (ROI)';
   if(user.lc9_navigation?.learner_only&&key==='person.read_basic')return 'Мои компетенции и рабочие места';
   if(user.lc9_navigation&&key==='remarks.read')return 'Замечания по СОП';
   if(key==='sop.approvals'&&directorSopView())return 'Утверждение СОП';
@@ -851,7 +853,7 @@ function resourcePanel(items){
  }
  return content;
 }
-const approvalUI=createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,directorView:directorSopView,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved),openDraftIssue:(context,focus,onSaved)=>libraryUI.launch(context,null,null,onSaved,focus)});
+const approvalUI=createApprovalUI({nativeLinks:()=>!!user?.lc9_navigation,api,button,panel,table,el,input,select,form,value,note,discard,render,refresh:refreshIndicator,directorView:directorSopView,openSop:(host,id)=>openLinked(host,{type:'sop',id}),openTraining:(host,id)=>openLinked(host,{type:'training',id}),assignFamiliarization:(host,context,onSaved)=>trainingUI.familiarizationAssignmentEditor(host,context,onSaved),openDraftIssue:(context,focus,onSaved)=>libraryUI.launch(context,null,null,onSaved,focus)});
 async function openFamiliarization(host,filter){if(discard())host.replaceChildren(await approvalUI.familiarizationPanel(filter))}
 function remarksSection(host){
  if(host!==$('content')||!user)return;
@@ -859,7 +861,7 @@ function remarksSection(host){
  const h=$('page-heading').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
 }
 const remarksUI=createRemarksUI({api,button,panel,table,el,input,select,form,value,note,discard,openLinked,recovery,refresh:refreshIndicator,section:remarksSection});
-libraryUI=createLibraryUI({api,run,button,panel,table,el,input,select,form,value,note,refresh:refreshIndicator,render,discard,check,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),openLinked,twiReport:context=>finalUI.twiReport(context),assignRollout:(host,context,onSaved)=>trainingUI.rolloutAssignmentEditor(host,context,onSaved),downloadForm,openApproval:id=>approvalUI.detail($('content'),id),openFamiliarization,beginRemark:(host,source,back)=>{const previous=page;return remarksUI.begin(host,source,back?async()=>{const before=host.firstElementChild;await back();if(host===$('content')&&before!==host.firstElementChild){page=previous;buildNav();rememberPage()}}:null)},canRemark:()=>!!user?.person_id,openWork:(host,item,place)=>item.type==='audit'?centerUI.workplaceAudit(host,item.id,place):trainingUI.workplaceTraining(host,item.id,place)});
+libraryUI=createLibraryUI({nativeLinks:()=>!!user?.lc9_navigation,api,run,button,panel,table,el,input,select,form,value,note,refresh:refreshIndicator,render,discard,check,assistant:(ctx,label)=>assistantUI.contextButton(ctx,label),openLinked,twiReport:context=>finalUI.twiReport(context),assignRollout:(host,context,onSaved)=>trainingUI.rolloutAssignmentEditor(host,context,onSaved),downloadForm,openApproval:id=>approvalUI.detail($('content'),id),openFamiliarization,beginRemark:(host,source,back)=>{const previous=page;return remarksUI.begin(host,source,back?async()=>{const before=host.firstElementChild;await back();if(host===$('content')&&before!==host.firstElementChild){page=previous;buildNav();rememberPage()}}:null)},canRemark:()=>!!user?.person_id,openWork:(host,item,place)=>item.type==='audit'?centerUI.workplaceAudit(host,item.id,place):trainingUI.workplaceTraining(host,item.id,place)});
 async function downloadForm(kind,id=null,appendix=null,version=null){
  const generation=authGeneration;
  const r=await fetch('/api/lc81/forms/export',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-LC81-Request':'1'},body:JSON.stringify(kind==='batch'?{kind,items:id}:kind==='rollout_report'?{kind,id,version}:kind==='production_overview'?{kind,filter:id.filter,token:id.token}:['matrix_slice','matrix_scoped','annual_l1'].includes(kind)?{kind,...id}:{kind,id,appendix})});
@@ -1596,7 +1598,7 @@ async function openScannedSop(){
  const id=scannedSop;
  try{
   // Resolve only the effective revision; never fall back to history.
-  await libraryUI.card($('content'),id,'steps',[],true);
+  await libraryUI.card($('content'),id,user.lc9_navigation?'sheet':'steps',[],true);
   clearScannedSop(id);
  }catch(e){
   if(e.status===401)throw e;

@@ -1,6 +1,6 @@
 import {mountSopSheet} from './sop-sheet-ui.js';
 // Same route and decisions are shown in the personal queue and SOP card.
-export function createApprovalUI({api,button,panel,table,el,input,select,form,value,note,discard,render,refresh,directorView=()=>false,openSop,openTraining,assignFamiliarization,openDraftIssue}){
+export function createApprovalUI({nativeLinks=()=>false,api,button,panel,table,el,input,select,form,value,note,discard,render,refresh,directorView=()=>false,openSop,openTraining,assignFamiliarization,openDraftIssue}){
  const url=(action,id,round=null)=>'sop-approval/'+action+'?id='+encodeURIComponent(id)+(round?'&round_id='+encodeURIComponent(round):'');
  const commandLabel={approve:'Согласовано / утверждено',return:'Возвращено',publish:'Введено в действие',cancel:'Возвращено организатором',withdraw:'Выведено'};
  const labels={description:'Описание',print_format:'Формат',changed_on:'Дата изменения',review_due:'Срок пересмотра',workplace_name:'Рабочее место (паспорт)',equipment_name:'Оборудование (паспорт)',branch:'Филиал',department:'Подразделение',workplace:'Рабочее место',operation:'Операция',sopNumber:'Номер',safety:'Безопасность',tools:'Инструменты',material:'Материалы'};
@@ -90,7 +90,7 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
   const n=panel((focus?.planStage==='director'||directorView()?'Утверждение СОП':'Согласование СОП')+' · '+d.code+' · v'+d.version_no,el('h3',d.title),el('p',d.status,'lc83-state'));
   const overview=panel('Что изменилось и зачем',el('p',d.baseline_known?(d.previous_version===null?'Первый ввод: предыдущей действующей редакции нет':'Предыдущая действующая редакция на момент отправки: v'+d.previous_version+' → v'+d.version_no):'Предыдущий снимок не зафиксирован; сравнение не подтверждено.','muted'),el('p',r?.note||'Резюме автора ещё не зарегистрировано.'));
   overview.classList.add('lc835-release-summary');
-  if(r)overview.append(el('p','Раунд '+r.no+' · '+r.submitted_name+' · '+r.submitted_at.slice(0,10),'muted'));
+  if(r)overview.append(el('p',(nativeLinks()?'Отправил ':'Раунд '+r.no+' · ')+r.submitted_name+' · '+r.submitted_at.slice(0,10),'muted'));
   if(d.impact?.record)overview.append(el('p','Оценка влияния: '+({initial:'первичный ввод',editorial:'редакционная эквивалентность',retrain:'переобучение'}[d.impact.record.decision]||d.impact.record.decision)+' · сотрудников в зафиксированном составе: '+d.impact.record.people_count));
   if(d.publication?.record)overview.append(el('p','Плановая дата ввода: '+d.publication.record.due_on+' · '+({pending:'ожидается',executed:'исполнен',cancelled:'отменён',blocked:'заблокирован'}[d.publication.record.state]||d.publication.record.state)));
   overview.append(el('p','Фактический ввод: '+(d.actual_effective_at?d.actual_effective_at.replace('T',' ').slice(0,19)+' UTC':'не зарегистрирован')));
@@ -128,7 +128,7 @@ export function createApprovalUI({api,button,panel,table,el,input,select,form,va
     }else source.append(el('p',p.baseline_known?'Предыдущей действующей редакции на момент отправки нет.':'Для старого раунда предыдущая редакция не зафиксирована.','muted'));
     out.append(source);
    });
-   n.append(show,load,sheet,out);
+   n.append(show,...(nativeLinks()&&d.baseline_known&&d.previous_version!==null&&d.preview_round_id?[button('Предыдущая действовавшая редакция · v'+d.previous_version,()=>sourceCard(sheet,id,d.preview_round_id,'previous'))]:[]),load,sheet,out);
    if(d.can_submit&&d.preview_round_id)n.append(button('Открыть текущий черновик для нового раунда',()=>detail(host,id,null,back)));
   }
   if(r){

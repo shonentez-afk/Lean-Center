@@ -39,7 +39,7 @@ const PROFILES=Object.freeze({
  LC81_TWI_SAFETY_HEAD:profile('Дашборд охраны труда',false,['safety']),
  LC81_TWI_DIRECTOR:profile('Дашборд директора предприятия',false,['director','publish'])
 });
-const STATUS=Object.freeze({no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',director_wait:'На утверждении',publication_wait:'Ожидает ввода',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
+const STATUS=Object.freeze({unavailable:'Нет данных',no_assignment:'Нет назначения',no_fact:'Нет факта',overdue:'Просрочено',fact:'Факт зарегистрирован',effective:'Действует',draft:'Черновик',review:'На согласовании',approved:'Утверждён',director_wait:'На утверждении',publication_wait:'Ожидает ввода',planned:'Запланировано',open:'В работе',unconfirmed:'Внешний статус не подтверждён',remaining:'Норма ещё не выполнена',in_progress:'В работе',implemented:'Ожидает проверки',verified:'Проверено',ineffective:'Неэффективно',cancelled:'Отменено'});
 const WORK=['no_assignment','no_fact','overdue','fact'];
 const unitResource=id=>({data:{},self:null,units:[id],assigned:[]});
 const route=(type,id)=>({type,id});
@@ -116,7 +116,11 @@ function summarize(s,b){
   const gaps=rows===null||history?.items==null?null:rows.filter(r=>r['last_'+k].availability==='available'&&r['last_'+k].date===null).length;
   return [k,gaps];
  }));
- if(s.id==='roi_confirmed')summary.review_counts=Object.fromEntries(['roi_pending_calculation','roi_pending_facts','roi_negative_facts'].map(id=>[id,b.sections.find(x=>x.id===id)?.items?.length??null]));
+ if(s.id==='roi_confirmed'){
+  const ids=['roi_pending_calculation','roi_pending_facts','roi_negative_facts'];
+  summary.review_counts=Object.fromEntries(ids.map(id=>[id,b.sections.find(x=>x.id===id)?.items?.length??null]));
+  summary.review_amounts=Object.fromEntries(ids.map(id=>{const items=b.sections.find(x=>x.id===id)?.items;return [id,items==null||items.some(x=>![x.amount_minor,x.gross_minor,x.cost_minor].every(Number.isSafeInteger))?null:moneyGroups(items)]}));
+ }
  if(s.money)summary.money=s.items===null?null:moneyGroups(s.items);
  if(s.quality)summary.quality=s.items===null?null:s.items.reduce((v,r)=>({passed:v.passed+r.passed,observed:v.observed+r.observed}),{passed:0,observed:0});
  if(!chartSections.has(s.id))return summary;
@@ -240,16 +244,16 @@ function build(db,c,f){
   };
   if(lessonHistory)lessonHistory.sort((a,b)=>b.date.localeCompare(a.date)||a.key.localeCompare(b.key));
   if(submissionHistory)submissionHistory.sort((a,b)=>b.date.localeCompare(a.date)||a.key.localeCompare(b.key));
-  const instructors=roster&&training?roster.map(p=>{
-   const list=training.filter(x=>x.person_id===p.id),status=!list.length?'no_assignment':list.some(x=>x.status==='overdue')?'overdue':list.some(x=>x.status==='no_fact')?'no_fact':'fact';
+  const instructors=roster?roster.map(p=>{
+   const list=training===null?null:training.filter(x=>x.person_id===p.id),status=list===null?'unavailable':!list.length?'no_assignment':list.some(x=>x.status==='overdue')?'overdue':list.some(x=>x.status==='no_fact')?'no_fact':'fact';
    let auth=null;
    if(opsOK&&rights('authorization.read')){
     const q=rows(db,'SELECT id,operation_id FROM mentor_authorization WHERE person_id=?',[p.id]).filter(x=>opMap.has(x.operation_id));
     if(q.every(x=>a.read('authorization.read',x.id)))auth=q.filter(x=>authorizationValid(db,x.id,a.day)).length;
    }
    const sopCount=authored===null?null:authored.filter(x=>x.person_id===p.id&&x.status==='fact').length;
-   return {key:p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status,detail:'Назначений: '+list.length+' · вводная часть проведена: '+list.filter(x=>x.has_fact).length+' · просрочено: '+list.filter(x=>x.status==='overdue').length+' · действующих полномочий по операциям: '+(auth??'недоступно')+' · новых редакций СОП за период: '+(sopCount??'недоступно'),
-    assignments:list.length,facts:list.filter(x=>x.has_fact).length,missing:list.filter(x=>x.status==='no_fact').length,late:list.filter(x=>x.status==='overdue').length,sop_count:sopCount,last_training:recent(lessonHistory,p),last_submission:recent(submissionHistory,p),route:card(p.id)};
+   return {key:p.id,label:p.name,person:p.name,person_id:p.id,unit_id:p.unit_id,unit:unit(p.unit_id),date:null,status,detail:(list===null?'Нет доступных данных о назначениях':'Назначений: '+list.length+' · вводная часть проведена: '+list.filter(x=>x.has_fact).length+' · просрочено: '+list.filter(x=>x.status==='overdue').length)+' · действующих полномочий по операциям: '+(auth??'недоступно')+' · новых редакций СОП за период: '+(sopCount??'недоступно'),
+    assignments:list?.length??null,facts:list===null?null:list.filter(x=>x.has_fact).length,missing:list===null?null:list.filter(x=>x.status==='no_fact').length,late:list===null?null:list.filter(x=>x.status==='overdue').length,sop_count:sopCount,last_training:recent(lessonHistory,p),last_submission:recent(submissionHistory,p),route:card(p.id)};
   }).sort((a,b)=>Number(b.late>0)-Number(a.late>0)||(['last_training','last_submission'].filter(k=>b[k].availability==='available'&&b[k].date===null).length-['last_training','last_submission'].filter(k=>a[k].availability==='available'&&a[k].date===null).length)||Math.max(b.last_training.days??-1,b.last_submission.days??-1)-Math.max(a.last_training.days??-1,a.last_submission.days??-1)||a.label.localeCompare(b.label,'ru')):null;
   sections.push({...sec('instructor_training_history','Проведённые занятия инструктора','Зарегистрированный факт проведения, вся доступная история до даты среза.',lessonHistory,['fact']),auxiliary:true});
   sections.push({...sec('instructor_submission_history','Передача СОП на согласование','Фактический отправитель раунда, вся доступная история до даты среза.',submissionHistory,['fact']),auxiliary:true});
@@ -257,7 +261,7 @@ function build(db,c,f){
    const gap=instructors===null||h===null?null:instructors.filter(r=>r['last_'+kind].availability==='available'&&r['last_'+kind].date===null);
    sections.push({...sec('instructor_gap_'+kind,label,'Вся разрешённая история до даты среза; отсутствие зарегистрированного факта не означает просрочку.',gap,WORK),auxiliary:true});
   }
-  sections.push(sec('instructors',choice.profile==='LC81_TWI_INTERNAL_TRAINER'?'Мои инструкторы':'Инструкторы подразделений','Действующие роли и кадровые назначения на сегодня; приоритет: просрочка, нет факта, нет назначения, факт. Только выбранные подразделения.',instructors));
+  sections.push(sec('instructors',choice.profile==='LC81_TWI_INTERNAL_TRAINER'?'Мои инструкторы':'Инструкторы подразделений','Действующие роли и кадровые назначения на сегодня; приоритет: просрочка, нет факта, нет назначения, факт. Только выбранные подразделения. Недоступные назначения не считаются отсутствующими.',instructors,training===null?[...WORK,'unavailable']:WORK));
   sections.push(sec('training','Обучение по СОП','Все открытые обучения плюс завершённые с назначением, сроком или фактом в выбранном периоде. Факт — завершённая вводная часть JI; срок — занятия или всего обучения.',training,['no_fact','overdue','fact']));
   for(const [id,title,sourceType,kind,factType,factColumn,required] of [
    ['practical','Практическая оценка','practical_assignment','assessment','assessment','completed_assessment_id',['assessment.read','assessment.detail']],
@@ -382,9 +386,9 @@ function build(db,c,f){
    const gross=Math.round(plan.annualBenefit*100),cost=Math.round((inputs.annualCost+inputs.investment)*100);
    if(![gross,cost,gross-cost].every(Number.isSafeInteger)){forecast=null}
    if(forecast)forecast.push({...base,key:e.id,date:null,status:'planned',gross_minor:gross,cost_minor:cost,amount_minor:gross-cost,detail:'Годовой сценарий · чистый эффект первого года: '+((gross-cost)/100).toLocaleString('ru-RU')+' '+e.currency});
-   if(effectPending(db,e))pending.push({...base,key:e.id,date:e.review_due,status:'implemented',detail:'Расчёт ожидает проверки или повторной проверки; сумма не включена в подтверждённый факт.'});
+   if(effectPending(db,e))pending.push({...base,key:e.id,date:e.review_due,status:'implemented',gross_minor:gross,cost_minor:cost,amount_minor:gross-cost,detail:'Расчёт ожидает проверки или повторной проверки; плановый чистый эффект первого года, не подтверждённый факт.'});
    for(const q of effectFacts(db,e.id)){
-    if(q.state==='draft')draftFacts.push({...base,key:q.id,date:q.period_to,status:'implemented',detail:'Денежный факт ожидает независимого подтверждения · '+q.period_from+' — '+q.period_to+'; сумма не включена в подтверждённый факт.'});
+    if(q.state==='draft')draftFacts.push({...base,key:q.id,date:q.period_to,status:'implemented',gross_minor:q.gross_minor,cost_minor:q.recurring_minor+q.investment_minor,amount_minor:factNet(q),detail:'Денежный факт ожидает независимого подтверждения · '+q.period_from+' — '+q.period_to+'; сумма не включена в подтверждённый факт.'});
     if(q.state==='confirmed'&&q.period_from>=a.day.slice(0,4)+'-01-01'&&q.period_to<a.day&&factCurrent(db,e,q)){
      const net=factNet(q);actual.push({...base,key:q.id,date:q.period_to,status:'fact',gross_minor:q.gross_minor,cost_minor:q.recurring_minor+q.investment_minor,amount_minor:net,detail:'Подтверждённый чистый факт · '+q.period_from+' — '+q.period_to+' · '+(net/100).toLocaleString('ru-RU')+' '+e.currency});
     }

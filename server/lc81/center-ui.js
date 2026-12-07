@@ -532,7 +532,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  };
  // Original palette; translate server statuses, never infer a deadline
  // from a missing fact. A neutral unconfirmed state is not a warning.
- const dashStatuses={fact:'#247d69',effective:'#247d69',verified:'#247d69',open:'#527fa2',planned:'#527fa2',in_progress:'#527fa2',overdue:'#bd443c',draft:'#8a99ad',review:'#b38439',approved:'#8868a9',implemented:'#477f9d',ineffective:'#cc724a',no_assignment:'#a7b3c2',no_fact:'#8294a8',unconfirmed:'#a7b3c2',remaining:'#8294a8',cancelled:'#a7b3c2'};
+ const dashStatuses={fact:'#247d69',effective:'#247d69',verified:'#247d69',open:'#527fa2',planned:'#527fa2',in_progress:'#527fa2',overdue:'#bd443c',draft:'#8a99ad',review:'#b38439',approved:'#8868a9',implemented:'#477f9d',ineffective:'#cc724a',unavailable:'#a7b3c2',no_assignment:'#a7b3c2',no_fact:'#8294a8',unconfirmed:'#a7b3c2',remaining:'#8294a8',cancelled:'#a7b3c2'};
  function dashFigure(host,section,open){
   const scopes=section.unit_breakdown;if(!scopes?.length)return;
   const leg=el('div','','dash-legend');
@@ -643,7 +643,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      };if(r.key===focusKey)focused=openSource;action.append(button('Исходная запись',openSource));}
      if(r.plan_route&&!sameEvidenceRoute(r.plan_route,r.route))action.append(exactLink(r,'plan_route','Открыть назначение'));
      if(id==='instructors'){
-      for(const b of [showPerson('training',r.person_id,'Назначения ('+r.assignments+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
+      for(const b of [showPerson('training',r.person_id,'Назначения ('+(r.assignments??'—')+')'),showPerson('sop_activity',r.person_id,'Редакции СОП ('+(r.sop_count??'—')+')'),showPerson('practical',r.person_id,'Практические оценки'),showPerson('audit',r.person_id,'Аудиты')])if(b)action.append(b);
      }
      const state=el('span',r.status_label);state.dataset.lc9RoleState=r.status;
      const label=el('span',r.label);label.dataset.lc9RoleRecord=r.key;
@@ -706,7 +706,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       const cell=el('div','','instructor-metric');cell.append(el('span',label,'instructor-mobile-label'));
       const b=button('',()=>show(history,'',r.person_id,0,'',h?.key||''),'instructor-fact'+(kind==='training'&&r.late?' is-overdue':''));
       b.disabled=h?.availability!=='available';b.append(el('strong',h?.availability!=='available'?'Нет данных':h.date===null?'Нет факта в истории':h.days+' дн.'),el('small',h?.date||'Дата не зарегистрирована'));
-      if(kind==='training')b.append(el('small',r.late?'Просрочено назначений: '+r.late:r.assignments?'Есть назначение':'Нет назначения','instructor-state'));
+      if(kind==='training')b.append(el('small',r.assignments==null?'Нет данных о назначениях':r.late?'Просрочено назначений: '+r.late:r.assignments?'Есть назначение':'Нет назначения','instructor-state'));
       cell.append(b);line.append(cell);
      }
      box.append(line);
@@ -801,6 +801,9 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
        const links=el('div','','roi-review-links');
        for(const [id,label] of [['roi_pending_calculation','Расчёты на проверке'],['roi_pending_facts','Факты на подтверждении'],['roi_negative_facts','Отрицательные факты']]){
         const count=section.review_counts?.[id],b=button(label+' · '+(count??'Нет данных'),()=>show(id),'dash-all');b.dataset.roiReview=id;b.dataset.count=count??'';b.disabled=count==null;links.append(b);
+        const amounts=section.review_amounts?.[id];
+        if(amounts===null)links.append(el('small','Сумма недоступна','muted'));
+        else for(const v of amounts||[]){const amount=el('small',(id==='roi_pending_calculation'?'Плановый чистый эффект: ':id==='roi_pending_facts'?'На подтверждении: ':'Отрицательный чистый факт: ')+money(v.net_minor,v.currency),'muted');amount.dataset.roiReviewAmount=id;amount.dataset.currency=v.currency;amount.dataset.minor=v.net_minor;links.append(amount)}
        }
        n.append(links);
       }

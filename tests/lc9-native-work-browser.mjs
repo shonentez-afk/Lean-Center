@@ -509,12 +509,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const [opened]=await Promise.all([wait(page,'tasks/detail','GET',{id}),row.getByRole('button',{name:'Открыть мероприятие',exact:true}).click()]);
     const d=await checked(opened);assert.equal(d.id,id);assert.equal(d.title,title);
     await card.waitFor();await ready(page);
-    const shown=await card.innerText();assert(shown.includes(d.state_label));assert(shown.includes(d.due_on));
+    const shown=await card.innerText();assert(shown.includes(d.state_label));assert(shown.includes(d.due_on.split('-').reverse().join('.')));
     if(d.result)assert(shown.includes('Результат: '+d.result));
     assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
     return d;
    };
    const before=await open();
+   if(width===390){
+    const back=content.getByRole('button',{name:'← Назад к списку задач',exact:true});await back.click();await ready(page);
+    assert(await row.isVisible());assert.equal(await row.getByRole('button',{name:'Открыть мероприятие',exact:true}).getAttribute('data-task-record'),id);
+    const same=await open();assert.equal(same.rev,before.rev);assert.equal(same.id,before.id);
+   }
    const result=await fn({page,card,before,open,checkRegistry});
    assert.deepEqual(errors,[]);assert.equal(await page.locator('#status.error:visible').count(),0);
    assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));
@@ -1976,6 +1981,9 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        }
        if(section.availability==='available')for(const [id,count] of Object.entries(section.review_counts)){
         const b=content.locator('[data-roi-review="'+id+'"]');assert.equal(await b.getAttribute('data-count'),count==null?'':String(count));
+         const amounts=section.review_amounts[id];
+         for(const v of amounts||[]){const loc=content.locator('[data-roi-review-amount="'+id+'"][data-currency="'+v.currency+'"]');assert.equal(await loc.count(),1);assert.equal(await loc.getAttribute('data-minor'),String(v.net_minor));}
+         if(count!=null&&amounts!==null)assert.equal(amounts.reduce((n,x)=>n+x.count,0),count);
         if(count){const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{grant_id:view.choice.grant_id,section:id}),b.click()]);const e=await checked(r);assert.equal(e.total,count);if(id==='roi_negative_facts')assert(e.items.every(r=>r.amount_minor<0));await ready(page)}
        }
       }

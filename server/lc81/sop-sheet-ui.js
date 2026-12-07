@@ -14,3 +14,17 @@ export function mountSopSheet(host,{mode,id,round_id=null,side='current',workpla
  function zoom(v){scroll.classList.toggle('is-full-size',v);fit.setAttribute('aria-pressed',String(!v));full.setAttribute('aria-pressed',String(v));if(!v)scroll.scrollLeft=0;}
  zoom(false);tools.append(fit,full);scroll.append(frame);host.replaceChildren(tools,scroll);
 }
+
+// Shared read-only TWI plan, exact constructor order; empty values stay empty.
+ const constructorTwiLayout=[["1. Подготовить работника",["Цель обучения","Что работник уже знает / умеет","Что подготовить до начала","Как поставить задачу и заинтересовать"]],["2. Представить работу",["Показ работы целиком","Разбор каждого Important Step","Проверка понимания"]],["3. Пробное выполнение",["Самостоятельное выполнение","Объяснение при выполнении","Что проверяет инструктор","Как исправлять ошибки"]],["4. Сопровождение",["К кому обращаться за помощью","Что контролировать после обучения","Какие признаки наблюдать","Как понять, что работник освоил работу"]]];
+ export function renderTwiPlan(node,material,el){
+  const sections=['prepare','present','tryOut','followUp'];
+  if(!material.exists){node.append(el('p','В этой редакции СОП план TWI не заполнен. Откройте СОП или уточните план у ответственного.','lc81-notice'));return;}
+  if(material.outdated||material.status==='Требует проверки')node.append(el('p','План TWI: '+material.status.toLowerCase()+'. Сверьте его с этой редакцией СОП.','lc81-notice'));
+  for(const [i,[heading,labels]] of constructorTwiLayout.entries()){
+   const wrap=el('section',undefined,'lc9-twi-part'),grid=el('dl',undefined,'lc9-twi-grid');
+   const fields=material.fields.filter(f=>f.section===sections[i]);
+   for(const [j,label] of labels.entries()){const cell=el('div');cell.append(el('dt',label),el('dd',fields[j]?.value?.trim()?fields[j].value:'Не заполнено в СОП'));grid.append(cell);}
+   wrap.append(el('h3',heading),grid);node.append(wrap);
+  }
+ }

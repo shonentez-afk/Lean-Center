@@ -661,3 +661,16 @@ dialog.lc82-compact::backdrop{background:transparent}
 .lc9-task-participants p{margin:4px 0;overflow-wrap:anywhere}
 .lc81-rows td>time.lc9-verification-time{display:inline-block;white-space:nowrap;overflow-wrap:normal;word-break:normal;font-variant-numeric:tabular-nums}
 @media(max-width:768px){:is(.lc81-action-table,.lc81-readonly-table) td:has(>time.lc9-verification-time){grid-template-columns:minmax(0,1fr);gap:3px}}
+
+/* UX-10: compact native task queue. The original table semantics and exact
+   record buttons are preserved for keyboard/screen-reader and QA use. */
+.lc9-task-workspace .lcux-queue table,.lc9-task-workspace .lcux-queue tbody{display:block;width:100%;min-width:0;max-width:100%}
+.lc9-task-workspace .lcux-queue thead{display:none}
+.lc9-task-workspace .lcux-queue tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;padding:10px 6px;border-bottom:1px solid var(--line,#dce2e9)}
+.lc9-task-workspace .lcux-queue tr[data-selected]{background:#edf3fa;border-left:3px solid #456a96}
+.lc9-task-workspace .lcux-queue td{display:block;min-width:0;max-width:100%;padding:2px;border:0;white-space:normal;overflow-wrap:anywhere}
+.lc9-task-workspace .lcux-queue td::before{display:block;content:attr(data-label);font-size:.75rem;color:var(--muted,#526478)}
+.lc9-task-workspace .lcux-queue td[data-label="Мероприятие"],.lc9-task-workspace .lcux-queue td[data-label="Действия"]{grid-column:1/-1}
+.lc9-task-workspace .lcux-queue td[data-label="Мероприятие"]{font-weight:650}
+.lc9-task-workspace .lcux-queue td[data-label="Действия"]::before{display:none}
+.lc9-task-workspace .lcux-detail{min-width:0;overflow-wrap:anywhere}
