@@ -828,3 +828,18 @@ dialog.lc82-compact::backdrop{background:transparent}
 .trainer-audit-detail .panel,.trainer-audit-detail .tablewrap,.trainer-audit-record{min-width:0;max-width:100%;box-sizing:border-box}.trainer-audit-detail .tablewrap{overflow:auto}
 .trainer-audit-record>.panel{margin-top:0}
 @media(max-width:850px){.trainer-audit-layout.has-audit-detail{grid-template-columns:minmax(0,1fr)}.trainer-audit-detail:not([hidden]){position:fixed;inset:0;width:100%;height:100dvh;max-height:none;z-index:2100;border:0;border-radius:0;padding:12px;overflow:hidden}.trainer-audit-list{max-height:52vh}body:has(.trainer-audit-detail:not([hidden])){overflow:hidden}}
+
+/* UX-7: reuse the existing mobile record pattern inside the narrow desktop
+   audit-result pane. No change to the standalone registries or table DOM. */
+@media(min-width:769px){
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table){overflow:visible;max-height:none;min-width:0}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) :is(table,tbody){display:block;width:100%;min-width:0}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) tr{display:flex;flex-direction:column;border:1px solid var(--border,#bbb);border-radius:8px;margin:8px 0;padding:8px;gap:4px;min-width:0;box-sizing:border-box}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:8px;align-items:start;white-space:normal;overflow-wrap:break-word;word-break:normal;min-width:0;max-width:100%;border:0;padding:5px}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) td::before{content:attr(data-label);font-size:.85em;color:var(--muted,#666);overflow-wrap:break-word}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) td>*{min-width:0;max-width:100%}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) td.lc81-action-cell{order:-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) td.lc81-action-cell::before{display:none}
+ .trainer-audit-record > .panel > :is(.lc81-action-table,.lc81-readonly-table) :is(button,a){white-space:normal;overflow-wrap:anywhere;max-width:100%}
+}

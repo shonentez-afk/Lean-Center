@@ -2554,8 +2554,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    assert.equal(await queue.getAttribute('data-trainer-audit-mode'),mode);assert.equal(await queue.getAttribute('data-trainer-audit-offset'),'0');assert(!(await detail.isVisible()));assert.equal(await queue.locator('[data-trainer-audit-key][aria-current]').count(),0);
    if(doneId){
     const [done]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:'done'}),queue.locator('[data-trainer-audit-filter="done"]').click()]);assert((await checked(done)).items.some(x=>x.key===doneId));
-    const [result]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:doneId}),queue.locator('[data-trainer-audit-key="'+doneId+'"]').click()]);assert.equal((await checked(result)).id,doneId);await ready(page);
+    const [result]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:doneId}),queue.locator('[data-trainer-audit-key="'+doneId+'"]').click()]);const accepted=await checked(result);assert.equal(accepted.id,doneId);await ready(page);
     assert.equal(await detail.locator('[data-lc95-audit-question]').count(),0);assert.equal(await detail.getAttribute('data-trainer-audit-ready'),doneId);await assertQueueCardLayout();
+    // The full result and recommendations must fit inside the actual right pane.
+    const resultTable=detail.locator('.trainer-audit-record > .panel > .lc81-rows').first();
+    await resultTable.waitFor();assert.equal(accepted.questions.length,20);
+    const rows=await resultTable.locator('tbody tr').evaluateAll(ns=>ns.map(n=>[...n.cells].map(c=>c.textContent.trim())));
+    assert.equal(rows.length,20);
+    for(const [i,q] of accepted.questions.entries()){
+     assert.equal(rows[i].length,7);assert.equal(rows[i][0],String(q.position));assert.equal(rows[i][2],String(q.question).trim());assert.equal(rows[i][5],String(q.recommendation??'—').trim());
+    }
+    const geometry=await resultTable.evaluate(n=>({width:n.clientWidth,scroll:n.scrollWidth,overflow:[...n.querySelectorAll('tbody td')].filter(e=>e.scrollWidth>e.clientWidth+2).length,layout:getComputedStyle(n.querySelector('tbody tr')).display}));
+    assert(geometry.width>0&&geometry.scroll<=geometry.width+2&&geometry.overflow===0&&geometry.layout==='flex','Audit results must fit in the card: '+JSON.stringify(geometry));
+    assert.equal(await resultTable.getByRole('button',{name:'Назначить действие по развитию',exact:true}).count(),accepted.questions.filter(q=>accepted.can_task&&q.response==='no').length);
+    console.log('LC9_UX7_TRAINER_AUDIT_RESULT_CARD_READABLE_OK',width);
     if(queueEvidenceDir)await page.screenshot({path:path.join(queueEvidenceDir,'trainer-queue-done-'+width+'.png'),animations:'disabled'});
    }
    console.log('LC9_UX7_TRAINER_AUDIT_QUEUE_BROWSER_OK',width,mode);
