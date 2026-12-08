@@ -278,7 +278,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      const auditNav=await nativeRoute(page,'audit.read');const loaded=wait(page,'resources','GET',{action:'audit.read'});await auditNav.click();await checked(await loaded);await ready(page);
      const listed=wait(page,'quality/planned-audits');await content.getByRole('button',{name:'Запланировано',exact:true}).click();const list=await checked(await listed);await ready(page);
      const entry=list.items.find(x=>x.id===id);assert(entry?.can_conduct);assert.equal(entry.lesson.id,opened.lesson.id);
-     const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Источник"]').filter({has:page.getByText(entry.title,{exact:true})})}).filter({has:page.locator('td[data-label="Срок"]').filter({has:page.getByText(entry.date,{exact:true})})});
+     const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Источник"]').filter({has:page.getByText(entry.title,{exact:true})})}).filter({has:page.locator('td[data-label="Срок"]').filter({has:page.getByText(entry.date.split('-').reverse().join('.'),{exact:true})})}).filter({has:page.locator('td[data-label="Занятие TWI"]').filter({has:page.getByText(entry.lesson.label,{exact:true})})});
      await row.first().waitFor({state:'visible'});assert.equal(await row.count(),1);
      const response=wait(page,'quality/planned-audit','GET',{id});await row.getByRole('button',{name:'Провести аудит',exact:true}).click();const actual=await checked(await response);
      const lesson=content.locator('[data-audit-lesson="'+opened.lesson.id+'"][data-audit-session="'+packet.audit.session_id+'"]');await lesson.waitFor({state:'visible'});await ready(page);
@@ -1673,7 +1673,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const [listed]=await Promise.all([wait(page,'quality/planned-audits'),content.getByRole('button',{name:'Запланировано',exact:true}).click()]);
     const list=await checked(listed);await ready(page);
     const entry=list.items.find(x=>x.id===options.plan.id);assert(entry?.can_conduct);
-    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Источник"]').filter({has:page.getByText(entry.title,{exact:true})})}).filter({has:page.locator('td[data-label="Срок"]').filter({has:page.getByText(entry.date,{exact:true})})});
+    const row=content.locator('tbody tr').filter({has:page.locator('td[data-label="Источник"]').filter({has:page.getByText(entry.title,{exact:true})})}).filter({has:page.locator('td[data-label="Срок"]').filter({has:page.getByText(entry.date.split('-').reverse().join('.'),{exact:true})})}).filter({has:page.locator('td[data-label="Занятие TWI"]').filter({has:page.getByText(entry.lesson.label,{exact:true})})});
     assert.equal(await row.count(),1,'Exact scheduled audit must be uniquely reachable');
     const [opened]=await Promise.all([wait(page,'quality/planned-audit','GET',{id:options.plan.id}),row.getByRole('button',{name:'Провести аудит',exact:true}).click()]);
     const actual=await checked(opened);await ready(page);
