@@ -6,7 +6,7 @@ import path from 'node:path';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
-import {dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from '../tools/lc9-demo-verification.mjs';
+import {expectedDashboardChoiceKeys,chiefServiceReadback,dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from '../tools/lc9-demo-verification.mjs';
 const secret=()=>randomBytes(24).toString('base64url'),origin='https://qa.invalid';
 test('Native as-of dashboard, initial head revoke and offline checkpoint reopen',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lc9-demo-final-')),dataDir=path.join(root,'data'),backup=path.join(root,'backup');
@@ -56,4 +56,20 @@ test('Shift contrast compares exact sources, scope, status, and contributions',(
  const wrong=structuredClone(view);wrong.activity[0].metrics[0].value=0;assert.throws(()=>shiftTrainingReadback(wrong,evidence,expected));
  const restricted=structuredClone(view);restricted.activity[0].availability='restricted';assert.throws(()=>shiftTrainingReadback(restricted,evidence,expected));
  assert.throws(()=>shiftTrainingReadback(view,{total:3,items:[rows[0],rows[0],rows[2]]},expected));
+});
+
+// Fast synthetic contract: catches an obsolete factory-root expectation
+// without waiting for the full year's replay.
+test('Chief dashboard readback distinguishes service root from signing grant and combined roles',()=>{
+ const unitId=key=>({ENG:'eng',SHOP:'shop',MECH:'mech',ENERGY:'energy',ELECTRO:'electro',WASTE:'waste'}[key]);
+ const chief={unit:'ENG',roles:[{key:'chief_engineer',area:'SITE'}]};
+ const combined={...chief,roles:[...chief.roles,{key:'line_manager',area:'SHOP'}]};
+ const expected=['LC81_TWI_CHIEF_ENGINEER|eng'];
+ assert.deepEqual(expectedDashboardChoiceKeys(chief,unitId,'site'),expected);
+ assert.deepEqual(expectedDashboardChoiceKeys(combined,unitId,'site'),[...expected,'LC81_TWI_LINE_MANAGER|shop']);
+ assert.deepEqual(expectedDashboardChoiceKeys({unit:'ENG',roles:[{key:'director',area:'SITE'},{key:'unit_head',area:'MECH'}]},unitId,'site'),['LC81_TWI_DIRECTOR|site','LC81_TWI_UNIT_HEAD|mech']);
+ const choice={profile:'LC81_TWI_CHIEF_ENGINEER',unit_id:'eng',grant_id:'original-signing',units:['mech','energy','electro'].map(id=>({id}))};
+ const verify=c=>chiefServiceReadback(c,'eng',['mech','energy','electro'],'original-signing');
+ assert.deepEqual(verify(choice),{total:3,signingGrantPreserved:true});
+ for(const patch of [{unit_id:'site'},{grant_id:'other'},{units:[...choice.units,{id:'shop'}]},{units:choice.units.slice(1)},{units:[...choice.units,{id:'waste'}]}])assert.throws(()=>verify({...choice,...patch}));
 });

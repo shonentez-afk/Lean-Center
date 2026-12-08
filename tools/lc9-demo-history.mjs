@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {frvText,composeSop,impactDecision,timeline,plus,closeDemoMatrix} from './lc9-demo-timeline.mjs';
 import {ji2Stages} from '../src/modules/training/ji-v03.js';
-import {dashboardRoles,dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from './lc9-demo-verification.mjs';
+import {expectedDashboardChoiceKeys,chiefServiceReadback,dashboardScope,instructorReadback,shiftTrainingReadback,roiReadback} from './lc9-demo-verification.mjs';
 const idx=(xs,k='key')=>new Map(xs.map(p=>[p[k],p]));
 const config={followups:2,segments:[],realShow:null,realTry:null,hazardous:false};
 const qs=o=>new URLSearchParams(o).toString();
@@ -114,7 +114,7 @@ export async function replayHistory(c){
  for(const p of plan.people.filter(p=>p.login)){
   label(p.login);
   const opts=await ok('center/role-options',p.login);assert.equal(opts.day,plan.calendar.slice,'Server as-of date');
-  const expected=p.roles.filter(r=>dashboardRoles.includes(r.key)).map(r=>'LC81_TWI_'+r.key.toUpperCase()+'|'+(r.area==='SITE'?site:getId(unitIds,r.area))).sort();
+  const expected=expectedDashboardChoiceKeys(p,key=>getId(unitIds,key),site);
   const actual=opts.choices.map(ch=>ch.profile+'|'+ch.unit_id).sort();
   assert.deepEqual(actual,expected,'Unexpected dashboard choices for '+p.login);
   report.verification.accountsChecked++;
@@ -125,6 +125,19 @@ export async function replayHistory(c){
    assert.equal(view.day,opts.day);assert.equal(view.choice.grant_id,choice.grant_id);
    report.roleChecks[p.login].push({profile:choice.profile,sections:view.sections,activity:view.activity??null});
    report.verification.dashboardsChecked++;
+   if(choice.profile==='LC81_TWI_CHIEF_ENGINEER'){
+    // The scenario independently declares the service and its three
+    // departments. The factory-level signing grant still has its original ID.
+    const appointment=p.roles.find(r=>r.key==='chief_engineer');
+    assert.equal(appointment.area,'SITE');
+    assert.equal(p.unit,'ENG');
+    const expectedUnits=['MECH','ENERGY','ELECTRO'].map(key=>getId(unitIds,key));
+    const signingGrant=grants.get(p.login+'|chief_engineer|SITE|');
+    assert(signingGrant,'Original engineering appointment missing');
+    report.verification.chief=chiefServiceReadback(choice,getId(unitIds,'ENG'),expectedUnits,signingGrant);
+    chiefServiceReadback(view.choice,getId(unitIds,'ENG'),expectedUnits,signingGrant);
+    console.log('LC9_DEMO_CHIEF_SERVICE_SCOPE_AND_SIGNING_GRANT_OK',report.verification.chief.total);
+   }
    if(choice.profile==='LC81_TWI_INTERNAL_TRAINER'){
     const expected=plan.people.filter(x=>x.roles.some(r=>r.key==='instructor')&&plan.trainerOf(x.unit)===p.login).map(x=>({person_id:loginPerson(x.login).id,login:x.login,status:plan.expectedInstructors[x.login]}));
     const evidence=await ok('center/role-evidence?'+qs({...scope,section:'instructors',status:''}),p.login);

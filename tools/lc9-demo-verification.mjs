@@ -2,6 +2,23 @@
 import assert from 'node:assert/strict';
 import {metricScopeValid} from '../src/modules/training/metric-catalog.js';
 export const dashboardRoles=Object.freeze(['unit_head','line_manager','internal_trainer','production_head','production_director','commercial_director','director','twi_portal_head','chief_engineer','safety_head']);
+// Cabinet roots are presentation/readback scopes, not the underlying grants.
+// Chief engineer retains the factory signing appointment. Only the dashboard
+// starts at the employee's engineering service, independently of other roles.
+export function expectedDashboardChoiceKeys(person,unitId,site){
+ return person.roles.filter(r=>dashboardRoles.includes(r.key)).map(r=>{
+  const root=r.key==='chief_engineer'?unitId(person.unit):r.area==='SITE'?site:unitId(r.area);
+  assert(root,'Missing synthetic dashboard root');
+  return 'LC81_TWI_'+r.key.toUpperCase()+'|'+root;
+ }).sort();
+}
+export function chiefServiceReadback(choice,expectedRoot,expectedUnits,expectedGrant){
+ assert.equal(choice.profile,'LC81_TWI_CHIEF_ENGINEER','Chief service profile');
+ assert.equal(choice.unit_id,expectedRoot,'Chief dashboard service root');
+ assert.equal(choice.grant_id,expectedGrant,'Original engineering signing grant identity');
+ assert.deepEqual(choice.units.map(u=>u.id).sort(),[...expectedUnits].sort(),'Chief dashboard exact departments');
+ return {total:choice.units.length,signingGrantPreserved:true};
+}
 export function dashboardScope(choice,day){
  const scope={grant_id:choice.grant_id,unit_id:'',from:day.slice(0,7)+'-01',to:day};
  assert(choice.grant_id&&metricScopeValid({...scope,day}),'Invalid demo readback scope');
