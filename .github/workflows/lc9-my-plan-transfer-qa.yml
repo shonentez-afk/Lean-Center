@@ -58,6 +58,7 @@ jobs:
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
           npx playwright install --with-deps chromium
+          node --test tests/lc9-analytics-combined-chief.test.mjs
           node tests/lc9-ux16-layout.mjs
           node tests/lc9-analytics-workspace-visual.mjs "$RUNNER_TEMP/lc9-analytics-layout-fixture"
           umask 077
@@ -214,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test tests/lc9-master-area-reporting.test.mjs tests/lc9-demo-replay.test.mjs
-          node --test tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-frv-revise.test.mjs
+          node --test tests/lc9-demo-timeline.test.mjs tests/lc9-demo-frv-http.test.mjs tests/lc9-demo-verification.test.mjs tests/lc9-frv-revise.test.mjs tests/lc9-analytics-combined-chief.test.mjs
       - name: E2 provision independent QR decoder from signed Ubuntu mirrors
         shell: bash
         run: |

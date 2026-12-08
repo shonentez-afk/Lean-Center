@@ -9,6 +9,7 @@ import {chromium} from 'playwright';
 import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {createNativeWorkBrowser} from './lc9-native-work-browser.mjs';
+import {checkCombinedChiefCopy} from './lc9-combined-chief-check.mjs';
 const source=path.resolve(process.argv[2]||''),out=path.resolve(process.argv[3]||'');
 assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&!out.startsWith(source+path.sep));
 const accounts=JSON.parse(await fs.readFile(path.join(source,'private-logins.json'),'utf8'));
@@ -269,34 +270,14 @@ async function checkShiftGraphs(page,workspace,content,data){
  return {shiftBars:count,denied:1,period:{from:data.from,to:data.to}};
 }
 async function checkCombinedChief(){
- const chief=auth('demo.chief-engineer'),requester=auth('demo.bootstrap-head'),admin=auth('demo.access');
- const original=store.roleDashboardOptions(...chief.args).choices.find(x=>x.profile==='LC81_TWI_CHIEF_ENGINEER');assert(original);
- const expected=sorted(original.units.map(x=>x.id));assert.equal(expected.length,3);
- const scope={grant_id:original.grant_id,unit_id:'',from:'2026-09-01',to:'2026-11-30'};
- const before=store.roleDashboardView(...chief.args,scope,true);
- const options=store.lc9AccessRequests(...requester.args),person=options.people.find(x=>x.id===chief.person),role=options.roles.find(x=>x.code==='LC81_TWI_LINE_MANAGER');
- assert(person&&role?.additional_unit_scope);
- const outside=person.area_choices.find(x=>!expected.includes(x.id)&&x.name==='Управление и общие службы');assert(outside,'Independent allowed shared branch');
- const note='Synthetic analytics acceptance: independent managerial area';
- const requested=await store.lc9RequestAccess(...requester.args,{person_id:chief.person,employment_id:person.employment_id,role_id:role.id,expected_policy_revision:role.policy_revision,scope:{kind:'unit_tree',unit_id:outside.id},valid_to:person.valid_to&&person.valid_to<'2026-12-31'?person.valid_to:'2026-12-31',reason:note});
- const approved=await store.lc9ChangeAccessRequest(...admin.args,{id:requested.id,expected_revision:requested.rev,command:'approve',note});assert.equal(approved.state,'approved');
- const current=auth('demo.chief-engineer'),choices=store.roleDashboardOptions(...current.args).choices;
- const exact=choices.find(x=>x.grant_id===original.grant_id),extra=choices.find(x=>x.grant_id===approved.grant_id);
- assert.deepEqual(sorted(exact.units.map(x=>x.id)),expected);assert.equal(exact.unit_id,original.unit_id);
- assert(extra?.units.some(u=>u.id===outside.id));assert(!extra.units.some(u=>expected.includes(u.id)));
- const after=store.roleDashboardView(...current.args,scope,true);
- assert.deepEqual(after,before,'Chief projection must not union the independent grant');
- assert.throws(()=>store.roleDashboardView(...current.args,{...scope,unit_id:outside.id},true),e=>e.status===403);
- assert.throws(()=>evidenceRead(current.args,scope,'sop','',outside.id),e=>e.status===403);
- const extraView=store.roleDashboardView(...current.args,{...scope,grant_id:extra.grant_id,unit_id:outside.id},true);
- assert.equal(extraView.choice.grant_id,approved.grant_id);assert.deepEqual(extraView.period_analytics.scope.unit_ids,[outside.id]);
- assert.throws(()=>store.roleDashboardView(...current.args,{...scope,grant_id:extra.grant_id,unit_id:expected[0]},true),e=>e.status===403);
- await fs.writeFile(path.join(out,'combined-chief-analytics.json'),JSON.stringify({chiefDepartments:exact.units.map(u=>u.name),independentArea:outside.name,chiefUnchanged:true,explicitAreaAvailable:true,crossGrantFilterDenied:true},null,2)+'\n');
+ const report=await checkCombinedChiefCopy({sourceDataDir:path.join(source,'data'),accounts,from:'2026-09-01',to:'2026-11-30',until:'2026-12-31'});
+ await fs.writeFile(path.join(out,'combined-chief-analytics.json'),JSON.stringify(report,null,2)+'\n');
  console.log('LC9_ANALYTICS_COMBINED_CHIEF_EXTERNAL_AREA_OK');
 }
 
 try{
  await fs.cp(path.join(source,'data'),path.join(temp,'data'),{recursive:true,filter:f=>path.basename(f)!=='writer.lock'});
+ if(!process.env.LC9_ANALYTICS_CASES)await checkCombinedChief();
  store=await openSecureQA({dataDir:path.join(temp,'data'),nativeOnly:true});
  bridge=await createNativeWorkBrowser(temp,()=>server);
  server=createSecureQAServer({store,origin:bridge.origin,cloudAiEnabled:false,editorAiEnabled:false});
@@ -390,7 +371,6 @@ try{
   results.push({role,widths:[1440,1024,390,320],tabs:rendered,checkedEvidence:acceptance});await page.close();
   await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify(results,null,2)+'\n');
  }
- if(!process.env.LC9_ANALYTICS_CASES)await checkCombinedChief();
  console.log('LC9_ROLE_ANALYTICS_REAL_BROWSER_OK',results.length);
 }finally{
  await browser?.close();await bridge?.close();if(server?.listening)await new Promise(r=>server.close(r));await store?.close();
