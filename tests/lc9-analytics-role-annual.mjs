@@ -29,7 +29,8 @@ const cases=[
  ['TRAINEE','learner',null,[]],['INSTRUCTOR','mech-01',null,[]]
 ];
 const temp=await fs.mkdtemp(path.join(os.tmpdir(),'qa-analytics-roles-'));await fs.mkdir(out,{recursive:true});
-mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-02T05:00:00Z')});
+const SLICE_DAY='2026-12-02',SHIFT_ANALYSIS_FROM='2026-10-01';
+mock.timers.enable({apis:['Date'],now:Date.parse(SLICE_DAY+'T05:00:00Z')});
 let store,server,bridge,browser;const results=[];
 
 const sorted=xs=>[...xs].sort();
@@ -161,18 +162,28 @@ async function checkRoleGraphs(page,workspace,content,role,data,args){
    // Exercise at least one real linked source and return for each width,
    // where a role has a route to a record rather than a masked summary.
    if(!returned.has(width)&&e.items.some(r=>r.route)){
-    const row=e.items.find(r=>r.route),control=list.locator('tr').filter({has:list.locator('[data-lc9-role-record='+JSON.stringify(row.key)+']')}).getByRole('button').first();
-    if(await control.count()){
-     const [checked]=await Promise.all([waitEvidence(page,scope,x.id,x.status,x.unit),control.click()]);
-     assert.equal(checked.status(),200);
-     const linked=content.locator('[data-lc9-linked-record]');await linked.locator(':scope > *').first().waitFor({state:'visible'});
-     assert(!(await linked.innerText()).includes('Источник недоступен'));
-     const [back]=await Promise.all([waitEvidence(page,scope,x.id,x.status,x.unit),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
-     assert.equal(back.status(),200);assert.equal((await back.json()).total,x.count);
-     await proof(content,x.id).waitFor({state:'visible'});assert.deepEqual(await fields(),expectedFields);
-     if(x.period)assert.equal(await pick.getAttribute('aria-pressed'),'true');
-     returned.add(width);counts.returned++;
-    }
+    const row=e.items.find(r=>r.route);
+    const recordRow=list.locator('[data-lc9-role-record='+JSON.stringify(row.key)+']').locator('xpath=ancestor::tr[1]');
+    const control=recordRow.locator('button[data-evidence-route-key="route"]');
+    assert.equal(await control.count(),1,role+' exact advertised route control '+x.id);
+    const [checked]=await Promise.all([waitEvidence(page,scope,x.id,x.status,x.unit),control.click()]);
+    assert.equal(checked.status(),200);assert((await checked.json()).items.some(r=>r.key===row.key&&JSON.stringify(r.route)===JSON.stringify(row.route)));
+    // A placeholder or immediately inserted Back button is not a successful
+    // opening. The ready marker is only set after protected openLinked.
+    const linked=content.locator('[data-lc9-linked-record][data-linked-source-ready="1"]');
+    await linked.waitFor({state:'visible'});
+    assert.equal(await linked.getAttribute('data-linked-source-id'),row.route.id);
+    assert.equal(await linked.getAttribute('data-linked-source-type'),row.route.type);
+    const [back]=await Promise.all([waitEvidence(page,scope,x.id,x.status,x.unit),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
+    assert.equal(back.status(),200);const again=await back.json();
+    assert.equal(again.total,x.count);assert.equal(again.offset,e.offset);
+    assert.deepEqual(again.items.map(r=>r.key),e.items.map(r=>r.key));
+    await linked.waitFor({state:'detached'});
+    const restored=proof(content,x.id);await restored.waitFor({state:'visible'});
+    assert.deepEqual(await restored.locator('[data-lc9-role-record]').evaluateAll(ns=>ns.map(n=>n.dataset.lc9RoleRecord)),e.items.map(r=>r.key));
+    assert.deepEqual(await fields(),expectedFields,role+' filters retained on source return');
+    if(x.period)assert.equal(await pick.getAttribute('aria-pressed'),'true');
+    returned.add(width);counts.returned++;
    }
   }
  }
@@ -225,7 +236,12 @@ async function checkRoleGraphs(page,workspace,content,role,data,args){
 }
 async function checkShiftGraphs(page,workspace,content,data){
  const d=data.training_activity;let count=0;
- if(d){
+ const shiftFields=()=>content.evaluate(n=>Object.fromEntries(['grant_id','from','to'].map(k=>[k,n.querySelector('[name="'+k+'"]')?.value??null])));
+ const expectedFields={grant_id:data.scope.grant_id,from:data.from,to:data.to};
+ assert.deepEqual(await shiftFields(),expectedFields,'Exact shift period shown on screen');
+ assert(d,'Authorized shift training projection');
+ assert.equal(d.from,data.from);assert.equal(d.to,data.to);
+ {
   const expected=new Map();
   for(const x of d.items)for(const [kind,field,metric] of [['plan','due_on','due_assigned'],['fact','held_on','actual_instructions']]){
    const day=x[field];if(!x.values[metric]||!day||day<d.from||day>d.to)continue;
@@ -234,12 +250,15 @@ async function checkShiftGraphs(page,workspace,content,data){
   for(const width of [1440,390]){
    await page.setViewportSize({width,height:940});await workspace.locator('[data-topic=training]').click();
    const bars=workspace.locator('[data-shift-period]'),keys=await bars.evaluateAll(ns=>ns.map(n=>n.dataset.shiftPeriod));
+   const months=[...new Set([...expected.keys()].map(k=>k.slice(0,7)))];
+   assert.deepEqual(sorted(keys),sorted(months.flatMap(m=>[m+':plan',m+':fact'])),'Every month has exactly both bars');
    for(const key of keys){
     const b=workspace.locator('[data-shift-period='+JSON.stringify(key)+']'),ids=expected.get(key)||[];
-    assert.equal(Number(await b.getAttribute('data-count')),ids.length);
+    assert.equal(await b.getAttribute('data-count'),String(ids.length),'Shift chart '+key+' in '+data.from+'..'+data.to+' at '+width);
     await b.click();const list=workspace.locator('[data-shift-period-evidence='+JSON.stringify(key)+']');await list.waitFor();
     assert.equal(Number(await list.getAttribute('data-count')),ids.length);
-    assert.deepEqual(sorted(await list.locator('[data-shift-period-record]').evaluateAll(ns=>ns.map(n=>n.dataset.shiftPeriodRecord))),sorted(ids));count++;
+    assert.deepEqual(sorted(await list.locator('[data-shift-period-record]').evaluateAll(ns=>ns.map(n=>n.dataset.shiftPeriodRecord))),sorted(ids),key+' exact assignment IDs');
+    assert.deepEqual(await shiftFields(),expectedFields,'Shift period retained after chart click');count++;
    }
   }
  }
@@ -247,7 +266,7 @@ async function checkShiftGraphs(page,workspace,content,data){
  assert.notEqual(foreign.scope.grant_id,data.scope.grant_id);
  const response=await page.request.get(new URL(endpoint('lc9/shift-workspace',{grant_id:foreign.scope.grant_id,from:data.from,to:data.to}),bridge.origin).href);
  assert.equal(response.status(),404,'Another shift denied');
- return {shiftBars:count,denied:1};
+ return {shiftBars:count,denied:1,period:{from:data.from,to:data.to}};
 }
 async function checkCombinedChief(){
  const chief=auth('demo.chief-engineer'),requester=auth('demo.bootstrap-head'),admin=auth('demo.access');
@@ -283,7 +302,9 @@ try{
  server=createSecureQAServer({store,origin:bridge.origin,cloudAiEnabled:false,editorAiEnabled:false});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  browser=await chromium.launch();
- for(const [role,who,action,topics] of cases.filter(c=>!process.env.LC9_ANALYTICS_CASES||process.env.LC9_ANALYTICS_CASES.split(',').includes(c[0]))){
+ // Fail early on the specific regression; still run every original case.
+ const orderedCases=[...cases.filter(c=>c[0]==='SHIFT_HEAD'),...cases.filter(c=>c[0]!=='SHIFT_HEAD')];
+ for(const [role,who,action,topics] of orderedCases.filter(c=>!process.env.LC9_ANALYTICS_CASES||process.env.LC9_ANALYTICS_CASES.split(',').includes(c[0]))){
   console.log('ROLE',role);
   const a=accounts.find(a=>a.login==='demo.'+who);assert(a,role);
   const page=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:1440,height:940}});
@@ -321,7 +342,13 @@ try{
   }
   if(process.env.LC9_ANALYTICS_TRACE)page.on('response',async r=>{const u=new URL(r.url());if(u.pathname.includes('/center/'))console.log('HTTP',u.pathname,r.status(),u.searchParams.get('analysis'),u.pathname.endsWith('/options')&&r.ok()?(await r.json()).profile_scope?.profile:'');});
   const projection=role==='SHIFT_HEAD'?null:page.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/lc81/center/role-view'&&u.searchParams.get('analysis')==='1'});
-  const shiftProjection=role==='SHIFT_HEAD'?page.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/lc9/shift-workspace'&&r.request().method()==='GET'):null;
+  // The first request (blank dates) initializes the shift's live view.
+  // Analytics then requests the explicit quarter through the portal cut.
+  // Do not compare the second view with the first response.
+  const shiftProjection=role==='SHIFT_HEAD'?page.waitForResponse(r=>{
+   const u=new URL(r.url());
+   return u.pathname==='/api/lc81/lc9/shift-workspace'&&r.request().method()==='GET'&&u.searchParams.get('from')===SHIFT_ANALYSIS_FROM&&u.searchParams.get('to')===SLICE_DAY;
+  }):null;
   const entering=entry.click();
   const workspace=content.locator(role==='SHIFT_HEAD'?'[data-lc9-shift-analytics]':'[data-lc9-analysis-workspace]');
   await Promise.all([entering,workspace.waitFor(),projection,shiftProjection]);
@@ -349,7 +376,15 @@ try{
    }
    if(rendered.includes('overview'))await workspace.locator('[data-topic="overview"]').click();
   }
-  const acceptance=data?await checkRoleGraphs(page,workspace,content,role,data,auth(a.login).args):await checkShiftGraphs(page,workspace,content,await (await shiftProjection).json());
+  let acceptance;
+  if(data)acceptance=await checkRoleGraphs(page,workspace,content,role,data,auth(a.login).args);
+  else{
+   const res=await shiftProjection;assert.equal(res.status(),200,'Shift analytics quarter HTTP');
+   const shift=await res.json();
+   assert.equal(shift.from,SHIFT_ANALYSIS_FROM);assert.equal(shift.to,SLICE_DAY);
+   assert.equal(shift.day,SLICE_DAY);
+   acceptance=await checkShiftGraphs(page,workspace,content,shift);
+  }
   console.log('LC9_ANALYTICS_DEEP_ROLE_OK',role,JSON.stringify(acceptance));
   assert.deepEqual(errors,[],role);
   results.push({role,widths:[1440,1024,390,320],tabs:rendered,checkedEvidence:acceptance});await page.close();

@@ -866,11 +866,13 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
       const opened=await openLinked(record,current[key]);
       if(!sameView()||!source.isConnected)return;
       if(!opened){detail.replaceChildren(empty('Не удалось открыть выбранную запись. Повторите переход из исходного списка.'));return}
+      record.dataset.linkedSourceReady='1';record.dataset.linkedSourceId=current[key].id;record.dataset.linkedSourceType=current[key].type;
       if(detail.isConnected)detail.scrollIntoView({block:'nearest'});
      }catch(e){if(sameView())detail.replaceChildren(empty('Источник недоступен. Обновите ролевой дашборд.'));throw e}
      };
      if(key==='route'&&r.key===focusKey)focused=action;
      const control=button(label||typeLabels[r[key].type]||'Открыть источник',action);
+     control.dataset.evidenceRouteKey=key;
      if(id.startsWith('audit_ux:'))control.dataset.uxSourceKey=r.key;
      return control;
     };
