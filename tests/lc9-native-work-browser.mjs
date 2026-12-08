@@ -2500,6 +2500,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  // RELEASE-1B: real author sessions and the actual isolated document editor.
  // The fixtures are synthetic; use only the authorized document workflow.
  async function inspectTrainerAuditQueue({login,password,grantId,mode,planId,lessonId,sessionId,blocked=false,doneId=null,from=null,expectedKeys=null}){
+  const queueEvidenceDir=process.env.LC9_MP4_EVIDENCE_DIR||evidenceDir;if(queueEvidenceDir)await fs.mkdir(queueEvidenceDir,{recursive:true});
   for(const width of [1440,390])await withLibraryProfile({login,password,width},async({page,content,go})=>{
    const queue=content.locator('[data-trainer-audit-queue]');await queue.waitFor();
    if(from&&await content.locator('[name=role_from]').inputValue()!==from){
@@ -2531,15 +2532,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const box=await detail.boundingBox(),left=await list.boundingBox();assert(box&&left);
    if(width===390){assert(Math.abs(box.x)<=2&&Math.abs(box.y)<=2&&Math.abs(box.width-width)<=2)}
    else assert(left.x+left.width<=box.x+2,'Card must be right of the list');
-   if(evidenceDir){await page.screenshot({path:path.join(evidenceDir,'trainer-queue-'+mode+'-'+width+'.png'),animations:'disabled'})}
+   if(queueEvidenceDir){await page.screenshot({path:path.join(queueEvidenceDir,'trainer-queue-'+mode+'-'+width+'.png'),animations:'disabled'})}
    const [back]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:mode}),detail.locator('.trainer-audit-back').click()]);await checked(back);await ready(page);
-   await page.waitForFunction(({key,pos})=>document.activeElement?.dataset.trainerAuditKey===key&&Math.abs(document.querySelector('.trainer-audit-list').scrollTop-pos)<=2,{key:planId,pos});
+   // Selector polling is compatible with the real portal CSP; never enable unsafe-eval.
+   await queue.locator('[data-trainer-audit-key="'+planId+'"]:focus').waitFor({state:'attached'});
+   assert(Math.abs(await list.evaluate(n=>n.scrollTop)-pos)<=2,'List scroll must be restored');
    assert.equal(await queue.getAttribute('data-trainer-audit-mode'),mode);assert.equal(await queue.getAttribute('data-trainer-audit-offset'),'0');assert(!(await detail.isVisible()));
    if(doneId){
     const [done]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:'done'}),queue.locator('[data-trainer-audit-filter="done"]').click()]);assert((await checked(done)).items.some(x=>x.key===doneId));
     const [result]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:doneId}),queue.locator('[data-trainer-audit-key="'+doneId+'"]').click()]);assert.equal((await checked(result)).id,doneId);await ready(page);
     assert.equal(await detail.locator('[data-lc95-audit-question]').count(),0);assert.equal(await detail.getAttribute('data-trainer-audit-ready'),doneId);
-    if(evidenceDir)await page.screenshot({path:path.join(evidenceDir,'trainer-queue-done-'+width+'.png'),animations:'disabled'});
+    if(queueEvidenceDir)await page.screenshot({path:path.join(queueEvidenceDir,'trainer-queue-done-'+width+'.png'),animations:'disabled'});
    }
    console.log('LC9_UX7_TRAINER_AUDIT_QUEUE_BROWSER_OK',width,mode);
   });
