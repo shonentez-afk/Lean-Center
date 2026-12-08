@@ -280,15 +280,28 @@ async function openCompactNotifications(){
    for(const n of v.items){
     const row=el('article',undefined,'lc82-compact-row'+(!n.read_at?' fresh':''));row.dataset.noticeId=n.id;
     const summary=el('span',undefined,'notice-summary'),side=el('span',undefined,'notice-side');
-    summary.append(el('strong',n.label),el('span',n.title,'object'));
-    const due=n.event_due_on&&!n.pending?'срок события '+n.event_due_on+(n.due_on!==n.event_due_on&&n.due_on?' · текущий '+n.due_on:''):n.due_on?'срок '+n.due_on:'';
-    summary.append(el('span',[n.overdue?'Просрочено':'',n.reason,n.state,due].filter(Boolean).join(' · '),'hint'));
+    const audit=n.audit_notice;
+    if(audit){
+     const active=n.pending&&audit.can_conduct,headline=active?'Назначен аудит первого уровня':'Аудит первого уровня';
+     row.dataset.auditNoticeState=n.state;row.dataset.noticePending=String(!!n.pending);
+     summary.append(el('strong',headline),el('span',n.title,'object'));
+     if(audit.sop)summary.append(el('span',audit.sop.code+' · ред. '+audit.sop.version_no,'hint'));
+     if(audit.lesson)summary.append(el('span',audit.lesson,'hint'));
+     summary.append(el('span',[n.state,'Срок аудита: '+audit.due_label,n.overdue?'Просрочено':'',n.pending?'Требуется действие':''].filter(Boolean).join(' · '),'hint'));
+     summary.append(el('span','Событие: '+n.label,'hint'),el('span',audit.action,'hint'));
+    }else{
+     summary.append(el('strong',n.label),el('span',n.title,'object'));
+     const due=n.event_due_on&&!n.pending?'срок события '+n.event_due_on+(n.due_on!==n.event_due_on&&n.due_on?' · текущий '+n.due_on:''):n.due_on?'срок '+n.due_on:'';
+     summary.append(el('span',[n.overdue?'Просрочено':'',n.reason,n.state,due].filter(Boolean).join(' · '),'hint'));
+    }
     const date=el('span',n.occurred_at.slice(8,10)+'.'+n.occurred_at.slice(5,7));date.title=n.occurred_at.replace('T',' ').slice(0,19)+' UTC';side.append(date,el('span',n.read_at?'›':'',n.read_at?'arrow':'dot'));side.setAttribute('aria-hidden','true');
     const open=button('',async()=>{
      try{const r=await api('notifications/resolve?id='+encodeURIComponent(n.id));if(!await openNoticeRoute(r.route))return;d.close();await api('notifications/read',{id:n.id});void refreshNoticeCounter(true)}
      catch(e){if(d.isConnected){row.querySelector('.lc81-notice-open-error')?.remove();const error=el('p','Не удалось открыть карточку. Уведомление остаётся непрочитанным. '+e.message,'status error lc81-notice-open-error');row.append(error);error.tabIndex=-1;error.focus()}throw e}
     },'lc82-compact-open');
-    summary.id='lc82-notice-summary-'+n.id;open.setAttribute('aria-label',actionLabels[n.route.type]||'Открыть поручение');open.setAttribute('aria-describedby',summary.id);open.append(rowIcon(n),summary,side);row.append(open);list.append(row);
+    summary.id='lc82-notice-summary-'+n.id;open.setAttribute('aria-label',audit?.action||actionLabels[n.route.type]||'Открыть поручение');open.setAttribute('aria-describedby',summary.id);open.append(rowIcon(n),summary,side);row.append(open);
+    if(audit&&!n.read_at){const read=button('Прочитать',async()=>{await api('notifications/read',{id:n.id});await load()},'lc82-mark-all');row.append(read)}
+    list.append(row);
    }
    if(!v.items.length)list.append(el('p',filter==='unread'?'Непрочитанных нет.':'Уведомлений пока нет.','empty'));
    if(cursor)list.append(button('К началу',()=>load()));if(v.next_cursor)list.append(button('Следующая страница',()=>load(v.next_cursor)));list.scrollTop=0;

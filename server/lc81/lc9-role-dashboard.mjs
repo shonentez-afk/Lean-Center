@@ -88,28 +88,36 @@ export function roleWorkStatus({assigned=true,fact=false,due_on=null,closed=fals
   const a=grantRead(db,c,g,p);
   const root=a.read('org.read',g.scope.unit_id);
   if(!root||!a.scope('center.read',g.scope.unit_id,unitResource(g.scope.unit_id)))continue;
-  const units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id)&&a.scope('center.read',u.id,unitResource(u.id)));
-  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:g.scope.unit_id,unit:root.data.name,units,instructors:cfg.instructors};
+  let units=rows(db,'SELECT id,name FROM org_unit WHERE archived=0 ORDER BY name,id').filter(u=>a.read('org.read',u.id)&&a.scope('center.read',u.id,unitResource(u.id)));
+  let scopeRoot=g.scope.unit_id,scopeName=root.data.name;
+  if(r.code==='LC81_TWI_CHIEF_ENGINEER'){
+   const employment=rows(db,"SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[c.personId,c.day,c.day]);
+   if(employment.length!==1||employment[0].unit_id===c.site)continue;
+   scopeRoot=employment[0].unit_id;
+   const service=units.find(u=>u.id===scopeRoot);if(!service)continue;
+   scopeName=service.name;
+   const parents=new Map(rows(db,'SELECT id,parent_id FROM org_unit WHERE archived=0').map(u=>[u.id,u.parent_id]));
+   const contains=id=>{const seen=new Set();while(id&&!seen.has(id)){if(id===scopeRoot)return true;seen.add(id);id=parents.get(id)}return false};
+   const descendants=units.filter(u=>u.id!==scopeRoot&&contains(u.id));
+   // The service container itself is not a department; a leaf appointment
+   // remains a legitimate scope. Keep direct operations at a service root
+   // only when there really are such operations, never an empty parent row.
+   units=descendants.length&&!one(db,'SELECT id FROM operation WHERE unit_id=? AND archived=0 LIMIT 1',[scopeRoot])?descendants:units.filter(u=>contains(u.id));
+  }
+  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:scopeRoot,unit:scopeName,units,instructors:cfg.instructors};
   all.push({choice,cfg,a,g});
  }
  return all.sort((x,y)=>x.choice.title.localeCompare(y.choice.title,'ru')||x.choice.unit.localeCompare(y.choice.unit,'ru')||x.g.id.localeCompare(y.g.id));
 }
 export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices(db,c).map(x=>x.choice)}}
- // Chief engineer may approve enterprise documents, but the default
- // analytical service comes from the unique current employment, not the
- // alphabetical first unit and not an inferred department name.
+ // The cabinet choice is already the intersection of exact live grant and
+ // service scope. Use it for every count, filter and evidence, not just
+ // for the periodic series. The service container label remains available.
  export function roleAnalyticsScope(db,c,choice,unitId=''){
   if(!choice)return null;
-  let root=unitId||choice.unit_id;
-  if(!unitId&&choice.profile==='LC81_TWI_CHIEF_ENGINEER'){
-   const employment=rows(db,"SELECT unit_id FROM person_assignment WHERE person_id=? AND valid_from<=? AND coalesce(valid_to,'9999-12-31')>=?",[c.personId,c.day,c.day]);
-   if(employment.length!==1)return null;
-   root=employment[0].unit_id;
-  }
-  const rootUnit=choice.units.find(u=>u.id===root);if(!rootUnit)return null;
-  const parents=new Map(rows(db,'SELECT id,parent_id FROM org_unit WHERE archived=0').map(u=>[u.id,u.parent_id]));
-  const contains=id=>{const seen=new Set();while(id&&!seen.has(id)){if(id===root)return true;seen.add(id);id=parents.get(id)}return false};
-  const units=choice.units.filter(u=>unitId?u.id===unitId:choice.profile==='LC81_TWI_CHIEF_ENGINEER'?contains(u.id):true);
+  const root=unitId||choice.unit_id,rootUnit=unitId?choice.units.find(u=>u.id===unitId):{id:root,name:choice.unit};
+  if(!rootUnit)return null;
+  const units=unitId?choice.units.filter(u=>u.id===unitId):choice.units;
   return {root_id:root,label:rootUnit.name,unit_ids:units.map(u=>u.id),units};
  }
  function rolePeriodModel(db,c,b){

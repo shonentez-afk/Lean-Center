@@ -10,6 +10,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  const opts=(items,field='name')=>items.map(x=>[x.id,x[field]]);
  const empty=text=>el('p',text||'Нет доступных записей','muted');
  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован',task_review_due:'Проверить результат',task_review_wait:'Ждёт проверки результата',task_result_accepted:'Результат принят',task_result_returned:'Возвращено на доработку'};
+ const auditDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)?v.split('-').reverse().join('.'):v??'—';
  const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка'};
  const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',operation:'Открыть операцию',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
  const fill=(f,v)=>{f.querySelector('input,select').value=v??'';return f};
@@ -127,10 +128,10 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    await api(query('calendar/change',{workplace_id:place.id}),{id:d.id,expected_revision:d.rev,command,fields});
    f?.lcResetForm?.();note('План обновлён');await place.back();
   };
-  const n=panel(d.label+' · '+d.title,el('p',d.date+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
+  const n=panel(d.label+' · '+d.title,el('p',(d.lc9&&d.type==='audit'?'Срок аудита: '+auditDate(d.date):d.date)+' · '+(state[d.state]||d.state)+' · '+(d.owner||'—')));
   if(d.lc9&&d.type==='audit'&&d.lesson){
-   const l=d.lesson,context=panel('Объект аудита',el('p',l.label),el('p','Инструктор: '+(l.instructor||'—')),el('p','СОП: '+(l.sop?[l.sop.code,l.sop.title,'ред. '+l.sop.version_no].join(' · '):'—')));
-   context.dataset.auditLesson=l.id||'';context.dataset.auditLessonState=l.state;n.append(context);
+   const l=d.lesson,context=panel('Объект аудита',el('p',l.label),el('p','Инструктор: '+(l.instructor||'ФИО недоступно')),el('p','Операция: '+(l.operation||'—')),el('p','СОП: '+(l.sop?[l.sop.code,l.sop.title,'ред. '+l.sop.version_no].join(' · '):'—')));
+   context.dataset.auditLesson=l.id||'';context.dataset.auditLessonState=l.state;if(l.session_id)context.dataset.auditSession=l.session_id;if(l.sop)context.dataset.auditSopRevision=l.sop.revision_id;n.append(context);
    if(l.state==='planned')context.append(empty('Занятие ещё не проведено. Форма откроется после регистрации его факта.'));
    if(['cancelled','unresolved','unavailable'].includes(l.state))context.append(empty('Проведение недоступно. Другая запись автоматически не подставляется.'));
    if(l.state==='needs_lesson'){

@@ -53,7 +53,10 @@ export function boundAuditLesson(db,s){
 export function availableAuditLesson(db,assignmentId,id){
  const r=twiLessons(db,assignmentId).find(x=>x.id===id);return r&&['planned','held'].includes(r.state)?r:null;
 }
-export const lessonCaption=r=>r.legacy?'Архивная запись TWI №'+r.number+' · '+(r.held_at||'')+' · границы занятия не зафиксированы':'Занятие TWI №'+r.number+' · '+(r.held_at||[r.planned_on,r.planned_time].filter(Boolean).join(' '))+' · '+({held:'проведено',planned:'запланировано',cancelled:'отменено',unresolved:'связь с фактом не подтверждена'}[r.state]||'недоступно');
+// held_at is a date or portal-local datetime (no UTC suffix), not an
+// instant. Preserve its civil day; do not guess an offset or manufacture time.
+export const auditCivilDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}(?:$|T\d{2}:\d{2}$)/.test(value)?value.slice(0,10).split('-').reverse().join('.'):'—';
+export const lessonCaption=r=>[r.legacy?'Архивная запись TWI №'+r.number:'Занятие TWI №'+r.number,auditCivilDate(r.held_at||r.planned_on),r.legacy?'Границы занятия не зафиксированы':({held:'Проведено',planned:'Запланировано',cancelled:'Отменено',unresolved:'Связь с фактом не подтверждена'}[r.state]||'Недоступно')].join(' · ');
 export function lessonView(r){
  if(!r)return null;
  const {fact_ids,...v}=r;return {...v,fact_count:fact_ids.length,label:lessonCaption(r)};

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID as uid} from 'node:crypto';
 import {pilotSql} from '../server/lc74-store.mjs';
-import {twiLessons,pendingTwiLesson,validateLessonFact,auditLessonId,boundAuditLesson,availableAuditLesson,lessonView} from '../src/modules/training/twi-lessons.js';
+import {twiLessons,pendingTwiLesson,validateLessonFact,auditLessonId,boundAuditLesson,availableAuditLesson,lessonView,lessonCaption,auditCivilDate} from '../src/modules/training/twi-lessons.js';
 
 test('TWI durable lesson identity, two same-day protocols, historical ambiguity and explicit audit binding',async()=>{
  const {SQL}=await pilotSql(),db=new SQL.Database();
@@ -38,4 +38,13 @@ test('TWI durable lesson identity, two same-day protocols, historical ambiguity 
   assert.equal(lessonView(twiLessons(db,assignment).find(x=>x.id===oldFact)).legacy,true);
   console.log('LC9_L1_DURABLE_LESSON_PROJECTION_OK');
  }finally{db.close()}
+});
+
+test('audit captions preserve portal civil dates and never expose an ISO clock',()=>{
+ assert.equal(auditCivilDate('2026-12-07'),'07.12.2026');
+ assert.equal(auditCivilDate('2026-12-07T01:00'),'07.12.2026');
+ assert.equal(lessonCaption({number:3,held_at:'2026-12-07T01:00',state:'held'}),'Занятие TWI №3 · 07.12.2026 · Проведено');
+ assert.equal(lessonCaption({number:3,held_at:'2026-12-07',state:'held'}),'Занятие TWI №3 · 07.12.2026 · Проведено');
+ assert.equal(lessonCaption({number:4,planned_on:'2026-12-08',planned_time:'23:55',state:'planned'}),'Занятие TWI №4 · 08.12.2026 · Запланировано');
+ assert.equal(lessonCaption({number:4,planned_on:'2026-12-08',planned_time:'23:55',state:'cancelled'}),'Занятие TWI №4 · 08.12.2026 · Отменено');
 });

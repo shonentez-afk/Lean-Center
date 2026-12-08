@@ -30,7 +30,7 @@ import {PilotError} from '../lc74-store.mjs';
 import {civilPayload} from './site-clock.mjs';
 import {personalPlanWorkspace,reportScope} from './workspace-scope.mjs';
 import {currentSopReviewRow,sopReviewOwner} from './sop-review-owner.mjs';
-import {twiLessons,lessonView,auditLessonId,boundAuditLesson} from '../../src/modules/training/twi-lessons.js';
+import {twiLessons,lessonView,auditLessonId,boundAuditLesson,auditCivilDate} from '../../src/modules/training/twi-lessons.js';
 const must=(x,s,m)=>{if(!x)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
@@ -149,7 +149,7 @@ function auditLessonContext(db,a,s,source){
  const id=auditLessonId(db,s.id),t=source&&find(db,'training_assignment',s.source_id),r=id&&t?boundAuditLesson(db,s):null;
  if(!t)return {id,state:'unavailable',label:'Занятие недоступно'};
  const revision=currentStandard(db,t.sop_revision_id);
- const info={instructor:activityLabels(db,t,revision).instructor,sop:revision?{revision_id:t.sop_revision_id,code:revision.code,title:revision.title,version_no:revision.version_no}:null};
+ const labels=activityLabels(db,t,revision),info={instructor:labels.instructor,operation:labels.operation,sop:revision?{revision_id:t.sop_revision_id,code:revision.code,title:revision.title,version_no:revision.version_no}:null};
  if(!id){if(s.completed_audit_id){const fact=one(db,'SELECT training_session_id,observed_at FROM audit_session WHERE id=?',[s.completed_audit_id]);return {...info,id:null,state:'historical',label:'Исторический аудит · исходный факт сохранён',session_id:fact?.training_session_id??null}}return {...info,id:null,state:'needs_lesson',label:'Уточните занятие'};}
  if(!r||!readableLesson(db,a,t,r))return {...info,id,state:'unavailable',label:'Закреплённое занятие недоступно'};
  return {...lessonView(r),...info};
@@ -168,6 +168,31 @@ export function calendarDetail(db,a,id){
  const bindLesson=nativeAudit&&state==='planned'&&!auditLessonId(db,s.id)&&!!source&&scheduleMoveAllowed(db,a,s);
  const moves=a.lc9?rows(db,"SELECT occurred_at,payload_json FROM change_event WHERE entity_type='schedule_event' AND entity_id=? AND json_extract(payload_json,'$.command')='reschedule' ORDER BY expected_revision,id",[s.id]).map(e=>{const p=JSON.parse(e.payload_json);return {from:p.previous_due_on,to:p.due_on,reason:p.reason,at:e.occurred_at}}):[];
  return {id,rev:s.rev,title:scheduleTitle(db,a,s,source),type:scheduleKind(s),label:scheduleLabel(db,s),owner:name(a,s.owner_id),date:s.due_on,state,day:a.day,source:routeOf(source),fact:routeOf(fact),moves,...(nativeAudit?{lesson,lesson_options:bindLesson?lessonOptions(db,a,find(db,'training_assignment',s.source_id)):[]}:{}),candidates:complete?scheduleCandidates(db,a,s):[],cap:{bind_lesson:!!bindLesson,audit_owner:!!auditOwner,reschedule:scheduleMoveAllowed(db,a,s),complete,conduct_practical:conductPractical,conduct_audit:complete&&scheduleKind(s)==='audit'&&has(a,'audit.create')&&has(a,'audit.read')&&has(a,'audit.detail'),cancel:state==='planned'&&cap('calendar.cancel'),replan:state==='needs_replan'&&cap('calendar.replan')&&!!source},lc9:!!a.lc9};
+}
+// Current notice projection, not a new event or obligation. Resolve exactly
+// the stored schedule and its bound lesson using the same protected detail.
+export function auditNoticeState(db,a,s){
+ if(!isCleanLc9(db)||scheduleKind(s)!=='audit'||s.owner_id!==a.personId||!recordAccess(db,a,'schedule',s.id))return null;
+ const d=calendarDetail(db,a,s.id),l=d.lesson,live=d.state==='planned',held=l?.state==='held';
+ let state=d.state==='done'?'Выполнено':d.state==='cancelled'?'Отменено':d.state==='replanned'?'Перепланировано':d.state==='needs_replan'?'Требует перепланирования':'Запланировано';
+ let pending=false,action='Открыть назначение',route={type:'schedule',id:d.id};
+ if(d.state==='done'){
+  // Do not link to a filling form or disclose a result without read rights.
+  if(d.fact?.type!=='audit')return null;
+  route=d.fact;action='Открыть результат аудита';
+ }else if(d.state==='needs_replan'){pending=!!d.cap.replan;action='Открыть назначение';}
+ else if(live){
+  if(l?.state==='cancelled')state='Занятие отменено';
+  else if(l?.state==='planned'){
+   const first=l.id&&one(db,"SELECT payload_json FROM change_event WHERE id=? AND entity_type='training_assignment'",[l.id]);
+   const original=first?JSON.parse(first.payload_json):null;
+   const moved=original&&original.command==='schedule_lesson'&&(original.scheduled_on!==l.planned_on||(original.scheduled_time??null)!==l.planned_time);
+   state=moved?'Занятие перенесено':'Ожидает занятия';
+  }else if(held){pending=!!d.cap.conduct_audit;state=d.moves.length?'Перенесено':'Назначено';action=pending?'Открыть аудит':'Открыть назначение';}
+  else if(l?.state==='needs_lesson'){pending=!!d.cap.bind_lesson;state='Требуется уточнить занятие';}
+  else state='Закреплённое занятие недоступно';
+ }
+ return {state,pending,due_on:d.date,overdue:!!(pending&&d.date<a.day),route,audit_notice:{action,lesson:l?.label??null,lesson_id:l?.id??null,operation:l?.operation??null,sop:l?.sop??null,due_label:auditCivilDate(d.date),open:live,can_conduct:!!d.cap.conduct_audit},title:l?.operation||d.title};
 }
 const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':'practical_assignment',source_id:source,owner_id:owner,due_on:due,state:'planned'});
 function planResource(db,a,type,source,owner,due){return scheduleResource(db,makePlan(type,source,owner,due),a.day)}

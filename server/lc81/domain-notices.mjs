@@ -3,7 +3,7 @@
 import {one,rows,isId,uuid} from '../../src/core/db.js';
 import {PilotError} from '../lc74-store.mjs';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
-import {recordAccess} from './center-commands.mjs';
+import {recordAccess,auditNoticeState} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {taskOwnerAtEvent,taskResultReview} from '../../src/modules/training/task-ownership.js';
 import {taskReviewCanDecide} from './quality-commands.mjs';
@@ -135,6 +135,14 @@ export function domainNoticeView(db,a,n){
   state=r.state==='cancelled'?'Отменено':!currentTraining(db,r)?'Редакция больше не действует':r.state==='completed'?'Завершено':!r.approval_json?'Ожидает согласования':r.state==='in_progress'?'В работе':'Назначено';
  }else if(n.family==='schedule'){
   category='audit';const k=scheduleKind(r),s=scheduleDisplayState(db,r),source=k==='self_eval'?null:find(db,'training_assignment',r.source_id);
+  if(k==='audit'&&isCleanLc9(db)){
+   const current=auditNoticeState(db,t,r);if(!current)return null;
+   // Historical event and current actionable status are independent.
+   const event=n.kind==='schedule_cancelled'?'Назначение аудита отменено':p.command==='reschedule'?'Срок аудита перенесён':'Назначен аудит первого уровня';
+   const pending=latest&&n.kind==='schedule_assigned'&&current.pending&&currentTraining(db,source);
+   if(!pending&&n.initial_account_id!==a.accountId&&!(latest&&s==='planned'&&current.audit_notice.open))return null;
+   return {...current,label:event,reason:'',category,pending,overdue:pending&&current.overdue,...(pending?{action_receipt:'schedule:'+r.id+':'+r.due_on}:{}),deliverable:latest&&(pending||n.kind==='schedule_cancelled'||s==='planned'&&current.audit_notice.open&&currentTraining(db,source)&&n.kind==='schedule_assigned')};
+  }
   label=n.kind==='schedule_cancelled'?scheduleLabels[k]+': отмена':scheduleLabels[k]+(p.command==='reschedule'?': перенос':': назначено');
   title=source&&recordAccess(db,t,'training',source.id)?t.read('operation.read',source.operation_id)?.data.name||scheduleLabels[k]:scheduleLabels[k];
   reason=p.command==='reschedule'?'Дата перенесена с '+p.previous_due_on+' на '+p.due_on:'Вы назначены ответственным за плановое событие';due=p.command==='reschedule'?p.due_on:r.due_on;state=scheduleStateLabel(db,r);

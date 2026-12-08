@@ -2,7 +2,7 @@
 // entry never creates an obligation, renews a certificate or grants access.
 import {one,rows,isId} from '../../src/core/db.js';
 import {isCleanLc9} from '../../src/core/lc9-clean-schema.js';
-import {recordAccess} from './center-commands.mjs';
+import {recordAccess,auditNoticeState} from './center-commands.mjs';
 import {actionRows,actionStatus,ACTION_STATES} from '../../src/modules/training/audit-domain.js';
 import {scheduleKind,scheduleLabels,scheduleDisplayState,scheduleStateLabel} from '../../src/modules/training/center-planning.js';
 import {admissionStatus,isCurrentStandard,externalAuthorizationBasis,externalInstructorEligible} from '../../src/modules/training/domain.js';
@@ -68,6 +68,11 @@ export function extraReminderView(db,a,j){
  if(kind==='schedule_due'){
   if(!usablePlan(db,r)||!recordAccess(db,t,'schedule',r.id))return null;
   const k=scheduleKind(r),s=k==='self_eval'?null:find(db,'training_assignment',r.source_id);
+  if(k==='audit'&&isCleanLc9(db)){
+   const current=auditNoticeState(db,t,r);
+   if(!current?.pending)return null;
+   return {...current,label:overdue?'Просрочен срок аудита':'Приближается срок аудита',reason:'',category,deliverable:true,action_receipt:'schedule:'+r.id+':'+j.basis};
+  }
   return {...make(scheduleLabels[k],s&&recordAccess(db,t,'training',s.id)?t.read('operation.read',s.operation_id)?.data.name??scheduleLabels[k]:scheduleLabels[k],'Вы назначены ответственным за плановое событие',{type:'schedule',id:r.id},scheduleStateLabel(db,r)),...(isCleanLc9(db)?{action_receipt:'schedule:'+r.id+':'+j.basis}:{})};
  }
  if(kind==='task_due'){
