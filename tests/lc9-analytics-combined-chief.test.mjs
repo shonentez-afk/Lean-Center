@@ -44,7 +44,9 @@ test('Retired initial head cannot request access; isolated owner appointment and
   const old=result.roster.flatMap(r=>r.grants).find(g=>g.key==='unit_head');
   await store.lc9OwnerWorkRevoke({grant_id:old.grant_id,reason:note,confirmed:true});
   await store.close();store=null;
-  const report=await checkCombinedChiefCopy({sourceDataDir:dataDir,accounts:users.map(login=>({login,password:passwords.get(login)})),from:'2026-09-01',to:'2026-11-30',until:'2026-12-31'});
+  const verifyBrowser=process.env.LC9_COMBINED_BROWSER==='1'?(await import('./lc9-combined-chief-browser.mjs')).combinedChiefBrowser():null;
+  const report=await checkCombinedChiefCopy({sourceDataDir:dataDir,accounts:users.map(login=>({login,password:passwords.get(login)})),from:'2026-09-01',to:'2026-11-30',until:'2026-12-31',verifyBrowser});
+  if(verifyBrowser)assert.equal(report.browserChecks.length,6);
   assert.equal(report.chiefDepartments.length,3);assert.equal(report.independentArea,'Управление и общие службы');assert(report.sourceUnchanged&&report.chiefDefault&&report.independentApproval);
   console.log('LC9_COMBINED_CHIEF_MINIATURE_OK');
  }finally{await store?.close();mock.timers.reset();await fs.rm(root,{recursive:true,force:true})}

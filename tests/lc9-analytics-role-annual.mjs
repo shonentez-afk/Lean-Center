@@ -10,6 +10,7 @@ import {openSecureQA} from '../server/lc81/store.mjs';
 import {createSecureQAServer} from '../server/lc81/http.mjs';
 import {createNativeWorkBrowser} from './lc9-native-work-browser.mjs';
 import {checkCombinedChiefCopy} from './lc9-combined-chief-check.mjs';
+import {combinedChiefBrowser} from './lc9-combined-chief-browser.mjs';
 const source=path.resolve(process.argv[2]||''),out=path.resolve(process.argv[3]||'');
 assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&!out.startsWith(source+path.sep));
 const accounts=JSON.parse(await fs.readFile(path.join(source,'private-logins.json'),'utf8'));
@@ -270,7 +271,8 @@ async function checkShiftGraphs(page,workspace,content,data){
  return {shiftBars:count,denied:1,period:{from:data.from,to:data.to}};
 }
 async function checkCombinedChief(){
- const report=await checkCombinedChiefCopy({sourceDataDir:path.join(source,'data'),accounts,from:'2026-09-01',to:'2026-11-30',until:'2026-12-31'});
+ const report=await checkCombinedChiefCopy({sourceDataDir:path.join(source,'data'),accounts,from:'2026-09-01',to:'2026-11-30',until:'2026-12-31',verifyBrowser:combinedChiefBrowser(out)});
+ assert.equal(report.browserChecks.length,6);
  await fs.writeFile(path.join(out,'combined-chief-analytics.json'),JSON.stringify(report,null,2)+'\n');
  console.log('LC9_ANALYTICS_COMBINED_CHIEF_EXTERNAL_AREA_OK');
 }

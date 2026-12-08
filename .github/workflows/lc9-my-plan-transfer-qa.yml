@@ -58,7 +58,7 @@ jobs:
           node deploy/cloudcore/pin-source.mjs
           node tools/build_folder.mjs --cloud
           npx playwright install --with-deps chromium
-          node --test tests/lc9-analytics-combined-chief.test.mjs
+          LC9_COMBINED_BROWSER=1 node --test tests/lc9-analytics-combined-chief.test.mjs
           node tests/lc9-ux16-layout.mjs
           node tests/lc9-analytics-workspace-visual.mjs "$RUNNER_TEMP/lc9-analytics-layout-fixture"
           umask 077

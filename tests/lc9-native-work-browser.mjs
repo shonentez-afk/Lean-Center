@@ -2542,6 +2542,62 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC9_AUDIT_NOTICE_BROWSER_OK',tag,width);
   });
  }
+ async function inspectCombinedChiefAnalytics({login,password,choice,forbidden,phase,from,to,dir}){
+  const checks=[],ids=choice.units.map(u=>u.id).sort();
+  for(const width of [1440,390])await withLibraryProfile({login,password,width},async({page,content,go,user:u})=>{
+   assert.equal(u.lc9_navigation.dashboard_assignments['center.read'].grant_id,choice.grant_id);
+   assert(u.permissions.includes('sop.approval.engineering'));
+   assert.equal(u.lc9_navigation.start,'center.read');
+   const dash=content.locator('[data-dash-grant='+JSON.stringify(choice.grant_id)+']');
+   await dash.waitFor();
+   assert.equal(await dash.getAttribute('data-dash-role'),choice.profile);
+   const filter=content.locator('[name=role_unit_id]');
+   const filterValues=()=>filter.locator('option').evaluateAll(ns=>ns.map(n=>n.value).filter(Boolean).sort());
+   assert.deepEqual(await filterValues(),ids);
+   assert.equal(await filter.inputValue(),'');
+   assert.equal(await filter.locator('option[value='+JSON.stringify(forbidden)+']').count(),0);
+   if(dir){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'combined-'+phase+'-dashboard-'+width+'.png'),animations:'disabled'})}
+   const view=await go('analytics.read','center/role-view',{grant_id:choice.grant_id,analysis:'1'});
+   const workspace=content.locator('[data-lc9-analysis-workspace]');
+   await workspace.waitFor();await ready(page);
+   assert.equal(view.choice.profile,choice.profile);
+   assert.deepEqual(view.period_analytics.scope.unit_ids.slice().sort(),ids);
+   assert.deepEqual(await filterValues(),ids);
+   assert.equal(await filter.inputValue(),'');
+   assert.equal(view.scope.from,from);assert.equal(view.scope.to,to);
+   const selected=content.locator('[data-dash-grant='+JSON.stringify(choice.grant_id)+']');
+   assert.equal(await selected.getAttribute('data-dash-role'),choice.profile);
+   const topic=workspace.locator('[data-topic="sop"]');await topic.click();
+   const section=view.sections.find(x=>x.id==='sop');assert(section&&section.availability==='available');
+   const summary=workspace.locator('[data-lc9-role-section="sop"]');
+   await summary.waitFor();
+   const all=summary.locator('button.dash-all[data-role-metric-section="sop"]');
+   assert.equal(await all.getAttribute('data-count'),String(section.total));
+   const query={...view.scope,analysis:'1',section:'sop',status:'',person_id:'',offset:'0'};
+   const [e]=await Promise.all([wait(page,'center/role-evidence','GET',query),all.click()]);
+   const evidence=await checked(e);
+   assert.equal(evidence.total,section.total);assert(evidence.items.every(x=>ids.includes(x.unit_id)));
+   const list=content.locator('[data-lc9-role-evidence="sop"]');await list.waitFor();
+   assert.equal(await list.getAttribute('data-evidence-total'),String(section.total));
+   assert.deepEqual(await list.locator('[data-lc9-role-record]').evaluateAll(ns=>ns.map(n=>n.dataset.lc9RoleRecord)),evidence.items.map(x=>x.key));
+   for(const [endpoint,params] of [['center/role-view',{...view.scope,analysis:1,unit_id:forbidden}],['center/role-evidence',{...query,unit_id:forbidden}],['center/role-evidence',{...query,unit_filter:forbidden}]]){
+    const denied=await qaRead(page.request,origin+'/api/lc81/'+endpoint+'?'+new URLSearchParams(params));
+    assert.equal(denied.status(),403,phase+' forbidden '+endpoint);
+   }
+   assert.deepEqual(await filterValues(),ids);assert.equal(await filter.inputValue(),'');
+   if(dir){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(dir,'combined-'+phase+'-analytics-'+width+'.png'),animations:'disabled'})}
+   // Explicitly narrow the normal authorized unit selector. The source set
+   // must become that exact unit; never add a unit from the other grant.
+   const unit=ids[0];assert(unit);
+   const [narrow]=await Promise.all([wait(page,'center/role-view','GET',{grant_id:choice.grant_id,analysis:'1',unit_id:unit,from,to}),filter.selectOption(unit)]);
+   const v=await checked(narrow);assert.deepEqual(v.period_analytics.scope.unit_ids,[unit]);
+   await workspace.waitFor();await ready(page);assert.equal(await filter.inputValue(),unit);
+   assert.deepEqual(await filterValues(),ids);
+   checks.push({phase,width,profile:choice.profile,departments:choice.units.map(x=>x.name),total:section.total,narrowed:true,denied:3});
+   console.log('LC9_COMBINED_CHIEF_BROWSER_OK',phase,width,section.total);
+  });
+  return checks;
+ }
  async function withLibraryProfile({login,password,width},fn){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -3508,5 +3564,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectAuditNotice,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectCombinedChiefAnalytics,inspectAuditNotice,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
