@@ -1146,7 +1146,7 @@ function buildNav(){
 const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей'],['roi.read','Экономическая эффективность (ROI)']],'training.read':[['journal.view','Журнал инструктажей'],['retraining.view','Повторное обучение'],['assessment.read','Оценки компетенций']],'mentoring.view':[['authorization.read','Полномочия инструкторов']],'matrix.read':[['coverage.read','Покрытие компетенций'],['skill.read','Навыки'],['requirement.read','Требования по профессиям']]};
 function appendContextLinks(){
  if(!user?.lc9_navigation||activeWorkspace||page==='plan.read'&&user.lc9_navigation.learner_only)return;
- const narrow=(user.lc9_navigation.scoped_views||[]).filter(x=>x.context===page).map(x=>[x.action,x.label+' · закреплённая область']);
+ const narrow=(user.lc9_navigation.scoped_views||[]).filter(x=>x.context===page&&!(x.view==='analytics'&&$('content').querySelector('[data-scoped-work-view=analytics]'))).map(x=>[x.action,x.label+' · закреплённая область']);
  const links=[...(contextRoutes[page]||[]),...narrow].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]')&&(page!=='mentoring.view'||user.role_dashboards?.some(x=>x.instructors)));
  if(!links.length)return;
  const bar=el('div',undefined,'row');
@@ -1360,6 +1360,18 @@ async function shiftWorkspacePanel(fixedGrantId=null,assignedGrantId=null,viewKe
   if(shiftSheet){shiftSheet.classList.add('lc9-shift-worksheet');shiftSheet.dataset.shiftMatrixTable='';shiftSheet.style.setProperty('--lc9-shift-columns',String(matrix.skills.items.length+1));}
   const matrixPanel=panel('Матрица компетенций смены',el('p',basis.kind==='monthly'?'Утверждённый лист текущего месяца · v'+basis.version+' · в листе '+basis.in_sheet+' из '+basis.people+' сотрудников смены':'Нет утверждённого листа текущего месяца. Показаны требования профессий.','muted'),summary,el('p','Срез на '+civil(d.day),'muted'),el('p','В ячейке: подтверждённый факт / целевой уровень. Пустая ячейка не равна нулю. Допуск показан отдельно.','muted'),shiftSheet||el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page'),coverage);
   if(!viewKey){root.replaceChildren(hero,grid,detail,cards,activity,trainingPanel,tasksPanel,calendarPanel,matrixPanel);return}
+  if(viewKey==='analytics'){
+   const heading=panel('Аналитика смены',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':''),'lc9-analysis-question'),filter);
+   const area=el('section','','lc9-analysis-workspace'),nav=el('div','','lc9-analysis-nav'),body=el('div','','lc9-analysis-body');
+   area.dataset.lc9ShiftAnalytics='';nav.setAttribute('aria-label','Разделы аналитики смены');
+   const matrixLink=button('Открыть матрицу своей смены',async()=>{if(!discard())return;root.replaceChildren(await shiftWorkspacePanel(fixedGrantId,d.scope.grant_id,'matrix'));});
+   const skills=panel('Что мешает покрытию смены',el('p','Текущая проверка на '+civil(d.day)+', не исторический ряд.','muted'),summary,coverage,matrixLink);
+   for(const [id,title,n] of [['training','Обучение',activity],['skills','Компетенции',skills]]){
+    const b=button(title,()=>{if(!discard())return;for(const x of nav.children)x.setAttribute('aria-pressed',String(x===b));body.replaceChildren(n)},'lc9-analysis-tab');b.dataset.topic=id;b.setAttribute('aria-pressed',String(id==='training'));nav.append(b);
+   }
+   body.append(activity);area.append(nav,body);root.dataset.scopedWorkView='analytics';
+   root.classList.add('lc9-ux-analytics');root.replaceChildren(heading,area);return;
+  }
   const pages={calendar:calendarPanel,training:trainingPanel,tasks:tasksPanel,matrix:matrixPanel,analytics:activity,people:panel('Сотрудники смены',...list(matrix.people,'person_page',['Сотрудник','Табельный номер','Должность'],p=>[p.display_name,p.employee_code,p.position||'—']))};
   const heading=panel('Закреплённая смена',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':'')),filter);heading.classList.add('lc9-shift-narrow-filters');
   const back=button('← Моя смена',async()=>{if(discard()){page='lc9.shift.read';await render()}});
@@ -1461,8 +1473,16 @@ async function render(){
   if(['sop.read_twi','sop.read_linked_frv'].includes(page)){
    const data=await api('resources?action=sop.read_effective');if(serial===sequence)$('content').replaceChildren(libraryUI.linked(data.items,page));return;
   }
+  if(page==='analytics.read'){
+   const own=(user.lc9_navigation?.scoped_views||[]).find(x=>x.context===page&&x.view==='analytics');
+   if(own){
+    const assigned=assignedDashboard(own.action),fixed=scopedWorkspace(own.action)?.grant_id;
+    const n=own.base==='lc9.shift.read'?await shiftWorkspacePanel(fixed,assigned?.grant_id,'analytics'):await centerUI.roleDashboard('leadership',fixed,assigned,'analytics');
+    if(serial===sequence)$('content').replaceChildren(n);return;
+   }
+  }
   if(['center.read','analytics.read','metrics.read'].includes(page)){
-   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read'){const detailed=await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9);if(user.lc9)content.append(detailed);else content.firstElementChild.after(detailed)}
+   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read'&&!Object.hasOwn(content.dataset,'profileAnalytics')){const detailed=await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9);if(user.lc9)content.append(detailed);else content.firstElementChild.after(detailed)}
    if(page==='center.read'&&user.permissions.includes('operation.create')&&user.workspace_actions.includes('sop.constructor')){
     const info=await api('library/info?kind=sop');
     if(!info.operations.length){

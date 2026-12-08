@@ -42,6 +42,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
  try{browser=await chromium.launch({headless:true})}catch(e){await close(proxy);throw e}
  const origin='https://127.0.0.1:'+proxy.address().port;
  const wait=(page,endpoint,method='GET',query={})=>page.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()===method&&u.pathname==='/api/lc81/'+endpoint&&Object.entries(query).every(([k,v])=>u.searchParams.get(k)===v)});
+ const waitAnalytics=(page,scope={})=>page.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()==='GET'&&(u.pathname==='/api/lc81/center/role-view'&&u.searchParams.get('analysis')==='1'||u.pathname==='/api/lc81/center/view'&&u.searchParams.get('kind')==='analytics.read')&&Object.entries(scope).every(([k,v])=>k==='kind'||u.searchParams.get(k)===v)});
  const checked=async res=>{assert.equal(res.status(),200,await res.text());return res.json()};
  // APIRequestContext may encounter a transient TLS socket reset in the
  // test proxy. Retry ONLY a transport reset on a read, once; never retry a
@@ -1282,15 +1283,16 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    const menu=page.locator('#menu');
    if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
    await openSection(link);await link.waitFor({state:'visible'});
-   const [loaded]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);
+   const [loaded]=await Promise.all([waitAnalytics(page),link.click()]);
    const operational=await checked(loaded);await ready(page);
-   await content.getByRole('heading',{name:'Аналитика за период',exact:true}).waitFor();
+   await content.locator('[data-lc9-analysis-workspace]').waitFor();
+   await content.locator('.lc9-analysis-nav [data-topic=audit]').click();
    assert(operational.audit_insights);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
    // LC9 financial detail has exactly one entry point, ROI. The protected
    // shared projection may still serve authorized aggregates and ROI,
    // but the general analytics UI must not expose the financial report.
-   const hiddenMetric=operational.metrics.find(m=>m.id==='effect_pending');assert(hiddenMetric);
-   assert.equal(await content.getByText(hiddenMetric.label,{exact:true}).count(),0);
+   const hiddenMetric=operational.metrics?.find(m=>m.id==='effect_pending');
+   if(hiddenMetric)assert.equal(await content.getByText(hiddenMetric.label,{exact:true}).count(),0);
    assert.equal(await content.getByRole('button',{name:'Экономическая эффективность',exact:true}).count(),0);
    assert.equal(await content.getByRole('heading',{name:'Подробный отчёт ROI',exact:true}).count(),0);
    assert.equal(await content.getByRole('heading',{name:'Подтверждённые денежные факты · валюты не суммируются',exact:true}).count(),0);
@@ -1474,13 +1476,19 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      await locator.scrollIntoViewIfNeeded();await ready(page);
      await page.screenshot({path:path.join(dir,'ux7-repeat-'+step+'-'+width+'.png'),animations:'disabled'});
     };
-    await go('analytics.read','center/view',{kind:'analytics.read'});
-    const filters=content.locator('.ux-analysis-scope');await filters.waitFor();
-    await field(filters,'unit_id').selectOption(scope.unit_id);
-    await field(filters,'from').fill(scope.from);await field(filters,'to').fill(scope.to);
-    const [filtered]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read',...scope}),filters.getByRole('button',{name:'Обновить',exact:true}).click()]);
-    const analysis=await checked(filtered);await ready(page);assert.deepEqual(analysis.scope,scope);
+    const analyticsLink=await nativeRoute(page,'analytics.read');
+    const [openedAnalytics]=await Promise.all([waitAnalytics(page),analyticsLink.click()]);
+    const startup=await checked(openedAnalytics);await ready(page);
+    const scoped=!!startup.choice;
+    const filters=content.locator(scoped?'.dash-assigned-controls':'.ux-analysis-scope');await filters.waitFor();
+    await field(filters,scoped?'role_unit_id':'unit_id').selectOption(scope.unit_id);await ready(page);
+    await filters.getByRole('button',{name:scoped?/^Период/:/^Свой период$/}).click();
+    await field(filters,scoped?'role_from':'from').fill(scope.from);await field(filters,scoped?'role_to':'to').fill(scope.to);
+    const [filtered]=await Promise.all([waitAnalytics(page,scope),filters.getByRole('button',{name:scoped?'Применить период':'Применить',exact:true}).click()]);
+    const analysis=await checked(filtered);await ready(page);
+    assert.deepEqual(Object.fromEntries(['unit_id','from','to'].map(k=>[k,analysis.scope[k]])),Object.fromEntries(['unit_id','from','to'].map(k=>[k,scope[k]])));
     const group=analysis.audit_insights.groups.find(x=>x.version_id===versionId);assert(group?.availability==='available');
+    await content.locator('.lc9-analysis-nav [data-topic=audit]').click();
     const chart=content.locator('[data-ux-audit-analytics]'),tab=chart.locator('button[data-version="'+versionId+'"]');
     assert.equal(await tab.innerText(),'Аудит первого уровня · версия '+group.version);
     if(await tab.getAttribute('aria-pressed')!=='true')await tab.click();
@@ -1490,21 +1498,28 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     assert.equal(await repeatControl.count(),1);assert.equal(await repeatControl.getAttribute('data-count'),String(evidence.total));
     await snap(repeatControl,'recurrence');
     const query={kind:'analytics.read',...scope,id:row.id};
-    const [loaded]=await Promise.all([wait(page,'center/evidence','GET',query),repeatControl.click()]);
-    assert.deepEqual(await checked(loaded),evidence);await ready(page);
+    const waitEvidence=()=>scoped?wait(page,'center/role-evidence','GET',{section:row.id,grant_id:analysis.choice.grant_id}):wait(page,'center/evidence','GET',query);
+    const checkEvidence=async res=>{
+     const v=await checked(res);
+     if(!scoped)return assert.deepEqual(v,evidence);
+     assert.equal(v.total,evidence.total);assert.equal(v.value,evidence.value);assert.equal(v.denominator,evidence.denominator);
+     assert.deepEqual(v.items.map(x=>[x.key,x.criterion_id,x.route]).sort(),evidence.items.map(x=>[x.key,x.criterion_id,x.route]).sort());
+    };
+    const [loaded]=await Promise.all([waitEvidence(),repeatControl.click()]);
+    await checkEvidence(loaded);await ready(page);
     const list=content.locator('[data-ux-insight-evidence="'+row.id+'"]');await list.waitFor();
     assert.equal(evidence.source,'auditRegistry → summarizeAudits');
     assert(evidence.items.every(x=>x.state==='final'));
     assert.equal(await list.getByText('Реестр аудитов · расчёт по критериям',{exact:false}).count(),1);
-    assert.deepEqual(await list.locator('td[data-label="Состояние"]').allTextContents(),evidence.items.map(()=> 'Зарегистрировано'));
+    assert.deepEqual(await list.locator('td[data-label="Состояние"]').allTextContents(),evidence.items.map(()=>scoped?'Завершён':'Зарегистрировано'));
     assert(!(await list.innerText()).includes('auditRegistry'));
     assert(!(await list.innerText()).includes('summarizeAudits'));
     if(evidence.definition===evidence.rules)assert.equal(await list.getByText(evidence.definition,{exact:true}).count(),1);
     const sourceControl=list.locator('button[data-ux-source-key="'+source.key+'"]');
     assert.equal(await sourceControl.count(),1);assert.equal(await sourceControl.innerText(),'Открыть аудит');
     await snap(sourceControl,'evidence');
-    const [refreshed,opened]=await Promise.all([wait(page,'center/evidence','GET',query),wait(page,'quality/detail','GET',{kind:'audit',id:initial.id}),sourceControl.click()]);
-    assert.deepEqual(await checked(refreshed),evidence);assert.deepEqual(await checked(opened),initial);await ready(page);
+    const [refreshed,opened]=await Promise.all([waitEvidence(),wait(page,'quality/detail','GET',{kind:'audit',id:initial.id}),sourceControl.click()]);
+    await checkEvidence(refreshed);assert.deepEqual(await checked(opened),initial);await ready(page);
     const record=content.locator('[data-lc9-linked-record]');await record.waitFor();
     const originCard=record.getByRole('heading',{name:'Аудит · '+initial.mentor,exact:true}).locator('xpath=..');
     await originCard.waitFor();assert.equal(initial.related_tasks.filter(x=>x.id===task.id&&x.relation==='source'&&x.state==='verified').length,1);
@@ -1540,8 +1555,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const questionRow=followup.locator('tbody tr').filter({has:page.getByText(laterQuestion.question,{exact:true})});
     assert.equal(await questionRow.count(),1);assert.equal(await questionRow.getByText('Выполнено',{exact:true}).count(),1);
     await snap(questionRow,'subsequent-audit');
-    const [returned]=await Promise.all([wait(page,'center/evidence','GET',query),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
-    assert.deepEqual(await checked(returned),evidence);await ready(page);
+    const [returned]=await Promise.all([waitEvidence(),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
+    await checkEvidence(returned);await ready(page);
     await list.waitFor();assert.equal(await record.count(),0);assert.equal(await sourceControl.count(),1);assert.deepEqual(writes,[]);
     const still=await checked(await qaRead(page.request,origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(task.id)));assert.deepEqual(still,task);
     await snap(sourceControl,'returned');
@@ -2112,11 +2127,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      if(['INTERNAL_TRAINER','TWI_PORTAL_HEAD'].includes(x.profile)&&u.workspace_actions.includes('analytics.read')){
       const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
       const openPage=async route=>{await showNav();const action=nav.locator('[data-action="'+route+'"]');await openSection(action);await action.click()};
-      const openReport=wait(page,'center/view','GET',{kind:'analytics.read'});await openPage('analytics.read');await checked(await openReport);await ready(page);
-      const load=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
+      const openReport=waitAnalytics(page);await openPage('analytics.read');await checked(await openReport);await ready(page);
+      const load=waitAnalytics(page);await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
       const periodChart=content.locator('[data-lc9-period-analytics]');await periodChart.waitFor();
       await periodChart.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux13-period-'+tag+'.png'),animations:'disabled'});
       const pbar=periodChart.locator('[data-period-evidence]').first();if(await pbar.count()){const section=await pbar.getAttribute('data-period-evidence'),count=Number(await pbar.getAttribute('data-count'));const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{section}),pbar.click()]);const e=await checked(r);assert.equal(e.total,count);await content.locator('[data-period-evidence-list="'+section+'"]').waitFor();await ready(page)}
+      await content.locator('.lc9-analysis-nav [data-topic=audit]').click();
       const model=analysis.audit_insights;assert(model);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
       const versionTabs=content.locator('[data-ux-audit-analytics] button[data-version]');
       assert.deepEqual(await versionTabs.evaluateAll(xs=>xs.map(n=>[n.dataset.version,n.textContent.trim()])),model.groups.map(v=>[v.version_id,(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version]));
@@ -2124,12 +2140,12 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        assert(!(await content.innerText()).includes('TWI_L1_RC1'),'Native analytics must not display the technical RC1 method code in any visible panel');
        console.log('LC9_UX7_AUDIT_METHOD_RUSSIAN_CAPTION_OK',tag);
       }
-      const methods=content.locator('[data-ux-audit-methods]');
-      assert.equal(await methods.count(),analysis.auditGroups?.length?1:0);
-      if(analysis.auditGroups?.length){
+      const methods=content.locator('[data-ux-audit-methods]'),expectedMethods=analysis.auditGroups??analysis.audit_insights.groups.filter(g=>g.availability==='available').map(g=>({methodCode:g.method,version:g.version,count:g.total,observed:g.observed,passed:g.passed}));
+      assert.equal(await methods.count(),expectedMethods.length?1:0);
+      if(expectedMethods.length){
        const rendered=await methods.locator('tbody tr').evaluateAll(rs=>rs.map(r=>[...r.cells].map(c=>c.textContent.trim())));
        const fmt=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
-       assert.deepEqual(rendered,analysis.auditGroups.map(x=>[(x.methodCode==='TWI_L1_RC1'?'Аудит первого уровня':x.methodCode),String(x.version),String(x.count),String(x.observed),String(x.passed),x.observed?fmt(100*x.passed/x.observed)+'%':'—']));
+       assert.deepEqual(rendered,expectedMethods.map(x=>[(x.methodCode==='TWI_L1_RC1'?'Аудит первого уровня':x.methodCode),String(x.version),String(x.count),String(x.observed),String(x.passed),x.observed?fmt(100*x.passed/x.observed)+'%':'—']));
        await methods.scrollIntoViewIfNeeded();
        await page.screenshot({path:path.join(dir,'ux7-methods-'+tag+'.png'),animations:'disabled'});
        console.log('LC9_UX7_ALL_AUDIT_METHOD_TABLE_CAPTIONS_OK',tag);
@@ -2144,7 +2160,7 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
        const selected=[group.months.find(q=>q.count),group.pareto[0],group.people?.flatMap(p=>p.months).find(q=>q.count),group.repeated?.[0]].filter(Boolean);
        for(const q of selected){
         const b=content.locator('[data-ux-insight-id="'+q.id+'"]');assert.equal(await b.getAttribute('data-count'),String(q.count));
-        const [r]=await Promise.all([wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);assert.equal(e.value,q.value);assert.equal(e.denominator,q.denominator);
+        const [r]=await Promise.all([analysis.choice?wait(page,'center/role-evidence','GET',{section:q.id}):wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);assert.equal(e.value,q.value);assert.equal(e.denominator,q.denominator);
         if(e.total<=50&&q.denominator!==null){assert.equal(e.items.reduce((n,x)=>n+x.observed,0),q.denominator);assert.equal(e.items.reduce((n,x)=>n+x.passed,0),q.value)}
         if(q.criterion_id)assert(e.items.every(r=>r.criterion_id===q.criterion_id));await ready(page);
        }
@@ -2186,8 +2202,8 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
      }
      if(x.profile==='CHIEF_ENGINEER'&&u.workspace_actions.includes('analytics.read')){
       if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
-      const link=nav.locator('[data-action="analytics.read"]');await openSection(link);const [rr]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);await checked(rr);await ready(page);
-      const chart=content.locator('[data-lc9-period-analytics]');await chart.waitFor();assert((await chart.innerText()).toLowerCase().includes('главного инженера'));assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux13-engineering-'+tag+'.png'),animations:'disabled'});
+      const link=nav.locator('[data-action="analytics.read"]');await openSection(link);const [rr]=await Promise.all([waitAnalytics(page),link.click()]);await checked(rr);await ready(page);
+      const chart=content.locator('[data-lc9-period-analytics]');await chart.waitFor();assert((await content.locator('.lc9-analysis-context').innerText()).toLowerCase().includes('главного инженера'));assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux13-engineering-'+tag+'.png'),animations:'disabled'});
      }
      // Compact inbox uses the same annual account and actual protected feed.
      // Screens and tests are independent of dashboard/MP visual acceptance.

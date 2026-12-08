@@ -500,7 +500,7 @@ function monthKeys(from,to){
  if(end-start>=24)return null;
  return Array.from({length:end-start+1},(_,i)=>{const n=start+i;return String(Math.floor(n/12)).padStart(4,'0')+'-'+String(n%12+1).padStart(2,'0')});
 }
-function auditInsightProjection(db,a,b){
+export function auditInsightProjection(db,a,b,{exactAuditIds=false}={}){
  const details=new Map(),unavailable=(availability,reason)=>({view:{availability,reason,groups:[]},details});
  const metric=b.metrics.find(x=>x.id==='audit_count');
  if(!metric||metric.availability==='restricted')return unavailable('restricted','Нет полной области чтения источников аудитов.');
@@ -514,7 +514,7 @@ function auditInsightProjection(db,a,b){
   const group={version_id:versionId,method,version,availability:'restricted'};groups.push(group);
   // A legacy archive route does not authorize the native response register.
   if(audits.some(x=>recordAccess(db,a,'audit',x.id)?.type!=='audit'))continue;
-  const result=summarizeAudits(db,{versionId,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id});
+  const result=summarizeAudits(db,{versionId,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id,auditIds:exactAuditIds?new Set(audits.map(x=>x.id)):null});
   const ids=new Set(audits.map(x=>x.id));
   if(result.audits.length!==ids.size||result.audits.some(x=>!ids.has(x.id)))continue;
   const scores=new Map(audits.map(r=>[r.id,{observed:Number(r.observed??0),passed:Number(r.passed??0)}]));

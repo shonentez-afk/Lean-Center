@@ -1379,7 +1379,7 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    const account=checkedAccount(db,actor,revision),result=centerOptions(db,trainingAccess(db,account,day(db)),kind);
    if(kind!=='analytics.read'||!isCleanLc9(db))return result;
    const nav=sessionView(db,account).lc9_navigation,assigned=nav?.dashboard_assignments?.['center.read'];
-   if(!assigned?.grant_id)return result;
+   if(!assigned?.grant_id)return {...result,profile_state:assigned?.status??'none'};
    const c=lc9AdminContext(db,account),choice=roleDashboardOptions(db,c).choices.find(x=>!x.leadership&&x.grant_id===assigned.grant_id);
    if(!choice)return result;
    const preferred=roleAnalyticsScope(db,c,choice);
@@ -1388,8 +1388,8 @@ export async function openSecureQA({dataDir,initialize=false,login='admin',passw
    return {...result,...(chief&&rootAvailable?{default_unit:preferred.root_id}:{}),profile_scope:{grant_id:choice.grant_id,profile:choice.profile,label:preferred.label,root_id:preferred.root_id,unit_ids:choice.units.map(x=>x.id),service_default:chief&&rootAvailable}};
   })},
   roleDashboardOptions(actor,revision){return read(db=>roleDashboardOptions(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
-  roleDashboardView(actor,revision,scope){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope)})},
-  roleDashboardEvidence(actor,revision,scope,section,status,person,offset,unitFilter=''){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset,unitFilter)})},
+  roleDashboardView(actor,revision,scope,analysis=false){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,analysis)})},
+  roleDashboardEvidence(actor,revision,scope,section,status,person,offset,unitFilter='',analysis=false){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset,unitFilter,analysis)})},
   historyOptions(actor,revision){return read(db=>historyOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
   historyList(actor,revision,offset){return read(db=>historyList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),offset))},
   historyDetail(actor,revision,id){return read(db=>historyDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},

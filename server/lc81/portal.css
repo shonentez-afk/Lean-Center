@@ -740,3 +740,74 @@ dialog.lc82-compact::backdrop{background:transparent}
 .lc9-shift-worksheet :is(th,td){width:var(--lc9-shift-col);min-width:0;max-width:none;overflow-wrap:anywhere;word-break:normal}
 .lc9-shift-worksheet :is(th,td):first-child{width:var(--lc9-shift-name);min-width:0;max-width:none}
 @media(max-width:768px){.lc9-shift-worksheet{--lc9-shift-name:min(118px,42cqw);--lc9-shift-col:min(138px,56cqw)}.lc9-shift-worksheet :is(th,td){font-size:12px;line-height:1.25}.lc9-shift-worksheet [data-shift-cell] p{font-size:11px}}
+
+/* Lean Center analytics workspace: limited to the native analytics report. */
+.lc9-analysis-workspace{--a-ink:#192a37;--a-muted:#546677;--a-border:#dce5eb;--a-bg:#fff;--a-accent:#147568;min-width:0;color:var(--a-ink);margin:12px 0}
+.lc9-analysis-context,.lc9-analysis-nav,.lc9-analysis-subnav,.lc9-analysis-legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lc9-analysis-context{justify-content:space-between;font-size:.86rem;color:var(--a-muted);padding:4px 2px 8px;overflow-wrap:anywhere}
+.lc9-analysis-nav{border-bottom:1px solid var(--a-border);padding-bottom:8px;margin-bottom:12px}
+.lc9-analysis-tab{min-height:38px;border:1px solid transparent;background:transparent;color:var(--a-muted);font-weight:650;padding:6px 12px;border-radius:8px;text-align:left}
+.lc9-analysis-tab[aria-pressed=true]{color:#0a584f;border-color:#a3cdc6;background:#e6f4f1}
+.lc9-analysis-workspace button:focus-visible,.lc9-analysis-chart-scroll:focus-visible{outline:2px solid #22756c;outline-offset:2px}
+.lc9-analysis-body{display:grid;min-width:0;gap:12px}
+.lc9-analysis-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(252px,1fr);align-items:start;gap:12px;min-width:0}
+.lc9-analysis-grid.single{grid-template-columns:minmax(0,1fr)}
+.lc9-analysis-panel{border:1px solid var(--a-border);background:var(--a-bg);border-radius:12px;min-width:0;padding:16px}
+.lc9-analysis-panel h3{margin:0 0 6px;font-size:1.04rem}
+.lc9-analysis-note{color:var(--a-muted);font-size:.84rem;margin:0 0 12px;line-height:1.45}
+.lc9-analysis-legend{font-size:.82rem;margin-bottom:12px}
+.lc9-analysis-workspace [data-tone="0"]{--tone:#587388}.lc9-analysis-workspace [data-tone="1"]{--tone:#147568}.lc9-analysis-workspace [data-tone="2"]{--tone:#b36b16}.lc9-analysis-workspace [data-tone="3"]{--tone:#966070}
+.lc9-analysis-legend span:before{content:'';display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--tone);margin-right:5px}
+.lc9-analysis-chart-scroll{overflow:auto;max-width:100%;padding:5px 3px 4px}
+.lc9-analysis-chart{display:grid;grid-template-columns:repeat(var(--months),minmax(58px,1fr));gap:8px;min-width:0}
+.lc9-analysis-month{min-width:0;text-align:center}.lc9-analysis-month>small{display:block;color:var(--a-muted);margin:7px 0 0;white-space:nowrap}
+.lc9-analysis-month-bars{display:flex;gap:4px;justify-content:center;align-items:end;height:144px;border-bottom:1px solid var(--a-border);background:repeating-linear-gradient(to top,#fff 0,#fff 34px,#e6edf1 35px,#fff 36px)}
+.lc9-analysis-mark{position:relative;isolation:isolate;background:transparent;box-shadow:none;border:0;border-radius:6px;color:var(--a-ink);font-weight:650}
+.lc9-analysis-month-bars>.lc9-analysis-mark{max-width:64px;flex:1;align-self:stretch;display:flex;align-items:start;justify-content:center;padding:4px 1px}
+.lc9-analysis-mark:hover,.lc9-analysis-mark[aria-pressed=true]{background:#e8f4f2;box-shadow:inset 0 0 0 1px #8fbab3}
+.lc9-analysis-fill{position:absolute;z-index:-1;bottom:0;left:11%;width:78%;height:min(var(--size),83%);background:var(--tone);border-radius:5px 5px 0 0}
+.lc9-analysis-unit{width:100%;text-align:left;padding:7px 8px;margin:2px 0}
+.lc9-analysis-unit-label{display:flex;justify-content:space-between;align-items:start;gap:10px;font-size:.86rem;overflow-wrap:anywhere}
+.lc9-analysis-unit-bar{display:block;height:6px;background:#e9eff3;border-radius:4px;overflow:hidden;margin-top:5px}
+.lc9-analysis-unit-bar i{display:block;height:100%;background:var(--tone)}
+.lc9-analysis-proof-grid:not([hidden]){display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,0.65fr)}
+.lc9-analysis-proof-grid:not(:has(.lc9-analysis-detail:not(:empty))){grid-template-columns:minmax(0,1fr)}
+.lc9-analysis-proof,.lc9-analysis-detail{min-width:0;overflow-wrap:anywhere}
+.lc9-analysis-selection{color:#0a584f;font-weight:650}
+@media(max-width:850px){.lc9-analysis-grid,.lc9-analysis-proof-grid:not([hidden]){grid-template-columns:minmax(0,1fr)}}
+@media(max-width:540px){.lc9-analysis-panel{padding:11px}.lc9-analysis-nav{gap:4px}.lc9-analysis-tab{padding:6px 9px}.lc9-analysis-month-bars{height:112px}.lc9-analysis-context{justify-content:flex-start}}
+.lc9-analysis-signal{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#eef7f5;border:1px solid #cae0dc;border-left:3px solid #147568;padding:10px 12px;border-radius:8px;overflow-wrap:anywhere}
+.lc9-analysis-signal small{display:block;color:#546677;margin-bottom:4px}
+.lc9-analysis-signal strong{font-size:.98rem}
+.lc9-analysis-signal [aria-pressed=true]{border-color:#147568;background:#d6ede7}
+.lc9-analysis-proof-grid:not([hidden]):not(:has(.lc9-analysis-detail:not(:empty))){grid-template-columns:minmax(0,1fr)}
+.lc9-analysis-filters{margin-bottom:0}
+.ux-analysis-controls.lc9-analysis-filterline{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
+.lc9-analysis-filterline>.field{flex:1 1 235px;max-width:380px;margin:0}
+.lc9-analysis-filterline>.ux-analysis-tabs{margin:0;gap:4px}
+.lc9-analysis-custom:not([hidden]){display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin-top:8px}
+.lc9-analysis-custom>.field{flex:0 1 180px;margin:0}
+.lc9-ux-analytics .lc9-analysis-nav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+.lc9-ux-analytics .lc9-analysis-nav>.lc9-analysis-tab{white-space:nowrap;flex-shrink:0}
+@media(max-width:540px){.lc9-analysis-filterline>.field{max-width:none;flex-basis:100%}.lc9-analysis-filterline>button{margin:0}.lc9-analysis-filterline>.ux-analysis-tabs button{min-height:32px}.lc9-analysis-custom>.field{flex:1 1 120px}.lc9-analysis-proof td{overflow-wrap:anywhere}}
+@media(max-width:540px){.lc9-ux-analytics .lc9-analysis-nav{gap:2px}.lc9-ux-analytics .lc9-analysis-nav>.lc9-analysis-tab{padding:6px;min-height:40px;font-size:.81rem}}
+
+/* Lean Center role analytics: same density on desktop and a single column on mobile. */
+.lc9-analysis-question{font-size:.94rem;line-height:1.45;color:#364f65;margin:.05rem 0 .35rem}
+.lc9-analysis-focus{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.55rem}
+.lc9-analysis-focus-card{display:flex;align-items:center;gap:.45rem;min-width:0;flex-wrap:wrap;border:1px solid #dfe7ed;border-radius:.65rem;background:#fff;padding:.65rem .8rem}
+.lc9-analysis-focus-card small{width:100%;font-weight:650;color:#38536c}
+.lc9-analysis-focus-card button{font-size:1.2rem;font-weight:700;line-height:1.1}
+.lc9-analysis-focus-card span{color:#5d7186;font-size:.8rem}
+.lc9-ux-analytics .dash-controls .ux-analysis-tabs{margin:0;gap:.3rem}
+.lc9-ux-analytics .dash-controls .dash-period{width:100%;flex-wrap:wrap}
+.lc9-ux-analytics .dash-controls{min-width:0;flex-wrap:wrap}
+.lc9-ux-analytics .exec-hero .exec-kpis:empty{display:none}
+.lc9-ux-analytics .exec-hero{margin-bottom:.65rem}
+.lc9-analysis-pane [data-lc9-role-section]{min-width:0}
+.lc9-ux-analytics .lc9-analysis-body>*{min-width:0;max-width:100%}
+.lc9-ux-analytics .ux-audit-analytics,.lc9-ux-analytics .ux-audit-analytics .dash-panel{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.lc9-ux-analytics .ux-audit-analytics svg{display:block;width:100%;max-width:100%;height:auto}
+.lc9-ux-analytics .dash-scroll{max-width:100%;min-width:0;overflow:auto}
+.lc9-ux-analytics .dash-pareto strong{white-space:normal;overflow-wrap:anywhere}
+.lc9-ux-analytics .lc9-analysis-workspace{grid-template-columns:minmax(0,1fr)}

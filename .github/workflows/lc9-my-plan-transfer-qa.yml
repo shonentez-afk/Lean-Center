@@ -59,6 +59,7 @@ jobs:
           node tools/build_folder.mjs --cloud
           npx playwright install --with-deps chromium
           node tests/lc9-ux16-layout.mjs
+          node tests/lc9-analytics-workspace-visual.mjs "$RUNNER_TEMP/lc9-analytics-layout-fixture"
           umask 077
           temp="$(mktemp -d "$RUNNER_TEMP/lc9-myplan-XXXXXXXX")"
           trap 'rm -rf -- "$temp"' EXIT
@@ -74,6 +75,7 @@ jobs:
           node --test tests/lc9-demo-matrix-materials.test.mjs tests/lc9-period-analytics.test.mjs
           node .github/qa/lc9-demo-approval-queues.mjs "$demo" "$demo/approval-qa-result.json"
           node .github/qa/lc9-demo-materials.mjs "$demo"
+          node tests/lc9-analytics-role-annual.mjs "$demo" "$RUNNER_TEMP/lc9-role-analytics-evidence"
           node tests/lc9-ux-annual-layout.mjs "$demo" "$RUNNER_TEMP/lc9-ux-evidence"
           git diff --exit-code -- package-lock.json
       - name: Annual synthetic UX layout evidence (no database or secrets)
@@ -88,6 +90,25 @@ jobs:
             ${{ runner.temp }}/lc9-ux-evidence/ux13-period-readback.json
             ${{ runner.temp }}/lc9-ux-evidence/ux15-nonzero-readback.json
             ${{ runner.temp }}/lc9-ux-evidence/ux7f-trainer-watch-readback.json
+            ${{ runner.temp }}/lc9-ux-evidence/chief-service-sop-readback.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Role analytics browser evidence (synthetic only)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LC9-role-analytics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/lc9-role-analytics-evidence/*.png
+            ${{ runner.temp }}/lc9-role-analytics-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Analytics layout fixture evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LC9-analytics-layout-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/lc9-analytics-layout-fixture/*.png
           if-no-files-found: warn
           retention-days: 14
   browser-regression:

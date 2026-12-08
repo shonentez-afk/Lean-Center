@@ -11,7 +11,7 @@ import {metricScopeValid} from '../../src/modules/training/metric-catalog.js';
 import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {readAuthorized,canReadPersonCard,canUseTrainingResource,trainingAssignmentResource} from './read-policy.mjs';
 import {grantStatus} from './admin-commands.mjs';
-import {recordAccess,financialScope} from './center-commands.mjs';
+import {recordAccess,financialScope,auditInsightProjection} from './center-commands.mjs';
 import {effectFacts,effectRows,factCurrent,factNet,calculateEffect,effectPending} from '../../src/modules/effect/domain.js';
 import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
 import {PORTAL_EFFECT_CODE,portalEffectBasis} from './lc9-portal-effect-boundary.mjs';
@@ -26,7 +26,9 @@ import {leadershipSpec} from './lc9-leadership-boundary.mjs';
 import {leadershipTree,leadershipSections} from './lc9-leadership-dashboard.mjs';
 import {leadershipTaskSection} from './lc9-leadership-management.mjs';
 import {completedOn} from './training-activity.mjs';
-import {periodAnalytics} from './lc9-period-analytics.mjs';
+import {matrixDetail} from './matrix-commands.mjs';
+import {closedMatrixSnapshot} from '../../src/modules/training/matrix-view.js';
+import {periodAnalytics,cohortOutcome} from './lc9-period-analytics.mjs';
 
 const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -104,7 +106,7 @@ export function roleWorkStatus({assigned=true,fact=false,due_on=null,closed=fals
    // only when there really are such operations, never an empty parent row.
    units=descendants.length&&!one(db,'SELECT id FROM operation WHERE unit_id=? AND archived=0 LIMIT 1',[scopeRoot])?descendants:units.filter(u=>contains(u.id));
   }
-  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:scopeRoot,unit:scopeName,units,instructors:cfg.instructors};
+  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:scopeRoot,unit:scopeName,units,instructors:cfg.instructors,analytics:p.permissions.includes('analytics.read')};
   all.push({choice,cfg,a,g});
  }
  return all.sort((x,y)=>x.choice.title.localeCompare(y.choice.title,'ru')||x.choice.unit.localeCompare(y.choice.unit,'ru')||x.g.id.localeCompare(y.g.id));
@@ -124,13 +126,23 @@ export function roleDashboardOptions(db,c){return {day:c.day,choices:liveChoices
   const scope=roleAnalyticsScope(db,c,b.choice,b.scope.unit_id);
   const planFact=[{key:'plan',label:'План по дате',field:'plan_on'},{key:'fact',label:'Факт проведения',field:'fact_on'}];
   const specs=[];
-  const add=(id,title,basis,metrics)=>{const s=b.sections.find(x=>x.id===id);if(s)specs.push({id,title,basis,metrics,items:s.items})};
+  const add=(id,title,basis,metrics)=>{const s=b.sections.find(x=>x.id===id);if(s)specs.push({id,title,basis,metrics,items:s.items,comparable:!['sop','sop_review_dates','sop_activity'].includes(id)})};
+  // The due-date cohort is independent from event-date volume. Do not
+  // count not-yet-due rows or a fact recorded after the snapshot.
+  const dueMetrics=[['on_time','В срок'],['late','С опозданием'],['no_fact','Не проведено']].map(([key,label])=>({key,label,field:'plan_on',test:r=>cohortOutcome(r,b.day)===key}));
+  const cohort=(id,items,title)=>specs.push({id,title,basis:'Одна когорта по текущей плановой дате. Только наступившие сроки. Факт по дате регистрации проведения; отложенные сроки и отменённые назначения не входят. Это не снимок исходного плана.',metrics:dueMetrics,items,comparable:false});
   if(b.choice.leadership){
-   for(const s of b.sections.filter(x=>x.measures))specs.push({id:s.id,title:s.cohort.label+' · '+s.cohort.unit,basis:'Отдельная подтверждённая смена или область. Дата плана — занятие либо срок обучения, факт — зарегистрированное завершение вводной части. Не исторический снимок старого плана.',metrics:planFact,items:s.items});
+   for(const s of b.sections.filter(x=>x.measures)){
+    const title=s.cohort.kind==='shift'?s.cohort.label+' · '+s.cohort.unit:s.cohort.label;
+    specs.push({id:s.id,title,basis:'Отдельная подтверждённая смена или область. Дата плана — занятие либо срок обучения, дата факта — зарегистрированное проведение. Не исторический снимок плана.',metrics:planFact,items:s.items,comparable:true});
+    cohort('training_due:'+s.id,s.items,title+' · сроки');
+   }
   }else{
    add('training','Обучение: план и проведение','Текущая плановая дата занятия или срок обучения; факт по дате завершения вводной части. Факт может относиться к назначению другого месяца.',planFact);
+   const training=b.sections.find(s=>s.id==='training');if(training)cohort('training_due',training.items,'Выполнение назначений по срокам');
    add('audit','Назначенные аудиты L1','Только планы по доступным назначениям обучения и принятый факт по дате наблюдения; это не весь реестр аудитов.',[{key:'plan',label:'Назначено',field:'plan_on'},{key:'fact',label:'Принятый аудит',field:'fact_on'}]);
    add('sop_activity','Новые редакции СОП','Зарегистрированные события создания редакции, не её согласование или ввод.',[{key:'fact',label:'Создано',field:'date',state:'fact'}]);
+   add('audit_completed_period','Завершённые аудиты первого уровня','Зарегистрированные наблюдения в точном ролевом срезе. Оценки по разным версиям — отдельно.',[{key:'fact',label:'Завершено аудитов',field:'date'}]);
    add('sop','Действующие СОП по дате ввода','Распределение только действующих на дату среза редакций по дате ввода. Прежние редакции и полная историческая динамика не включены.',[{key:'fact',label:'Действующие редакции',field:'published_on'}]);
    add('sop_review_dates','Сроки пересмотра СОП','Текущие сроки актуализации действующих редакций в выбранном периоде; не факт выполнения пересмотра.',[{key:'plan',label:'Срок пересмотра',field:'date'}]);
   }
@@ -163,6 +175,7 @@ function summarize(s,b){
   summary.review_counts=Object.fromEntries(ids.map(id=>[id,b.sections.find(x=>x.id===id)?.items?.length??null]));
   summary.review_amounts=Object.fromEntries(ids.map(id=>{const items=b.sections.find(x=>x.id===id)?.items;return [id,items==null||items.some(x=>![x.amount_minor,x.gross_minor,x.cost_minor].every(Number.isSafeInteger))?null:moneyGroups(items)]}));
  }
+ if(s.matrix_summary)summary.matrix_rows=s.items?.slice(0,8).map(({key,unit,month,targets,met,gaps,unconfirmed})=>({key,unit,month,targets,met,gaps,unconfirmed}))??null;
  if(s.money)summary.money=s.items===null?null:moneyGroups(s.items);
  if(s.quality)summary.quality=s.items===null?null:s.items.reduce((v,r)=>({passed:v.passed+r.passed,observed:v.observed+r.observed}),{passed:0,observed:0});
  if(!chartSections.has(s.id))return summary;
@@ -198,7 +211,7 @@ function trainerWatch(db,c,choice,f,a=null){
  }).sort((x,y)=>(x.date||'').localeCompare(y.date||'')||x.label.localeCompare(y.label,'ru')||x.unit.localeCompare(y.unit,'ru'));
  return sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Только закреплённые области выбранной роли и дата последнего завершённого L1. Карточка открывается лишь при отдельном праве чтения.',watch,['no_fact','fact']);
 }
-function build(db,c,f){
+function build(db,c,f,analysis=false){
  const list=liveChoices(db,c);
  must(list.length,403,'Ролевой дашборд недоступен');
  must(exact(f,['grant_id','unit_id','from','to'])&&isId(f.grant_id)&&(f.unit_id===''||isId(f.unit_id))&&typeof f.from==='string'&&f.from&&metricScopeValid({...f,day:c.day}),400,'Неверная область или период ролевого дашборда');
@@ -215,7 +228,7 @@ function build(db,c,f){
  const opMap=new Map(ops.map(o=>[o.id,o])),opsOK=rights('operation.read')&&ops.every(o=>a.read('operation.read',o.id));
  const sections=[];
  const labelFor=(t,op)=>[person(t.trainee_id)?.display_name,op?.name].filter(Boolean).join(' · ');
- const relevant=t=>t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]));
+ const relevant=t=>t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||analysis&&inPeriod(lessonSchedule(db,t)?.date,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]));
  const candidates=opsOK&&rights('training.read','training.detail')?rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' ORDER BY due_on,id").filter(t=>opMap.has(t.operation_id)&&relevant(t)):null;
  let training=null;
  if(candidates){
@@ -335,6 +348,33 @@ function build(db,c,f){
   }):null;
   sections.push(sec('annual','Годовой контроль L1','Текущий календарный год, независимо от выбранного периода. Только полная доступная история по сотруднику, без частичного знаменателя.',annualItems,['unconfirmed','no_fact','remaining','fact']));
  }
+ if(analysis&&a.permissions.includes('matrix.read')&&a.permissions.includes('matrix.detail')&&one(db,"SELECT 1 FROM sqlite_master WHERE name='lc9_matrix_period' AND type='table'")){
+  const current=[],archive=[];
+  const selected=rows(db,`SELECT p.month,m.id,m.title,m.state,m.target_on,m.unit_id
+   FROM lc9_matrix_period p JOIN competency_matrix m ON m.id=p.matrix_id
+   WHERE p.unit_id=m.unit_id AND ((p.month=? AND m.state='active') OR (m.state='retired' AND m.target_on BETWEEN ? AND ?))
+   ORDER BY p.month DESC,m.unit_id,m.id`,[a.day.slice(0,7),f.from,f.to]).filter(m=>units.has(m.unit_id));
+  for(const m of selected){
+   // Use only the published period pointer and an authoritative snapshot.
+   // Legacy retired sheets and intermediate versions are not history.
+   if(m.state==='retired'&&closedMatrixSnapshot(db,m.id)?.closed_on!==m.target_on)continue;
+   if(!a.read('matrix.read',m.id))continue;
+   let sheet;
+   try{sheet=matrixDetail(db,a,m.id)}catch(error){if([403,404].includes(error.status))continue;throw error}
+   const applicable=sheet.cells.flat().filter(x=>x.target_level!==null&&!['exclude','conflict'].includes(x.applicability));
+   const gaps=applicable.filter(x=>x.actual!==null&&x.actual<x.target_level).length,unconfirmed=applicable.filter(x=>x.actual===null).length;
+   const targets=applicable.length,met=targets-gaps-unconfirmed;
+   const hasBasis=targets>0;
+   (m.state==='active'?current:archive).push({key:m.id,label:m.title,month:m.month,unit_id:m.unit_id,unit:unit(m.unit_id),date:sheet.snapshot?.closed_on??a.day,targets,met,gaps,unconfirmed,
+    status:!hasBasis?'no_assignment':gaps?'gap':unconfirmed?'no_fact':'fact',
+    detail:'Цели: '+targets+' · достигнуто: '+met+' · ниже цели: '+gaps+' · без оценки: '+unconfirmed,
+    route:route('matrix',m.id)});
+  }
+  for(const [id,title,basis,items] of [
+   ['skills_matrix_current','Дефицит компетенций на дату среза','Только действующие утверждённые листы месяца, доступные выбранной роли. Это не история периода.',current],
+   ['skills_matrix_closed','Компетенции по закрытым месяцам','Только доступные неизменяемые срезы на конец месяца. Неприменимые и конфликтные ячейки исключены; отсутствие оценки не равно нулю. Состав и цели по месяцам могут отличаться.',archive]
+  ])sections.push({...sec(id,title,basis,items,['gap','no_fact','fact','no_assignment']),analysisOnly:true,matrix_summary:true});
+ }
  // Full revision history is available only under the selected role. Narrow
  // signatories get current published revisions, never hidden draft counts.
  const history=rights('sop.read_history'),published=rights('sop.read_effective');
@@ -405,16 +445,21 @@ function build(db,c,f){
  if(cfg.instructors){
   // Quality is a sum of the actual checked criteria, never an average of
   // percentages or an assumed 20/20 for an empty slice.
-  let quality=rights('audit.read','audit.detail')&&opsOK?[]:null;
-  if(quality)for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&units.has(x.unit_id)&&x.observed_at.slice(0,10)>=a.day.slice(0,7)+'-01'&&x.observed_at.slice(0,10)<=a.day)){
+  const auditRows=(from,to,nativeOnly=false)=>{
+   const items=rights('audit.read','audit.detail')&&opsOK?[]:null;
+   if(!items)return null;
+   for(const q of auditRegistry(db).filter(x=>x.state==='final'&&(!nativeOnly||x.method_code==='TWI_L1_APP13')&&units.has(x.unit_id)&&inPeriod(x.observed_at,{from,to})&&x.observed_at.slice(0,10)<=a.day)){
    const v=recordAccess(db,a,'audit',q.id),who=person(q.mentor_id);
-   if(v?.type!=='audit'||!who){quality=null;break}
+   if(v?.type!=='audit'||!who)return null;
    const observed=Number(q.observed),passed=Number(q.passed);
-   if(!Number.isSafeInteger(observed)||!Number.isSafeInteger(passed)||observed<0||passed<0||passed>observed){quality=null;break}
-   if(!observed)continue;
-   quality.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит L1',person:who.display_name,unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',passed,observed,detail:'Соответствуют: '+passed+' из '+observed+' проверенных критериев',route:scopedRoute(v)});
+   if(!Number.isSafeInteger(observed)||!Number.isSafeInteger(passed)||observed<0||passed<0||passed>observed)return null;
+   if(nativeOnly&&!observed)continue;
+   items.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит L1',person:who.display_name,unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',passed,observed,detail:'Соответствуют: '+passed+' из '+observed+' проверенных критериев',route:scopedRoute(v)});
   }
-  sections.push({...sec('audit_quality','Качество завершённых аудитов L1','Текущий месяц до рабочей даты; только проверенные критерии доступных завершённых L1.',quality,['fact']),quality:true});
+   return items;
+  };
+  sections.push({...sec('audit_quality','Качество завершённых аудитов L1','Текущий месяц до рабочей даты; только проверенные критерии доступных завершённых L1.',auditRows(a.day.slice(0,7)+'-01',a.day,true),['fact']),quality:true});
+  if(analysis)sections.push({...sec('audit_completed_period','Завершённые аудиты','Точный срез роли и даты наблюдения. Итоги проверки критериев показываются отдельно по версиям.',auditRows(f.from,f.to),['fact']),analysisOnly:true});
  }
  if(choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'){
   const moneyAccess=linkedFinancialRead(db,c,g);
@@ -447,7 +492,7 @@ function build(db,c,f){
    if(items)for(const currency of new Set(items.map(x=>x.currency)))sections.push({...sec(id+':'+currency,title+' · '+currency,basis,items.filter(x=>x.currency===currency),[state]),auxiliary:true,money:true});
   }
  }
- return {day:a.day,choice,scope:f,sections};
+ return {day:a.day,choice,scope:f,sections,a};
 }
 // UX-1: the source of every queue, count and drill-down is the same scoped
 // rows. No union of account-wide grants, no synthetic deadline or decision.
@@ -483,13 +528,25 @@ function planSections(b){
  }
  return out;
 }
-export function roleDashboardView(db,c,f){
- const b=build(db,c,f);
- return {day:b.day,choice:b.choice,scope:b.scope,period_analytics:rolePeriodModel(db,c,b).view,sections:b.sections.filter(s=>!s.measures&&!s.auxiliary).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+function scopedAuditInsights(db,b){
+ const s=b.sections.find(x=>x.id==='audit_completed_period');
+ if(!b.a||s?.items==null)return {view:{availability:'restricted',groups:[]},details:new Map()};
+ return auditInsightProjection(db,b.a,{scope:b.scope,metrics:[{id:'audit_count',availability:'available',value:s.items.length,evidence:s.items.map(r=>({...r,options:{auditId:r.key},included:true}))}]},{exactAuditIds:true});
 }
-export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter=''){
+export function roleDashboardView(db,c,f,analysis=false){
+ const b=build(db,c,f,analysis);
+ return {day:b.day,choice:b.choice,scope:b.scope,period_analytics:rolePeriodModel(db,c,b).view,...(analysis?{audit_insights:scopedAuditInsights(db,b).view}:{}),sections:b.sections.filter(s=>!s.measures&&!s.auxiliary&&(analysis||!s.analysisOnly)).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+}
+export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter='',analysis=false){
  must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000&&(unitFilter===''||isId(unitFilter)),400,'Неверный фильтр источников');
- const b=build(db,c,f),s=[...b.sections,...prioritySections(b),...planSections(b),...(section.startsWith('period:')?rolePeriodModel(db,c,b).sections:[])].find(x=>x.id===section);
+ const b=build(db,c,f,analysis||section.startsWith('audit_ux:')||section==='audit_completed_period'||section.startsWith('skills_matrix_')||section.startsWith('period:audit_completed_period:'));
+ if(section.startsWith('audit_ux:')){
+  const entry=scopedAuditInsights(db,b).details.get(section);
+  must(entry&&!status&&!personId&&!unitFilter,404,'Источники показателя недоступны');
+  const {evidence,...result}=entry;
+  return {...result,section,day:b.day,title:entry.label,basis:entry.definition,total:evidence.length,offset,limit:50,items:evidence.slice(offset,offset+50).map(r=>({...r,detail:r.reason,status_label:'Завершён'}))};
+ }
+ const s=[...b.sections,...prioritySections(b),...planSections(b),...(section.startsWith('period:')?rolePeriodModel(db,c,b).sections:[])].find(x=>x.id===section);
  if(unitFilter)must(chartSections.has(section)&&b.choice.units.some(u=>u.id===unitFilter)&&(!f.unit_id||f.unit_id===unitFilter),403,'Подразделение вне выбранного среза');
  if(s?.measures){
   const m=s.measures.find(x=>x.key===status);
