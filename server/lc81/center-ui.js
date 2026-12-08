@@ -213,7 +213,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const rs=[...months].sort(([a],[b])=>a.localeCompare(b)),max=Math.max(1,...rs.flatMap(([,v])=>[v.plan.length,v.fact.length]));
    for(const [month,v] of rs){const row=el('div','','lc9-period-row');row.append(el('strong',monthCaption(month)));
     for(const [key,label] of [['plan','Назначений со сроком'],['fact','Занятий проведено']]){
-     const b=button('',()=>{if(!discard())return;const p=panel(month+' · '+label,el('p','Записей: '+v[key].length),v[key].length?table(['Дата','Сотрудник','Операция / СОП','Источник'],v[key].map(x=>[x.event_on,x.person,x.operation+' · '+x.sop,x.route?route(sub,x.route):'Сводка закреплённой смены'])):empty('Нет записей'));proof.replaceChildren(p);proof.scrollIntoView({block:'nearest'})},'lc9-period-bar '+key);
+     const b=button('',()=>{if(!discard())return;const p=panel(month+' · '+label,el('p','Записей: '+v[key].length),v[key].length?table(['Дата','Сотрудник','Операция / СОП','Источник'],v[key].map(x=>{const day=el('span',ruDate(x.event_on));day.dataset.shiftPeriodRecord=x.id;return [day,x.person,x.operation+' · '+x.sop,x.route?route(sub,x.route):'Сводка закреплённой смены']})):empty('Нет записей'));p.dataset.shiftPeriodEvidence=month+':'+key;p.dataset.count=String(v[key].length);proof.replaceChildren(p);proof.scrollIntoView({block:'nearest'})},'lc9-period-bar '+key);
      b.dataset.shiftPeriod=month+':'+key;b.dataset.count=v[key].length;const rail=el('span','','lc9-period-rail'),fill=el('i');fill.style.width=100*v[key].length/max+'%';rail.append(fill);b.append(el('small',label),rail,el('strong',String(v[key].length)));row.append(b);
     }chart.append(row);
    }
@@ -483,7 +483,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  // Manual dates stay manual; relative periods follow the enterprise day.
  let reportSelection=null,pendingMetric=null;
  const profileSelections=new Map();
- const resetReports=()=>{reportSelection=null;pendingMetric=null;profileSelections.clear();lc9AnalyticsRemember.clear()};
+ const resetReports=()=>{reportSelection=null;pendingMetric=null;profileSelections.clear();lc9AnalyticsRemember.clear();lc9AnalyticsSeries.clear()};
  const focusMetric=(id,scope)=>{pendingMetric={id,scope};const prior=reportSelection;reportSelection={...scope,preset:prior&&prior.from===scope.from&&prior.to===scope.to&&prior.unit_id===scope.unit_id?prior.preset:'custom'}};
  const presetBounds=(day,preset)=>{
   if(preset==='closed3'){const y=Number(day.slice(0,4)),m=Number(day.slice(5,7));return {from:iso(new Date(Date.UTC(y,m-4,1))),to:iso(new Date(Date.UTC(y,m-1,0)))}}
@@ -614,7 +614,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const entry=el('div','','dash-bar-row'),label=el('div','','dash-bar-caption');label.append(el('strong',u.name),el('span',u.total+' всего'));
    const track=el('div','','dash-track');
    for(const st of u.statuses){if(!st.count)continue;
-    const seg=button(String(st.count),()=>open(section.id,st.key,'',0,u.id),'dash-segment');seg.style.width=(st.count*100/max)+'%';seg.style.background=dashStatuses[st.key]||'#8294a8';seg.setAttribute('aria-label',u.name+' · '+st.label+': '+st.count);seg.dataset.lc9UxUnit=u.id;seg.dataset.lc9UxState=st.key;seg.dataset.count=String(st.count);track.append(seg);
+    const seg=button(String(st.count),()=>open(section.id,st.key,'',0,u.id),'dash-segment');seg.style.width=(st.count*100/max)+'%';seg.style.background=dashStatuses[st.key]||'#8294a8';seg.setAttribute('aria-label',u.name+' · '+st.label+': '+st.count);seg.dataset.lc9UxUnit=u.id;seg.dataset.lc9UxState=st.key;seg.dataset.count=String(st.count);seg.dataset.roleMetricSection=section.id;seg.dataset.roleMetricStatus=st.key;seg.dataset.roleMetricUnit=u.id;track.append(seg);
    }
    entry.append(label,track);host.append(entry);
   }
@@ -625,7 +625,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   const list=el('div','','dash-op-counts');
   for(const st of section.statuses){
    if(st.count){const segment=el('i');segment.style.flex=String(st.count);segment.style.background=dashStatuses[st.key]||'#8294a8';track.append(segment);}
-   const b=button(st.label+' · '+st.count,()=>open(section.id,st.key),'lc81-number-link dash-pill '+(st.key==='overdue'&&st.count?'urgent':st.key==='fact'&&st.count?'covered':''));b.dataset.lc9RoleStatus=st.key;list.append(b);
+   const b=button(st.label+' · '+st.count,()=>open(section.id,st.key),'lc81-number-link dash-pill '+(st.key==='overdue'&&st.count?'urgent':st.key==='fact'&&st.count?'covered':''));b.dataset.lc9RoleStatus=st.key;b.dataset.roleMetricSection=section.id;b.dataset.roleMetricStatus=st.key;b.dataset.count=String(st.count);list.append(b);
   }
   if(section.total&&!section.unit_breakdown?.length)line.append(track);else if(!section.total)list.append(el('span','Нет записей','dash-eyebrow'));
   line.append(list);host.append(line);return line;
@@ -694,13 +694,13 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  const ruDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s??'')?s.split('-').reverse().join('.'):s;
  const lastDay=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5,7),0)).toISOString().slice(0,10);
  const nextMonth=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5,7),1)).toISOString().slice(0,7);
- const lc9AnalyticsRemember=new Map();
+ const lc9AnalyticsRemember=new Map(),lc9AnalyticsSeries=new Map();
  function analyticsArea({key,caption,from,to,model,open,clear=()=>{},panels,defaultTopic='training',profile=null,asOf=null}){
   const outer=el('section','','lc9-analysis-workspace'),nav=el('div','','lc9-analysis-nav'),body=el('div','','lc9-analysis-body');
   outer.dataset.lc9AnalysisWorkspace='';if(profile)outer.dataset.lc9AnalysisProfile=profile.title;nav.setAttribute('aria-label','Разделы аналитики');
   const scope=el('div','','lc9-analysis-context');scope.append(el('span',caption||'Разрешённая область'),el('span',ruDate(from)+' — '+ruDate(to)));
   const allowedTabs=profile?['overview',...profile.tabs.filter(id=>(panels.get(id)?.length||model?.series?.some(s=>s.availability==='available'&&topicOf(s.id)===id)))]:topics.map(([id])=>id);
-  const selectedSeries=new Map();const previousTab=lc9AnalyticsRemember.get(key);let active=allowedTabs.includes(previousTab)?previousTab:'overview';
+  const selectedSeries=lc9AnalyticsSeries.get(key)||new Map();lc9AnalyticsSeries.set(key,selectedSeries);const previousTab=lc9AnalyticsRemember.get(key);let active=allowedTabs.includes(previousTab)?previousTab:'overview';
   const resetPick=()=>{for(const n of body.querySelectorAll('[data-analytics-pick]'))n.setAttribute('aria-pressed','false')};
   function showEvidence(v,label,b){
    resetPick();b.setAttribute('aria-pressed','true');open(v.id,0,label);
@@ -775,7 +775,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      const x=prev.values[metric.key],v=last.values[metric.key],change=v.count-x.count;
      const summary=el('div','','lc9-analysis-signal'),copy=el('div');
      copy.append(el('small',metric.label+' · два полных месяца'),el('strong',monthCaption(prev.label)+' '+x.count+' → '+monthCaption(last.label)+' '+v.count+' ('+(change>0?'+':'')+change+')'));
-     const actions=el('div','','row');for(const [r,m] of [[prev,x],[last,v]]){const b=button(monthCaption(r.label),()=>showEvidence(m,monthCaption(r.label)+' · '+metric.label,b));b.dataset.analyticsPick='';b.setAttribute('aria-pressed','false');actions.append(b)}
+     const actions=el('div','','row');for(const [r,m] of [[prev,x],[last,v]]){const b=button(monthCaption(r.label),()=>showEvidence(m,monthCaption(r.label)+' · '+metric.label,b));b.dataset.analyticsPick='';b.dataset.periodEvidence=m.id;b.dataset.count=m.count;b.setAttribute('aria-pressed','false');actions.append(b)}
      summary.append(copy,actions);body.append(summary);
     }
    }
@@ -835,7 +835,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     try{v=await api(request)}catch(e){invalidate('Область или источники изменились. Обновите ролевой дашборд.');throw e}
     if(!sameView())return;
     const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',(Object.hasOwn(v,'value')?'Значение: '+fmt(v.value)+' · ':'')+v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
-    n.dataset.lc9RoleEvidence=id;if(viewKey==='analytics'&&id.startsWith('period:'))n.dataset.periodEvidenceList=id;
+    n.dataset.lc9RoleEvidence=id;n.dataset.evidenceStatus=status;n.dataset.evidenceUnit=unitFilter;n.dataset.evidenceTotal=String(v.total);n.dataset.evidenceOffset=String(v.offset);if(viewKey==='analytics'&&id.startsWith('period:'))n.dataset.periodEvidenceList=id;
     if(id.startsWith('audit_ux:')){n.dataset.uxInsightEvidence=id;n.append(el('p','Реестр аудитов · расчёт по критериям','lc9-analysis-note'))}
     if(unitFilter)n.prepend(el('p',data.choice.units.find(x=>x.id===unitFilter)?.name||'Подразделение','dash-eyebrow'));
     const showPerson=(target,p,label)=>by.get(target)?.availability==='available'?button(label,()=>show(target,'',p)):null;
@@ -931,6 +931,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     const make=(section,topic)=>{
      const n=panel(section.title,el('p',section.basis,'lc9-analysis-note'));n.dataset.lc9RoleSection=section.id;
      if(section.availability==='restricted'){n.append(empty('Нет данных: исходная выборка недоступна или неполна.'));return n}
+     if(section.id==='shift_coverage'&&!section.total){n.append(empty('Нет зарегистрированных норм покрытия. Готовность не рассчитана.'));return n}
+     if(section.id.startsWith('skills_matrix_')&&!section.total){n.append(empty(section.id==='skills_matrix_closed'?'Нет доступных закрытых листов за период.':'Нет доступных утверждённых листов текущего месяца.'));return n}
      if(section.matrix_rows?.length){
       n.append(table(['Месяц / подразделение','Целей','Достигнуто','Ниже цели','Без оценки'],section.matrix_rows.map(r=>[
        button(monthCaption(r.month)+' · '+r.unit,()=>show(section.id,'','',0,'',r.key),'lc81-number-link'),
@@ -943,7 +945,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      }
      if(topic!=='overview'&&section.unit_breakdown?.length>1)dashFigure(n,section,show);
      if(!section.matrix_rows&&section.total&&section.statuses.length>1)dashLine(n,section,show);
-     n.append(button('Исходные записи · '+section.total,()=>show(section.id),'dash-all'));
+     const all=button('Исходные записи · '+section.total,()=>show(section.id),'dash-all');all.dataset.roleMetricSection=section.id;all.dataset.count=String(section.total);n.append(all);
      if(/^(director_|approvals|instructors|trainer_audit|skills_matrix_current)/.test(section.id))n.append(el('p','Рабочий срез на '+ruDate(data.day)+'. Не история периода.','lc9-analysis-note'));
      if(/^shift_matrix|^shift_coverage/.test(section.id))n.append(el('p','Срез на '+ruDate(data.day)+'. Не история периода. Квалификационный резерв не означает доступную подмену.','lc9-analysis-note'));
      return n;
@@ -964,8 +966,20 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
      for(const section of focus){
       const match=section.statuses.find(x=>x.key===analyticsDesign.status);
       const n=el('section','','lc9-analysis-focus-card');n.append(el('small',section.title));
+      n.dataset.analyticsFocus=section.id;
+      const number=(status,label)=>{
+       const v=section.statuses.find(x=>x.key===status),count=v?.count??section.total;
+       const b=button(String(count),()=>show(section.id,v?.key||''),'lc81-number-link');
+       b.dataset.roleMetricSection=section.id;b.dataset.roleMetricStatus=v?.key||'';b.dataset.count=String(count);
+       b.setAttribute('aria-label',section.title+' · '+label+' · '+count);n.append(b,el('span',label));
+      };
       if(section.availability!=='available')n.append(el('strong','Нет данных'));
-      else{const b=button(String(match?.count??section.total),()=>show(section.id,match?.key||''),'lc81-number-link');b.setAttribute('aria-label',section.title+' · '+(match?.label||'записей')+' · '+(match?.count??section.total));n.append(b,el('span',match?.label||'Записей'))}
+      else if(section.id==='shift_coverage'&&!section.total)n.append(el('strong','Нет данных'),el('span','Нормы покрытия не зарегистрированы'));
+      else if(section.id==='shift_coverage'){
+       number('gap','Позиций с подтверждённым дефицитом');
+       number('no_fact','Позиций с неопределённым покрытием');
+      }else if(section.id.startsWith('skills_matrix_')&&!section.total)n.append(el('strong','Нет данных'),el('span','Нет доступных утверждённых листов'));
+      else number(match?.key||'',match?.label||'Записей');
       strip.append(n);
      }
      panes.get('overview').push(strip);

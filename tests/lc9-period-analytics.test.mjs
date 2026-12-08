@@ -23,3 +23,24 @@ test('deadline cohort partitions due rows without passing future plans or future
  assert.equal(cohortOutcome({plan_on:'2026-03-11',fact_on:null},day),null);
  assert.equal(cohortOutcome({plan_on:null,fact_on:'2026-03-01'},day),null);
 });
+
+test('all published period points reconcile unique exact source rows and unavailable is not zero',()=>{
+ const scope={unit_ids:['u','v'],units:[{id:'u',name:'U'},{id:'v',name:'V'}]},f={from:'2026-09-01',to:'2026-11-30'};
+ const metrics=[{key:'plan',label:'Plan',field:'plan_on'},{key:'fact',label:'Fact',field:'fact_on'}];
+ const items=[{key:'a',unit_id:'u',plan_on:'2026-09-03',fact_on:'2026-10-02'},{key:'b',unit_id:'v',plan_on:'2026-11-03',fact_on:null},{key:'c',unit_id:'u',plan_on:'2026-08-03',fact_on:'2026-09-05'},{key:'foreign',unit_id:'w',plan_on:'2026-10-01',fact_on:'2026-11-01'}];
+ const spec={id:'training',title:'Training',basis:'Exact dates',metrics,items};
+ const {view,sections}=periodAnalytics([spec,{...spec,id:'hidden',items:null},{...spec,id:'empty',items:[]}],scope,f);
+ const by=new Map(sections.map(s=>[s.id,s.items]));
+ for(const s of view.series.filter(x=>x.availability==='available'))for(const m of metrics){
+  const rows=by.get(s.total[m.key].id);
+  assert.equal(rows.length,s.total[m.key].count);
+  for(const r of [...s.months,...s.units])assert.equal(by.get(r.values[m.key].id).length,r.values[m.key].count);
+  assert.deepEqual(s.months.flatMap(r=>by.get(r.values[m.key].id)).map(r=>r.key).sort(),rows.map(r=>r.key).sort());
+  assert.deepEqual(s.units.flatMap(r=>by.get(r.values[m.key].id)).map(r=>r.key).sort(),rows.map(r=>r.key).sort());
+  assert(rows.every(x=>scope.unit_ids.includes(x.unit_id)));
+ }
+ const hidden=view.series.find(x=>x.id==='hidden'),empty=view.series.find(x=>x.id==='empty');
+ assert.equal(hidden.availability,'restricted');assert.equal(hidden.total,undefined);
+ assert.equal(empty.availability,'available');assert.equal(empty.total.plan.count,0);
+ assert.equal(empty.total.fact.count,0);assert.equal(view.series[0].months[1].values.plan.count,0);
+});
