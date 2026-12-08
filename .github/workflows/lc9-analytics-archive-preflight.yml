@@ -1,0 +1,38 @@
+name: LC9 analytics archive preflight (no deployment)
+on:
+  push:
+    branches: ['qa/lc9-analytics-preflight-ac060509']
+permissions:
+  contents: read
+jobs:
+  archive-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check archive bytes and apply to exact accepted HEAD
+        run: |
+          set -euo pipefail
+          cp .github/qa/role-analytics-ac060509.patch "$RUNNER_TEMP/role-analytics.patch"
+          echo "e0c1add43fcfa6fa1d80cee1cec358e684f7d5de69331eeae7d54e428f54d060  $RUNNER_TEMP/role-analytics.patch" | sha256sum --check
+          git checkout --detach ac060509b3e031d56f85ce3cacf74ef0b14200d9
+          test "$(git rev-parse HEAD)" = "ac060509b3e031d56f85ce3cacf74ef0b14200d9"
+          git apply --check "$RUNNER_TEMP/role-analytics.patch"
+          echo "LC9_ANALYTICS_GIT_APPLY_CHECK_OK"
+          git apply "$RUNNER_TEMP/role-analytics.patch"
+          git add -N tests/lc9-analytics-workspace-visual.mjs tests/lc9-analytics-role-annual.mjs
+          git diff --stat
+          git diff --name-only -z | xargs -0 -n1 sh -c 'printf "%s " "$1"; git hash-object "$1"' _
+          git diff --check
+          for f in $(git diff --name-only | grep -E '\.(mjs|js)$'); do node --check "$f"; done
+      - name: Cloud build and targeted archived unit tests
+        run: |
+          node deploy/cloudcore/pin-source.mjs
+          node tools/build_folder.mjs --cloud
+          node --test tests/lc9-period-analytics.test.mjs tests/lc9-shift-workspace.test.mjs tests/lc9-demo-verification.test.mjs

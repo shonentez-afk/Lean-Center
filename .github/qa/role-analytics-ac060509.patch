@@ -1,0 +1,1528 @@
+diff --git a/server/lc81/center-ui.js b/server/lc81/center-ui.js
+--- a/server/lc81/center-ui.js
++++ b/server/lc81/center-ui.js
+@@ -12,7 +12,7 @@
+  const state={planned:'Запланировано',done:'Выполнено',cancelled:'Отменено',needs_replan:'Требует перепланирования',replanned:'Перепланировано',open:'Открыто',active:'Действует',in_progress:'В работе',completed:'Завершено',implemented:'Ожидает проверки',verified:'Эффект подтверждён',ineffective:'Эффект не подтверждён',final:'Зарегистрировано',draft:'Черновик',confirmed:'Подтверждён',void:'Аннулирован',task_review_due:'Проверить результат',task_review_wait:'Ждёт проверки результата',task_result_accepted:'Результат принят',task_result_returned:'Возвращено на доработку'};
+  const auditDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)?v.split('-').reverse().join('.'):v??'—';
+  const scheduleNames={audit:'Аудит первого уровня',practical:'Практическая оценка'};
+- const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',operation:'Открыть операцию',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
++ const typeLabels={training:'Открыть обучение',assessment:'Открыть оценку',audit:'Открыть аудит',self:'Открыть самооценку',task:'Открыть мероприятие',development:'Открыть план развития',schedule:'Открыть событие',sop:'Открыть СОП',sop_approval:'Открыть согласование',familiarization:'Открыть ознакомление',frv:'Открыть ФРВ',person:'Открыть сотрудника',operation:'Открыть операцию',matrix:'Открыть матрицу',annual_l1:'Годовой контроль L1',roi:'Открыть эффект',bank:'Открыть банк'};
+  const fill=(f,v)=>{f.querySelector('input,select').value=v??'';return f};
+  const date=(k,l,v)=>fill(input(k,l,'date'),v);
+  const pick=(k,l,items,v='',required=true)=>{const f=fill(select(k,l,[['','— Выберите —'],...items]),v);f.querySelector('select').required=required;return f};
+@@ -161,7 +161,7 @@
+  // is derived from the same authorized contribution rows, not a second API.
+  function trainingActivityPanel(d,title,sub,periodFirst=false){
+   if(!d)return panel(title,empty('Недоступно по правам или неполный доступ к исходным фактам.'));
+-  const list=el('div'),cards=el('div'),n=panel(title,el('p','Только доступные источники. Ближайшие действия на '+d.day+'; период аналитики '+d.from+' — '+d.to,'muted'));
++  const list=el('div'),cards=el('div'),n=panel(title,el('p',periodFirst?'Только закреплённая смена · '+ruDate(d.from)+' — '+ruDate(d.to):'Только доступные источники. Ближайшие действия на '+d.day+'; период аналитики '+d.from+' — '+d.to,'muted'));
+   let selected=null,index=0,groupKey='';
+   const groups=[...new Map(d.items.filter(x=>x.group).map(x=>[x.group.id,x.group.label])).entries()];
+   const rows=()=>d.items.filter(x=>!groupKey||x.group?.id===groupKey);
+@@ -173,10 +173,10 @@
+   const trends=el('div');
+   if(periodFirst){n.append(trends,cards,list)}else n.append(list,cards);
+   const show=()=>{
+-   const all=rows().filter(x=>selected?x.values[selected]>0:x.actions.length),label=selected?d.groups.flatMap(g=>g.metrics).find(([k])=>k===selected)?.[1]:'Ближайшие действия';
++   const all=rows().filter(x=>selected?x.values[selected]>0:periodFirst?(x.values.due_assigned||x.values.actual_instructions):x.actions.length),label=selected?d.groups.flatMap(g=>g.metrics).find(([k])=>k===selected)?.[1]:periodFirst?'Назначения и факты периода':'Ближайшие действия';
+    const pageSize=20;index=Math.max(0,Math.min(index,Math.max(0,Math.ceil(all.length/pageSize)-1)));
+    const current=all.slice(index*pageSize,(index+1)*pageSize);
+-   const p=panel(label||'Источники',el('p',selected?'Всего: '+sum(selected)+' · назначений-источников: '+all.length:'Назначений с открытыми действиями: '+all.length,'muted'));
++   const p=panel(label||'Источники',el('p',selected?'Всего: '+sum(selected)+' · назначений-источников: '+all.length:(periodFirst?'Записей в выборке: ':'Назначений с открытыми действиями: ')+all.length,'muted'));
+    for(const x of current){
+     const row=el('div',undefined,'lc832-sop-row');
+     const info=el('div');info.append(el('strong',[x.person,x.operation].filter(Boolean).join(' · ')),el('p',[x.sop,x.instructor?'Инструктор: '+x.instructor:'',x.workplace].filter(Boolean).join(' · '),'muted'),el('p','Срок: '+x.due_on+' · '+(x.lesson_date?'Занятие '+x.lesson_date+(x.lesson_time?' '+x.lesson_time:''):'Дата занятия не назначена')+' · '+(state[x.state]||x.state)+(x.repeat?' · повторное обучение':'')));
+@@ -185,22 +185,23 @@
+     // Each stage may contribute to several indicators. In the unfiltered
+     // action list show it once, using the most informative status.
+     const actionRows=selected?actions:actions.filter(a=>!(a.key==='observation_open'&&actions.some(b=>b.stage===a.stage&&['observation_late','observation_help'].includes(b.key)))&&!(a.key==='repeat_practice'&&actions.some(b=>b.stage===a.stage&&b.key==='observation_help')));
+-    for(const a of actionRows)info.append(el('p',a.label+(a.date?' · '+a.date+(a.time?' '+a.time:''):'') ));
++    for(const a of periodFirst?[]:actionRows)info.append(el('p',a.label+(a.date?' · '+a.date+(a.time?' '+a.time:''):'') ));
+     if(selected&&d.groups[2].metrics.some(([k])=>k===selected)){info.append(el('p','Факт занятия: '+(x.held_on||'—')+' · завершение: '+(x.completion_on||'—')));if(x.difficulties)info.append(el('p','Затруднения: '+x.difficulties))}
+     row.append(info,x.route?route(sub,x.route,'Открыть назначение из сводки'):el('span','Сводка смены','muted'));p.append(row);
+    }
+    if(!current.length)p.append(empty('Нет доступных источников по выбранному показателю.'));
+    if(all.length>pageSize){const prev=button('Назад',()=>{index--;show()}),next=button('Далее',()=>{index++;show()});prev.disabled=index===0;next.disabled=(index+1)*pageSize>=all.length;p.append(prev,el('span',(index*pageSize+1)+'–'+Math.min(all.length,(index+1)*pageSize)+' из '+all.length),next)}
+-   if(selected)p.append(button('Все ближайшие действия',()=>{selected=null;index=0;show()}));list.replaceChildren(p);
++   if(selected)p.append(button(periodFirst?'Все записи периода':'Все ближайшие действия',()=>{selected=null;index=0;show()}));list.replaceChildren(p);
+   };
+   function drawCards(){
+    cards.replaceChildren();
+    for(const [i,group] of d.groups.entries()){
++    if(periodFirst&&i===0)continue;
+     const content=table(['Показатель','Значение'],group.metrics.map(([key,label])=>{
+      const b=button(String(sum(key)),()=>{if(!discard())return;selected=key;index=0;show();list.scrollIntoView({block:'nearest'})},'lc81-number-link');
+      b.setAttribute('aria-label','Показать: '+label);return [label,b];
+     }));
+-    const section=el('details');section.open=i===0;section.append(el('summary',group.label),content);cards.append(section);
++    const section=el('details');section.open=periodFirst?i===1:i===0;section.append(el('summary',group.label),content);cards.append(section);
+    }
+    cards.append(el('p','Обязательные и дополнительные наблюдения показаны отдельно. Завершение в срок: '+sum('due_on_time')+' / '+sum('due_completed')+' завершённых назначений. По СОП: '+sum('conforming_attempts')+' / '+sum('observed_attempts')+' наблюдавшихся попыток. Нет знаменателя — доля не определяется. Не является рейтингом инструктора.','muted'));
+   }
+@@ -210,7 +211,7 @@
+    for(const x of d.items){if(x.values.due_assigned)add(x,'due_on','plan');if(x.values.actual_instructions)add(x,'held_on','fact')}
+    const proof=el('div'),chart=panel('Динамика обучения смены',el('p','План по сроку назначения и факт проведения по дате занятия; разные когорты не складываются в процент.','muted'));chart.dataset.lc9ShiftPeriod='';
+    const rs=[...months].sort(([a],[b])=>a.localeCompare(b)),max=Math.max(1,...rs.flatMap(([,v])=>[v.plan.length,v.fact.length]));
+-   for(const [month,v] of rs){const row=el('div','','lc9-period-row');row.append(el('strong',month));
++   for(const [month,v] of rs){const row=el('div','','lc9-period-row');row.append(el('strong',monthCaption(month)));
+     for(const [key,label] of [['plan','Назначений со сроком'],['fact','Занятий проведено']]){
+      const b=button('',()=>{if(!discard())return;const p=panel(month+' · '+label,el('p','Записей: '+v[key].length),v[key].length?table(['Дата','Сотрудник','Операция / СОП','Источник'],v[key].map(x=>[x.event_on,x.person,x.operation+' · '+x.sop,x.route?route(sub,x.route):'Сводка закреплённой смены'])):empty('Нет записей'));proof.replaceChildren(p);proof.scrollIntoView({block:'nearest'})},'lc9-period-bar '+key);
+      b.dataset.shiftPeriod=month+':'+key;b.dataset.count=v[key].length;const rail=el('span','','lc9-period-rail'),fill=el('i');fill.style.width=100*v[key].length/max+'%';rail.append(fill);b.append(el('small',label),rail,el('strong',String(v[key].length)));row.append(b);
+@@ -302,8 +303,27 @@
+    detail.replaceChildren(button('← Назад к списку',()=>{if(discard()){returnList();origin?.focus()}},'lcux-quiet'),body);
+    if(narrow())detail.scrollIntoView({block:'start'});
+   }
++  const teachingSummary=button('Итоги моих занятий',async()=>{
++   if(!discard())return;const token=++generation,latest=await read();
++   if(token!==generation||!root.isConnected||selected!=='teaching')return;
++   const source=latest.training_roles?.teaching;
++   if(!source)return;
++   const byKey=new Map(source.groups.flatMap(g=>g.metrics)),stats=el('div','','lc9-analysis-focus');
++   for(const key of ['actual_instructions','due_assigned','due_on_time','due_completed_late','participation_wait']){
++    const label=byKey.get(key);if(!label)continue;
++    const tile=el('section','','lc9-analysis-focus-card');tile.append(el('small',label),el('strong',source.totals[key]??'—'));stats.append(tile);
++   }
++   const facts=source.items.filter(x=>x.values.actual_instructions>0);
++   const report=panel('Мои занятия за период',el('p',ruDate(source.from)+' — '+ruDate(source.to),'muted'),stats,
++    el('p','Факты считаются по дате проведения. План и завершение относятся к назначениям со сроком в периоде. Подтверждение участия — на текущую дату.','lc9-analysis-note'),
++    facts.length?table(['Дата','Операция','Обучаемый'],facts.map(x=>[ruDate(x.held_on),x.operation,x.person])):empty('За выбранный период нет фактов проведения.'));
++   report.dataset.teachingPeriod='';root.classList.add('lcux-has-detail');queue.inert=narrow();
++   detail.replaceChildren(button('← Назад к списку',()=>{if(discard()){returnList();teachingSummary.focus()}},'lcux-quiet'),report);
++   if(narrow())detail.scrollIntoView({block:'start'});
++  },'lcux-quiet');
++  teachingSummary.hidden=true;
+   function draw(preferredKey=null){
+-   returnList();const sets=groups(data);if(!sets.some(x=>x.id===selected))selected=sets[0].id;
++   returnList();const sets=groups(data);if(!sets.some(x=>x.id===selected))selected=sets[0].id;teachingSummary.hidden=selected!=='teaching'||!data.training_roles?.teaching;
+    tabs.replaceChildren(...sets.map(x=>{const b=button(x.title+' · '+x.items.filter(y=>y.pending).length,()=>{if(discard()){selected=x.id;draw()}},'lcux-tab');b.setAttribute('aria-pressed',String(x.id===selected));return b}));
+    const items=sets.find(x=>x.id===selected).items.filter(x=>filter==='all'||filter==='open'&&x.pending||filter==='late'&&x.overdue||filter==='history'&&!x.pending).sort((a,b)=>Number(b.overdue)-Number(a.overdue)||String(a.date??'9999-12-31').localeCompare(String(b.date??'9999-12-31'))||a.key.localeCompare(b.key));
+    queue.replaceChildren();let first=null,preferred=null;
+@@ -314,7 +334,7 @@
+   async function refresh(preferredKey=null){if(!discard())return;const g=++generation;const next=await read();if(g!==generation)return;data=next;draw(preferredKey);}
+   const f=pick('filter','Показать',[['open','Открытые'],['late','Просроченные'],['history','Завершённые'],['all','Все']],filter);f.querySelector('select').addEventListener('change',()=>{if(discard()){filter=f.querySelector('select').value;draw()}else f.querySelector('select').value=filter});
+   const setPeriod=key=>async()=>{if(!discard())return;period=key==='upcoming'?upcoming(data?.day||today()):planBounds(data?.day||today(),key);from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;await refresh()};
+-  toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Ближайшие 30 дней',setPeriod('upcoming')),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f);
++  toolbar.append(from,to,button('Применить',async()=>{if(discard()){period=periodField();await refresh()}}),button('Ближайшие 30 дней',setPeriod('upcoming')),button('Месяц',setPeriod('month')),button('Квартал',setPeriod('quarter')),button('Год',setPeriod('year')),f,teachingSummary);
+   data=await read();const correct=planBounds(data.day,'month');if(correct.from!==period.from||correct.to!==period.to){period=correct;from.querySelector('input').value=period.from;to.querySelector('input').value=period.to;data=await read()}
+   root.lcSelectPlanGroup=id=>{if(discard()&&groups(data).some(x=>x.id===id)){selected=id;draw();tabs.querySelector('[aria-pressed="true"]')?.focus();}};
+   selected=groups(data).find(x=>x.id==='teaching'&&x.items.some(y=>y.pending))?.id||groups(data).find(x=>x.items.some(y=>y.pending))?.id||'tasks';draw();return root;
+@@ -463,9 +483,10 @@
+  // Manual dates stay manual; relative periods follow the enterprise day.
+  let reportSelection=null,pendingMetric=null;
+  const profileSelections=new Map();
+- const resetReports=()=>{reportSelection=null;pendingMetric=null;profileSelections.clear()};
++ const resetReports=()=>{reportSelection=null;pendingMetric=null;profileSelections.clear();lc9AnalyticsRemember.clear()};
+  const focusMetric=(id,scope)=>{pendingMetric={id,scope};const prior=reportSelection;reportSelection={...scope,preset:prior&&prior.from===scope.from&&prior.to===scope.to&&prior.unit_id===scope.unit_id?prior.preset:'custom'}};
+  const presetBounds=(day,preset)=>{
++  if(preset==='closed3'){const y=Number(day.slice(0,4)),m=Number(day.slice(5,7));return {from:iso(new Date(Date.UTC(y,m-4,1))),to:iso(new Date(Date.UTC(y,m-1,0)))}}
+   if(preset==='three'||preset==='six'){const n=preset==='three'?3:6;return {from:iso(new Date(Date.UTC(Number(day.slice(0,4)),Number(day.slice(5,7))-n,1))),to:day}}
+   const month=Number(day.slice(5,7)),start=preset==='year'?1:preset==='quarter'?Math.floor((month-1)/3)*3+1:month;
+   return {from:day.slice(0,4)+'-'+String(start).padStart(2,'0')+'-01',to:day};
+@@ -609,65 +630,202 @@
+   if(section.total&&!section.unit_breakdown?.length)line.append(track);else if(!section.total)list.append(el('span','Нет записей','dash-eyebrow'));
+   line.append(list);host.append(line);return line;
+  }
+- function drawPeriodAnalytics(host,model,open){
+-  const n=panel('Динамика за выбранный период');n.dataset.lc9PeriodAnalytics='';
+-  if(!model?.scope){n.append(empty('Нет подтверждённой области профильной аналитики.'));host.append(n);return}
+-  n.append(el('p',model.scope.label+' · '+model.scope.units.length+' разрешённых подразделений','muted'));
+-  for(const series of model.series){
+-   const p=panel(series.title,el('p',series.basis,'muted'));p.dataset.periodSeries=series.id;
+-   if(series.availability!=='available'){p.append(empty('Нет полной выборки разрешённых источников.'));n.append(p);continue}
+-   const drawRows=(title,rows)=>{
+-    if(!rows.length)return;
+-    const max=Math.max(1,...rows.flatMap(r=>Object.values(r.values).map(v=>v.count)));
+-    const block=el('div','','lc9-period-rows');block.append(el('h4',title));
+-    for(const row of rows){
+-     const line=el('div','','lc9-period-row');line.append(el('strong',row.label));
+-     for(const m of series.metrics){
+-      const v=row.values[m.key],b=button('',()=>open(v.id),'lc9-period-bar '+m.key);
+-      b.dataset.periodEvidence=v.id;b.dataset.count=v.count;b.setAttribute('aria-label',row.label+' · '+m.label+' · '+v.count);
+-      const rail=el('span','','lc9-period-rail'),fill=el('i');fill.style.width=100*v.count/max+'%';rail.append(fill);rail.setAttribute('aria-hidden','true');
+-      b.append(el('small',m.label),rail,el('strong',String(v.count)));line.append(b);
++ function dashAnalytics(host,model,selectEvidence){
++  const insightButton=(label,x,cls='')=>{const b=button(label,()=>selectEvidence(x.id),cls);b.dataset.uxInsightId=x.id;b.dataset.count=x.count;b.dataset.value=x.value??'';b.dataset.denominator=x.denominator??'';return b};
++    const block=el('div','','ux-audit-analytics');block.dataset.uxAuditAnalytics='';host.append(block);
++    if(!model||model.availability!=='available'){dashPanel(block,'Динамика аудита первого уровня',model?.reason||'Нет данных в разрешённой проекции.');return}
++    if(!model.groups.length){dashPanel(block,'Динамика аудита первого уровня','За выбранный период нет завершённых аудитов в разрешённой области.');return}
++    const tabs=el('div','','ux-analysis-tabs'),body=el('div');block.append(tabs,body);
++    // Presentation only; retain version_id, method codes and evidence keys.
++    const caption=v=>auditMethodName(v.method)+' · версия '+v.version;
++    function drawGroup(v){
++     body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.version===v.version_id));
++     if(v.availability!=='available'){dashPanel(body,'Методика '+caption(v),'Нет полной разрешённой проекции ответов этой версии.');return}
++     const grid=el('div','','dash-body-grid');body.append(grid);
++     const trend=dashPanel(grid,'Динамика аудита первого уровня','Доля соответствующих критериев среди всех реально проверенных. Версии не смешиваются; порог не задан.');
++     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 540 175');svg.setAttribute('role','img');svg.setAttribute('aria-label','Динамика выполнения критериев. Точные значения в строке ниже.');
++     const svgNode=(tag,attrs,txt)=>{const a=document.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([k,v])=>a.setAttribute(k,v));if(txt)a.textContent=txt;svg.append(a);return a};
++     const points=v.months,sx=i=>51+i*466/Math.max(1,points.length-1),sy=score=>145-score*1.22;
++     for(const q of [0,50,100]){svgNode('line',{x1:49,x2:519,y1:sy(q),y2:sy(q),stroke:'#dfe7ed'});svgNode('text',{x:3,y:sy(q)+4,fill:'#53657b','font-size':15},q+'%')}
++     points.forEach((v,i)=>{if(v.score===null)return;const prev=points[i-1];if(prev?.score!=null)svgNode('line',{x1:sx(i-1),y1:sy(prev.score),x2:sx(i),y2:sy(v.score),stroke:'#24766b','stroke-width':3});svgNode('circle',{cx:sx(i),cy:sy(v.score),r:5,fill:'#24766b'})});
++     trend.append(svg);
++     const nums=el('div','','dash-trend-nums'),monthLabel=m=>m.slice(5)+'.'+m.slice(0,4);
++     for(const q of points){const b=insightButton('',q);b.append(el('strong',monthLabel(q.month)),el('span',q.score===null?'Нет данных':fmt(q.score)+'% · '+q.passed+'/'+q.observed),el('small',q.count+' аудитов'));nums.append(b)}
++     trend.append(nums,el('p','Аудитов с бинарными наблюдениями: '+v.count+' из '+v.total+' · соответствуют '+v.passed+' из '+v.observed+' критериев.','ux-insight-note'));
++     const pareto=dashPanel(grid,'Частые отклонения','Количество аудитов с ответом «Нет» на критерий; один аудит может содержать несколько отклонений.');
++     for(const q of v.pareto){const b=insightButton('',q,'dash-pareto'),rail=el('i');b.append(el('strong',q.label),el('span',q.count+' из '+q.total));rail.style.width=q.count*100/Math.max(1,q.total)+'%';b.append(rail);pareto.append(b)}
++     if(!v.pareto.length)pareto.append(empty(v.count?'В выбранном срезе нет зарегистрированных отклонений.':'Нет фактических наблюдений.'));
++     const heat=dashPanel(body,'Аудиты по инструкторам','В клетке число завершённых аудитов с бинарными наблюдениями, не число инструктажей. Нажмите клетку для списка.');
++     if(v.people===null)heat.append(empty('Нет разрешённого поимённого среза.'));
++     else if(!v.people.length)heat.append(empty('Нет фактических наблюдений.'));
++     else{
++      const t=el('table','','dash-table dash-heat'),head=el('thead'),h=el('tr');for(const label of ['Инструктор',...points.map(q=>monthLabel(q.month))])h.append(el('th',label));head.append(h);t.append(head);
++      const tb=el('tbody');for(const person of v.people){const tr=el('tr');tr.append(el('th',person.label));for(const q of person.months){const cell=el('td');if(q.count){const b=insightButton(String(q.count),q,'heat-cell');b.style.background=['#e2eeee','#c7e4dc','#9ecfc4'][Math.min(2,q.count-1)];b.setAttribute('aria-label',person.label+' · '+monthLabel(q.month)+' · '+q.count+' аудитов');cell.append(b)}else cell.append(el('span','—'));tr.append(cell)}tb.append(tr)}t.append(tb);const scroll=el('div','','dash-scroll');scroll.tabIndex=0;scroll.setAttribute('aria-label','Аудиты по инструкторам и месяцам');scroll.append(t);heat.append(scroll);
+      }
+-     block.append(line);
+-    }
+-    p.append(block);
++     const repeats=dashPanel(body,'Повторные отклонения','Одинаковый критерий у инструктора, по той же операции и редакции, минимум в двух разных связанных фактах инструктажа.');
++     if(v.repeated===null)repeats.append(empty('Нет разрешённого поимённого среза.'));
++     else if(!v.repeated.length)repeats.append(empty(v.count?'Подтверждённых повторений по связанным фактам не зафиксировано.':'Нет фактических наблюдений.'));
++     else for(const q of v.repeated){const b=insightButton('',q,'ux-repeat-row');b.append(el('strong',q.person),el('span',q.criterion),el('small',q.context+' · '+q.fact_count+' разных фактов · '+q.count+' аудитов'+(q.unlinked?' · без связи: '+q.unlinked:'')));repeats.append(b)}
++    }
++    for(const v of model.groups){const b=button(caption(v),()=>drawGroup(v));b.dataset.version=v.version_id;tabs.append(b)}
++    drawGroup(model.groups.find(v=>v.availability==='available'&&v.method==='TWI_L1_APP13')||model.groups.find(v=>v.availability==='available')||model.groups[0]);
++   }
++ // LC9 analytics view: presentation over existing authorized projections.
++ // IDs, counts, denominators and evidence routes remain server-issued.
++ const topics=[['overview','Обзор'],['training','Обучение'],['audit','Аудиты'],['sop','СОП'],['skills','Компетенции']];
++ // Presentation only. This table never grants a section or a record.
++ const analysisProfiles={
++  INTERNAL_TRAINER:{title:'Аналитика внутреннего тренера',question:'Где обучение срывается и какие критерии аудита чаще не выполняются?',tabs:['training','audit','sop','skills'],signals:['instructors','audit_completed_period'],status:'overdue'},
++  UNIT_HEAD:{title:'Аналитика подразделения',question:'Какие обучения и оценки отстают в моём подразделении?',tabs:['training','skills','sop','audit'],signals:['training','instructors','skills_matrix_current','trainer_audit_watch'],status:'overdue'},
++  LINE_MANAGER:{title:'Аналитика руководителя сотрудников',question:'Где не хватает результатов обучения и практических оценок?',tabs:['training','skills','sop','audit'],signals:['training','skills_matrix_current','trainer_audit_watch'],status:'overdue'},
++  CHIEF_ENGINEER:{title:'Аналитика главного инженера',question:'В каких отделах инженерной службы откладывается пересмотр СОП?',tabs:['sop','training','audit'],signals:['sop_review_dates','trainer_audit_watch'],status:'overdue',preferred:'sop_review_dates'},
++  SAFETY_HEAD:{title:'Аналитика охраны труда',question:'По каким операциям нет действующего СОП и какие документы ждут моего решения?',tabs:['sop'],signals:['sop','approvals'],status:'no_fact'},
++  DIRECTOR:{title:'Аналитика директора предприятия',question:'Где задерживается подготовка СОП? Утверждение и ввод показаны раздельно.',tabs:['sop','training'],signals:['director_approvals','director_publications'],preferred:'sop'},
++  PRODUCTION_HEAD:{title:'Аналитика начальника цеха',question:'Какие смены отстают и где не хватает сотрудников с допуском?',tabs:['training','skills','sop','audit'],signals:['shift_coverage','shift_training'],status:'gap'},
++  PRODUCTION_DIRECTOR:{title:'Аналитика директора производства',question:'В каких областях производства есть отставание или нехватка допусков?',tabs:['training','skills','sop','audit'],signals:['shift_coverage','trainer_audit_watch'],status:'gap'},
++  COMMERCIAL_DIRECTOR:{title:'Аналитика коммерческого директора',question:'Где в коммерческой службе отстаёт обучение или не подтверждено покрытие смен?',tabs:['training','skills','sop','audit'],signals:['shift_coverage','trainer_audit_watch'],status:'gap'},
++  TWI_PORTAL_HEAD:{title:'Аналитика руководителя портала',question:'В каких подразделениях накапливаются отклонения и что повторяется?',tabs:['training','audit','sop','skills'],signals:['trainer_audit_watch','instructors','audit_completed_period'],status:'overdue'}
++ };
++ const analysisProfile=code=>analysisProfiles[(code||'').replace(/^LC81_TWI_/,'')]||null;
++ const topicOf=s=>/^(audit|trainer_audit|annual)/.test(s)?'audit':/^(sop|familiarization|frv|director_|approvals|production_area_sop)/.test(s)?'sop':/^(shift_coverage|shift_matrix|skill|practic)/.test(s)?'skills':/^(training|shift_training|production_area_training|twi_|instructor|activity:)/.test(s)?'training':'overview';
++ const topicForNode=(n,fallback='overview')=>n.matches('[data-ux-audit-analytics],[data-ux-audit-methods]')?'audit':fallback;
++ const monthShort=new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'});
++ const monthCaption=m=>/^\d{4}-\d{2}$/.test(m)?monthShort.format(new Date(m+'-01T00:00:00Z')).replace('.','')+' '+m.slice(2,4):m;
++ const ruDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s??'')?s.split('-').reverse().join('.'):s;
++ const lastDay=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5,7),0)).toISOString().slice(0,10);
++ const nextMonth=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5,7),1)).toISOString().slice(0,7);
++ const lc9AnalyticsRemember=new Map();
++ function analyticsArea({key,caption,from,to,model,open,clear=()=>{},panels,defaultTopic='training',profile=null,asOf=null}){
++  const outer=el('section','','lc9-analysis-workspace'),nav=el('div','','lc9-analysis-nav'),body=el('div','','lc9-analysis-body');
++  outer.dataset.lc9AnalysisWorkspace='';if(profile)outer.dataset.lc9AnalysisProfile=profile.title;nav.setAttribute('aria-label','Разделы аналитики');
++  const scope=el('div','','lc9-analysis-context');scope.append(el('span',caption||'Разрешённая область'),el('span',ruDate(from)+' — '+ruDate(to)));
++  const allowedTabs=profile?['overview',...profile.tabs.filter(id=>(panels.get(id)?.length||model?.series?.some(s=>s.availability==='available'&&topicOf(s.id)===id)))]:topics.map(([id])=>id);
++  const selectedSeries=new Map();const previousTab=lc9AnalyticsRemember.get(key);let active=allowedTabs.includes(previousTab)?previousTab:'overview';
++  const resetPick=()=>{for(const n of body.querySelectorAll('[data-analytics-pick]'))n.setAttribute('aria-pressed','false')};
++  function showEvidence(v,label,b){
++   resetPick();b.setAttribute('aria-pressed','true');open(v.id,0,label);
++  }
++  function chart(s,host){
++   if(!s||s.availability!=='available')return;
++   const box=el('div','','lc9-analysis-grid'),left=el('section','','lc9-analysis-panel'),right=el('section','','lc9-analysis-panel');
++   left.append(el('h3',s.title),el('p',s.basis,'lc9-analysis-note'));
++   const labels=el('div','','lc9-analysis-legend');s.metrics.forEach((m,i)=>{const a=el('span',m.label);a.dataset.tone=String(i%4);labels.append(a)});left.append(labels);
++   const monthly=s.months??[],unitRows=(s.units??[]).filter(r=>s.metrics.some(m=>r.values[m.key].count>0));
++   const max=Math.max(1,...monthly.flatMap(r=>s.metrics.map(m=>r.values[m.key].count)));
++   const inspect=(v,label,text,tone=0)=>{
++    let b; b=button(text,()=>showEvidence(v,label,b),'lc9-analysis-mark');b.dataset.analyticsPick='';b.dataset.periodEvidence=v.id;b.dataset.count=v.count;b.dataset.tone=tone;b.setAttribute('aria-pressed','false');b.setAttribute('aria-label',label+' · '+v.count+' записей');return b;
+    };
+-   drawRows('По месяцам',series.months);
+-   if(series.units.length>1)drawRows('По подразделениям за весь период',series.units);
+-   if(!series.months.length||series.months.every(r=>Object.values(r.values).every(v=>v.count===0)))p.append(empty('Нет датированных записей в периоде; это не вывод о готовности персонала.'));
+-   if(series.sparse)p.append(el('p','Для длинного периода показаны только месяцы с исходными записями.','muted'));
+-   n.append(p);
+-  }
+-  if(!model.series.length)n.append(empty('Нет доступных профильных рядов за период.'));
+-  host.append(n);
++   if(monthly.some(r=>s.metrics.some(m=>r.values[m.key].count>0))){
++    const sc=el('div','','lc9-analysis-chart-scroll'),plot=el('div','','lc9-analysis-chart');
++    plot.style.setProperty('--months',monthly.length);sc.tabIndex=0;sc.setAttribute('aria-label','Динамика по месяцам');
++    for(const r of monthly){
++     const column=el('div','','lc9-analysis-month'),bars=el('div','','lc9-analysis-month-bars');
++     s.metrics.forEach((m,i)=>{const v=r.values[m.key],b=inspect(v,monthCaption(r.label)+' · '+m.label,String(v.count),i),track=el('span','','lc9-analysis-fill');track.style.setProperty('--size',(v.count/max*83)+'%');track.setAttribute('aria-hidden','true');b.append(track);bars.append(b)});
++     column.append(bars,el('small',monthCaption(r.label)));plot.append(column);
++    }
++    sc.append(plot);left.append(sc);
++   }else left.append(empty('Нет датированных записей за этот период.'));
++   if(s.sparse)left.append(el('p','За длинный период показаны месяцы, в которых есть записи.','lc9-analysis-note'));
++   if(unitRows.length>1){
++    const metric=s.metrics.find(m=>m.key==='fact')||s.metrics[0];
++    const maxUnit=Math.max(1,...unitRows.map(r=>r.values[metric.key].count));
++    right.append(el('h3','По подразделениям'),el('p',metric.label+' · за выбранный период','lc9-analysis-note'));
++    for(const r of [...unitRows].sort((a,b)=>b.values[metric.key].count-a.values[metric.key].count||a.label.localeCompare(b.label,'ru'))){
++     const v=r.values[metric.key],b=inspect(v,r.label+' · '+metric.label,'',s.metrics.indexOf(metric)),line=el('span','','lc9-analysis-unit-label'),bar=el('span','','lc9-analysis-unit-bar'),fill=el('i');
++     line.append(el('span',r.label),el('strong',String(v.count)));fill.style.width=v.count/maxUnit*100+'%';bar.append(fill);bar.setAttribute('aria-hidden','true');b.classList.add('lc9-analysis-unit');b.append(line,bar);right.append(b);
++    }
++    box.append(left,right);
++   }else{box.classList.add('single');box.append(left)}
++   host.append(box);
++  }
++  function draw(){
++   for(const b of nav.children)b.setAttribute('aria-pressed',String(b.dataset.topic===active));
++   body.replaceChildren();
++   const all=(model?.series??[]).filter(s=>s.availability==='available');
++   let series=all.filter(s=>topicOf(s.id)===(active==='overview'?defaultTopic:active));
++   if(active==='overview'&&!series.length)series=all.slice(0,1);
++   const s=series.find(v=>v.id===selectedSeries.get(active))||series.find(v=>v.id===profile?.preferred)||series[0];
++   if(s)body.dataset.lc9PeriodAnalytics='';else delete body.dataset.lc9PeriodAnalytics;
++   if(active==='overview'&&profile)body.append(el('p',profile.question,'lc9-analysis-question'));
++   const baseCohorts=all.filter(x=>x.id.startsWith('activity:')).sort((x,y)=>Number(y.id.startsWith('activity:shift:'))-Number(x.id.startsWith('activity:shift:'))||x.title.localeCompare(y.title,'ru'));
++   if(baseCohorts.length&&active==='overview'){
++    for(const n of panels.get('overview')||[])body.append(n);
++    const openTotal=(v,label)=>{const b=button(String(v.count),()=>showEvidence(v,label,b),'lc81-number-link');b.dataset.analyticsPick='';b.dataset.periodEvidence=v.id;b.dataset.count=v.count;b.setAttribute('aria-pressed','false');b.setAttribute('aria-label',label+': '+v.count);return b};
++    body.append(panel('Сравнение смен и подразделений',el('p','За выбранный период. Срок и дата проведения считаются отдельно. Смены и отдельные области не складываются между собой.','lc9-analysis-note'),
++     table(['Смена / подразделение','План по дате','Факт проведения'],baseCohorts.map(x=>[x.title,openTotal(x.total.plan,x.title+' · План по дате'),openTotal(x.total.fact,x.title+' · Факт проведения')]))));
++    return;
++   }
++   if(baseCohorts.length&&active==='training'){
++    const selected=baseCohorts.find(x=>x.id===selectedSeries.get('cohort'))||baseCohorts[0];
++    const byDeadline=all.find(x=>x.id==='training_due:'+selected.id),mode=selectedSeries.get('cohort_mode')||'volume',section=mode==='due'&&byDeadline?byDeadline:selected;
++    const choices=el('div','','lc9-analysis-subnav'),modes=el('div','','lc9-analysis-subnav');
++    choices.setAttribute('aria-label','Смена или подразделение');modes.setAttribute('aria-label','Способ анализа');
++    for(const x of baseCohorts){const b=button(x.title,()=>{if(discard()){clear();selectedSeries.set('cohort',x.id);draw()}},'lc9-analysis-tab');b.setAttribute('aria-pressed',String(x===selected));choices.append(b)}
++    for(const [id,title] of [['volume','План и факт'],['due','Выполнение в срок']]){const b=button(title,()=>{if(discard()){clear();selectedSeries.set('cohort_mode',id);draw()}},'lc9-analysis-tab');b.setAttribute('aria-pressed',String(mode===id));modes.append(b)}
++    body.append(choices,modes);chart(section,body);
++    for(const n of panels.get(active)||[])body.append(n);
++    return;
++   }
++   if(active==='overview'&&s&&asOf){
++    // Compare only two complete adjacent months. Do not silently skip a zero
++    // month or treat a partly loaded/custom range as comparable.
++    const ms=(s.months||[]).filter(r=>r.label+'-01'>=from&&r.label<asOf.slice(0,7)&&lastDay(r.label)<=to);
++    const prev=ms.at(-2),last=ms.at(-1),metric=s.metrics.find(m=>m.key==='fact');
++    if(prev&&last&&metric&&nextMonth(prev.label)===last.label&&s.comparable!==false){
++     const x=prev.values[metric.key],v=last.values[metric.key],change=v.count-x.count;
++     const summary=el('div','','lc9-analysis-signal'),copy=el('div');
++     copy.append(el('small',metric.label+' · два полных месяца'),el('strong',monthCaption(prev.label)+' '+x.count+' → '+monthCaption(last.label)+' '+v.count+' ('+(change>0?'+':'')+change+')'));
++     const actions=el('div','','row');for(const [r,m] of [[prev,x],[last,v]]){const b=button(monthCaption(r.label),()=>showEvidence(m,monthCaption(r.label)+' · '+metric.label,b));b.dataset.analyticsPick='';b.setAttribute('aria-pressed','false');actions.append(b)}
++     summary.append(copy,actions);body.append(summary);
++    }
++   }
++   if(active==='overview'&&profile)for(const n of panels.get(active)||[])body.append(n);
++   if(series.length>1){
++    const controls=el('div','','lc9-analysis-subnav');controls.setAttribute('aria-label','Показатель');
++    for(const v of series){const b=button(v.title,()=>{if(!discard())return;clear();selectedSeries.set(active,v.id);draw()},'lc9-analysis-tab');b.setAttribute('aria-pressed',String(s===v));controls.append(b)}
++    body.append(controls);
++   }
++   if(s)chart(s,body);
++   if(active!=='overview'||!profile)for(const n of panels.get(active)||[])body.append(n);
++   if(!s&&!body.children.length)body.append(empty('Нет доступных показателей в выбранном срезе.'));
++  }
++  for(const [id,title] of topics.filter(([id])=>allowedTabs.includes(id))){const b=button(title,()=>{if(active===id||!discard())return;clear();active=id;lc9AnalyticsRemember.set(key,id);draw()},'lc9-analysis-tab');b.dataset.topic=id;nav.append(b)}
++  outer.append(scope,nav,body);draw();return outer;
+  }
+  async function roleDashboard(mode='dashboard',fixedGrantId=null,assignment=null,viewKey=null){
+   const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
+-  const selected=choices.find(x=>x.grant_id===(fixedGrantId||assignment?.grant_id));
++  const selected=choices.find(x=>x.grant_id===(fixedGrantId||assignment?.grant_id)&&(mode!=='analytics'||x.analytics));
+   if(!selected)return panel('Кабинет не настроен',empty(assignment?.status==='requires_admin'?'Назначены разные рабочие роли для этого раздела. Администратор должен установить основной кабинет в настройках учётной записи.':assignment?.status==='unavailable'||fixedGrantId?'Назначенный кабинет больше недоступен. Обратитесь к администратору.':'Нет действующего полномочия для этого рабочего раздела.'));
+   const unit=select('role_unit_id','Подразделение',[['','Вся закреплённая область'],...selected.units.map(x=>[x.id,x.name])]);
+-  const from=date('role_from','С даты',viewKey==='analytics'?presetBounds(d.day,'quarter').from:d.day.slice(0,7)+'-01'),to=date('role_to','По дату',d.day);
++  const analyticsDesign=viewKey==='analytics'?analysisProfile(selected.profile):null;
++  let periodPreset='closed3';
++  const restored=viewKey==='analytics'?profileSelections.get(selected.grant_id):null;
++  const from=date('role_from','С даты',viewKey==='analytics'?presetBounds(d.day,'closed3').from:d.day.slice(0,7)+'-01'),to=date('role_to','По дату',viewKey==='analytics'?presetBounds(d.day,'closed3').to:d.day);
+   const unitField=unit.querySelector('select');
+   const scope=()=>({grant_id:selected.grant_id,unit_id:unitField.value,from:from.querySelector('input').value,to:to.querySelector('input').value});
++  if(restored&&[...unitField.options].some(o=>o.value===restored.unit_id)){
++   periodPreset=restored.preset;unitField.value=restored.unit_id;from.querySelector('input').value=restored.from;to.querySelector('input').value=restored.to;
++  }
+   let serial=0;
+   async function draw(reopenLeadership=false){
+    const token=++serial,s=scope();out.replaceChildren(empty('Проверка выбранной области и периода…'));
+-   const data=await api(query('center/role-view',s));if(token!==serial)return;
++   const data=await api(query('center/role-view',viewKey==='analytics'?{...s,analysis:1}:s));if(token!==serial)return;
++   if(viewKey==='analytics')profileSelections.set(selected.grant_id,{...s,preset:periodPreset});
+    const source=el('div'),detail=el('div'),cards=el('div',undefined,'compact-main'),sections=data.sections.filter(x=>(mode!=='instructors'||['instructors','training','practical','audit','sop_activity','annual','sop'].includes(x.id))&&(data.choice.profile!=='LC81_TWI_DIRECTOR'||x.id!=='approvals'));
+    const by=new Map(sections.map(x=>[x.id,x]));
+    const narrowTitles={calendar:'Календарь сроков',leaders:'Руководители производства',shifts:'Закреплённые смены',units:'Подразделения',tasks:'Задачи руководителя',analytics:'Аналитика TWI по закреплённым областям'};
+-   const title=viewKey?narrowTitles[viewKey]||data.choice.title:mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):(dashboardTitles[data.choice.profile]||data.choice.title);
++   const title=viewKey?analyticsDesign?.title||narrowTitles[viewKey]||data.choice.title:mode==='instructors'?(by.get('instructors')?.title||'Инструкторы подразделений'):(dashboardTitles[data.choice.profile]||data.choice.title);
+    const view=el('section',undefined,'lc9-ux-dashboard-content');view.dataset.lc9RoleDashboard='1';
+    view.dataset.dashRole=data.choice.profile;view.dataset.dashGrant=data.choice.grant_id;
+    heroTitle.textContent=title;
+-   heroDay.textContent=viewKey==='analytics'?'Период '+s.from+' — '+s.to:'Состояние на '+data.day;
++   heroDay.textContent=viewKey==='analytics'?'Анализ за период':'Состояние на '+data.day;
+    heroScope.textContent=(s.unit_id?data.choice.units.find(x=>x.id===s.unit_id)?.name:data.choice.unit)+(data.choice.leadership?' · подтверждённые области и смены':'');heroScope.title=heroScope.textContent+' · '+s.from+' — '+s.to;
+    periodSummary.textContent=s.from.slice(8)+'.'+s.from.slice(5,7)+' — '+s.to.slice(8)+'.'+s.to.slice(5,7);
+    const main=el('div','','compact-primary'),side=el('div','','compact-side'),bottom=el('div','','compact-bottom');cards.append(main,side);
+    let sourceSerial=0;
+    async function show(id,status='',personId='',offset=0,unitFilter='',focusKey=''){
+     if(!discard()||token!==serial)return;
+-    const seq=++sourceSerial,request=query('center/role-evidence',{...s,section:id,status,person_id:personId,offset,...(unitFilter?{unit_filter:unitFilter}:{})});
++    const seq=++sourceSerial,request=query('center/role-evidence',{...s,section:id,status,person_id:personId,offset,...(viewKey==='analytics'?{analysis:1}:{}),...(unitFilter?{unit_filter:unitFilter}:{})});
+     const sameView=()=>seq===sourceSerial&&token===serial;
+     const invalidate=(message='Запись или основание изменились. Обновите ролевой дашборд.')=>{
+      if(sameView()){source.replaceChildren(empty(message));detail.replaceChildren()}
+@@ -677,7 +835,8 @@
+     try{v=await api(request)}catch(e){invalidate('Область или источники изменились. Обновите ролевой дашборд.');throw e}
+     if(!sameView())return;
+     const n=panel(v.title+' · исходные записи',el('p',v.basis,'muted'),el('p',(Object.hasOwn(v,'value')?'Значение: '+fmt(v.value)+' · ':'')+v.total+' записей'+(v.total?' · показано '+(v.offset+1)+'–'+Math.min(v.offset+v.limit,v.total):'')));
+-    n.dataset.lc9RoleEvidence=id;
++    n.dataset.lc9RoleEvidence=id;if(viewKey==='analytics'&&id.startsWith('period:'))n.dataset.periodEvidenceList=id;
++    if(id.startsWith('audit_ux:')){n.dataset.uxInsightEvidence=id;n.append(el('p','Реестр аудитов · расчёт по критериям','lc9-analysis-note'))}
+     if(unitFilter)n.prepend(el('p',data.choice.units.find(x=>x.id===unitFilter)?.name||'Подразделение','dash-eyebrow'));
+     const showPerson=(target,p,label)=>by.get(target)?.availability==='available'?button(label,()=>show(target,'',p)):null;
+     // Account-wide read permission for the destination is insufficient
+@@ -698,7 +857,7 @@
+      const action=async()=>{
+      if(!discard()||!sameView()||!source.isConnected)return;
+      detail.replaceChildren(empty('Проверка доступа к источнику…'));
+-     const current=await recheck(r,x=>sameEvidenceRoute(x[key],r[key]));
++     const current=await recheck(r,x=>sameEvidenceRoute(x[key],r[key])&&(!id.startsWith('audit_ux:')||['criterion_id','observed','passed','date'].every(k=>x[k]===r[k])));
+      if(!current)return;
+      const record=el('div');record.dataset.lc9LinkedRecord='1';
+      const back=button('Вернуться к исходным записям',()=>show(id,status,personId,offset,unitFilter));
+@@ -711,7 +870,9 @@
+      }catch(e){if(sameView())detail.replaceChildren(empty('Источник недоступен. Обновите ролевой дашборд.'));throw e}
+      };
+      if(key==='route'&&r.key===focusKey)focused=action;
+-     return button(label||typeLabels[r[key].type]||'Открыть источник',action);
++     const control=button(label||typeLabels[r[key].type]||'Открыть источник',action);
++     if(id.startsWith('audit_ux:'))control.dataset.uxSourceKey=r.key;
++     return control;
+     };
+     const records=v.items.map(r=>{
+      const action=el('div',undefined,'row');
+@@ -735,7 +896,7 @@
+      const metric=k=>{const n=el('strong',r[k]??'—');n.dataset.competencyMetric=k;n.dataset.value=r[k]??'';return n};
+      if(id==='shift_matrix_summary')return [label,r.unit,r.goal_basis==='monthly'?'Утверждённый лист · v'+r.sheet_version:'Требования профессий',metric('matrix_people'),metric('required'),metric('met'),metric('gaps'),metric('unconfirmed'),metric('conflicts'),metric('excluded'),sourceAction];
+      if(id==='shift_coverage')return [label,r.unit,metric('minimum'),metric('competent'),metric('qualified'),metric('unconfirmed'),metric('qualification_shortfall'),metric('qualification_reserve'),sourceAction];
+-     return [label,r.unit,r.person,state,r.date,r.detail,sourceAction];
++     return [label,r.unit,r.person,state,viewKey==='analytics'?ruDate(r.date):r.date,r.detail,sourceAction];
+     });
+     if(v.items.some(r=>Object.hasOwn(r,'amount_minor')&&r.currency)){
+      const money=(x,c)=>(x/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+c;
+@@ -762,28 +923,76 @@
+     n.append(paging);source.replaceChildren(n);detail.replaceChildren();if(source.isConnected)source.scrollIntoView({block:'nearest'});
+     if(focusKey){if(focused)await focused();else if(!v.items.some(r=>r.key===focusKey))invalidate();}
+    }
++   if(viewKey==='analytics'){
++    root.dataset.scopedWorkView='analytics';
++    root.classList.add('lc9-ux-analytics');
++    const panes=new Map(topics.map(([id])=>[id,[]]));
++    const clear=()=>{sourceSerial++;source.replaceChildren();detail.replaceChildren()};
++    const make=(section,topic)=>{
++     const n=panel(section.title,el('p',section.basis,'lc9-analysis-note'));n.dataset.lc9RoleSection=section.id;
++     if(section.availability==='restricted'){n.append(empty('Нет данных: исходная выборка недоступна или неполна.'));return n}
++     if(section.matrix_rows?.length){
++      n.append(table(['Месяц / подразделение','Целей','Достигнуто','Ниже цели','Без оценки'],section.matrix_rows.map(r=>[
++       button(monthCaption(r.month)+' · '+r.unit,()=>show(section.id,'','',0,'',r.key),'lc81-number-link'),
++       r.targets,r.met,r.gaps,r.unconfirmed
++      ])));
++     }else if(section.id.startsWith('skills_matrix_'))n.append(empty('Нет разрешённых листов с таким основанием.'));
++     if(section.id==='instructors'&&section.preview?.length){
++      const last=(x,k)=>x[k]?.availability==='available'?(x[k].date?ruDate(x[k].date)+' · '+x[k].days+' дн. назад':'Нет зарегистрированного факта'):'Нет данных';
++      n.append(table(['Инструктор','Последнее занятие','Последняя передача СОП'],section.preview.map(x=>[x.person,last(x,'last_training'),last(x,'last_submission')])));
++     }
++     if(topic!=='overview'&&section.unit_breakdown?.length>1)dashFigure(n,section,show);
++     if(!section.matrix_rows&&section.total&&section.statuses.length>1)dashLine(n,section,show);
++     n.append(button('Исходные записи · '+section.total,()=>show(section.id),'dash-all'));
++     if(/^(director_|approvals|instructors|trainer_audit|skills_matrix_current)/.test(section.id))n.append(el('p','Рабочий срез на '+ruDate(data.day)+'. Не история периода.','lc9-analysis-note'));
++     if(/^shift_matrix|^shift_coverage/.test(section.id))n.append(el('p','Срез на '+ruDate(data.day)+'. Не история периода. Квалификационный резерв не означает доступную подмену.','lc9-analysis-note'));
++     return n;
++    };
++    const skip=new Set(['priority_all','director_queue_mix','audit_quality','roi_confirmed','roi_forecast','managed_shifts','production_areas','production_area_staff','production_leaders','production_masters','shift_leaders','commercial_leaders']);
++    for(const section of sections){
++     const topic=topicOf(section.id);
++     if(!skip.has(section.id)&&analyticsDesign?.tabs.includes(topic))panes.get(topic).push(make(section,topic));
++    }
++    if(analyticsDesign?.tabs.includes('audit')&&data.audit_insights?.availability==='available'){
++     const n=el('div');dashAnalytics(n,data.audit_insights,id=>show(id));panes.get('audit').unshift(n);
++     const groups=data.audit_insights.groups.filter(g=>g.availability==='available');
++     if(groups.length){const m=panel('Результаты по методикам и версиям',table(['Методика','Версия','Аудитов','Проверено','Выполнено','Доля'],groups.map(g=>[auditMethodName(g.method),g.version,g.total,g.observed,g.passed,g.observed?fmt(100*g.passed/g.observed)+'%':'—'])));m.dataset.uxAuditMethods='';panes.get('audit').push(m)}
++    }
++    const focus=(analyticsDesign?.signals||[]).flatMap(id=>by.has(id)?[by.get(id)]:[]);
++    if(focus.length){
++     const strip=el('div','','lc9-analysis-focus');strip.setAttribute('aria-label','Разбор отклонений');
++     for(const section of focus){
++      const match=section.statuses.find(x=>x.key===analyticsDesign.status);
++      const n=el('section','','lc9-analysis-focus-card');n.append(el('small',section.title));
++      if(section.availability!=='available')n.append(el('strong','Нет данных'));
++      else{const b=button(String(match?.count??section.total),()=>show(section.id,match?.key||''),'lc81-number-link');b.setAttribute('aria-label',section.title+' · '+(match?.label||'записей')+' · '+(match?.count??section.total));n.append(b,el('span',match?.label||'Записей'))}
++      strip.append(n);
++     }
++     panes.get('overview').push(strip);
++    }
++    if(data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'){
++     const moneySections=['roi_confirmed','roi_forecast'].map(id=>by.get(id)).filter(x=>x?.availability==='available');
++     if(moneySections.length)panes.get('overview').push(panel('Экономическая эффективность',el('p','Подтверждённые денежные факты, прогноз и суммы на проверке считаются отдельно.', 'lc9-analysis-note'),el('p','Расчёты и исходные записи находятся в отдельном разделе «Экономическая эффективность».','lc9-analysis-note')));
++    }
++    const workspace=analyticsArea({key:'role:'+selected.grant_id,caption:data.period_analytics?.scope?.label||heroScope.textContent,from:s.from,to:s.to,model:data.period_analytics,open:id=>show(id),clear,panels:panes,defaultTopic:analyticsDesign?.tabs[0]||'training',profile:analyticsDesign,asOf:data.day});
++    const records=el('div','','lc9-analysis-proof-grid');detail.classList.add('lc9-analysis-detail');source.classList.add('lc9-analysis-proof');records.append(source,detail);view.append(workspace,records);out.replaceChildren(view);return;
++   }
+    if(mode==='leadership'&&viewKey){
+     root.dataset.scopedWorkView=viewKey;
+     priorityBar.replaceChildren();
+     const primary={calendar:['shift_training','production_area_training','leadership_tasks'],leaders:['production_leaders','production_masters','shift_leaders'],shifts:['managed_shifts','shift_leaders','shift_matrix_summary','shift_coverage'],units:['production_areas','production_area_staff','production_area_sop','commercial_leaders','managed_shifts'],tasks:['leadership_tasks'],analytics:['shift_training','production_area_training','shift_matrix_summary','shift_coverage','trainer_audit_watch']}[viewKey]||[];
+     const sectionsHost=el('div','','compact-bottom');
+-    if(viewKey==='analytics'){drawPeriodAnalytics(sectionsHost,data.period_analytics,id=>show(id));sectionsHost.append(el('h3','Текущее состояние · контекст отклонений'))}
+-    if(viewKey==='units')sectionsHost.append(panel('Закреплённые области',table(['Подразделение'],data.choice.units.filter(x=>!s.unit_id||x.id===s.unit_id).map(x=>[x.name]))));
++     if(viewKey==='units')sectionsHost.append(panel('Закреплённые области',table(['Подразделение'],data.choice.units.filter(x=>!s.unit_id||x.id===s.unit_id).map(x=>[x.name]))));
+     if(viewKey==='calendar')sectionsHost.append(panel('Сроки выбранного периода',el('p','Сроки берутся из закреплённых назначений и поручений; это не общий календарь предприятия. Открытые просроченные записи сохранены.','muted')));
+     for(const id of primary){const section=by.get(id);if(!section)continue;const n=dashPanel(sectionsHost,section.title,section.basis);n.dataset.lc9RoleSection=id;
+      if(section.availability==='restricted'){n.append(empty('Нет полной области чтения источников.'));continue}
+      if(section.unit_breakdown?.length)dashFigure(n,section,show);dashLine(n,section,show);
+      n.append(button('Все записи · '+section.total,()=>show(id),'dash-all'));
+     }
+-    if(viewKey==='analytics'&&data.activity?.length){
+-     const n=panel('План и факт по сменам и областям');n.dataset.lc9LeadershipActivity='1';
+-     const tabs=el('div','','exec-chart-tabs leadership-cohorts'),body=el('div');n.append(tabs,body);
+-     const selectCohort=a=>{for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.cohort===a.id));body.replaceChildren(el('h3',a.cohort.label+' · '+a.cohort.unit),el('p',a.basis,'muted'),a.availability==='restricted'?empty('Нет полной выборки'):table(['Показатель','Значение','Основание'],a.metrics.map(m=>[m.label,button(fmt(m.value),()=>show(a.id,m.key),'lc81-number-link'),m.basis])))};
+-     for(const a of data.activity){const b=button(a.cohort.label,()=>{if(discard())selectCohort(a)});b.dataset.cohort=a.id;tabs.append(b)}selectCohort(data.activity[0]);sectionsHost.append(n);
+-    }
+     const editor=el('div');
+     if(data.choice.can_manage&&['tasks','leaders','shifts'].includes(viewKey))sectionsHost.append(button(viewKey==='tasks'?'Поставить задачу / проверить результат':'Управление подчинёнными и замещением',async()=>{if(discard()&&token===serial)await leadershipEditor(editor,s.grant_id,()=>draw(true),0,viewKey==='tasks'?'tasks':'people')},'primary'),editor);
+-    view.append(sectionsHost,source,detail);out.replaceChildren(view);
++    view.append(sectionsHost,source,detail);
++    out.replaceChildren(view);
+     if(reopenLeadership&&editor.isConnected)await leadershipEditor(editor,s.grant_id,()=>draw(true),0,viewKey==='tasks'?'tasks':'people');
+     return;
+    }
+@@ -1006,7 +1215,7 @@
+    if(reopenLeadership&&view.lcOpenLeadership)await view.lcOpenLeadership();
+    if(mode==='instructors'&&by.get('instructors')?.availability==='available')await show('instructors');
+   }
+-  const changed=()=>{serial++;priorityBar.replaceChildren();out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
++  const changed=()=>{if(viewKey==='analytics')return;serial++;priorityBar.replaceChildren();out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить ролевой дашборд».'));common.replaceChildren()};
+   for(const field of [unitField,from.querySelector('input'),to.querySelector('input')])field.addEventListener('change',changed);
+   // drawDashHead: original two-part header, wired to real server filters.
+   root.classList.add('exec-dash','compact-dash','lc9-ux-dash');
+@@ -1015,7 +1224,25 @@
+   const controls=el('div','','dash-controls'),period=el('div','','dash-period'),priorityBar=el('div','','exec-kpis'),periodSummary=el('span','','dash-period-caption');
+   period.hidden=true;controls.classList.add('dash-assigned-controls');
+   period.append(from,to);const toggle=button('Период',()=>{period.hidden=!period.hidden;toggle.setAttribute('aria-expanded',String(!period.hidden))},'dash-filter-toggle');toggle.dataset.dashPeriod='';toggle.setAttribute('aria-expanded','false');toggle.append(periodSummary);
+-  controls.append(unit,toggle,button(viewKey==='analytics'?'Обновить аналитику':'Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
++  if(viewKey==='analytics'){
++   const presets=el('div','','ux-analysis-tabs');presets.setAttribute('aria-label','Период');
++   const refresh=async()=>{for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===periodPreset));await draw()};
++   for(const [key,label] of [['closed3','3 полных месяца'],['month','Месяц'],['quarter','Квартал'],['year','Год']]){
++    const b=button(label,async()=>{if(!discard())return;periodPreset=key;const days=presetBounds(d.day,key);from.querySelector('input').value=days.from;to.querySelector('input').value=days.to;await refresh()});b.dataset.period=key;b.setAttribute('aria-pressed',String(key===periodPreset));presets.append(b)
++   }
++   const apply=button('Применить период',async()=>{if(!discard())return;const start=from.querySelector('input'),end=to.querySelector('input');if(!start.reportValidity()||!end.reportValidity()||start.value>end.value){note('Дата начала должна быть не позже даты окончания.',true);return}periodPreset='custom';await refresh()},'primary');
++   period.append(apply);
++   unitField.addEventListener('change',()=>{if(discard())void run(refresh);else unitField.value=profileSelections.get(selected.grant_id)?.unit_id||''});
++   controls.append(unit,presets,toggle,period);
++  }else controls.append(unit,toggle,button('Обновить ролевой дашборд',async()=>{if(discard())await draw()},'primary dash-refresh'),period);
++  if(mode==='dashboard'&&!viewKey&&(fixedGrantId&&selected.analytics||!selected.analytics&&['LC81_TWI_SAFETY_HEAD','LC81_TWI_DIRECTOR'].includes(selected.profile))){
++   const link=button(selected.analytics?'Аналитика этой области':'Анализ по СОП',async()=>{
++    if(!discard())return;
++    const prepared=await roleDashboard('analyticsScoped',selected.grant_id,null,'analytics');
++    const back=button('← Назад к дашборду',async()=>{if(discard())root.replaceChildren(await roleDashboard('dashboard',selected.grant_id))});
++    root.replaceChildren(back,prepared);
++   },'dash-work-action');link.dataset.roleAnalyticsOpen='';controls.append(link);
++  }
+   hero.append(intro,controls,priorityBar);root.append(hero,out);
+   if(mode==='dashboard'&&!fixedGrantId){
+    const extra=panel('Дополнительный обзор',el('p','Общие показатели используют все действующие полномочия аккаунта и отдельный фильтр. Они не входят в выбранный ролевой срез.','muted'),
+@@ -1027,8 +1254,12 @@
+  async function report(kind,focus=null){
+   const d=await api(query('center/options',{kind})),unit=select('unit_id','Подразделение (точное)',[...(d.all?[['','Всё предприятие']]:[]),...opts(d.units)]),from=date('from','С даты',d.day.slice(0,7)+'-01'),to=date('to','По дату',d.day),out=el('div'),root=el('div');
+   const compact=nativeLinks()&&kind==='analytics.read';if(compact)root.classList.add('lc9-ux-analytics');
++  if(compact&&!focus&&['requires_admin','unavailable'].includes(d.profile_state)){const n=panel('Кабинет аналитики не выбран',empty('Нужно назначить действующий основной кабинет. Личные и управленческие области не складываются.'));n.dataset.profileAnalytics='';return n}
++  if(compact&&!focus&&d.profile_scope?.grant_id&&analysisProfile(d.profile_scope.profile)){
++   const role=await roleDashboard('analytics',d.profile_scope.grant_id,null,'analytics');role.dataset.profileAnalytics='';return role;
++  }
+   const profile=compact&&!focus?d.profile_scope:null,previous=profile?profileSelections.get(profile.grant_id):reportSelection;
+-  let preset=previous?.preset||(profile?'quarter':'month');
++  let preset=previous?.preset||(compact&&!focus?'closed3':'month');
+   const unitId=previous?.unit_id;
+   unit.querySelector('select').value=(unitId===''&&d.all||d.units.some(x=>x.id===unitId))?unitId:d.default_unit;
+   const dates=preset==='custom'&&previous?previous:presetBounds(d.day,preset);
+@@ -1064,28 +1295,33 @@
+     evidence.replaceChildren(n);sub.replaceChildren();if(evidence.isConnected)evidence.scrollIntoView({block:'nearest'});
+    };
+    const profileHost=el('div');
++   let analysisModel=null,openAnalysis=null,analysisProof=null,clearAnalysis=()=>{};
+    if(profile){
+     const selected={...s,grant_id:profile.grant_id,unit_id:profile.service_default&&s.unit_id===profile.root_id?'':s.unit_id};
+     if(selected.unit_id&&!profile.unit_ids.includes(selected.unit_id))profileHost.append(panel('Профильная аналитика',empty('Выбранная область не относится к основному кабинету. Ниже только общий разрешённый отчёт.')));
+     else{
+      let model;try{model=(await api(query('center/role-view',selected))).period_analytics}catch(e){model=null}
+      if(serial!==drawSerial)return;
+-     const proof=el('div'),detail=el('div');
++     const proof=el('div','','lc9-analysis-proof'),detail=el('div','','lc9-analysis-detail'),proofGrid=el('div','','lc9-analysis-proof-grid');
++     proofGrid.append(proof,detail);proofGrid.hidden=true;
+      let seq=0;
+-     const open=async(id,offset=0)=>{
++     const open=async(id,offset=0,label='')=>{
+       if(!discard()||serial!==drawSerial)return;
++      proofGrid.hidden=false;
+       const token=++seq,endpoint=query('center/role-evidence',{...selected,section:id,status:'',person_id:'',offset});
+       const current=()=>serial===drawSerial&&token===seq&&proof.isConnected;
+       const stale=()=>{if(current()){proof.replaceChildren(empty('Основание или область изменились. Обновите отчёт.'));detail.replaceChildren()}};
+       proof.replaceChildren(empty('Проверка исходных записей…'));detail.replaceChildren();
+       let v;try{v=await api(endpoint)}catch(e){stale();throw e}if(!current())return;
+       const p=panel(v.title,el('p',v.basis,'muted'),el('p','Записей: '+v.total));p.dataset.periodEvidenceList=id;
+-      p.append(v.items.length?table(['Дата','Подразделение','Запись','Основание','Источник'],v.items.map(x=>[x.date,x.unit,x.label,x.detail,checkedSource(detail,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.date===b.date&&a.status===b.status,back:()=>open(id,offset),stale})])):empty('Нет записей в этом срезе.'));
+-      if(offset>0)p.append(button('Предыдущие записи',()=>open(id,Math.max(0,offset-v.limit))));
+-      if(offset+v.limit<v.total)p.append(button('Следующие записи',()=>open(id,offset+v.limit)));
++      if(label)p.prepend(el('p',label,'lc9-analysis-selection'));
++      p.prepend(button('Снять выбор',()=>{if(!discard())return;seq++;proofGrid.hidden=true;proof.replaceChildren();detail.replaceChildren();out.querySelectorAll('[data-analytics-pick]').forEach(n=>n.setAttribute('aria-pressed','false'))}));
++      p.append(v.items.length?table(['Дата','Подразделение','Запись','Основание','Источник'],v.items.map(x=>[ruDate(x.date),x.unit,x.label,x.detail,checkedSource(detail,x,{read:async()=>(await api(endpoint)).items,current,match:(a,b)=>a.date===b.date&&a.status===b.status,back:()=>open(id,offset,label),stale})])):empty('Нет записей в этом срезе.'));
++      if(offset>0)p.append(button('Предыдущие записи',()=>open(id,Math.max(0,offset-v.limit),label)));
++      if(offset+v.limit<v.total)p.append(button('Следующие записи',()=>open(id,offset+v.limit,label)));
+       proof.replaceChildren(p);proof.scrollIntoView({block:'nearest'});
+      };
+-     drawPeriodAnalytics(profileHost,model,open);profileHost.append(proof,detail);
++     analysisModel=model;openAnalysis=open;analysisProof=proofGrid;clearAnalysis=()=>{seq++;proofGrid.hidden=true;proof.replaceChildren();detail.replaceChildren()};
+     }
+    }
+    const header=panel(focus==='roi'?'Отчёт по экономическому эффекту':kind==='center.read'?'Оперативный обзор':kind==='analytics.read'?'Аналитика за период':'Дерево показателей',el('p','Дата среза: '+data.day+' · '+s.from+' — '+s.to+' · '+(d.units.find(u=>u.id===s.unit_id)?.name||'Всё предприятие')),el('p','Отдельные показатели используют исходные определения LC7. Недоступные источники не заменяются нулями.','muted'));
+@@ -1097,45 +1333,6 @@
+    // the actual protected center/view and center/evidence projections.
+    function insightButton(label,x,cls=''){
+     const b=button(label,()=>show(x.id),cls);b.dataset.uxInsightId=x.id;b.dataset.count=x.count;b.dataset.value=x.value??'';b.dataset.denominator=x.denominator??'';return b;
+-   }
+-   function dashAnalytics(host,model){
+-    const block=el('div','','ux-audit-analytics');block.dataset.uxAuditAnalytics='';host.append(block);
+-    if(!model||model.availability!=='available'){dashPanel(block,'Динамика аудита первого уровня',model?.reason||'Нет данных в разрешённой проекции.');return}
+-    if(!model.groups.length){dashPanel(block,'Динамика аудита первого уровня','За выбранный период нет завершённых аудитов в разрешённой области.');return}
+-    const tabs=el('div','','ux-analysis-tabs'),body=el('div');block.append(tabs,body);
+-    // Presentation only; retain version_id, method codes and evidence keys.
+-    const caption=v=>auditMethodName(v.method)+' · версия '+v.version;
+-    function drawGroup(v){
+-     body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.version===v.version_id));
+-     if(v.availability!=='available'){dashPanel(body,'Методика '+caption(v),'Нет полной разрешённой проекции ответов этой версии.');return}
+-     const grid=el('div','','dash-body-grid');body.append(grid);
+-     const trend=dashPanel(grid,'Динамика аудита первого уровня','Доля соответствующих критериев среди всех реально проверенных. Версии не смешиваются; порог не задан.');
+-     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 540 175');svg.setAttribute('role','img');svg.setAttribute('aria-label','Динамика выполнения критериев. Точные значения в строке ниже.');
+-     const svgNode=(tag,attrs,txt)=>{const a=document.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([k,v])=>a.setAttribute(k,v));if(txt)a.textContent=txt;svg.append(a);return a};
+-     const points=v.months,sx=i=>51+i*466/Math.max(1,points.length-1),sy=score=>145-score*1.22;
+-     for(const q of [0,50,100]){svgNode('line',{x1:49,x2:519,y1:sy(q),y2:sy(q),stroke:'#dfe7ed'});svgNode('text',{x:3,y:sy(q)+4,fill:'#53657b','font-size':15},q+'%')}
+-     points.forEach((v,i)=>{if(v.score===null)return;const prev=points[i-1];if(prev?.score!=null)svgNode('line',{x1:sx(i-1),y1:sy(prev.score),x2:sx(i),y2:sy(v.score),stroke:'#24766b','stroke-width':3});svgNode('circle',{cx:sx(i),cy:sy(v.score),r:5,fill:'#24766b'})});
+-     trend.append(svg);
+-     const nums=el('div','','dash-trend-nums'),monthLabel=m=>m.slice(5)+'.'+m.slice(0,4);
+-     for(const q of points){const b=insightButton('',q);b.append(el('strong',monthLabel(q.month)),el('span',q.score===null?'Нет данных':fmt(q.score)+'% · '+q.passed+'/'+q.observed),el('small',q.count+' аудитов'));nums.append(b)}
+-     trend.append(nums,el('p','Аудитов с бинарными наблюдениями: '+v.count+' из '+v.total+' · соответствуют '+v.passed+' из '+v.observed+' критериев.','ux-insight-note'));
+-     const pareto=dashPanel(grid,'Частые отклонения','Количество аудитов с ответом «Нет» на критерий; один аудит может содержать несколько отклонений.');
+-     for(const q of v.pareto){const b=insightButton('',q,'dash-pareto'),rail=el('i');b.append(el('strong',q.label),el('span',q.count+' из '+q.total));rail.style.width=q.count*100/Math.max(1,q.total)+'%';b.append(rail);pareto.append(b)}
+-     if(!v.pareto.length)pareto.append(empty(v.count?'В выбранном срезе нет зарегистрированных отклонений.':'Нет фактических наблюдений.'));
+-     const heat=dashPanel(body,'Аудиты по инструкторам','В клетке число завершённых аудитов с бинарными наблюдениями, не число инструктажей. Нажмите клетку для списка.');
+-     if(v.people===null)heat.append(empty('Нет разрешённого поимённого среза.'));
+-     else if(!v.people.length)heat.append(empty('Нет фактических наблюдений.'));
+-     else{
+-      const t=el('table','','dash-table dash-heat'),head=el('thead'),h=el('tr');for(const label of ['Инструктор',...points.map(q=>monthLabel(q.month))])h.append(el('th',label));head.append(h);t.append(head);
+-      const tb=el('tbody');for(const person of v.people){const tr=el('tr');tr.append(el('th',person.label));for(const q of person.months){const cell=el('td');if(q.count){const b=insightButton(String(q.count),q,'heat-cell');b.style.background=['#e2eeee','#c7e4dc','#9ecfc4'][Math.min(2,q.count-1)];b.setAttribute('aria-label',person.label+' · '+monthLabel(q.month)+' · '+q.count+' аудитов');cell.append(b)}else cell.append(el('span','—'));tr.append(cell)}tb.append(tr)}t.append(tb);const scroll=el('div','','dash-scroll');scroll.tabIndex=0;scroll.setAttribute('aria-label','Аудиты по инструкторам и месяцам');scroll.append(t);heat.append(scroll);
+-     }
+-     const repeats=dashPanel(body,'Повторные отклонения','Одинаковый критерий у инструктора, по той же операции и редакции, минимум в двух разных связанных фактах инструктажа.');
+-     if(v.repeated===null)repeats.append(empty('Нет разрешённого поимённого среза.'));
+-     else if(!v.repeated.length)repeats.append(empty(v.count?'Подтверждённых повторений по связанным фактам не зафиксировано.':'Нет фактических наблюдений.'));
+-     else for(const q of v.repeated){const b=insightButton('',q,'ux-repeat-row');b.append(el('strong',q.person),el('span',q.criterion),el('small',q.context+' · '+q.fact_count+' разных фактов · '+q.count+' аудитов'+(q.unlinked?' · без связи: '+q.unlinked:'')));repeats.append(b)}
+-    }
+-    for(const v of model.groups){const b=button(caption(v),()=>drawGroup(v));b.dataset.version=v.version_id;tabs.append(b)}
+-    drawGroup(model.groups.find(v=>v.availability==='available'&&v.method==='TWI_L1_APP13')||model.groups.find(v=>v.availability==='available')||model.groups[0]);
+    }
+    function dashRoiBlock(host,model){
+     const block=el('div','','ux-roi-analytics');block.dataset.uxRoiAnalytics='';host.append(block);
+@@ -1214,7 +1411,7 @@
+     header.append(attention);addMonthlyCharts();
+    }else{
+     if(kind==='analytics.read'){
+-     if(focus!=='roi'){if(compact)dashAnalytics(header,data.audit_insights);addMonthlyCharts()}
++     if(focus!=='roi'){if(compact)dashAnalytics(header,data.audit_insights,id=>show(id));const start=header.children.length;addMonthlyCharts();if(compact)for(const n of [...header.children].slice(start))n.dataset.lc9AnalysisTopic=n.textContent.startsWith('Факты аудита')?'audit':'training'}
+      if(focus!=='roi'&&data.auditGroups?.length){
+       const methods=panel('Аудиты по отдельным методикам и версиям',table(['Методика','Версия','Аудитов','Наблюдалось','Да','Результат'],data.auditGroups.map(x=>[compact?auditMethodName(x.methodCode):x.methodCode,x.version,x.count,x.observed,x.passed,x.observed?fmt(100*x.passed/x.observed)+'%':'—'])));
+       if(compact)methods.dataset.uxAuditMethods='';
+@@ -1226,7 +1423,7 @@
+     if(focus==='roi'&&!compact&&Array.isArray(data.draft_currencies))header.append(panel('Денежные суммы на проверке · не подтверждённый эффект',data.draft_currencies.length?table(['Валюта','Черновиков','Валовый эффект','Затраты','Инвестиции','Чистый эффект'],data.draft_currencies.map(x=>[x.currency,x.count,money(x.gross,x.currency),money(x.recurring,x.currency),money(x.investment,x.currency),money(x.net,x.currency)])):empty('За выбранный период нет денежных фактов на проверке')));
+     if(focus==='roi'&&!compact&&data.currencies===null)header.append(panel('Подтверждённые денежные факты',empty('Итоги недоступны: нет полного подтверждённого доступа к источникам. Не заменяются нулём.')));
+     if(focus==='roi')header.append(el('p','Годовой сценарий и техническая проверка не являются денежным фактом. Итоги включают только действующие независимо подтверждённые факты за закрытые периоды.','muted'));
+-    for(const [name,items] of groups)header.append(panel(name,metricTable(items,show)));
++    for(const [name,items] of groups){const group=panel(name,metricTable(items,show));if(compact&&!focus)group.dataset.lc9AnalysisTopic=topicOf(items[0].id);header.append(group)}
+     if(kind==='metrics.read'){
+      const by=new Map(metrics.map(m=>[m.id,m]));
+      header.append(panel('Связи показателей · не единый рейтинг',table(['От','К','Тип связи'],data.relations.map(r=>{const a=by.get(r.from),b=by.get(r.to);return [a.availability==='restricted'?a.label:button(a.label,()=>show(a.id)),b.availability==='restricted'?b.label:button(b.label,()=>show(b.id)),r.label]}))));
+@@ -1235,22 +1432,50 @@
+    if(focus!=='roi'&&kind!=='metrics.read'&&data.annual!==null)header.append(panel('Годовой контроль L1 · '+data.day.slice(0,4),el('p','Только подтверждённый вне портала статус. Календарный год, не выбранный месячный период.','muted'),data.annual.length?table(['Инструктор','Норма','Зачтено','Осталось','Состояние'],data.annual.map(x=>[route(sub,{type:'annual_l1',id:x.person_id,year:x.year,unit_id:s.unit_id},x.person),x.required??'—',x.actual??'—',x.remaining??'—',x.status])):empty('Нет инструкторов в выбранной области.')));
+    if(focus!=='roi'&&Object.hasOwn(data,'training_activity'))header.append(trainingActivityPanel(data.training_activity,'Обучение по СОП',sub));
+    if(focus!=='roi')header.append(assistant({type:'report',kind,scope:s,group:'all'},'ИИ-помощник отчёта'));
+-   header.append(evidence,sub);out.replaceChildren(...(profile?[profileHost,el('h3','Общие показатели · точное выбранное подразделение')]:[]),header);
++   if(compact&&!focus){
++    const panes=new Map(topics.map(([id])=>[id,[]]));
++    for(const n of [...header.children].slice(3)){
++     const id=topicForNode(n,n.dataset.lc9AnalysisTopic||(n.textContent.startsWith('Годовой контроль')?'audit':n.textContent.startsWith('Обучение по СОП')?'training':'overview'));
++     panes.get(id).push(n);
++    }
++    const selectedCaption=analysisModel?.scope?.label||d.units.find(u=>u.id===s.unit_id)?.name;
++    const preferred=/CHIEF_ENGINEER/.test(profile?.profile||'')?'sop':'training';
++    const workspace=analyticsArea({key:profile?.grant_id||'shared',caption:selectedCaption,from:s.from,to:s.to,model:analysisModel,open:openAnalysis,clear:()=>{clearAnalysis();evidenceSerial++;evidence.replaceChildren();sub.replaceChildren()},panels:panes,defaultTopic:preferred});
++    out.replaceChildren(profileHost,workspace,...(analysisProof?[analysisProof]:[]),evidence,sub);
++   }else{header.append(evidence,sub);out.replaceChildren(header)}
++
+    if(kind==='metrics.read'&&pendingMetric){
+     const focus=pendingMetric;pendingMetric=null;
+     if(metrics.some(m=>m.id===focus.id&&m.availability!=='restricted'))await show(focus.id);
+    }
+   }
+   const choosePreset=key=>async()=>{if(!discard())return;preset=key;const b=presetBounds(d.day,key);from.querySelector('input').value=b.from;to.querySelector('input').value=b.to;await draw()};
+-  for(const field of [unit,from,to])field.querySelector('input,select').addEventListener('change',()=>{if(!discard()){const saved=reportSelection;if(saved){unit.querySelector('select').value=saved.unit_id;from.querySelector('input').value=saved.from;to.querySelector('input').value=saved.to}return}if(field!==unit)preset='custom';drawSerial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить» для общего обзора.'));saveSelection()});
++  if(!(compact&&!focus))for(const field of [unit,from,to])field.querySelector('input,select').addEventListener('change',()=>{if(!discard()){const saved=reportSelection;if(saved){unit.querySelector('select').value=saved.unit_id;from.querySelector('input').value=saved.from;to.querySelector('input').value=saved.to}return}if(field!==unit)preset='custom';drawSerial++;out.replaceChildren(empty('Фильтры изменены. Нажмите «Обновить» для общего обзора.'));saveSelection()});
+   if(compact){
+    const controls=el('div','','ux-analysis-controls'),presets=el('div','','ux-analysis-tabs');
+-   for(const [key,label] of [['month','Месяц'],['three','3 месяца'],['six','6 месяцев'],['quarter','Квартал'],['year','Год']]){
+-    const b=button(label,async()=>{await choosePreset(key)();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))});b.dataset.period=key;b.setAttribute('aria-pressed',String(key===preset));presets.append(b)
+-   }
+-   controls.append(unit,from,to);
+-   const actions=el('div','','ux-analysis-footer');actions.append(presets,button('Обновить',async()=>{if(discard()){await draw();for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))}},'primary'));
+-   const filters=panel('Область и период',controls,actions);filters.classList.add('ux-analysis-scope');root.append(filters,out);
++   const options=focus?[['month','Месяц'],['three','3 месяца'],['six','6 месяцев'],['quarter','Квартал'],['year','Год']]:[['closed3','3 полных месяца'],['month','Месяц'],['quarter','Квартал'],['year','Год']];
++   const sync=()=>{for(const x of presets.children)x.setAttribute('aria-pressed',String(x.dataset.period===preset))};
++   for(const [key,label] of options){const b=button(label,async()=>{await choosePreset(key)();sync()});b.dataset.period=key;presets.append(b)}sync();
++   if(focus){
++    controls.append(unit,from,to);
++    const actions=el('div','','ux-analysis-footer');actions.append(presets,button('Обновить',async()=>{if(discard()){await draw();sync()}},'primary'));
++    const filters=panel('Область и период',controls,actions);filters.classList.add('ux-analysis-scope');root.append(filters,out);
++   }else{
++    const custom=el('div','','lc9-analysis-custom');custom.hidden=true;
++    const toggle=button('Свой период',()=>{custom.hidden=!custom.hidden;toggle.setAttribute('aria-expanded',String(!custom.hidden));if(!custom.hidden)from.querySelector('input').focus()});
++    toggle.setAttribute('aria-expanded','false');
++    custom.append(from,to,button('Применить',async()=>{
++     if(!discard())return;
++     const f=from.querySelector('input'),t=to.querySelector('input');
++     if(!f.reportValidity()||!t.reportValidity()||f.value>t.value){note('Дата начала должна быть не позже даты окончания.',true);return}
++     preset='custom';await draw();sync();custom.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.focus();
++    },'primary'));
++    const pickUnit=unit.querySelector('select');
++    if(pickUnit.options[0]?.value==='')pickUnit.options[0].textContent='Вся разрешённая область';
++    pickUnit.addEventListener('change',()=>{if(!discard()){pickUnit.value=(profile?profileSelections.get(profile.grant_id):reportSelection)?.unit_id??d.default_unit;return}void run(draw)});
++    controls.classList.add('lc9-analysis-filterline');controls.append(unit,presets,toggle);
++    const filters=panel('Аналитика TWI',controls,custom);filters.classList.add('ux-analysis-scope','lc9-analysis-filters');root.append(filters,out);
++   }
+   }else root.append(panel('Область и период',el('p','Единая область для дашборда, аналитики, подробных отчётов и дерева показателей.','muted'),unit,from,to,button('Месяц',choosePreset('month')),button('Квартал',choosePreset('quarter')),button('Год',choosePreset('year')),button('Обновить',async()=>{if(discard())await draw()},'primary')),out);
+   await draw();return root;
+  }
+diff --git a/server/lc81/portal.css b/server/lc81/portal.css
+--- a/server/lc81/portal.css
++++ b/server/lc81/portal.css
+@@ -740,3 +740,74 @@
+ .lc9-shift-worksheet :is(th,td){width:var(--lc9-shift-col);min-width:0;max-width:none;overflow-wrap:anywhere;word-break:normal}
+ .lc9-shift-worksheet :is(th,td):first-child{width:var(--lc9-shift-name);min-width:0;max-width:none}
+ @media(max-width:768px){.lc9-shift-worksheet{--lc9-shift-name:min(118px,42cqw);--lc9-shift-col:min(138px,56cqw)}.lc9-shift-worksheet :is(th,td){font-size:12px;line-height:1.25}.lc9-shift-worksheet [data-shift-cell] p{font-size:11px}}
++
++/* Lean Center analytics workspace: limited to the native analytics report. */
++.lc9-analysis-workspace{--a-ink:#192a37;--a-muted:#546677;--a-border:#dce5eb;--a-bg:#fff;--a-accent:#147568;min-width:0;color:var(--a-ink);margin:12px 0}
++.lc9-analysis-context,.lc9-analysis-nav,.lc9-analysis-subnav,.lc9-analysis-legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
++.lc9-analysis-context{justify-content:space-between;font-size:.86rem;color:var(--a-muted);padding:4px 2px 8px;overflow-wrap:anywhere}
++.lc9-analysis-nav{border-bottom:1px solid var(--a-border);padding-bottom:8px;margin-bottom:12px}
++.lc9-analysis-tab{min-height:38px;border:1px solid transparent;background:transparent;color:var(--a-muted);font-weight:650;padding:6px 12px;border-radius:8px;text-align:left}
++.lc9-analysis-tab[aria-pressed=true]{color:#0a584f;border-color:#a3cdc6;background:#e6f4f1}
++.lc9-analysis-workspace button:focus-visible,.lc9-analysis-chart-scroll:focus-visible{outline:2px solid #22756c;outline-offset:2px}
++.lc9-analysis-body{display:grid;min-width:0;gap:12px}
++.lc9-analysis-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(252px,1fr);align-items:start;gap:12px;min-width:0}
++.lc9-analysis-grid.single{grid-template-columns:minmax(0,1fr)}
++.lc9-analysis-panel{border:1px solid var(--a-border);background:var(--a-bg);border-radius:12px;min-width:0;padding:16px}
++.lc9-analysis-panel h3{margin:0 0 6px;font-size:1.04rem}
++.lc9-analysis-note{color:var(--a-muted);font-size:.84rem;margin:0 0 12px;line-height:1.45}
++.lc9-analysis-legend{font-size:.82rem;margin-bottom:12px}
++.lc9-analysis-workspace [data-tone="0"]{--tone:#587388}.lc9-analysis-workspace [data-tone="1"]{--tone:#147568}.lc9-analysis-workspace [data-tone="2"]{--tone:#b36b16}.lc9-analysis-workspace [data-tone="3"]{--tone:#966070}
++.lc9-analysis-legend span:before{content:'';display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--tone);margin-right:5px}
++.lc9-analysis-chart-scroll{overflow:auto;max-width:100%;padding:5px 3px 4px}
++.lc9-analysis-chart{display:grid;grid-template-columns:repeat(var(--months),minmax(58px,1fr));gap:8px;min-width:0}
++.lc9-analysis-month{min-width:0;text-align:center}.lc9-analysis-month>small{display:block;color:var(--a-muted);margin:7px 0 0;white-space:nowrap}
++.lc9-analysis-month-bars{display:flex;gap:4px;justify-content:center;align-items:end;height:144px;border-bottom:1px solid var(--a-border);background:repeating-linear-gradient(to top,#fff 0,#fff 34px,#e6edf1 35px,#fff 36px)}
++.lc9-analysis-mark{position:relative;isolation:isolate;background:transparent;box-shadow:none;border:0;border-radius:6px;color:var(--a-ink);font-weight:650}
++.lc9-analysis-month-bars>.lc9-analysis-mark{max-width:64px;flex:1;align-self:stretch;display:flex;align-items:start;justify-content:center;padding:4px 1px}
++.lc9-analysis-mark:hover,.lc9-analysis-mark[aria-pressed=true]{background:#e8f4f2;box-shadow:inset 0 0 0 1px #8fbab3}
++.lc9-analysis-fill{position:absolute;z-index:-1;bottom:0;left:11%;width:78%;height:min(var(--size),83%);background:var(--tone);border-radius:5px 5px 0 0}
++.lc9-analysis-unit{width:100%;text-align:left;padding:7px 8px;margin:2px 0}
++.lc9-analysis-unit-label{display:flex;justify-content:space-between;align-items:start;gap:10px;font-size:.86rem;overflow-wrap:anywhere}
++.lc9-analysis-unit-bar{display:block;height:6px;background:#e9eff3;border-radius:4px;overflow:hidden;margin-top:5px}
++.lc9-analysis-unit-bar i{display:block;height:100%;background:var(--tone)}
++.lc9-analysis-proof-grid:not([hidden]){display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,0.65fr)}
++.lc9-analysis-proof-grid:not(:has(.lc9-analysis-detail:not(:empty))){grid-template-columns:minmax(0,1fr)}
++.lc9-analysis-proof,.lc9-analysis-detail{min-width:0;overflow-wrap:anywhere}
++.lc9-analysis-selection{color:#0a584f;font-weight:650}
++@media(max-width:850px){.lc9-analysis-grid,.lc9-analysis-proof-grid:not([hidden]){grid-template-columns:minmax(0,1fr)}}
++@media(max-width:540px){.lc9-analysis-panel{padding:11px}.lc9-analysis-nav{gap:4px}.lc9-analysis-tab{padding:6px 9px}.lc9-analysis-month-bars{height:112px}.lc9-analysis-context{justify-content:flex-start}}
++.lc9-analysis-signal{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#eef7f5;border:1px solid #cae0dc;border-left:3px solid #147568;padding:10px 12px;border-radius:8px;overflow-wrap:anywhere}
++.lc9-analysis-signal small{display:block;color:#546677;margin-bottom:4px}
++.lc9-analysis-signal strong{font-size:.98rem}
++.lc9-analysis-signal [aria-pressed=true]{border-color:#147568;background:#d6ede7}
++.lc9-analysis-proof-grid:not([hidden]):not(:has(.lc9-analysis-detail:not(:empty))){grid-template-columns:minmax(0,1fr)}
++.lc9-analysis-filters{margin-bottom:0}
++.ux-analysis-controls.lc9-analysis-filterline{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
++.lc9-analysis-filterline>.field{flex:1 1 235px;max-width:380px;margin:0}
++.lc9-analysis-filterline>.ux-analysis-tabs{margin:0;gap:4px}
++.lc9-analysis-custom:not([hidden]){display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin-top:8px}
++.lc9-analysis-custom>.field{flex:0 1 180px;margin:0}
++.lc9-ux-analytics .lc9-analysis-nav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
++.lc9-ux-analytics .lc9-analysis-nav>.lc9-analysis-tab{white-space:nowrap;flex-shrink:0}
++@media(max-width:540px){.lc9-analysis-filterline>.field{max-width:none;flex-basis:100%}.lc9-analysis-filterline>button{margin:0}.lc9-analysis-filterline>.ux-analysis-tabs button{min-height:32px}.lc9-analysis-custom>.field{flex:1 1 120px}.lc9-analysis-proof td{overflow-wrap:anywhere}}
++@media(max-width:540px){.lc9-ux-analytics .lc9-analysis-nav{gap:2px}.lc9-ux-analytics .lc9-analysis-nav>.lc9-analysis-tab{padding:6px;min-height:40px;font-size:.81rem}}
++
++/* Lean Center role analytics: same density on desktop and a single column on mobile. */
++.lc9-analysis-question{font-size:.94rem;line-height:1.45;color:#364f65;margin:.05rem 0 .35rem}
++.lc9-analysis-focus{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.55rem}
++.lc9-analysis-focus-card{display:flex;align-items:center;gap:.45rem;min-width:0;flex-wrap:wrap;border:1px solid #dfe7ed;border-radius:.65rem;background:#fff;padding:.65rem .8rem}
++.lc9-analysis-focus-card small{width:100%;font-weight:650;color:#38536c}
++.lc9-analysis-focus-card button{font-size:1.2rem;font-weight:700;line-height:1.1}
++.lc9-analysis-focus-card span{color:#5d7186;font-size:.8rem}
++.lc9-ux-analytics .dash-controls .ux-analysis-tabs{margin:0;gap:.3rem}
++.lc9-ux-analytics .dash-controls .dash-period{width:100%;flex-wrap:wrap}
++.lc9-ux-analytics .dash-controls{min-width:0;flex-wrap:wrap}
++.lc9-ux-analytics .exec-hero .exec-kpis:empty{display:none}
++.lc9-ux-analytics .exec-hero{margin-bottom:.65rem}
++.lc9-analysis-pane [data-lc9-role-section]{min-width:0}
++.lc9-ux-analytics .lc9-analysis-body>*{min-width:0;max-width:100%}
++.lc9-ux-analytics .ux-audit-analytics,.lc9-ux-analytics .ux-audit-analytics .dash-panel{min-width:0;max-width:100%;overflow-wrap:anywhere}
++.lc9-ux-analytics .ux-audit-analytics svg{display:block;width:100%;max-width:100%;height:auto}
++.lc9-ux-analytics .dash-scroll{max-width:100%;min-width:0;overflow:auto}
++.lc9-ux-analytics .dash-pareto strong{white-space:normal;overflow-wrap:anywhere}
++.lc9-ux-analytics .lc9-analysis-workspace{grid-template-columns:minmax(0,1fr)}
+diff --git a/server/lc81/portal.js b/server/lc81/portal.js
+--- a/server/lc81/portal.js
++++ b/server/lc81/portal.js
+@@ -1146,7 +1146,7 @@
+ const contextRoutes={'plan.read':[['task.read','Реестр моих задач']],'sop.constructor':[['sop.read_history','Мои редакции и черновики'],['sop.approvals','Отправленные СОП и возвраты']],'org.read':[['lc9.access.request','Запросы доступа'],['workplace.read','Рабочие места'],['profession.read','Профессии'],['position.read','Должности'],['shift.read','Смены']],'audit.read':[['sop.evaluation.read','Оценка СОП']],'analytics.read':[['metrics.read','Дерево показателей'],['roi.read','Экономическая эффективность (ROI)']],'training.read':[['journal.view','Журнал инструктажей'],['retraining.view','Повторное обучение'],['assessment.read','Оценки компетенций']],'mentoring.view':[['authorization.read','Полномочия инструкторов']],'matrix.read':[['coverage.read','Покрытие компетенций'],['skill.read','Навыки'],['requirement.read','Требования по профессиям']]};
+ function appendContextLinks(){
+  if(!user?.lc9_navigation||activeWorkspace||page==='plan.read'&&user.lc9_navigation.learner_only)return;
+- const narrow=(user.lc9_navigation.scoped_views||[]).filter(x=>x.context===page).map(x=>[x.action,x.label+' · закреплённая область']);
++ const narrow=(user.lc9_navigation.scoped_views||[]).filter(x=>x.context===page&&!(x.view==='analytics'&&$('content').querySelector('[data-scoped-work-view=analytics]'))).map(x=>[x.action,x.label+' · закреплённая область']);
+  const links=[...(contextRoutes[page]||[]),...narrow].filter(([act])=>user.workspace_actions.includes(act)&&!$('nav').querySelector('[data-action="'+act+'"]')&&(page!=='mentoring.view'||user.role_dashboards?.some(x=>x.instructors)));
+  if(!links.length)return;
+  const bar=el('div',undefined,'row');
+@@ -1360,6 +1360,18 @@
+   if(shiftSheet){shiftSheet.classList.add('lc9-shift-worksheet');shiftSheet.dataset.shiftMatrixTable='';shiftSheet.style.setProperty('--lc9-shift-columns',String(matrix.skills.items.length+1));}
+   const matrixPanel=panel('Матрица компетенций смены',el('p',basis.kind==='monthly'?'Утверждённый лист текущего месяца · v'+basis.version+' · в листе '+basis.in_sheet+' из '+basis.people+' сотрудников смены':'Нет утверждённого листа текущего месяца. Показаны требования профессий.','muted'),summary,el('p','Срез на '+civil(d.day),'muted'),el('p','В ячейке: подтверждённый факт / целевой уровень. Пустая ячейка не равна нулю. Допуск показан отдельно.','muted'),shiftSheet||el('p','Нет доступных требований или подтверждённых оценок.','empty'),pager(matrix.people,'person_page'),pager(matrix.skills,'skill_page'),coverage);
+   if(!viewKey){root.replaceChildren(hero,grid,detail,cards,activity,trainingPanel,tasksPanel,calendarPanel,matrixPanel);return}
++  if(viewKey==='analytics'){
++   const heading=panel('Аналитика смены',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':''),'lc9-analysis-question'),filter);
++   const area=el('section','','lc9-analysis-workspace'),nav=el('div','','lc9-analysis-nav'),body=el('div','','lc9-analysis-body');
++   area.dataset.lc9ShiftAnalytics='';nav.setAttribute('aria-label','Разделы аналитики смены');
++   const matrixLink=button('Открыть матрицу своей смены',async()=>{if(!discard())return;root.replaceChildren(await shiftWorkspacePanel(fixedGrantId,d.scope.grant_id,'matrix'));});
++   const skills=panel('Что мешает покрытию смены',el('p','Текущая проверка на '+civil(d.day)+', не исторический ряд.','muted'),summary,coverage,matrixLink);
++   for(const [id,title,n] of [['training','Обучение',activity],['skills','Компетенции',skills]]){
++    const b=button(title,()=>{if(!discard())return;for(const x of nav.children)x.setAttribute('aria-pressed',String(x===b));body.replaceChildren(n)},'lc9-analysis-tab');b.dataset.topic=id;b.setAttribute('aria-pressed',String(id==='training'));nav.append(b);
++   }
++   body.append(activity);area.append(nav,body);root.dataset.scopedWorkView='analytics';
++   root.classList.add('lc9-ux-analytics');root.replaceChildren(heading,area);return;
++  }
+   const pages={calendar:calendarPanel,training:trainingPanel,tasks:tasksPanel,matrix:matrixPanel,analytics:activity,people:panel('Сотрудники смены',...list(matrix.people,'person_page',['Сотрудник','Табельный номер','Должность'],p=>[p.display_name,p.employee_code,p.position||'—']))};
+   const heading=panel('Закреплённая смена',el('p',d.scope.unit+' · '+d.scope.shift+(d.scope.basis==='substitute'?' · замещение':'')),filter);heading.classList.add('lc9-shift-narrow-filters');
+   const back=button('← Моя смена',async()=>{if(discard()){page='lc9.shift.read';await render()}});
+@@ -1461,8 +1473,16 @@
+   if(['sop.read_twi','sop.read_linked_frv'].includes(page)){
+    const data=await api('resources?action=sop.read_effective');if(serial===sequence)$('content').replaceChildren(libraryUI.linked(data.items,page));return;
+   }
++  if(page==='analytics.read'){
++   const own=(user.lc9_navigation?.scoped_views||[]).find(x=>x.context===page&&x.view==='analytics');
++   if(own){
++    const assigned=assignedDashboard(own.action),fixed=scopedWorkspace(own.action)?.grant_id;
++    const n=own.base==='lc9.shift.read'?await shiftWorkspacePanel(fixed,assigned?.grant_id,'analytics'):await centerUI.roleDashboard('leadership',fixed,assigned,'analytics');
++    if(serial===sequence)$('content').replaceChildren(n);return;
++   }
++  }
+   if(['center.read','analytics.read','metrics.read'].includes(page)){
+-   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read'){const detailed=await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9);if(user.lc9)content.append(detailed);else content.firstElementChild.after(detailed)}
++   const content=page==='center.read'&&user.lc9&&user.role_dashboards?.some(x=>!x.leadership)?await centerUI.roleDashboard('dashboard',scopedWorkspace()?.grant_id,assignedDashboard(page)):await centerUI.report(page);if(page==='analytics.read'&&!Object.hasOwn(content.dataset,'profileAnalytics')){const detailed=await finalUI.analytics(content.lc81ReportScope,null,!!user.lc9);if(user.lc9)content.append(detailed);else content.firstElementChild.after(detailed)}
+    if(page==='center.read'&&user.permissions.includes('operation.create')&&user.workspace_actions.includes('sop.constructor')){
+     const info=await api('library/info?kind=sop');
+     if(!info.operations.length){
+diff --git a/server/lc81/store.mjs b/server/lc81/store.mjs
+--- a/server/lc81/store.mjs
++++ b/server/lc81/store.mjs
+@@ -1379,7 +1379,7 @@
+    const account=checkedAccount(db,actor,revision),result=centerOptions(db,trainingAccess(db,account,day(db)),kind);
+    if(kind!=='analytics.read'||!isCleanLc9(db))return result;
+    const nav=sessionView(db,account).lc9_navigation,assigned=nav?.dashboard_assignments?.['center.read'];
+-   if(!assigned?.grant_id)return result;
++   if(!assigned?.grant_id)return {...result,profile_state:assigned?.status??'none'};
+    const c=lc9AdminContext(db,account),choice=roleDashboardOptions(db,c).choices.find(x=>!x.leadership&&x.grant_id===assigned.grant_id);
+    if(!choice)return result;
+    const preferred=roleAnalyticsScope(db,c,choice);
+@@ -1388,8 +1388,8 @@
+    return {...result,...(chief&&rootAvailable?{default_unit:preferred.root_id}:{}),profile_scope:{grant_id:choice.grant_id,profile:choice.profile,label:preferred.label,root_id:preferred.root_id,unit_ids:choice.units.map(x=>x.id),service_default:chief&&rootAvailable}};
+   })},
+   roleDashboardOptions(actor,revision){return read(db=>roleDashboardOptions(db,lc9AdminContext(db,checkedAccount(db,actor,revision))))},
+-  roleDashboardView(actor,revision,scope){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope)})},
+-  roleDashboardEvidence(actor,revision,scope,section,status,person,offset,unitFilter=''){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset,unitFilter)})},
++  roleDashboardView(actor,revision,scope,analysis=false){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardView(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,analysis)})},
++  roleDashboardEvidence(actor,revision,scope,section,status,person,offset,unitFilter='',analysis=false){return read(db=>{const a=checkedAccount(db,actor,revision);return roleDashboardEvidence(db,{...lc9AdminContext(db,a),approval:approvalAccess(db,a,day(db))},scope,section,status,person,offset,unitFilter,analysis)})},
+   historyOptions(actor,revision){return read(db=>historyOptions(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db))))},
+   historyList(actor,revision,offset){return read(db=>historyList(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),offset))},
+   historyDetail(actor,revision,id){return read(db=>historyDetail(db,trainingAccess(db,checkedAccount(db,actor,revision),day(db)),id))},
+diff --git a/server/lc81/http.mjs b/server/lc81/http.mjs
+--- a/server/lc81/http.mjs
++++ b/server/lc81/http.mjs
+@@ -295,8 +295,8 @@
+    if(req.method==='POST'&&p==='/api/lc81/analytics/export'){const r=await store.exportSubject(a.id,a.credential_revision,await body(req));reply(res,200,r.bytes,r.mime,{'Content-Disposition':'attachment; filename="'+r.filename+'"'});return}
+    if(req.method==='GET'&&p==='/api/lc81/analytics/frv'){reply(res,200,await store.frvReport(a.id,a.credential_revision,url.searchParams.get('id')));return}
+    if(req.method==='GET'&&p==='/api/lc81/center/role-options'){reply(res,200,store.roleDashboardOptions(a.id,a.credential_revision));return}
+-   if(req.method==='GET'&&p==='/api/lc81/center/role-view'){reply(res,200,store.roleDashboardView(a.id,a.credential_revision,Object.fromEntries(['grant_id','unit_id','from','to'].map(k=>[k,url.searchParams.get(k)]))));return}
+-   if(req.method==='GET'&&p==='/api/lc81/center/role-evidence'){reply(res,200,store.roleDashboardEvidence(a.id,a.credential_revision,Object.fromEntries(['grant_id','unit_id','from','to'].map(k=>[k,url.searchParams.get(k)])),url.searchParams.get('section'),url.searchParams.get('status')??'',url.searchParams.get('person_id')??'',Number(url.searchParams.get('offset')??0),url.searchParams.get('unit_filter')??''));return}
++   if(req.method==='GET'&&p==='/api/lc81/center/role-view'){reply(res,200,store.roleDashboardView(a.id,a.credential_revision,Object.fromEntries(['grant_id','unit_id','from','to'].map(k=>[k,url.searchParams.get(k)])),url.searchParams.get('analysis')==='1'));return}
++   if(req.method==='GET'&&p==='/api/lc81/center/role-evidence'){reply(res,200,store.roleDashboardEvidence(a.id,a.credential_revision,Object.fromEntries(['grant_id','unit_id','from','to'].map(k=>[k,url.searchParams.get(k)])),url.searchParams.get('section'),url.searchParams.get('status')??'',url.searchParams.get('person_id')??'',Number(url.searchParams.get('offset')??0),url.searchParams.get('unit_filter')??'',url.searchParams.get('analysis')==='1'));return}
+    if(req.method==='GET'&&p==='/api/lc81/center/options'){reply(res,200,store.centerOptions(a.id,a.credential_revision,url.searchParams.get('kind')));return}
+    if(req.method==='GET'&&p==='/api/lc81/center/view'){reply(res,200,store.centerWorkspace(a.id,a.credential_revision,url.searchParams.get('kind'),Object.fromEntries(['unit_id','from','to'].map(k=>[k,url.searchParams.get(k)]))));return}
+    if(req.method==='GET'&&p==='/api/lc81/center/evidence'){reply(res,200,store.metricEvidence(a.id,a.credential_revision,url.searchParams.get('kind'),Object.fromEntries(['unit_id','from','to'].map(k=>[k,url.searchParams.get(k)])),url.searchParams.get('id'),Number(url.searchParams.get('offset')||0)));return}
+diff --git a/server/lc81/lc9-role-dashboard.mjs b/server/lc81/lc9-role-dashboard.mjs
+--- a/server/lc81/lc9-role-dashboard.mjs
++++ b/server/lc81/lc9-role-dashboard.mjs
+@@ -11,7 +11,7 @@
+ import {actionStatus} from '../../src/modules/training/audit-domain.js';
+ import {readAuthorized,canReadPersonCard,canUseTrainingResource,trainingAssignmentResource} from './read-policy.mjs';
+ import {grantStatus} from './admin-commands.mjs';
+-import {recordAccess,financialScope} from './center-commands.mjs';
++import {recordAccess,financialScope,auditInsightProjection} from './center-commands.mjs';
+ import {effectFacts,effectRows,factCurrent,factNet,calculateEffect,effectPending} from '../../src/modules/effect/domain.js';
+ import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
+ import {PORTAL_EFFECT_CODE,portalEffectBasis} from './lc9-portal-effect-boundary.mjs';
+@@ -26,7 +26,9 @@
+ import {leadershipTree,leadershipSections} from './lc9-leadership-dashboard.mjs';
+ import {leadershipTaskSection} from './lc9-leadership-management.mjs';
+ import {completedOn} from './training-activity.mjs';
+-import {periodAnalytics} from './lc9-period-analytics.mjs';
++import {matrixDetail} from './matrix-commands.mjs';
++import {closedMatrixSnapshot} from '../../src/modules/training/matrix-view.js';
++import {periodAnalytics,cohortOutcome} from './lc9-period-analytics.mjs';
+ 
+ const must=(v,s,m)=>{if(!v)throw new PilotError(s,m)};
+ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+@@ -104,7 +106,7 @@
+    // only when there really are such operations, never an empty parent row.
+    units=descendants.length&&!one(db,'SELECT id FROM operation WHERE unit_id=? AND archived=0 LIMIT 1',[scopeRoot])?descendants:units.filter(u=>contains(u.id));
+   }
+-  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:scopeRoot,unit:scopeName,units,instructors:cfg.instructors};
++  const choice={grant_id:g.id,profile:r.code,role:r.name,title:cfg.title,unit_id:scopeRoot,unit:scopeName,units,instructors:cfg.instructors,analytics:p.permissions.includes('analytics.read')};
+   all.push({choice,cfg,a,g});
+  }
+  return all.sort((x,y)=>x.choice.title.localeCompare(y.choice.title,'ru')||x.choice.unit.localeCompare(y.choice.unit,'ru')||x.g.id.localeCompare(y.g.id));
+@@ -124,13 +126,23 @@
+   const scope=roleAnalyticsScope(db,c,b.choice,b.scope.unit_id);
+   const planFact=[{key:'plan',label:'План по дате',field:'plan_on'},{key:'fact',label:'Факт проведения',field:'fact_on'}];
+   const specs=[];
+-  const add=(id,title,basis,metrics)=>{const s=b.sections.find(x=>x.id===id);if(s)specs.push({id,title,basis,metrics,items:s.items})};
++  const add=(id,title,basis,metrics)=>{const s=b.sections.find(x=>x.id===id);if(s)specs.push({id,title,basis,metrics,items:s.items,comparable:!['sop','sop_review_dates','sop_activity'].includes(id)})};
++  // The due-date cohort is independent from event-date volume. Do not
++  // count not-yet-due rows or a fact recorded after the snapshot.
++  const dueMetrics=[['on_time','В срок'],['late','С опозданием'],['no_fact','Не проведено']].map(([key,label])=>({key,label,field:'plan_on',test:r=>cohortOutcome(r,b.day)===key}));
++  const cohort=(id,items,title)=>specs.push({id,title,basis:'Одна когорта по текущей плановой дате. Только наступившие сроки. Факт по дате регистрации проведения; отложенные сроки и отменённые назначения не входят. Это не снимок исходного плана.',metrics:dueMetrics,items,comparable:false});
+   if(b.choice.leadership){
+-   for(const s of b.sections.filter(x=>x.measures))specs.push({id:s.id,title:s.cohort.label+' · '+s.cohort.unit,basis:'Отдельная подтверждённая смена или область. Дата плана — занятие либо срок обучения, факт — зарегистрированное завершение вводной части. Не исторический снимок старого плана.',metrics:planFact,items:s.items});
++   for(const s of b.sections.filter(x=>x.measures)){
++    const title=s.cohort.kind==='shift'?s.cohort.label+' · '+s.cohort.unit:s.cohort.label;
++    specs.push({id:s.id,title,basis:'Отдельная подтверждённая смена или область. Дата плана — занятие либо срок обучения, дата факта — зарегистрированное проведение. Не исторический снимок плана.',metrics:planFact,items:s.items,comparable:true});
++    cohort('training_due:'+s.id,s.items,title+' · сроки');
++   }
+   }else{
+    add('training','Обучение: план и проведение','Текущая плановая дата занятия или срок обучения; факт по дате завершения вводной части. Факт может относиться к назначению другого месяца.',planFact);
++   const training=b.sections.find(s=>s.id==='training');if(training)cohort('training_due',training.items,'Выполнение назначений по срокам');
+    add('audit','Назначенные аудиты L1','Только планы по доступным назначениям обучения и принятый факт по дате наблюдения; это не весь реестр аудитов.',[{key:'plan',label:'Назначено',field:'plan_on'},{key:'fact',label:'Принятый аудит',field:'fact_on'}]);
+    add('sop_activity','Новые редакции СОП','Зарегистрированные события создания редакции, не её согласование или ввод.',[{key:'fact',label:'Создано',field:'date',state:'fact'}]);
++   add('audit_completed_period','Завершённые аудиты первого уровня','Зарегистрированные наблюдения в точном ролевом срезе. Оценки по разным версиям — отдельно.',[{key:'fact',label:'Завершено аудитов',field:'date'}]);
+    add('sop','Действующие СОП по дате ввода','Распределение только действующих на дату среза редакций по дате ввода. Прежние редакции и полная историческая динамика не включены.',[{key:'fact',label:'Действующие редакции',field:'published_on'}]);
+    add('sop_review_dates','Сроки пересмотра СОП','Текущие сроки актуализации действующих редакций в выбранном периоде; не факт выполнения пересмотра.',[{key:'plan',label:'Срок пересмотра',field:'date'}]);
+   }
+@@ -163,6 +175,7 @@
+   summary.review_counts=Object.fromEntries(ids.map(id=>[id,b.sections.find(x=>x.id===id)?.items?.length??null]));
+   summary.review_amounts=Object.fromEntries(ids.map(id=>{const items=b.sections.find(x=>x.id===id)?.items;return [id,items==null||items.some(x=>![x.amount_minor,x.gross_minor,x.cost_minor].every(Number.isSafeInteger))?null:moneyGroups(items)]}));
+  }
++ if(s.matrix_summary)summary.matrix_rows=s.items?.slice(0,8).map(({key,unit,month,targets,met,gaps,unconfirmed})=>({key,unit,month,targets,met,gaps,unconfirmed}))??null;
+  if(s.money)summary.money=s.items===null?null:moneyGroups(s.items);
+  if(s.quality)summary.quality=s.items===null?null:s.items.reduce((v,r)=>({passed:v.passed+r.passed,observed:v.observed+r.observed}),{passed:0,observed:0});
+  if(!chartSections.has(s.id))return summary;
+@@ -198,7 +211,7 @@
+  }).sort((x,y)=>(x.date||'').localeCompare(y.date||'')||x.label.localeCompare(y.label,'ru')||x.unit.localeCompare(y.unit,'ru'));
+  return sec('trainer_audit_watch','Внутренние тренеры · давность аудитов L1','Только закреплённые области выбранной роли и дата последнего завершённого L1. Карточка открывается лишь при отдельном праве чтения.',watch,['no_fact','fact']);
+ }
+-function build(db,c,f){
++function build(db,c,f,analysis=false){
+  const list=liveChoices(db,c);
+  must(list.length,403,'Ролевой дашборд недоступен');
+  must(exact(f,['grant_id','unit_id','from','to'])&&isId(f.grant_id)&&(f.unit_id===''||isId(f.unit_id))&&typeof f.from==='string'&&f.from&&metricScopeValid({...f,day:c.day}),400,'Неверная область или период ролевого дашборда');
+@@ -215,7 +228,7 @@
+  const opMap=new Map(ops.map(o=>[o.id,o])),opsOK=rights('operation.read')&&ops.every(o=>a.read('operation.read',o.id));
+  const sections=[];
+  const labelFor=(t,op)=>[person(t.trainee_id)?.display_name,op?.name].filter(Boolean).join(' · ');
+- const relevant=t=>t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]));
++ const relevant=t=>t.state!=='cancelled'&&(t.state!=='completed'||inPeriod(t.assigned_on,f)||inPeriod(t.due_on,f)||analysis&&inPeriod(lessonSchedule(db,t)?.date,f)||one(db,"SELECT id FROM training_session WHERE assignment_id=? AND substr(held_at,1,10) BETWEEN ? AND ? LIMIT 1",[t.id,f.from,f.to]));
+  const candidates=opsOK&&rights('training.read','training.detail')?rows(db,"SELECT * FROM training_assignment WHERE source_sha256 IS NOT NULL AND state<>'cancelled' ORDER BY due_on,id").filter(t=>opMap.has(t.operation_id)&&relevant(t)):null;
+  let training=null;
+  if(candidates){
+@@ -335,6 +348,33 @@
+   }):null;
+   sections.push(sec('annual','Годовой контроль L1','Текущий календарный год, независимо от выбранного периода. Только полная доступная история по сотруднику, без частичного знаменателя.',annualItems,['unconfirmed','no_fact','remaining','fact']));
+  }
++ if(analysis&&a.permissions.includes('matrix.read')&&a.permissions.includes('matrix.detail')&&one(db,"SELECT 1 FROM sqlite_master WHERE name='lc9_matrix_period' AND type='table'")){
++  const current=[],archive=[];
++  const selected=rows(db,`SELECT p.month,m.id,m.title,m.state,m.target_on,m.unit_id
++   FROM lc9_matrix_period p JOIN competency_matrix m ON m.id=p.matrix_id
++   WHERE p.unit_id=m.unit_id AND ((p.month=? AND m.state='active') OR (m.state='retired' AND m.target_on BETWEEN ? AND ?))
++   ORDER BY p.month DESC,m.unit_id,m.id`,[a.day.slice(0,7),f.from,f.to]).filter(m=>units.has(m.unit_id));
++  for(const m of selected){
++   // Use only the published period pointer and an authoritative snapshot.
++   // Legacy retired sheets and intermediate versions are not history.
++   if(m.state==='retired'&&closedMatrixSnapshot(db,m.id)?.closed_on!==m.target_on)continue;
++   if(!a.read('matrix.read',m.id))continue;
++   let sheet;
++   try{sheet=matrixDetail(db,a,m.id)}catch(error){if([403,404].includes(error.status))continue;throw error}
++   const applicable=sheet.cells.flat().filter(x=>x.target_level!==null&&!['exclude','conflict'].includes(x.applicability));
++   const gaps=applicable.filter(x=>x.actual!==null&&x.actual<x.target_level).length,unconfirmed=applicable.filter(x=>x.actual===null).length;
++   const targets=applicable.length,met=targets-gaps-unconfirmed;
++   const hasBasis=targets>0;
++   (m.state==='active'?current:archive).push({key:m.id,label:m.title,month:m.month,unit_id:m.unit_id,unit:unit(m.unit_id),date:sheet.snapshot?.closed_on??a.day,targets,met,gaps,unconfirmed,
++    status:!hasBasis?'no_assignment':gaps?'gap':unconfirmed?'no_fact':'fact',
++    detail:'Цели: '+targets+' · достигнуто: '+met+' · ниже цели: '+gaps+' · без оценки: '+unconfirmed,
++    route:route('matrix',m.id)});
++  }
++  for(const [id,title,basis,items] of [
++   ['skills_matrix_current','Дефицит компетенций на дату среза','Только действующие утверждённые листы месяца, доступные выбранной роли. Это не история периода.',current],
++   ['skills_matrix_closed','Компетенции по закрытым месяцам','Только доступные неизменяемые срезы на конец месяца. Неприменимые и конфликтные ячейки исключены; отсутствие оценки не равно нулю. Состав и цели по месяцам могут отличаться.',archive]
++  ])sections.push({...sec(id,title,basis,items,['gap','no_fact','fact','no_assignment']),analysisOnly:true,matrix_summary:true});
++ }
+  // Full revision history is available only under the selected role. Narrow
+  // signatories get current published revisions, never hidden draft counts.
+  const history=rights('sop.read_history'),published=rights('sop.read_effective');
+@@ -405,16 +445,21 @@
+  if(cfg.instructors){
+   // Quality is a sum of the actual checked criteria, never an average of
+   // percentages or an assumed 20/20 for an empty slice.
+-  let quality=rights('audit.read','audit.detail')&&opsOK?[]:null;
+-  if(quality)for(const q of auditRegistry(db).filter(x=>x.state==='final'&&x.method_code==='TWI_L1_APP13'&&units.has(x.unit_id)&&x.observed_at.slice(0,10)>=a.day.slice(0,7)+'-01'&&x.observed_at.slice(0,10)<=a.day)){
++  const auditRows=(from,to,nativeOnly=false)=>{
++   const items=rights('audit.read','audit.detail')&&opsOK?[]:null;
++   if(!items)return null;
++   for(const q of auditRegistry(db).filter(x=>x.state==='final'&&(!nativeOnly||x.method_code==='TWI_L1_APP13')&&units.has(x.unit_id)&&inPeriod(x.observed_at,{from,to})&&x.observed_at.slice(0,10)<=a.day)){
+    const v=recordAccess(db,a,'audit',q.id),who=person(q.mentor_id);
+-   if(v?.type!=='audit'||!who){quality=null;break}
++   if(v?.type!=='audit'||!who)return null;
+    const observed=Number(q.observed),passed=Number(q.passed);
+-   if(!Number.isSafeInteger(observed)||!Number.isSafeInteger(passed)||observed<0||passed<0||passed>observed){quality=null;break}
+-   if(!observed)continue;
+-   quality.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит L1',person:who.display_name,unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',passed,observed,detail:'Соответствуют: '+passed+' из '+observed+' проверенных критериев',route:scopedRoute(v)});
+-  }
+-  sections.push({...sec('audit_quality','Качество завершённых аудитов L1','Текущий месяц до рабочей даты; только проверенные критерии доступных завершённых L1.',quality,['fact']),quality:true});
++   if(!Number.isSafeInteger(observed)||!Number.isSafeInteger(passed)||observed<0||passed<0||passed>observed)return null;
++   if(nativeOnly&&!observed)continue;
++   items.push({key:q.id,label:opMap.get(q.operation_id)?.name||'Аудит L1',person:who.display_name,unit_id:q.unit_id,unit:unit(q.unit_id),date:q.observed_at.slice(0,10),status:'fact',passed,observed,detail:'Соответствуют: '+passed+' из '+observed+' проверенных критериев',route:scopedRoute(v)});
++  }
++   return items;
++  };
++  sections.push({...sec('audit_quality','Качество завершённых аудитов L1','Текущий месяц до рабочей даты; только проверенные критерии доступных завершённых L1.',auditRows(a.day.slice(0,7)+'-01',a.day,true),['fact']),quality:true});
++  if(analysis)sections.push({...sec('audit_completed_period','Завершённые аудиты','Точный срез роли и даты наблюдения. Итоги проверки критериев показываются отдельно по версиям.',auditRows(f.from,f.to),['fact']),analysisOnly:true});
+  }
+  if(choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'){
+   const moneyAccess=linkedFinancialRead(db,c,g);
+@@ -447,7 +492,7 @@
+    if(items)for(const currency of new Set(items.map(x=>x.currency)))sections.push({...sec(id+':'+currency,title+' · '+currency,basis,items.filter(x=>x.currency===currency),[state]),auxiliary:true,money:true});
+   }
+  }
+- return {day:a.day,choice,scope:f,sections};
++ return {day:a.day,choice,scope:f,sections,a};
+ }
+ // UX-1: the source of every queue, count and drill-down is the same scoped
+ // rows. No union of account-wide grants, no synthetic deadline or decision.
+@@ -483,13 +528,25 @@
+  }
+  return out;
+ }
+-export function roleDashboardView(db,c,f){
+- const b=build(db,c,f);
+- return {day:b.day,choice:b.choice,scope:b.scope,period_analytics:rolePeriodModel(db,c,b).view,sections:b.sections.filter(s=>!s.measures&&!s.auxiliary).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+-}
+-export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter=''){
++function scopedAuditInsights(db,b){
++ const s=b.sections.find(x=>x.id==='audit_completed_period');
++ if(!b.a||s?.items==null)return {view:{availability:'restricted',groups:[]},details:new Map()};
++ return auditInsightProjection(db,b.a,{scope:b.scope,metrics:[{id:'audit_count',availability:'available',value:s.items.length,evidence:s.items.map(r=>({...r,options:{auditId:r.key},included:true}))}]},{exactAuditIds:true});
++}
++export function roleDashboardView(db,c,f,analysis=false){
++ const b=build(db,c,f,analysis);
++ return {day:b.day,choice:b.choice,scope:b.scope,period_analytics:rolePeriodModel(db,c,b).view,...(analysis?{audit_insights:scopedAuditInsights(db,b).view}:{}),sections:b.sections.filter(s=>!s.measures&&!s.auxiliary&&(analysis||!s.analysisOnly)).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
++}
++export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter='',analysis=false){
+  must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000&&(unitFilter===''||isId(unitFilter)),400,'Неверный фильтр источников');
+- const b=build(db,c,f),s=[...b.sections,...prioritySections(b),...planSections(b),...(section.startsWith('period:')?rolePeriodModel(db,c,b).sections:[])].find(x=>x.id===section);
++ const b=build(db,c,f,analysis||section.startsWith('audit_ux:')||section==='audit_completed_period'||section.startsWith('skills_matrix_')||section.startsWith('period:audit_completed_period:'));
++ if(section.startsWith('audit_ux:')){
++  const entry=scopedAuditInsights(db,b).details.get(section);
++  must(entry&&!status&&!personId&&!unitFilter,404,'Источники показателя недоступны');
++  const {evidence,...result}=entry;
++  return {...result,section,day:b.day,title:entry.label,basis:entry.definition,total:evidence.length,offset,limit:50,items:evidence.slice(offset,offset+50).map(r=>({...r,detail:r.reason,status_label:'Завершён'}))};
++ }
++ const s=[...b.sections,...prioritySections(b),...planSections(b),...(section.startsWith('period:')?rolePeriodModel(db,c,b).sections:[])].find(x=>x.id===section);
+  if(unitFilter)must(chartSections.has(section)&&b.choice.units.some(u=>u.id===unitFilter)&&(!f.unit_id||f.unit_id===unitFilter),403,'Подразделение вне выбранного среза');
+  if(s?.measures){
+   const m=s.measures.find(x=>x.key===status);
+diff --git a/server/lc81/lc9-period-analytics.mjs b/server/lc81/lc9-period-analytics.mjs
+--- a/server/lc81/lc9-period-analytics.mjs
++++ b/server/lc81/lc9-period-analytics.mjs
+@@ -4,17 +4,22 @@
+ const inside=(d,f)=>validDay(d)&&d>=f.from&&d<=f.to;
+ const monthNumber=d=>Number(d.slice(0,4))*12+Number(d.slice(5,7))-1;
+ const monthName=n=>String(Math.floor(n/12)).padStart(4,'0')+'-'+String(n%12+1).padStart(2,'0');
++export function cohortOutcome(row,asOf){
++ if(!validDay(asOf)||!validDay(row.plan_on)||row.plan_on>asOf)return null;
++ if(!validDay(row.fact_on)||row.fact_on>asOf)return 'no_fact';
++ return row.fact_on<=row.plan_on?'on_time':'late';
++}
+ export function periodAnalytics(sources,scope,filter){
+  const sections=[],series=[],allowed=new Set(scope?.unit_ids||[]);
+  if(!scope)return {view:{scope:null,series:[]},sections};
+  for(const s of sources){
+   const metrics=s.metrics;
+-  const base={id:s.id,title:s.title,basis:s.basis,metrics:metrics.map(({key,label})=>({key,label}))};
++  const base={id:s.id,title:s.title,basis:s.basis,comparable:s.comparable!==false,metrics:metrics.map(({key,label})=>({key,label}))};
+   const items=s.items===null?null:s.items.filter(x=>allowed.has(x.unit_id));
+   if(items===null||new Set(items.map(x=>x.key)).size!==items.length){
+    series.push({...base,availability:'restricted',months:[],units:[]});continue;
+   }
+-  const dated=metrics.map(m=>({m,items:items.flatMap(x=>inside(x[m.field],filter)&&(!m.state||x.status===m.state)?[{...x,date:x[m.field],status:m.key==='plan'?'planned':'fact'}]:[])}));
++  const dated=metrics.map(m=>({m,items:items.flatMap(x=>inside(x[m.field],filter)&&(!m.state||x.status===m.state)&&(!m.test||m.test(x))?[{...x,date:x[m.field],status:m.key==='plan'?'planned':m.key==='no_fact'?'no_fact':m.key==='late'?'overdue':'fact'}]:[])}));
+   const monthSet=new Set(dated.flatMap(x=>x.items.map(r=>r.date.slice(0,7))));
+   const from=monthNumber(filter.from),to=monthNumber(filter.to);
+   // One-year normal views include empty months; long custom intervals
+@@ -22,12 +27,13 @@
+   if(to-from<=23&&to>=from)for(let n=from;n<=to;n++)monthSet.add(monthName(n));
+   const build=(key,label,test)=>({key,label,values:Object.fromEntries(dated.map(({m,items})=>{
+    const selected=items.filter(test),id='period:'+s.id+':'+key+':'+m.key;
+-   sections.push({id,title:s.title+' · '+label+' · '+m.label,basis:s.basis,items:selected,states:['planned','fact'],auxiliary:true});
++   sections.push({id,title:s.title+' · '+label+' · '+m.label,basis:s.basis,items:selected,states:['planned','fact','no_fact','overdue'],auxiliary:true});
+    return [m.key,{id,count:selected.length}];
+   }))});
++  const total=build('total','Весь период',()=>true);
+   const months=[...monthSet].sort().map(m=>build('month:'+m,m,x=>x.date.slice(0,7)===m));
+   const unitRows=(scope.units||[]).filter(u=>dated.some(x=>x.items.some(r=>r.unit_id===u.id))).map(u=>build('unit:'+u.id,u.name,x=>x.unit_id===u.id));
+-  series.push({...base,availability:'available',months,units:unitRows,sparse:to-from>23});
++  series.push({...base,availability:'available',months,units:unitRows,total:total.values,sparse:to-from>23});
+  }
+  return {view:{scope,series},sections};
+ }
+diff --git a/server/lc81/center-commands.mjs b/server/lc81/center-commands.mjs
+--- a/server/lc81/center-commands.mjs
++++ b/server/lc81/center-commands.mjs
+@@ -500,7 +500,7 @@
+  if(end-start>=24)return null;
+  return Array.from({length:end-start+1},(_,i)=>{const n=start+i;return String(Math.floor(n/12)).padStart(4,'0')+'-'+String(n%12+1).padStart(2,'0')});
+ }
+-function auditInsightProjection(db,a,b){
++export function auditInsightProjection(db,a,b,{exactAuditIds=false}={}){
+  const details=new Map(),unavailable=(availability,reason)=>({view:{availability,reason,groups:[]},details});
+  const metric=b.metrics.find(x=>x.id==='audit_count');
+  if(!metric||metric.availability==='restricted')return unavailable('restricted','Нет полной области чтения источников аудитов.');
+@@ -514,7 +514,7 @@
+   const group={version_id:versionId,method,version,availability:'restricted'};groups.push(group);
+   // A legacy archive route does not authorize the native response register.
+   if(audits.some(x=>recordAccess(db,a,'audit',x.id)?.type!=='audit'))continue;
+-  const result=summarizeAudits(db,{versionId,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id});
++  const result=summarizeAudits(db,{versionId,from:b.scope.from,to:b.scope.to,unitId:b.scope.unit_id,auditIds:exactAuditIds?new Set(audits.map(x=>x.id)):null});
+   const ids=new Set(audits.map(x=>x.id));
+   if(result.audits.length!==ids.size||result.audits.some(x=>!ids.has(x.id)))continue;
+   const scores=new Map(audits.map(r=>[r.id,{observed:Number(r.observed??0),passed:Number(r.passed??0)}]));
+diff --git a/src/modules/training/audit-analytics.js b/src/modules/training/audit-analytics.js
+--- a/src/modules/training/audit-analytics.js
++++ b/src/modules/training/audit-analytics.js
+@@ -8,8 +8,8 @@
+ export function auditRegistry(db){
+  return rows(db,`SELECT a.*,v.version_no,c.code method_code,s.passed,s.observed,s.recorded,s.expected,s.critical_failures,s.score_pct,d.code sop_code,${REVISION_TITLE_SQL} sop_title,o.unit_id,t.shift_id FROM audit_session a JOIN checklist_version v ON v.id=a.version_id JOIN checklist c ON c.id=v.checklist_id LEFT JOIN v_audit_scores s ON s.id=a.id LEFT JOIN document_revision r ON r.id=a.standard_revision_id LEFT JOIN document d ON d.id=r.document_id LEFT JOIN operation o ON o.id=a.operation_id LEFT JOIN training_assignment t ON t.id=a.assignment_id WHERE c.code IN('TWI_L1_RC1','TWI_L1_APP13') ORDER BY substr(a.observed_at,1,10) DESC,julianday(a.recorded_at) DESC,a.id DESC`);
+ }
+-export function summarizeAudits(db,{versionId,from='',to='',mentorId='',unitId='',shiftId=''}={}){
+- const all=auditRegistry(db).filter(a=>a.state==='final'&&a.version_id===versionId&&(!from||a.observed_at.slice(0,10)>=from)&&(!to||a.observed_at.slice(0,10)<=to)&&(!mentorId||a.mentor_id===mentorId)&&(!unitId||a.unit_id===unitId)&&(!shiftId||a.shift_id===shiftId));
++export function summarizeAudits(db,{versionId,from='',to='',mentorId='',unitId='',shiftId='',auditIds=null}={}){
++ const all=auditRegistry(db).filter(a=>a.state==='final'&&a.version_id===versionId&&(!auditIds||auditIds.has(a.id))&&(!from||a.observed_at.slice(0,10)>=from)&&(!to||a.observed_at.slice(0,10)<=to)&&(!mentorId||a.mentor_id===mentorId)&&(!unitId||a.unit_id===unitId)&&(!shiftId||a.shift_id===shiftId));
+  const ids=new Map(all.map(a=>[a.id,a])),criteria=versionId?rows(db,'SELECT * FROM checklist_criterion WHERE version_id=? ORDER BY position',[versionId]):[];
+  const selected=versionId?rows(db,`SELECT a.id audit_id,c.id criterion_id,c.position,c.question,c.section_code,c.critical,r.response,r.legacy_score FROM audit_session a JOIN checklist_criterion c ON c.version_id=a.version_id LEFT JOIN audit_response r ON r.audit_id=a.id AND r.criterion_id=c.id WHERE a.state='final' AND a.version_id=?`,[versionId]).filter(q=>ids.has(q.audit_id)):[];
+  const aggregate=(key,keys=[])=>{const m=new Map(keys.map(k=>[k,[]]));for(const q of selected){const k=key(q,ids.get(q.audit_id));if(!m.has(k))m.set(k,[]);m.get(k).push(q)}return [...m].map(([key,qs])=>({key,audits:new Set(qs.map(q=>q.audit_id)).size,...scoreQuestions(qs)}))};
+diff --git a/tests/lc9-native-work-browser.mjs b/tests/lc9-native-work-browser.mjs
+--- a/tests/lc9-native-work-browser.mjs
++++ b/tests/lc9-native-work-browser.mjs
+@@ -42,6 +42,7 @@
+  try{browser=await chromium.launch({headless:true})}catch(e){await close(proxy);throw e}
+  const origin='https://127.0.0.1:'+proxy.address().port;
+  const wait=(page,endpoint,method='GET',query={})=>page.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()===method&&u.pathname==='/api/lc81/'+endpoint&&Object.entries(query).every(([k,v])=>u.searchParams.get(k)===v)});
++ const waitAnalytics=(page,scope={})=>page.waitForResponse(r=>{const u=new URL(r.url());return r.request().method()==='GET'&&(u.pathname==='/api/lc81/center/role-view'&&u.searchParams.get('analysis')==='1'||u.pathname==='/api/lc81/center/view'&&u.searchParams.get('kind')==='analytics.read')&&Object.entries(scope).every(([k,v])=>k==='kind'||u.searchParams.get(k)===v)});
+  const checked=async res=>{assert.equal(res.status(),200,await res.text());return res.json()};
+  // APIRequestContext may encounter a transient TLS socket reset in the
+  // test proxy. Retry ONLY a transport reset on a read, once; never retry a
+@@ -1282,15 +1283,16 @@
+    const menu=page.locator('#menu');
+    if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await page.getByRole('button',{name:'Меню',exact:true}).click();
+    await openSection(link);await link.waitFor({state:'visible'});
+-   const [loaded]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);
++   const [loaded]=await Promise.all([waitAnalytics(page),link.click()]);
+    const operational=await checked(loaded);await ready(page);
+-   await content.getByRole('heading',{name:'Аналитика за период',exact:true}).waitFor();
++   await content.locator('[data-lc9-analysis-workspace]').waitFor();
++   await content.locator('.lc9-analysis-nav [data-topic=audit]').click();
+    assert(operational.audit_insights);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
+    // LC9 financial detail has exactly one entry point, ROI. The protected
+    // shared projection may still serve authorized aggregates and ROI,
+    // but the general analytics UI must not expose the financial report.
+-   const hiddenMetric=operational.metrics.find(m=>m.id==='effect_pending');assert(hiddenMetric);
+-   assert.equal(await content.getByText(hiddenMetric.label,{exact:true}).count(),0);
++   const hiddenMetric=operational.metrics?.find(m=>m.id==='effect_pending');
++   if(hiddenMetric)assert.equal(await content.getByText(hiddenMetric.label,{exact:true}).count(),0);
+    assert.equal(await content.getByRole('button',{name:'Экономическая эффективность',exact:true}).count(),0);
+    assert.equal(await content.getByRole('heading',{name:'Подробный отчёт ROI',exact:true}).count(),0);
+    assert.equal(await content.getByRole('heading',{name:'Подтверждённые денежные факты · валюты не суммируются',exact:true}).count(),0);
+@@ -1474,13 +1476,19 @@
+      await locator.scrollIntoViewIfNeeded();await ready(page);
+      await page.screenshot({path:path.join(dir,'ux7-repeat-'+step+'-'+width+'.png'),animations:'disabled'});
+     };
+-    await go('analytics.read','center/view',{kind:'analytics.read'});
+-    const filters=content.locator('.ux-analysis-scope');await filters.waitFor();
+-    await field(filters,'unit_id').selectOption(scope.unit_id);
+-    await field(filters,'from').fill(scope.from);await field(filters,'to').fill(scope.to);
+-    const [filtered]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read',...scope}),filters.getByRole('button',{name:'Обновить',exact:true}).click()]);
+-    const analysis=await checked(filtered);await ready(page);assert.deepEqual(analysis.scope,scope);
++    const analyticsLink=await nativeRoute(page,'analytics.read');
++    const [openedAnalytics]=await Promise.all([waitAnalytics(page),analyticsLink.click()]);
++    const startup=await checked(openedAnalytics);await ready(page);
++    const scoped=!!startup.choice;
++    const filters=content.locator(scoped?'.dash-assigned-controls':'.ux-analysis-scope');await filters.waitFor();
++    await field(filters,scoped?'role_unit_id':'unit_id').selectOption(scope.unit_id);await ready(page);
++    await filters.getByRole('button',{name:scoped?/^Период/:/^Свой период$/}).click();
++    await field(filters,scoped?'role_from':'from').fill(scope.from);await field(filters,scoped?'role_to':'to').fill(scope.to);
++    const [filtered]=await Promise.all([waitAnalytics(page,scope),filters.getByRole('button',{name:scoped?'Применить период':'Применить',exact:true}).click()]);
++    const analysis=await checked(filtered);await ready(page);
++    assert.deepEqual(Object.fromEntries(['unit_id','from','to'].map(k=>[k,analysis.scope[k]])),Object.fromEntries(['unit_id','from','to'].map(k=>[k,scope[k]])));
+     const group=analysis.audit_insights.groups.find(x=>x.version_id===versionId);assert(group?.availability==='available');
++    await content.locator('.lc9-analysis-nav [data-topic=audit]').click();
+     const chart=content.locator('[data-ux-audit-analytics]'),tab=chart.locator('button[data-version="'+versionId+'"]');
+     assert.equal(await tab.innerText(),'Аудит первого уровня · версия '+group.version);
+     if(await tab.getAttribute('aria-pressed')!=='true')await tab.click();
+@@ -1490,21 +1498,28 @@
+     assert.equal(await repeatControl.count(),1);assert.equal(await repeatControl.getAttribute('data-count'),String(evidence.total));
+     await snap(repeatControl,'recurrence');
+     const query={kind:'analytics.read',...scope,id:row.id};
+-    const [loaded]=await Promise.all([wait(page,'center/evidence','GET',query),repeatControl.click()]);
+-    assert.deepEqual(await checked(loaded),evidence);await ready(page);
++    const waitEvidence=()=>scoped?wait(page,'center/role-evidence','GET',{section:row.id,grant_id:analysis.choice.grant_id}):wait(page,'center/evidence','GET',query);
++    const checkEvidence=async res=>{
++     const v=await checked(res);
++     if(!scoped)return assert.deepEqual(v,evidence);
++     assert.equal(v.total,evidence.total);assert.equal(v.value,evidence.value);assert.equal(v.denominator,evidence.denominator);
++     assert.deepEqual(v.items.map(x=>[x.key,x.criterion_id,x.route]).sort(),evidence.items.map(x=>[x.key,x.criterion_id,x.route]).sort());
++    };
++    const [loaded]=await Promise.all([waitEvidence(),repeatControl.click()]);
++    await checkEvidence(loaded);await ready(page);
+     const list=content.locator('[data-ux-insight-evidence="'+row.id+'"]');await list.waitFor();
+     assert.equal(evidence.source,'auditRegistry → summarizeAudits');
+     assert(evidence.items.every(x=>x.state==='final'));
+     assert.equal(await list.getByText('Реестр аудитов · расчёт по критериям',{exact:false}).count(),1);
+-    assert.deepEqual(await list.locator('td[data-label="Состояние"]').allTextContents(),evidence.items.map(()=> 'Зарегистрировано'));
++    assert.deepEqual(await list.locator('td[data-label="Состояние"]').allTextContents(),evidence.items.map(()=>scoped?'Завершён':'Зарегистрировано'));
+     assert(!(await list.innerText()).includes('auditRegistry'));
+     assert(!(await list.innerText()).includes('summarizeAudits'));
+     if(evidence.definition===evidence.rules)assert.equal(await list.getByText(evidence.definition,{exact:true}).count(),1);
+     const sourceControl=list.locator('button[data-ux-source-key="'+source.key+'"]');
+     assert.equal(await sourceControl.count(),1);assert.equal(await sourceControl.innerText(),'Открыть аудит');
+     await snap(sourceControl,'evidence');
+-    const [refreshed,opened]=await Promise.all([wait(page,'center/evidence','GET',query),wait(page,'quality/detail','GET',{kind:'audit',id:initial.id}),sourceControl.click()]);
+-    assert.deepEqual(await checked(refreshed),evidence);assert.deepEqual(await checked(opened),initial);await ready(page);
++    const [refreshed,opened]=await Promise.all([waitEvidence(),wait(page,'quality/detail','GET',{kind:'audit',id:initial.id}),sourceControl.click()]);
++    await checkEvidence(refreshed);assert.deepEqual(await checked(opened),initial);await ready(page);
+     const record=content.locator('[data-lc9-linked-record]');await record.waitFor();
+     const originCard=record.getByRole('heading',{name:'Аудит · '+initial.mentor,exact:true}).locator('xpath=..');
+     await originCard.waitFor();assert.equal(initial.related_tasks.filter(x=>x.id===task.id&&x.relation==='source'&&x.state==='verified').length,1);
+@@ -1540,8 +1555,8 @@
+     const questionRow=followup.locator('tbody tr').filter({has:page.getByText(laterQuestion.question,{exact:true})});
+     assert.equal(await questionRow.count(),1);assert.equal(await questionRow.getByText('Выполнено',{exact:true}).count(),1);
+     await snap(questionRow,'subsequent-audit');
+-    const [returned]=await Promise.all([wait(page,'center/evidence','GET',query),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
+-    assert.deepEqual(await checked(returned),evidence);await ready(page);
++    const [returned]=await Promise.all([waitEvidence(),content.getByRole('button',{name:'Вернуться к исходным записям',exact:true}).click()]);
++    await checkEvidence(returned);await ready(page);
+     await list.waitFor();assert.equal(await record.count(),0);assert.equal(await sourceControl.count(),1);assert.deepEqual(writes,[]);
+     const still=await checked(await qaRead(page.request,origin+'/api/lc81/tasks/detail?id='+encodeURIComponent(task.id)));assert.deepEqual(still,task);
+     await snap(sourceControl,'returned');
+@@ -2112,11 +2127,12 @@
+      if(['INTERNAL_TRAINER','TWI_PORTAL_HEAD'].includes(x.profile)&&u.workspace_actions.includes('analytics.read')){
+       const showNav=async()=>{if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click()};
+       const openPage=async route=>{await showNav();const action=nav.locator('[data-action="'+route+'"]');await openSection(action);await action.click()};
+-      const openReport=wait(page,'center/view','GET',{kind:'analytics.read'});await openPage('analytics.read');await checked(await openReport);await ready(page);
+-      const load=wait(page,'center/view','GET',{kind:'analytics.read'});await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
++      const openReport=waitAnalytics(page);await openPage('analytics.read');await checked(await openReport);await ready(page);
++      const load=waitAnalytics(page);await content.locator('.ux-analysis-tabs [data-period=year]').click();const analysis=await checked(await load);await ready(page);
+       const periodChart=content.locator('[data-lc9-period-analytics]');await periodChart.waitFor();
+       await periodChart.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,'ux13-period-'+tag+'.png'),animations:'disabled'});
+       const pbar=periodChart.locator('[data-period-evidence]').first();if(await pbar.count()){const section=await pbar.getAttribute('data-period-evidence'),count=Number(await pbar.getAttribute('data-count'));const [r]=await Promise.all([wait(page,'center/role-evidence','GET',{section}),pbar.click()]);const e=await checked(r);assert.equal(e.total,count);await content.locator('[data-period-evidence-list="'+section+'"]').waitFor();await ready(page)}
++      await content.locator('.lc9-analysis-nav [data-topic=audit]').click();
+       const model=analysis.audit_insights;assert(model);assert.equal(await content.locator('[data-ux-audit-analytics]').count(),1);assert.equal(await content.locator('[data-ux-roi-analytics]').count(),0);
+       const versionTabs=content.locator('[data-ux-audit-analytics] button[data-version]');
+       assert.deepEqual(await versionTabs.evaluateAll(xs=>xs.map(n=>[n.dataset.version,n.textContent.trim()])),model.groups.map(v=>[v.version_id,(v.method==='TWI_L1_RC1'?'Аудит первого уровня':v.method)+' · версия '+v.version]));
+@@ -2124,12 +2140,12 @@
+        assert(!(await content.innerText()).includes('TWI_L1_RC1'),'Native analytics must not display the technical RC1 method code in any visible panel');
+        console.log('LC9_UX7_AUDIT_METHOD_RUSSIAN_CAPTION_OK',tag);
+       }
+-      const methods=content.locator('[data-ux-audit-methods]');
+-      assert.equal(await methods.count(),analysis.auditGroups?.length?1:0);
+-      if(analysis.auditGroups?.length){
++      const methods=content.locator('[data-ux-audit-methods]'),expectedMethods=analysis.auditGroups??analysis.audit_insights.groups.filter(g=>g.availability==='available').map(g=>({methodCode:g.method,version:g.version,count:g.total,observed:g.observed,passed:g.passed}));
++      assert.equal(await methods.count(),expectedMethods.length?1:0);
++      if(expectedMethods.length){
+        const rendered=await methods.locator('tbody tr').evaluateAll(rs=>rs.map(r=>[...r.cells].map(c=>c.textContent.trim())));
+        const fmt=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
+-       assert.deepEqual(rendered,analysis.auditGroups.map(x=>[(x.methodCode==='TWI_L1_RC1'?'Аудит первого уровня':x.methodCode),String(x.version),String(x.count),String(x.observed),String(x.passed),x.observed?fmt(100*x.passed/x.observed)+'%':'—']));
++       assert.deepEqual(rendered,expectedMethods.map(x=>[(x.methodCode==='TWI_L1_RC1'?'Аудит первого уровня':x.methodCode),String(x.version),String(x.count),String(x.observed),String(x.passed),x.observed?fmt(100*x.passed/x.observed)+'%':'—']));
+        await methods.scrollIntoViewIfNeeded();
+        await page.screenshot({path:path.join(dir,'ux7-methods-'+tag+'.png'),animations:'disabled'});
+        console.log('LC9_UX7_ALL_AUDIT_METHOD_TABLE_CAPTIONS_OK',tag);
+@@ -2144,7 +2160,7 @@
+        const selected=[group.months.find(q=>q.count),group.pareto[0],group.people?.flatMap(p=>p.months).find(q=>q.count),group.repeated?.[0]].filter(Boolean);
+        for(const q of selected){
+         const b=content.locator('[data-ux-insight-id="'+q.id+'"]');assert.equal(await b.getAttribute('data-count'),String(q.count));
+-        const [r]=await Promise.all([wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);assert.equal(e.value,q.value);assert.equal(e.denominator,q.denominator);
++        const [r]=await Promise.all([analysis.choice?wait(page,'center/role-evidence','GET',{section:q.id}):wait(page,'center/evidence','GET',{kind:'analytics.read',id:q.id}),b.click()]);const e=await checked(r);assert.equal(e.total,q.count);assert.equal(e.value,q.value);assert.equal(e.denominator,q.denominator);
+         if(e.total<=50&&q.denominator!==null){assert.equal(e.items.reduce((n,x)=>n+x.observed,0),q.denominator);assert.equal(e.items.reduce((n,x)=>n+x.passed,0),q.value)}
+         if(q.criterion_id)assert(e.items.every(r=>r.criterion_id===q.criterion_id));await ready(page);
+        }
+@@ -2186,8 +2202,8 @@
+      }
+      if(x.profile==='CHIEF_ENGINEER'&&u.workspace_actions.includes('analytics.read')){
+       if(await page.locator('#menu').isVisible()&&await page.locator('#menu').getAttribute('aria-expanded')!=='true')await page.locator('#menu').click();
+-      const link=nav.locator('[data-action="analytics.read"]');await openSection(link);const [rr]=await Promise.all([wait(page,'center/view','GET',{kind:'analytics.read'}),link.click()]);await checked(rr);await ready(page);
+-      const chart=content.locator('[data-lc9-period-analytics]');await chart.waitFor();assert((await chart.innerText()).toLowerCase().includes('главного инженера'));assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux13-engineering-'+tag+'.png'),animations:'disabled'});
++      const link=nav.locator('[data-action="analytics.read"]');await openSection(link);const [rr]=await Promise.all([waitAnalytics(page),link.click()]);await checked(rr);await ready(page);
++      const chart=content.locator('[data-lc9-period-analytics]');await chart.waitFor();assert((await content.locator('.lc9-analysis-context').innerText()).toLowerCase().includes('главного инженера'));assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:path.join(dir,'ux13-engineering-'+tag+'.png'),animations:'disabled'});
+      }
+      // Compact inbox uses the same annual account and actual protected feed.
+      // Screens and tests are independent of dashboard/MP visual acceptance.
+diff --git a/tests/lc9-period-analytics.test.mjs b/tests/lc9-period-analytics.test.mjs
+--- a/tests/lc9-period-analytics.test.mjs
++++ b/tests/lc9-period-analytics.test.mjs
+@@ -1,6 +1,6 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import {periodAnalytics} from '../server/lc81/lc9-period-analytics.mjs';
++import {periodAnalytics,cohortOutcome} from '../server/lc81/lc9-period-analytics.mjs';
+ test('period analytics: exact date, authorized unit, unique source and zero vs restricted',()=>{
+  const scope={unit_ids:['u'],units:[{id:'u',name:'Unit'}]},filter={from:'2026-01-01',to:'2026-03-15'};
+  const metrics=[{key:'plan',label:'Plan',field:'plan_on'},{key:'fact',label:'Fact',field:'fact_on'}];
+@@ -14,3 +14,12 @@
+  assert.equal(periodAnalytics([{...source,items:[row,row]}],scope,filter).view.series[0].availability,'restricted');
+  assert.equal(periodAnalytics([source],null,filter).view.scope,null);
+ });
++
++test('deadline cohort partitions due rows without passing future plans or future facts',()=>{
++ const day='2026-03-10';
++ assert.equal(cohortOutcome({plan_on:'2026-03-02',fact_on:'2026-03-01'},day),'on_time');
++ assert.equal(cohortOutcome({plan_on:'2026-03-02',fact_on:'2026-03-04'},day),'late');
++ assert.equal(cohortOutcome({plan_on:'2026-03-02',fact_on:'2026-03-13'},day),'no_fact');
++ assert.equal(cohortOutcome({plan_on:'2026-03-11',fact_on:null},day),null);
++ assert.equal(cohortOutcome({plan_on:null,fact_on:'2026-03-01'},day),null);
++});
+diff --git a/tests/lc9-analytics-workspace-visual.mjs b/tests/lc9-analytics-workspace-visual.mjs
+new file mode 100644
+--- /dev/null
++++ b/tests/lc9-analytics-workspace-visual.mjs
+@@ -0,0 +1,86 @@
++/* Visual fixture only. Serves the actual portal stylesheet and center UI;
++   supplies generated, non-sensitive API examples. Not an authorization test. */
++import assert from 'node:assert/strict';
++import fs from 'node:fs/promises';
++import http from 'node:http';
++import path from 'node:path';
++import {chromium} from 'playwright';
++import {PUBLIC_FILES} from '../server/lc81/public-files.mjs';
++import {periodAnalytics} from '../server/lc81/lc9-period-analytics.mjs';
++const dir=path.resolve(process.argv[2]||'/tmp/lc9-analytics-visual');await fs.mkdir(dir,{recursive:true});
++const units=[['mechanical','Отдел главного механика'],['electrical','Отдел главного энергетика'],['electronics','Отдел главного электронщика']].map(([id,name])=>({id,name}));
++const scope={unit_ids:units.map(u=>u.id),units,label:'Служба главного инженера'};
++const rows=(type,counts)=>counts.flatMap((n,i)=>Array.from({length:n},(_,j)=>{
++ const month=String(i+9).padStart(2,'0'),unit=units[j%3],d='2026-'+month+'-'+String(j+2).padStart(2,'0');
++ return {key:type+i+'-'+j,unit_id:unit.id,unit:unit.name,date:d,plan_on:d,fact_on:j%4?(j%3?d:d.replace(/\d\d$/,'16')):null,status:'fact',
++ label:(type==='training'?['Замена фильтрующего элемента','Контроль подачи смазки','Проверка датчика положения'][j%3]:type==='audit'?'Наблюдение за занятием ':'Пересмотр рабочего стандарта ')+(j+1),detail:'Учебный пример',route:{type:'training',id:type+i+'-'+j}};
++}));
++const pair=[{key:'plan',label:'План по дате',field:'plan_on'},{key:'fact',label:'Факт проведения',field:'fact_on'}];
++const specs=[
++ {id:'training',title:'Обучение: план и проведение',basis:'План по дате занятия или сроку. Факт по дате проведения, в том числе занятий из другого месяца.',metrics:pair,items:rows('training',[12,16,19])},
++ {id:'audit',title:'Аудит первого уровня: план и факт',basis:'Назначения и завершённые наблюдения за период.',metrics:[{...pair[0],label:'Назначено'},{...pair[1],label:'Завершено'}],items:rows('audit',[7,11,8])},
++ {id:'sop_review_dates',title:'Сроки пересмотра СОП',basis:'Сроки действующих редакций; не факт выполнения пересмотра.',metrics:[{key:'plan',label:'Пересмотр назначен',field:'date'}],items:rows('sop',[4,7,5])}
++];
++const option={day:'2026-12-08',all:true,default_unit:'',units,profile_scope:{grant_id:'demo',label:scope.label,unit_ids:scope.unit_ids}};
++const ops=[{id:'skill_coverage',group:'Оценки компетенций',label:'Подтверждённое покрытие требований',availability:'available',value:38,denominator:48,basis:'current'}];
++const browserCode=`
++import {createCenterUI} from '/center-ui.js';
++const api=async p=>{const r=await fetch('/fixture/'+p);if(!r.ok)throw Error('Fixture HTTP '+r.status);return r.json()};
++const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
++const button=(text,fn,cls)=>{const n=el('button',text,cls);n.type='button';n.onclick=()=>fn();return n};
++const panel=(title,...nodes)=>{const n=el('section',null,'panel');n.append(el('h2',title),...nodes);return n};
++const input=(key,title,type)=>{const n=el('label',title,'field'),i=el('input');i.name=key;i.type=type;n.append(i);return n};
++const select=(key,title,options)=>{const n=el('label',title,'field'),i=el('select');i.name=key;for(const [v,t] of options){const o=el('option',t);o.value=v;i.append(o)}n.append(i);return n};
++const table=(heads,rows)=>{const wrap=el('div',null,'tablewrap lc81-rows lc81-action-table'),t=el('table'),h=el('thead'),r=el('tr'),b=el('tbody');h.append(r);for(const x of heads)r.append(el('th',x));for(const row of rows){const tr=el('tr');row.forEach((v,i)=>{const td=el('td');td.dataset.label=heads[i];td.append(v??'—');tr.append(td)});b.append(tr)}t.append(h,b);wrap.append(t);return wrap};
++const ui=createCenterUI({api,run:fn=>fn(),note:()=>{},el,button,panel,input,select,table,discard:()=>true,nativeLinks:()=>true,assistant:()=>el('span'),openLinked:async(host,r)=>{host.append(panel('Исходная запись',el('p',r.id)));return true}});
++const shell=document.querySelector('#shell');shell.classList.remove('lc81-logged-out');
++const nav=document.querySelector('#nav');nav.hidden=false;for(const x of ['Дашборд TWI','Мой план','Календарь','Инструкторы','Сотрудники','Подразделения','Матрицы компетенций','Аудит первого уровня','Каталог СОП','Задачи','Аналитика'])nav.append(el('p',x,x==='Аналитика'?'visual-active':''));
++document.querySelector('#login-panel').hidden=true;document.querySelector('#workspace').hidden=false;document.querySelector('#menu').hidden=false;document.querySelector('#identity').textContent='Внутренний тренер · учебный пример';
++document.querySelector('#content').append(await ui.report('analytics.read'));
++`;
++const template=(await fs.readFile(new URL('../server/lc81/portal.html',import.meta.url),'utf8')).replace('<script type="module" src="/portal.js"></script>','<script type="module" src="/fixture-ui.js"></script><style>#nav p{padding:8px 12px;margin:2px 6px;font-size:14px}.visual-active{background:#ce101b;color:#fff;font-weight:700;border-radius:4px}</style>');
++const server=http.createServer(async(req,res)=>{
++ const u=new URL(req.url,'http://127.0.0.1');
++ const send=(type,value)=>{res.setHeader('content-type',type);res.end(value)};
++ if(u.pathname==='/')return send('text/html; charset=utf-8',template);
++ if(u.pathname==='/fixture-ui.js')return send('text/javascript; charset=utf-8',browserCode);
++ if(u.pathname.startsWith('/fixture/')){
++  const f={from:u.searchParams.get('from')||'2026-09-01',to:u.searchParams.get('to')||'2026-11-30'},m=periodAnalytics(specs,scope,f);
++  const x={
++   '/fixture/center/options':option,'/fixture/center/view':{day:option.day,metrics:ops,annual:null,audit_insights:{availability:'available',groups:[]}},
++   '/fixture/center/role-view':{period_analytics:m.view}
++  }[u.pathname];
++  if(x)return send('application/json',JSON.stringify(x));
++  const section=m.sections.find(x=>x.id===u.searchParams.get('section'));
++  if(section){const offset=Number(u.searchParams.get('offset'))||0;return send('application/json',JSON.stringify({title:section.title,basis:section.basis,total:section.items.length,limit:10,items:section.items.slice(offset,offset+10)}))}
++  res.statusCode=404;return res.end();
++ }
++ const asset=PUBLIC_FILES.find(x=>x[0]===u.pathname);
++ if(!asset){res.statusCode=404;return res.end()}
++ send(asset[2],await fs.readFile(new URL('../server/lc81/'+asset[1],import.meta.url)));
++});
++await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch();
++try{
++ for(const width of [1440,1024,390,320]){
++  const page=await browser.newPage({viewport:{width,height:900}}),errors=[];page.on('pageerror',e=>{errors.push(String(e));console.error(e)});page.on('response',r=>{if(r.status()>=400)console.error(r.status(),new URL(r.url()).pathname)});page.setDefaultTimeout(7500);
++  await page.goto('http://127.0.0.1:'+server.address().port);
++  const view=page.locator('[data-lc9-analysis-workspace]');await view.waitFor();
++  assert.equal(await view.locator('[data-topic]').count(),5);
++  assert.match(await view.innerText(),/01\.09\.2026 — 30\.11\.2026/);
++  if([1440,390].includes(width))await page.screenshot({path:path.join(dir,'overview-'+width+'.png')});
++  for(const name of ['training','audit','sop','skills']){
++   await view.locator('[data-topic='+name+']').click();assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),name+' document overflow at '+width);
++   if([1440,390].includes(width))await page.screenshot({path:path.join(dir,name+'-'+width+'.png')});
++  }
++  await view.locator('[data-topic=training]').click();
++  const bar=view.locator('.lc9-analysis-month-bars [data-count="19"]');const id=await bar.getAttribute('data-period-evidence');
++  const req=page.waitForResponse(r=>new URL(r.url()).searchParams.get('section')===id);await bar.click();
++  const evidence=await (await req).json();assert.equal(evidence.total,19);assert(evidence.items.every(x=>x.date.startsWith('2026-11')));
++  const proof=page.locator('[data-period-evidence-list]');assert.match(await proof.innerText(),/Записей: 19/);
++  await proof.getByRole('button',{name:'Открыть обучение'}).first().click();await page.getByText('Исходная запись',{exact:true}).waitFor();await page.getByRole('button',{name:'Вернуться к исходным записям'}).click();await proof.waitFor();
++  assert.equal(await bar.getAttribute('aria-pressed'),'true');
++  if([1440,390].includes(width))await proof.screenshot({path:path.join(dir,'records-'+width+'.png')});
++  await view.locator('[data-topic=audit]').click();assert.equal(await proof.count(),0);assert.deepEqual(errors,[]);await page.close();
++  console.log('LC9_ANALYTICS_VISUAL_OK',width);
++ }
++}finally{await browser.close();await new Promise(r=>server.close(r))}
+diff --git a/tests/lc9-analytics-role-annual.mjs b/tests/lc9-analytics-role-annual.mjs
+new file mode 100644
+--- /dev/null
++++ b/tests/lc9-analytics-role-annual.mjs
+@@ -0,0 +1,125 @@
++/** Real portal + protected APIs on a disposable COPY of the annual synthetic demo.
++ * No private demo data or credentials in the repo or evidence directory. */
++import assert from 'node:assert/strict';
++import fs from 'node:fs/promises';
++import os from 'node:os';
++import path from 'node:path';
++import {mock} from 'node:test';
++import {chromium} from 'playwright';
++import {openSecureQA} from '../server/lc81/store.mjs';
++import {createSecureQAServer} from '../server/lc81/http.mjs';
++import {createNativeWorkBrowser} from './lc9-native-work-browser.mjs';
++const source=path.resolve(process.argv[2]||''),out=path.resolve(process.argv[3]||'');
++assert(process.argv.length===4&&/^lc9-demo-/.test(path.basename(source))&&!out.startsWith(source+path.sep));
++const accounts=JSON.parse(await fs.readFile(path.join(source,'private-logins.json'),'utf8'));
++assert(accounts.length===110&&accounts.every(x=>x.login.startsWith('demo.')));
++const cases=[
++ ['INTERNAL_TRAINER','trainer-engineering','analytics.read',['training','audit','sop','skills']],
++ ['UNIT_HEAD','head-mech','analytics.read',['training','skills','sop','audit']],
++ ['LINE_MANAGER','line','analytics.read',['training','skills','sop','audit']],
++ ['CHIEF_ENGINEER','chief-engineer','analytics.read',['sop','audit']],
++ ['SAFETY_HEAD','safety','analytics.read',['sop']],
++ ['DIRECTOR','director','analytics.read',['sop']],
++ ['TWI_PORTAL_HEAD','portal-owner','analytics.read',['training','audit','sop','skills']],
++ ['PRODUCTION_HEAD','shop','lc9.leadership.view.analytics',['training','skills','sop','audit']],
++ ['PRODUCTION_DIRECTOR','production','lc9.leadership.view.analytics',['training','skills','sop','audit']],
++ ['COMMERCIAL_DIRECTOR','commercial','lc9.leadership.view.analytics',['training','skills','audit']],
++ ['SHIFT_HEAD','shift-a','lc9.shift.view.analytics',['training','skills']],
++ ['REFERENCE_ADMIN','references',null,[]],['ACCESS_ADMIN','access',null,[]],
++ ['TRAINEE','learner',null,[]],['INSTRUCTOR','mech-01',null,[]]
++];
++const temp=await fs.mkdtemp(path.join(os.tmpdir(),'qa-analytics-roles-'));await fs.mkdir(out,{recursive:true});
++mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-02T05:00:00Z')});
++let store,server,bridge,browser;const results=[];
++try{
++ await fs.cp(path.join(source,'data'),path.join(temp,'data'),{recursive:true,filter:f=>path.basename(f)!=='writer.lock'});
++ store=await openSecureQA({dataDir:path.join(temp,'data'),nativeOnly:true});
++ bridge=await createNativeWorkBrowser(temp,()=>server);
++ server=createSecureQAServer({store,origin:bridge.origin,cloudAiEnabled:false,editorAiEnabled:false});
++ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
++ browser=await chromium.launch();
++ for(const [role,who,action,topics] of cases.filter(c=>!process.env.LC9_ANALYTICS_CASES||process.env.LC9_ANALYTICS_CASES.split(',').includes(c[0]))){
++  console.log('ROLE',role);
++  const a=accounts.find(a=>a.login==='demo.'+who);assert(a,role);
++  const page=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:1440,height:940}});
++  page.setDefaultTimeout(16000);const errors=[];page.on('pageerror',e=>errors.push(String(e.message)));
++  const nav=page.locator('#nav'),content=page.locator('#content');
++  const logged=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/lc81/login'&&r.request().method()==='POST');
++  await page.goto(bridge.origin);
++  await page.locator('#login [name=login]').fill(a.login);await page.locator('#login [name=password]').fill(a.password);
++  await page.getByRole('button',{name:'Войти',exact:true}).click();
++  const response=await logged;assert.equal(response.status(),200,role+' login');const {user}=await response.json();
++  await page.locator('#nav[aria-busy="false"]').waitFor({state:'attached'});
++  if(!action){
++   assert(!user.workspace_actions.includes('analytics.read'),role+' must not gain business Analytics');
++   if(role==='INSTRUCTOR'){
++    const teaching=content.getByRole('button',{name:/^Я обучаю ·/});
++    await teaching.click();await content.getByRole('button',{name:'Итоги моих занятий',exact:true}).click();
++    await content.locator('[data-teaching-period]').waitFor();
++    assert(!(await content.locator('[data-teaching-period]').innerText()).includes('Аудит'));
++   }
++   for(const w of [1440,390]){await page.setViewportSize({width:w,height:940});assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),role+' overflow '+w);await page.screenshot({path:path.join(out,role+'-'+w+'.png')})}
++   results.push({role,widths:[1440,390],standaloneAnalytics:false});await page.close();
++   await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify(results,null,2)+'\n');continue;
++  }
++  const grant=user.role_dashboards?.find(x=>x.profile==='LC81_TWI_'+role);
++  assert(grant||role==='SHIFT_HEAD',role+' exact role grant');
++  const selector='[data-action="'+action+'"]';
++  await content.locator(':scope > *').first().waitFor();
++  let entry=nav.locator(selector);
++  if(!await entry.count()&&action.endsWith('.view.analytics')&&await nav.locator('[data-action="analytics.read"]').count())entry=nav.locator('[data-action="analytics.read"]');
++  if(!await entry.count())entry=content.locator('[data-context-action='+JSON.stringify(action)+'],[data-role-analytics-open]').first();
++  if(process.env.LC9_ANALYTICS_TRACE)console.log('NAV',action,user.workspace_actions.includes(action),!!grant?.analytics,await entry.count());
++  if(!await entry.isVisible()){
++   const more=nav.getByRole('button',{name:'Ещё',exact:true});
++   if(await more.count())await more.click();
++  }
++  if(process.env.LC9_ANALYTICS_TRACE)page.on('response',async r=>{const u=new URL(r.url());if(u.pathname.includes('/center/'))console.log('HTTP',u.pathname,r.status(),u.searchParams.get('analysis'),u.pathname.endsWith('/options')&&r.ok()?(await r.json()).profile_scope?.profile:'');});
++  const projection=role==='SHIFT_HEAD'?null:page.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/lc81/center/role-view'&&u.searchParams.get('analysis')==='1'});
++  const entering=entry.click();
++  const workspace=content.locator(role==='SHIFT_HEAD'?'[data-lc9-shift-analytics]':'[data-lc9-analysis-workspace]');
++  await Promise.all([entering,workspace.waitFor(),projection]);
++  const rendered=await workspace.locator('.lc9-analysis-nav [data-topic]').evaluateAll(ns=>ns.map(n=>n.dataset.topic));
++  if(role==='SAFETY_HEAD')assert.deepEqual(rendered,['overview','sop']);
++  for(const name of topics)assert(rendered.includes(name),role+' missing '+name+' from '+rendered.join(','));
++  let counts=0;let data;
++  if(projection){
++   const http=await projection;assert.equal(http.status(),200,role+' scoped analytics');data=await http.json();
++   assert.equal(data.choice.profile,'LC81_TWI_'+role);
++   assert.equal(data.choice.grant_id,grant.grant_id);
++   if(role==='CHIEF_ENGINEER')assert.equal(data.choice.units.length,3,JSON.stringify(data.choice.units.map(x=>x.name)));
++   if(role==='DIRECTOR')assert(data.sections.some(x=>x.id==='director_approvals')&&data.sections.some(x=>x.id==='director_publications'));
++   if(role!=='TWI_PORTAL_HEAD')assert(!data.sections.some(x=>x.id.startsWith('roi_')));
++  }
++  for(const w of [1440,1024,390,320]){
++   await page.setViewportSize({width:w,height:940});
++   assert(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2)),role+' outer overflow '+w);
++   if(w===1440||w===390)await page.screenshot({path:path.join(out,role+'-'+w+'.png')});
++   for(const tab of rendered.filter(x=>x!=='overview')){
++    await workspace.locator('[data-topic="'+tab+'"]').click();
++    const over=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2?[...document.querySelectorAll('#content *')].filter(n=>n.getBoundingClientRect().right>innerWidth+4).slice(0,12).map(n=>n.tagName+'.'+n.className+'='+Math.round(n.getBoundingClientRect().right)):[]);
++    assert(!over.length,role+' '+tab+' overflow '+w+' '+over.join(' '));
++    if(w===1440||w===390)await page.screenshot({path:path.join(out,role+'-'+tab+'-'+w+'.png')});
++   }
++   if(rendered.includes('overview'))await workspace.locator('[data-topic="overview"]').click();
++  }
++  // Real data only: each chart click must match the count of its exact
++  // authorized evidence cohort. The test does not probe unrelated servers.
++  if(data){
++   const picks=workspace.locator('[data-period-evidence][data-count]');
++   if(await picks.count()){
++    const pick=picks.first(),section=await pick.getAttribute('data-period-evidence');
++    const req=page.waitForResponse(r=>new URL(r.url()).searchParams.get('section')===section);await pick.click();
++    const res=await req;assert.equal(res.status(),200);const evidence=await res.json();assert.equal(evidence.total,Number(await pick.getAttribute('data-count')));
++    assert(evidence.items.every(x=>data.choice.units.some(u=>u.id===x.unit_id)));counts++;
++   }
++  }
++  assert.deepEqual(errors,[],role);
++  results.push({role,widths:[1440,1024,390,320],tabs:rendered,checkedEvidence:counts});await page.close();
++  await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify(results,null,2)+'\n');
++ }
++ console.log('LC9_ROLE_ANALYTICS_REAL_BROWSER_OK',results.length);
++}finally{
++ await browser?.close();await bridge?.close();if(server?.listening)await new Promise(r=>server.close(r));await store?.close();
++ mock.timers.reset();await fs.rm(temp,{recursive:true,force:true});
++}
