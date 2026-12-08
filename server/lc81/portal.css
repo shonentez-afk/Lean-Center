@@ -811,3 +811,18 @@ dialog.lc82-compact::backdrop{background:transparent}
 .lc9-ux-analytics .dash-scroll{max-width:100%;min-width:0;overflow:auto}
 .lc9-ux-analytics .dash-pareto strong{white-space:normal;overflow-wrap:anywhere}
 .lc9-ux-analytics .lc9-analysis-workspace{grid-template-columns:minmax(0,1fr)}
+
+/* LC9 trainer audit queue — confined to the new trainer panel. */
+.trainer-audit-workspace{min-width:0;margin-bottom:12px;overflow-wrap:anywhere}
+.trainer-audit-tabs,.trainer-audit-filters,.trainer-audit-pager{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.trainer-audit-filter[aria-pressed=true]{background:#e1f1ec;color:#155a4f;border-color:#28796e;font-weight:700}
+.trainer-audit-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+.trainer-audit-layout.has-audit-detail{grid-template-columns:minmax(220px,2fr) minmax(0,3fr)}
+.trainer-audit-list{display:grid;gap:6px;max-height:420px;overflow:auto;overscroll-behavior:contain;min-width:0;padding:2px}
+.trainer-audit-row{width:100%;text-align:left;display:grid;gap:4px;padding:12px;white-space:normal;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--surface,#fff);color:var(--text);overflow-wrap:anywhere}
+.trainer-audit-row:hover,.trainer-audit-row:focus-visible{border-color:#28796e;background:#edf6f3}
+.trainer-audit-row-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}.trainer-audit-row small{color:var(--muted);white-space:normal}.trainer-audit-late{color:#bd443c;font-weight:700}.trainer-audit-state{font-weight:600}
+.trainer-audit-detail{min-width:0;max-height:78vh;overflow:auto;overscroll-behavior:contain;background:var(--surface,#fff);border:1px solid var(--line);border-radius:8px;padding:10px;box-sizing:border-box}
+.trainer-audit-detail>.trainer-audit-back{position:sticky;top:0;z-index:3;display:block;margin-bottom:8px;background:var(--surface,#fff)}
+.trainer-audit-detail .panel,.trainer-audit-detail .tablewrap,.trainer-audit-record{min-width:0;max-width:100%;box-sizing:border-box}.trainer-audit-detail .tablewrap{overflow:auto}
+@media(max-width:850px){.trainer-audit-layout.has-audit-detail{grid-template-columns:minmax(0,1fr)}.trainer-audit-detail:not([hidden]){position:fixed;inset:0;width:100%;height:100dvh;max-height:none;z-index:2100;border:0;border-radius:0;padding:12px;overflow:auto}.trainer-audit-list{max-height:52vh}body:has(.trainer-audit-detail:not([hidden])){overflow:hidden}}

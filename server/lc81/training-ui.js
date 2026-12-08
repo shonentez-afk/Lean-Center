@@ -1077,6 +1077,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  async function plannedAuditEditor(host,context){
   if(!discard())return;
   const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',()=>{if(d.lc9&&n.querySelector('[data-lc9-audit-pending="1"]')&&!discard())return;return context.back()}),el('p',d.lc9?'Ответственный за аудит: '+(d.plan.owner||'—'):d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
+  if(context.expectedSource){const e=context.expectedSource;if(d.plan.rev!==e.rev||(d.lesson?.id??null)!==e.lesson_id||(d.lesson?.session_id??null)!==e.session_id)throw Error('Назначение или занятие изменилось. Вернитесь к списку.')}
   if(d.lc9)n.append(el('p','Срок аудита: '+auditDate(d.plan.date)));
   if(d.lc9)n.append(auditLessonCard(d.lesson));
   if(!d.method||!d.assignment){const message=d.lc9?(d.lesson?.state==='needs_lesson'?'Уточните занятие в карточке назначения.':d.lesson?.state==='planned'?'Занятие ещё не проведено.':'Проведение недоступно: требуется утверждённая методика и факт именно закреплённого занятия TWI.'):'Проведение пока недоступно: нужна утверждённая методика и зарегистрированный фактический этап инструктажа.';n.append(el('p',message+' План остаётся открытым.','lc81-notice'));setContent(host,n);return}

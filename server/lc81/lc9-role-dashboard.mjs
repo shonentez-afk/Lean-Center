@@ -11,11 +11,11 @@ import {metricScopeValid} from '../../src/modules/training/metric-catalog.js';
 import {actionStatus} from '../../src/modules/training/audit-domain.js';
 import {readAuthorized,canReadPersonCard,canUseTrainingResource,trainingAssignmentResource} from './read-policy.mjs';
 import {grantStatus} from './admin-commands.mjs';
-import {recordAccess,financialScope,auditInsightProjection} from './center-commands.mjs';
+import {recordAccess,financialScope,auditInsightProjection,calendarDetail} from './center-commands.mjs';
 import {effectFacts,effectRows,factCurrent,factNet,calculateEffect,effectPending} from '../../src/modules/effect/domain.js';
 import {auditRegistry} from '../../src/modules/training/audit-analytics.js';
 import {PORTAL_EFFECT_CODE,portalEffectBasis} from './lc9-portal-effect-boundary.mjs';
-import {taskReviewCanDecide} from './quality-commands.mjs';
+import {taskReviewCanDecide,qualityDetail} from './quality-commands.mjs';
 import {taskResultReview} from '../../src/modules/training/task-ownership.js';
 import {annualCohort,annualReadable,annualRow} from './lc9-annual-coverage.mjs';
 import {currentSopReviewRows,sopReviewOwner} from './sop-review-owner.mjs';
@@ -533,13 +533,48 @@ function scopedAuditInsights(db,b){
  if(!b.a||s?.items==null)return {view:{availability:'restricted',groups:[]},details:new Map()};
  return auditInsightProjection(db,b.a,{scope:b.scope,metrics:[{id:'audit_count',availability:'available',value:s.items.length,evidence:s.items.map(r=>({...r,options:{auditId:r.key},included:true}))}]},{exactAuditIds:true});
 }
+// Trainer-only work queue. Plans use the operational day, not the report
+// period; accepted observations use the selected period. No inferred lessons.
+function trainerAuditQueue(db,b){
+ const {a,choice,scope,day}=b;
+ if(choice.profile!=='LC81_TWI_INTERNAL_TRAINER'||!a?.personId)return null;
+ const units=new Map(choice.units.filter(u=>!scope.unit_id||u.id===scope.unit_id).map(u=>[u.id,u.name]));
+ const permitted=(...ks)=>ks.every(k=>a.permissions.includes(k));
+ let pending=permitted('calendar.read','calendar.detail','audit.read','audit.detail')?[]:null;
+ let done=permitted('audit.read','audit.detail')?[]:null;
+ const lessonInfo=l=>l?{id:l.id??null,session_id:l.session_id??null,state:l.state,label:l.label,number:l.number??null,sop:l.sop??null}:null;
+ if(pending)for(const p of rows(db,"SELECT s.*,o.unit_id FROM schedule_event s JOIN training_assignment t ON t.id=s.source_id JOIN operation o ON o.id=t.operation_id WHERE s.kind='audit' AND s.source_type='training_assignment' AND s.owner_id=? ORDER BY s.due_on,s.id",[a.personId])){
+  if(!units.has(p.unit_id)||!['planned','needs_replan'].includes(scheduleDisplayState(db,p)))continue;
+  if(!recordAccess(db,a,'schedule',p.id)){pending=null;break}
+  const d=calendarDetail(db,a,p.id),l=d.lesson,can=!!d.cap.conduct_audit&&!d.candidates.length;
+  pending.push({key:p.id,route:{type:'schedule',id:p.id},rev:d.rev,date:d.date,unit_id:p.unit_id,unit:units.get(p.unit_id),operation:l?.operation||d.title,person:l?.instructor??null,lesson:lessonInfo(l),can_conduct:can,state:d.state,
+   status:d.state==='needs_replan'?'replan':d.date<day?'late':d.date<=plus(day,6)?'soon':'later',
+   detail:d.state==='needs_replan'?'Требует перепланирования':l?.state==='planned'?'Занятие ещё не проведено':l?.state==='cancelled'?'Занятие отменено':l?.state==='needs_lesson'?'Требуется уточнить занятие':l?.state!=='held'?'Закреплённое занятие недоступно':can?'Можно провести аудит':'Откройте назначение'});
+ }
+ if(done)for(const q of auditRegistry(db)){
+  if(q.state!=='final'||q.method_code!=='TWI_L1_RC1'||q.legacy_context_json||q.auditor_id!==a.personId||!units.has(q.unit_id)||!inPeriod(q.observed_at,scope)||q.observed_at.slice(0,10)>day)continue;
+  const v=recordAccess(db,a,'audit',q.id);if(!v){done=null;break}
+  const d=v.type==='audit'?qualityDetail(db,a,'audit',q.id):null;
+  done.push({key:q.id,route:scopedRoute(v),rev:q.rev,date:q.observed_at.slice(0,10),unit_id:q.unit_id,unit:units.get(q.unit_id),operation:d?.operation||'Аудит L1',person:d?.mentor??null,lesson:lessonInfo(d?.lesson),can_conduct:false,state:'final',status:'done',detail:d?.lesson?'Зарегистрированный результат':'Историческая запись / без точной связи с занятием'});
+ }
+ const counts={pending:pending?.length??null,...Object.fromEntries(['late','soon','later','replan'].map(k=>[k,pending?.filter(x=>x.status===k).length??null])),done:done?.length??null};
+ return {counts,pending,done};
+}
+
 export function roleDashboardView(db,c,f,analysis=false){
  const b=build(db,c,f,analysis);
- return {day:b.day,choice:b.choice,scope:b.scope,period_analytics:rolePeriodModel(db,c,b).view,...(analysis?{audit_insights:scopedAuditInsights(db,b).view}:{}),sections:b.sections.filter(s=>!s.measures&&!s.auxiliary&&(analysis||!s.analysisOnly)).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
+ const queue=!analysis?trainerAuditQueue(db,b):null;
+ return {day:b.day,choice:b.choice,scope:b.scope,...(queue?{trainer_audits:queue.counts}:{}),period_analytics:rolePeriodModel(db,c,b).view,...(analysis?{audit_insights:scopedAuditInsights(db,b).view}:{}),sections:b.sections.filter(s=>!s.measures&&!s.auxiliary&&(analysis||!s.analysisOnly)).map(s=>summarize(s,b)),priority:prioritySections(b).map(s=>summarize(s,b)),plan_fact:planSections(b).map(s=>summarize(s,b)),...(b.choice.leadership?{activity:b.sections.filter(s=>s.measures).map(s=>({id:s.id,title:s.title,basis:s.basis,cohort:s.cohort,availability:s.items===null?'restricted':'available',metrics:s.measures.map(m=>({...m,value:s.items===null?null:s.items.reduce((n,x)=>n+x.values[m.key],0),records:s.items===null?null:s.items.filter(x=>x.values[m.key]>0).length}))}))}: {})};
 }
 export function roleDashboardEvidence(db,c,f,section,status,personId='',offset=0,unitFilter='',analysis=false){
  must(typeof section==='string'&&typeof status==='string'&&typeof personId==='string'&&(!personId||isId(personId))&&Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000&&(unitFilter===''||isId(unitFilter)),400,'Неверный фильтр источников');
  const b=build(db,c,f,analysis||section.startsWith('audit_ux:')||section==='audit_completed_period'||section.startsWith('skills_matrix_')||section.startsWith('period:audit_completed_period:'));
+ if(section==='trainer_audit_queue'){
+  const queue=!analysis?trainerAuditQueue(db,b):null;
+  must(queue&&!personId&&!unitFilter&&Object.hasOwn(queue.counts,status),404,'Очередь аудитов недоступна');
+  const items=status==='done'?queue.done:status==='pending'?queue.pending:queue.pending?.filter(x=>x.status===status)??null;
+  return {day:b.day,section,status,total:items?.length??null,counts:queue.counts,offset,limit:20,items:items?.slice(offset,offset+20)??[]};
+ }
  if(section.startsWith('audit_ux:')){
   const entry=scopedAuditInsights(db,b).details.get(section);
   must(entry&&!status&&!personId&&!unitFilter,404,'Источники показателя недоступны');

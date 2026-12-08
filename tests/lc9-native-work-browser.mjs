@@ -2499,6 +2499,51 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
 
  // RELEASE-1B: real author sessions and the actual isolated document editor.
  // The fixtures are synthetic; use only the authorized document workflow.
+ async function inspectTrainerAuditQueue({login,password,grantId,mode,planId,lessonId,sessionId,blocked=false,doneId=null,from=null,expectedKeys=null}){
+  for(const width of [1440,390])await withLibraryProfile({login,password,width},async({page,content,go})=>{
+   const queue=content.locator('[data-trainer-audit-queue]');await queue.waitFor();
+   if(from&&await content.locator('[name=role_from]').inputValue()!==from){
+    await content.locator('[data-dash-period]').click();
+    const [changed]=await Promise.all([wait(page,'center/role-view','GET',{grant_id:grantId,from}),content.locator('[name=role_from]').fill(from)]);await checked(changed);await ready(page);
+   }
+   const filter=queue.locator('[data-trainer-audit-filter="'+mode+'"]');
+   const [response]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:mode}),filter.click()]);
+   const rows=await checked(response);await queue.locator('[data-trainer-audit-key="'+planId+'"]').waitFor();await ready(page);
+   if(expectedKeys)assert.deepEqual(rows.items.map(x=>x.key),expectedKeys);
+   const row=queue.locator('[data-trainer-audit-key="'+planId+'"]'),list=queue.locator('.trainer-audit-list'),detail=queue.locator('.trainer-audit-detail');
+   assert.equal(await row.getAttribute('data-lesson-id'),lessonId);assert.equal(await row.getAttribute('data-session-id'),sessionId||'');
+   await row.scrollIntoViewIfNeeded();
+   const pos=await list.evaluate(n=>n.scrollTop);
+   if(expectedKeys&&expectedKeys.length>4)assert(pos>0,'Expected a genuinely scrolled list');
+   const checks=[wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:mode}),wait(page,'calendar/detail','GET',{id:planId})];
+   if(!blocked)checks.push(wait(page,'quality/planned-audit','GET',{id:planId}));
+   const [fresh,calendar,form]=await Promise.all([...checks,row.click()]);
+   assert((await checked(fresh)).items.some(x=>x.key===planId&&x.lesson.id===lessonId));
+   assert.equal((await checked(calendar)).lesson.id,lessonId);
+   if(!blocked){const data=await checked(form);assert.equal(data.lesson.session_id,sessionId);assert.equal(data.method.criteria.length,20)}
+   await detail.locator('[data-audit-lesson="'+lessonId+'"]').waitFor();await ready(page);
+   assert.equal(await detail.getAttribute('data-trainer-audit-ready'),planId);
+   if(blocked){assert.equal(await detail.locator('[data-lc95-audit-question]').count(),0)}
+   else{
+    const criteria=detail.locator('[data-lc95-audit-question]');assert.equal(await criteria.count(),20);
+    for(const q of await criteria.all())assert.deepEqual((await q.locator('input[type=radio]').evaluateAll(ns=>ns.map(n=>n.value))).sort(),['0','1']);
+   }
+   const box=await detail.boundingBox(),left=await list.boundingBox();assert(box&&left);
+   if(width===390){assert(Math.abs(box.x)<=2&&Math.abs(box.y)<=2&&Math.abs(box.width-width)<=2)}
+   else assert(left.x+left.width<=box.x+2,'Card must be right of the list');
+   if(evidenceDir){await page.screenshot({path:path.join(evidenceDir,'trainer-queue-'+mode+'-'+width+'.png'),animations:'disabled'})}
+   const [back]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:mode}),detail.locator('.trainer-audit-back').click()]);await checked(back);await ready(page);
+   await page.waitForFunction(({key,pos})=>document.activeElement?.dataset.trainerAuditKey===key&&Math.abs(document.querySelector('.trainer-audit-list').scrollTop-pos)<=2,{key:planId,pos});
+   assert.equal(await queue.getAttribute('data-trainer-audit-mode'),mode);assert.equal(await queue.getAttribute('data-trainer-audit-offset'),'0');assert(!(await detail.isVisible()));
+   if(doneId){
+    const [done]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:'done'}),queue.locator('[data-trainer-audit-filter="done"]').click()]);assert((await checked(done)).items.some(x=>x.key===doneId));
+    const [result]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:doneId}),queue.locator('[data-trainer-audit-key="'+doneId+'"]').click()]);assert.equal((await checked(result)).id,doneId);await ready(page);
+    assert.equal(await detail.locator('[data-lc95-audit-question]').count(),0);assert.equal(await detail.getAttribute('data-trainer-audit-ready'),doneId);
+    if(evidenceDir)await page.screenshot({path:path.join(evidenceDir,'trainer-queue-done-'+width+'.png'),animations:'disabled'});
+   }
+   console.log('LC9_UX7_TRAINER_AUDIT_QUEUE_BROWSER_OK',width,mode);
+  });
+ }
  async function inspectAuditNotice({login,password,notice,lesson,tag}){
   for(const width of [1440,390])await withLibraryProfile({login,password,width},async({page,content})=>{
    const [first]=await Promise.all([wait(page,'notifications','GET',{limit:'30'}),page.locator('#lc82-bell').click()]);
@@ -3564,5 +3609,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectCombinedChiefAnalytics,inspectAuditNotice,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectCombinedChiefAnalytics,inspectAuditNotice,inspectTrainerAuditQueue,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }

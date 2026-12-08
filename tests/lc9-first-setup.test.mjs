@@ -667,6 +667,10 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   const futureView=await readL1(futureAudit);assert.equal(futureView.lesson.id,futureLesson.id);assert.equal(futureView.lesson.state,'planned');assert.equal(futureView.assignment,null);
   const futureNotice=await auditNoticeFor(futureAudit.id,futureLesson.id);
   await checkAuditNotice(futureNotice,'Ожидает занятия',futureView.lesson,{type:'schedule',id:futureAudit.id},false,'waiting');
+  const futureQueue=await roleEvidence('trainer_audit_queue','soon'),futureRow=futureQueue.items.find(x=>x.key===futureAudit.id);
+  assert(futureRow);assert.equal(futureRow.lesson.id,futureLesson.id);assert.equal(futureRow.can_conduct,false);
+  if(nativeBrowser)await nativeBrowser.inspectTrainerAuditQueue({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,mode:'soon',planId:futureAudit.id,lessonId:futureLesson.id,sessionId:null,blocked:true});
+
   await moveLesson(plus(saved.day,2),'10:00');
   const transferred=await readL1(futureAudit);assert.equal(transferred.lesson.id,futureLesson.id);assert.equal(transferred.lesson.planned_on,plus(saved.day,2));assert.equal(transferred.lesson.planned_time,'10:00');assert.equal(transferred.assignment,null);
   await checkAuditNotice(futureNotice,'Занятие перенесено',transferred.lesson,{type:'schedule',id:futureAudit.id},false,'lesson-moved');
@@ -859,6 +863,40 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   await checkAuditNotice(movedSignal,'Отменено',cancelledDetail.lesson,{type:'schedule',id:cancelPlan.id},false,'audit-cancelled');
   console.log('LC9_AUDIT_NOTICE_EXACT_LESSON_STATUS_READ_INDEPENDENT_OK');
   console.log('LC95_CLEAN6L_AUDIT_MOVE_CANCEL_HISTORY_OK');
+  // UX-7: run the trainer work queue on a separate checkpoint. No changes
+  // to the original fixture, no synthetic event injection, no skipped rights.
+  {
+   const queueCopy=path.join(root,'qa-trainer-audit-queue'),sourcePath=path.join(dataDir,'secure.lc81'),originalBytes=await fs.readFile(sourcePath);
+   await s.copyCheckpoint(queueCopy);
+   const queueStore=await openSecureQA({dataDir:queueCopy}),args=[trainer.account.id,reviewer.user.credential_revision],liveServer=server;
+   let queueServer=null;
+   try{
+    const first=auditFirstLesson.id,second=auditSecondLessonId,rev=(await liveDetail(reviewer)).rev;
+    const days=[1,2,5,7,9,10,12,20],plans=[];
+    for(const [i,n] of days.entries())plans.push(await queueStore.createSchedule(...args,{type:'audit',source_id:liveTraining.id,source_rev:rev,owner_id:trainer.person.id,due_on:plus(saved.day,n),lesson_id:i%2?second:first}));
+    const day=plus(saved.day,11);
+    mock.timers.enable({apis:['Date'],now:Date.parse(day+'T12:00:00Z')});
+    const scope={...nativeDashScope,to:day},view=queueStore.roleDashboardView(...args,scope),evidence=status=>queueStore.roleDashboardEvidence(...args,scope,'trainer_audit_queue',status,'',0);
+    assert.deepEqual(view.trainer_audits,{pending:8,late:6,soon:1,later:1,replan:0,done:1});
+    assert.deepEqual(evidence('late').items.map(x=>x.key),plans.slice(0,6).map(x=>x.id));
+    assert.deepEqual(evidence('soon').items.map(x=>x.key),[plans[6].id]);
+    assert.deepEqual(evidence('later').items.map(x=>x.key),[plans[7].id]);
+    assert.deepEqual(evidence('done').items.map(x=>x.key),[recordedAudit.audit_id]);
+    const target=evidence('late').items.at(-1),firstRow=evidence('late').items[0];
+    assert.equal(firstRow.lesson.id,first);assert.equal(target.lesson.id,second);assert.notEqual(firstRow.lesson.session_id,target.lesson.session_id);assert(target.can_conduct);
+    const plan=queueStore.plannedAuditOptions(...args,target.key);
+    assert.equal(plan.lesson.session_id,target.lesson.session_id);assert.equal(plan.method.criteria.length,20);
+    assert.throws(()=>queueStore.roleDashboardEvidence(...args,{...scope,unit_id:foreign.id},'trainer_audit_queue','late','',0),reject(403));
+    assert.throws(()=>queueStore.roleDashboardEvidence(...args,scope,'trainer_audit_queue','late','',0,foreign.id),reject(404));
+    if(nativeBrowser){
+     queueServer=createSecureQAServer({store:queueStore,origin});await new Promise(resolve=>queueServer.listen(0,'127.0.0.1',resolve));server=queueServer;
+     await nativeBrowser.inspectTrainerAuditQueue({login:'ordinary-twi-1',password:trainer.account.issued_password,grantId:trainerDash.grant_id,mode:'late',planId:target.key,lessonId:second,sessionId:target.lesson.session_id,doneId:recordedAudit.audit_id,from:scope.from,expectedKeys:evidence('late').items.map(x=>x.key)});
+    }
+    console.log('LC9_UX7_TRAINER_AUDIT_QUEUE_NATIVE_EXACT_OK');
+   }finally{server=liveServer;await close(queueServer);mock.timers.reset();await queueStore.close()}
+   assert.deepEqual(await fs.readFile(sourcePath),originalBytes,'UX-7 copy must not change its source checkpoint');
+  }
+
   // A historical open assignment can exist without a lesson binding. Create
   // only that historical event on a disposable checkpoint; never backfill
   // the source checkpoint or rewrite an accepted observation.

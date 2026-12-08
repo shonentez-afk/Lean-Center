@@ -121,7 +121,8 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  async function scheduleCard(host,id,place=null,focus=null){
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
   if(d.type==='self_eval')return selfPlanEditor(host,id,()=>selfPlansPanel(host));
-  if(!place&&focus?.action==='plan-audit'&&d.cap.conduct_audit&&!d.candidates.length)return plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:()=>scheduleCard(host,id),onSaved:focus.onSaved});
+  if(focus?.auditQueue){const e=focus.auditQueue;if(d.rev!==e.rev||(d.lesson?.id??null)!==e.lesson_id||(d.lesson?.session_id??null)!==e.session_id)throw Error('Назначение или занятие изменилось. Вернитесь к списку.')}
+  if(!place&&focus?.action==='plan-audit'&&d.cap.conduct_audit&&!d.candidates.length)return plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:focus.back||(()=>scheduleCard(host,id)),onSaved:focus.onSaved,expectedSource:focus.auditQueue||null});
   if(!place&&focus?.action==='plan-practical'&&d.cap.conduct_practical)return practicalEditor(host,id,focus);
   const cmd=async(command,fields,f=null)=>{
    if(!place){if(!d.lc9)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});f?.lcResetForm?.();note('План обновлён');return scheduleCard(host,id)}
@@ -792,6 +793,59 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   for(const [id,title] of topics.filter(([id])=>allowedTabs.includes(id))){const b=button(title,()=>{if(active===id||!discard())return;clear();active=id;lc9AnalyticsRemember.set(key,id);draw()},'lc9-analysis-tab');b.dataset.topic=id;nav.append(b)}
   outer.append(scope,nav,body);draw();return outer;
  }
+ // A dedicated operational queue in the trainer's exact dashboard grant.
+ // Back restores the same page, filter, scroll and row focus after re-read.
+ function trainerAuditWorkspace(s,initial,current){
+  const n=el('section','','dash-panel trainer-audit-workspace'),head=el('header','','dash-panel-head'),tabs=el('div','','trainer-audit-tabs'),filters=el('div','','trainer-audit-filters'),layout=el('div','','trainer-audit-layout'),list=el('div','','trainer-audit-list'),detail=el('section','','trainer-audit-detail'),statusLine=el('p','','muted'),pager=el('div','','trainer-audit-pager');
+  n.dataset.trainerAuditQueue='1';head.append(el('h2','Просроченные / ближайшие аудиты'),el('p','Мои назначения · ближайшие 7 календарных дней. Проведённые — за выбранный период.'));detail.hidden=true;detail.setAttribute('aria-label','Карточка аудита');list.tabIndex=-1;layout.append(list,detail);n.append(head,tabs,filters,statusLine,layout,pager);
+  let counts=initial,mode=initial.late?'late':initial.soon?'soon':'pending',offset=0,limit=20,seq=0;
+  const labels={pending:'Все к проведению',late:'Просроченные',soon:'Ближайшие',later:'Позднее',replan:'На перепланирование',done:'Проведённые'};
+  const read=(k=mode,o=offset)=>api(query('center/role-evidence',{...s,section:'trainer_audit_queue',status:k,person_id:'',offset:o}));
+  const tabsDraw=()=>{
+   tabs.replaceChildren();filters.replaceChildren();
+   const tab=(label,k,host,selected)=>{const b=button(label+' · '+(counts[k]??'Нет данных'),()=>switchTo(k),'trainer-audit-filter');b.dataset.trainerAuditFilter=k;b.dataset.count=counts[k]??'';b.setAttribute('aria-pressed',String(selected));b.disabled=counts[k]==null;host.append(b)};
+   tab('К проведению','pending',tabs,mode!=='done');tab('Проведённые','done',tabs,mode==='done');filters.hidden=mode==='done';
+   for(const k of ['late','soon','later','replan'])tab(labels[k],k,filters,mode===k);
+  };
+  const snapshot=(row)=>JSON.stringify([row.route,row.rev,row.state,row.date,row.lesson?.id??null,row.lesson?.session_id??null,row.lesson?.sop?.revision_id??null,row.can_conduct]);
+  const resetDetail=()=>{detail.hidden=true;delete detail.dataset.trainerAuditReady;detail.replaceChildren();layout.classList.remove('has-audit-detail');n.classList.remove('audit-card-open')};
+  async function switchTo(k){if(!discard()||!current())return;resetDetail();mode=k;offset=0;list.scrollTop=0;await load()}
+  async function load(restore=null){
+   const id=++seq,k=mode;let v=await read(k,offset);if(id!==seq||!current())return;
+   if(v.total!=null&&offset&&offset>=v.total){offset=Math.max(0,Math.floor((v.total-1)/v.limit)*v.limit);v=await read(k,offset);if(id!==seq||!current())return}
+   counts=v.counts;limit=v.limit;tabsDraw();n.dataset.trainerAuditMode=k;n.dataset.trainerAuditOffset=String(offset);statusLine.textContent=v.total==null?'Нет доступных данных в выбранной области.':labels[k]+' · '+v.total+' записей';list.replaceChildren();pager.replaceChildren();
+   if(v.total==null)list.append(empty('Нет данных для этого среза.'));else if(!v.items.length)list.append(empty('Нет записей.'));
+   const buttons=[];
+   for(const r of v.items){
+    const b=button('',()=>open(r,b),'trainer-audit-row');b.dataset.trainerAuditKey=r.key;b.dataset.lessonId=r.lesson?.id??'';b.dataset.sessionId=r.lesson?.session_id??'';
+    const rowHead=el('span','','trainer-audit-row-head');rowHead.append(el('strong',r.person||'ФИО недоступно'),el('span',(r.status==='done'?'Проведён: ':'Срок: ')+auditDate(r.date),r.status==='late'?'trainer-audit-late':''));b.append(rowHead,el('span',r.operation),el('small',[r.unit,r.lesson?.sop?[r.lesson.sop.code,r.lesson.sop.title,'ред. '+r.lesson.sop.version_no].join(' · '):null].filter(Boolean).join(' · ')),el('small',r.lesson?.label||'Точная связь с занятием не зафиксирована'),el('small',r.detail,'trainer-audit-state'));buttons.push(b);list.append(b);
+   }
+   if(offset) pager.append(button('← Предыдущие',async()=>{if(discard()){resetDetail();offset=Math.max(0,offset-limit);await load()}}));
+   if(v.total!=null&&offset+v.items.length<v.total)pager.append(button('Следующие →',async()=>{if(discard()){resetDetail();offset+=limit;await load()}}));
+   if(v.total!=null&&v.total)pager.prepend(el('span',(offset+1)+'–'+(offset+v.items.length)+' из '+v.total));
+   if(restore)requestAnimationFrame(()=>{if(!current()||!n.isConnected)return;list.scrollTop=restore.listTop;const target=buttons.find(b=>b.dataset.trainerAuditKey===restore.key)||buttons[Math.min(restore.index,buttons.length-1)]||list;target.focus({preventScroll:true});window.scrollTo(restore.x,restore.y)});
+  }
+  async function open(r,b){
+   if(!discard()||!current()||!n.isConnected)return;
+   const id=++seq,k=mode,o=offset,restore={key:r.key,index:[...list.querySelectorAll('button')].indexOf(b),listTop:list.scrollTop,x:window.scrollX,y:window.scrollY};
+   const fresh=await read(k,o);if(id!==seq||!current()||!n.isConnected)return;
+   const exact=fresh.items.filter(x=>x.key===r.key&&snapshot(x)===snapshot(r));
+   if(exact.length!==1){resetDetail();await load(restore);note('Назначение или занятие изменилось. Выберите актуальную запись.',true);return}
+   const x=exact[0],record=el('div','','trainer-audit-record');record.dataset.trainerAuditRecord=x.key;
+   const back=async()=>{if(!discard()||!current())return;resetDetail();await load(restore)};
+   const backButton=button('← Назад к списку',back,'trainer-audit-back');delete detail.dataset.trainerAuditReady;detail.replaceChildren(backButton,record);detail.hidden=false;layout.classList.add('has-audit-detail');n.classList.add('audit-card-open');detail.scrollTop=0;
+   detail.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();backButton.click()}};
+   try{
+    const focus=x.route.type==='schedule'?{action:x.can_conduct?'plan-audit':null,onSaved:back,back,auditQueue:{rev:x.rev,lesson_id:x.lesson?.id??null,session_id:x.lesson?.session_id??null}}:null;
+    const opened=await openLinked(record,x.route,focus);
+    if(id!==seq||!current()||!n.isConnected)return;
+    if(!opened){record.replaceChildren(empty('Не удалось открыть выбранную запись. Вернитесь к списку.'));return}
+    detail.dataset.trainerAuditReady=x.key;backButton.focus({preventScroll:true});
+   }catch(e){if(id===seq&&current())record.replaceChildren(empty('Запись недоступна или изменилась. Вернитесь к списку.'));throw e}
+  }
+  tabsDraw();return {node:n,load};
+ }
+
  async function roleDashboard(mode='dashboard',fixedGrantId=null,assignment=null,viewKey=null){
   const d=await api('center/role-options'),choices=d.choices.filter(x=>mode==='leadership'?x.leadership:!x.leadership&&(mode!=='instructors'||x.instructors)),root=el('div'),out=el('div'),common=el('div');
   const selected=choices.find(x=>x.grant_id===(fixedGrantId||assignment?.grant_id)&&(mode!=='analytics'||x.analytics));
@@ -1108,6 +1162,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    // paired rows for the remaining real sections. No artificial filler.
    const anchors=data.choice.profile==='LC81_TWI_DIRECTOR'?['director_approvals','director_publications','director_queue_mix']:data.choice.profile==='LC81_TWI_CHIEF_ENGINEER'?['sop','sop_review_dates']:data.choice.profile==='LC81_TWI_SAFETY_HEAD'?['sop','approvals']:mode==='leadership'?['shift_training','leadership_tasks']:data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD'?['roi_confirmed','roi_forecast','instructors']:['instructors','sop'];
    const ordered=[...new Set([...anchors.map(id=>by.get(id)).filter(Boolean),...sections])];
+   if(mode==='dashboard'&&!viewKey&&data.trainer_audits){const queue=trainerAuditWorkspace(s,data.trainer_audits,()=>token===serial);view.append(queue.node);await queue.load();if(token!==serial)return;}
    const isDirector=data.choice.profile==='LC81_TWI_DIRECTOR',isOwner=data.choice.profile==='LC81_TWI_TWI_PORTAL_HEAD',isTrainer=data.choice.profile==='LC81_TWI_INTERNAL_TRAINER';
    if(isDirector)cards.classList.add('director-focus');
    let attention=null;
@@ -1122,7 +1177,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
     // The approved director composition is a full-width queue ring followed
     // by the enterprise SOP overview, not a short ring beside a tall column.
     if(index>=2&&!column){let row=bottom.lastElementChild;if(isDirector||!row||row.childElementCount>=2){row=el('div','','compact-secondary');bottom.append(row)}column=row;}
-    const title=section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
+    const title=section.id==='audit'&&mode==='dashboard'&&data.trainer_audits?'Сводка L1 по назначениям обучения':section.id==='director_approvals'?'СОП на моём утверждении':section.id==='instructors'?(mode==='instructors'?'Состояние работы инструкторов':'Инструкторы: давность обучения и СОП'):section.title;
     const n=dashPanel(column,title,section.id==='instructors'?'Сначала просроченные назначения и самая давняя доступная история.':section.basis);n.dataset.lc9RoleSection=section.id;
     if(section.availability==='restricted')n.append(empty(section.id==='trainer_audit_watch'?'Нет доступных данных':'Нет данных · нет полной области чтения источников.'));
     else{
