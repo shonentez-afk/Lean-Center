@@ -48,7 +48,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  function groups(title,fields,submit,fn){
   const det=el('details');det.append(el('summary',title),form(fields,submit,fn));return det;
  }
- function setContent(host,n){host.replaceChildren(n);host.scrollIntoView({block:'nearest'})}
+ function setContent(host,n){host.replaceChildren(n);if(!host.matches('.trainer-audit-record'))host.scrollIntoView({block:'nearest'})}
  async function assignmentEditor(host,link=null,retrain=null,personId=null,rollout=null,onSaved=null,matrix=null,shift=null,batch=null){
   const multi=shift?.rows||batch;
   const context=retrain||rollout||matrix,repeatSame=!!retrain?.same_revision;
@@ -1076,7 +1076,7 @@ export function createTrainingUI({api,run,button,panel,table,el,input,select,for
  }
  async function plannedAuditEditor(host,context){
   if(!discard())return;
-  const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',button('← Назад к плану',()=>{if(d.lc9&&n.querySelector('[data-lc9-audit-pending="1"]')&&!discard())return;return context.back()}),el('p',d.lc9?'Ответственный за аудит: '+(d.plan.owner||'—'):d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
+  const query=new URLSearchParams({id:context.schedule_id,...(context.workplace_id?{workplace_id:context.workplace_id}:{})}),d=await api('quality/planned-audit?'+query),n=panel(d.lc9?'Аудит первого уровня':'Аудит 1-го уровня',...(context.queueOwnsBack?[]:[button('← Назад к плану',()=>{if(d.lc9&&n.querySelector('[data-lc9-audit-pending="1"]')&&!discard())return;return context.back()})]),el('p',d.lc9?'Ответственный за аудит: '+(d.plan.owner||'—'):d.plan.title+' · '+d.plan.owner+' · срок '+d.plan.date));
   if(context.expectedSource){const e=context.expectedSource;if(d.plan.rev!==e.rev||(d.lesson?.id??null)!==e.lesson_id||(d.lesson?.session_id??null)!==e.session_id)throw Error('Назначение или занятие изменилось. Вернитесь к списку.')}
   if(d.lc9)n.append(el('p','Срок аудита: '+auditDate(d.plan.date)));
   if(d.lc9)n.append(auditLessonCard(d.lesson));

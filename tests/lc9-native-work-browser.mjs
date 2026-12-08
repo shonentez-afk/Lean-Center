@@ -2529,6 +2529,20 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
     const criteria=detail.locator('[data-lc95-audit-question]');assert.equal(await criteria.count(),20);
     for(const q of await criteria.all())assert.deepEqual((await q.locator('input[type=radio]').evaluateAll(ns=>ns.map(n=>n.value))).sort(),['0','1']);
    }
+   async function assertQueueCardLayout(){
+    const toolbar=detail.locator('.trainer-audit-toolbar'),body=detail.locator('.trainer-audit-record'),title=body.locator(':scope > .panel > h2').first();
+    await title.waitFor({state:'visible'});
+    assert.equal(await detail.getByRole('button',{name:'← Назад к списку',exact:true}).count(),1);
+    assert.equal(await detail.getByRole('button',{name:'← Назад к плану',exact:true}).count(),0);
+    const t=await toolbar.boundingBox(),h=await title.boundingBox(),r=await body.boundingBox();assert(t&&h&&r);
+    assert(h.y>=t.y+t.height-1&&h.y+h.height<=r.y+r.height+2,'Heading must be inside visible card body below toolbar');
+    assert.equal(await body.evaluate(n=>n.scrollTop),0,'Card must open from its heading');
+    const changed=await body.evaluate(n=>{const target=Math.min(120,n.scrollHeight-n.clientHeight);n.scrollTop=target;return {target,actual:n.scrollTop}});
+    assert(Math.abs(changed.target-changed.actual)<=2);
+    const after=await toolbar.boundingBox();assert(after&&Math.abs(after.y-t.y)<=2,'Back toolbar must not move during card scroll');
+    await body.evaluate(n=>{n.scrollTop=0});
+   }
+   await assertQueueCardLayout();assert.equal(await row.getAttribute('aria-current'),'true');
    const box=await detail.boundingBox(),left=await list.boundingBox();assert(box&&left);
    if(width===390){assert(Math.abs(box.x)<=2&&Math.abs(box.y)<=2&&Math.abs(box.width-width)<=2)}
    else assert(left.x+left.width<=box.x+2,'Card must be right of the list');
@@ -2537,11 +2551,11 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    // Selector polling is compatible with the real portal CSP; never enable unsafe-eval.
    await queue.locator('[data-trainer-audit-key="'+planId+'"]:focus').waitFor({state:'attached'});
    assert(Math.abs(await list.evaluate(n=>n.scrollTop)-pos)<=2,'List scroll must be restored');
-   assert.equal(await queue.getAttribute('data-trainer-audit-mode'),mode);assert.equal(await queue.getAttribute('data-trainer-audit-offset'),'0');assert(!(await detail.isVisible()));
+   assert.equal(await queue.getAttribute('data-trainer-audit-mode'),mode);assert.equal(await queue.getAttribute('data-trainer-audit-offset'),'0');assert(!(await detail.isVisible()));assert.equal(await queue.locator('[data-trainer-audit-key][aria-current]').count(),0);
    if(doneId){
     const [done]=await Promise.all([wait(page,'center/role-evidence','GET',{section:'trainer_audit_queue',status:'done'}),queue.locator('[data-trainer-audit-filter="done"]').click()]);assert((await checked(done)).items.some(x=>x.key===doneId));
     const [result]=await Promise.all([wait(page,'quality/detail','GET',{kind:'audit',id:doneId}),queue.locator('[data-trainer-audit-key="'+doneId+'"]').click()]);assert.equal((await checked(result)).id,doneId);await ready(page);
-    assert.equal(await detail.locator('[data-lc95-audit-question]').count(),0);assert.equal(await detail.getAttribute('data-trainer-audit-ready'),doneId);
+    assert.equal(await detail.locator('[data-lc95-audit-question]').count(),0);assert.equal(await detail.getAttribute('data-trainer-audit-ready'),doneId);await assertQueueCardLayout();
     if(queueEvidenceDir)await page.screenshot({path:path.join(queueEvidenceDir,'trainer-queue-done-'+width+'.png'),animations:'disabled'});
    }
    console.log('LC9_UX7_TRAINER_AUDIT_QUEUE_BROWSER_OK',width,mode);

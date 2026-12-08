@@ -19,7 +19,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
  const num=(k,l,v='',step='any',min=null)=>{const f=input(k,l,'number'),n=f.querySelector('input');n.step=String(step);n.value=v??'';if(min!==null)n.min=String(min);return f};
  const checked=(f,k)=>f.elements.namedItem(k).checked;
  const section=(title,fields,submit,fn)=>{const n=el('details');n.append(el('summary',title),form(fields,submit,fn));return n};
- const hostSet=(host,n)=>{host.replaceChildren(n);if(host.isConnected)host.scrollIntoView({block:'nearest'})};
+ const hostSet=(host,n)=>{host.replaceChildren(n);if(host.isConnected&&!host.matches('.trainer-audit-record'))host.scrollIntoView({block:'nearest'})};
  const route=(host,r,label)=>r?button(label||typeLabels[r.type]||'Открыть источник',()=>openLinked(host,r)):'—';
  // Read the same server projection before following a cached list row.
  // The destination still goes through its own protected endpoint.
@@ -122,10 +122,10 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
   if(!discard())return;const d=await api(query('calendar/detail',{id,...(place?{workplace_id:place.id}:{})})),sub=el('div');
   if(d.type==='self_eval')return selfPlanEditor(host,id,()=>selfPlansPanel(host));
   if(focus?.auditQueue){const e=focus.auditQueue;if(d.rev!==e.rev||(d.lesson?.id??null)!==e.lesson_id||(d.lesson?.session_id??null)!==e.session_id)throw Error('Назначение или занятие изменилось. Вернитесь к списку.')}
-  if(!place&&focus?.action==='plan-audit'&&d.cap.conduct_audit&&!d.candidates.length)return plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:focus.back||(()=>scheduleCard(host,id)),onSaved:focus.onSaved,expectedSource:focus.auditQueue||null});
+  if(!place&&focus?.action==='plan-audit'&&d.cap.conduct_audit&&!d.candidates.length)return plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:focus.back||(()=>scheduleCard(host,id)),onSaved:focus.onSaved,expectedSource:focus.auditQueue||null,queueOwnsBack:!!focus.auditQueue});
   if(!place&&focus?.action==='plan-practical'&&d.cap.conduct_practical)return practicalEditor(host,id,focus);
   const cmd=async(command,fields,f=null)=>{
-   if(!place){if(!d.lc9)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});f?.lcResetForm?.();note('План обновлён');return scheduleCard(host,id)}
+   if(!place){if(!d.lc9)return save('calendar/change',{id:d.id,expected_revision:d.rev,command,fields},'План обновлён');await api('calendar/change',{id:d.id,expected_revision:d.rev,command,fields});f?.lcResetForm?.();note('План обновлён');return focus?.auditQueue&&focus.onSaved?focus.onSaved():scheduleCard(host,id)}
    await api(query('calendar/change',{workplace_id:place.id}),{id:d.id,expected_revision:d.rev,command,fields});
    f?.lcResetForm?.();note('План обновлён');await place.back();
   };
@@ -144,7 +144,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    const w=d.workplace_work;n.append(button('← Рабочее место',place.back),el('p',w.code+' · точная редакция назначения '+w.version_no+(w.current?'':' · не действующая'),'lc81-notice'));
    if(w.can_record&&d.cap.conduct_audit&&!d.candidates.length)n.append(button(d.lc9?'Провести аудит первого уровня':'Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:place.id,schedule_id:id,back:place.back}),'primary'));
   }
-  if(!place&&d.cap.conduct_audit&&!d.candidates.length)n.append(button(d.lc9?'Провести аудит первого уровня':'Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:()=>scheduleCard(host,id)}),'primary'));
+  if(!place&&d.cap.conduct_audit&&!d.candidates.length)n.append(button(d.lc9?'Провести аудит первого уровня':'Провести аудит 1-го уровня',()=>plannedAuditEditor(host,{workplace_id:null,schedule_id:id,back:focus?.back||(()=>scheduleCard(host,id)),onSaved:focus?.onSaved,expectedSource:focus?.auditQueue||null,queueOwnsBack:!!focus?.auditQueue}),'primary'));
   if(!place&&d.cap.conduct_practical)n.append(button('Провести назначенную практическую оценку',()=>practicalEditor(host,id),'primary'));
   if(d.source)n.append(route(sub,d.source,'Открыть источник планирования'));
   if(d.fact)n.append(route(sub,d.fact,'Открыть зарегистрированный факт'));
@@ -808,7 +808,7 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    for(const k of ['late','soon','later','replan'])tab(labels[k],k,filters,mode===k);
   };
   const snapshot=(row)=>JSON.stringify([row.route,row.rev,row.state,row.date,row.lesson?.id??null,row.lesson?.session_id??null,row.lesson?.sop?.revision_id??null,row.can_conduct]);
-  const resetDetail=()=>{detail.hidden=true;delete detail.dataset.trainerAuditReady;detail.replaceChildren();layout.classList.remove('has-audit-detail');n.classList.remove('audit-card-open')};
+  const resetDetail=()=>{detail.hidden=true;delete detail.dataset.trainerAuditReady;detail.replaceChildren();layout.classList.remove('has-audit-detail');n.classList.remove('audit-card-open');for(const row of list.querySelectorAll('[aria-current]'))row.removeAttribute('aria-current')};
   async function switchTo(k){if(!discard()||!current())return;resetDetail();mode=k;offset=0;list.scrollTop=0;await load()}
   async function load(restore=null){
    const id=++seq,k=mode;let v=await read(k,offset);if(id!==seq||!current())return;
@@ -833,13 +833,20 @@ export function createCenterUI({api,run,button,returnFromSheet=button,panel,tabl
    if(exact.length!==1){resetDetail();await load(restore);note('Назначение или занятие изменилось. Выберите актуальную запись.',true);return}
    const x=exact[0],record=el('div','','trainer-audit-record');record.dataset.trainerAuditRecord=x.key;
    const back=async()=>{if(!discard()||!current())return;resetDetail();await load(restore)};
-   const backButton=button('← Назад к списку',back,'trainer-audit-back');delete detail.dataset.trainerAuditReady;detail.replaceChildren(backButton,record);detail.hidden=false;layout.classList.add('has-audit-detail');n.classList.add('audit-card-open');detail.scrollTop=0;
+   const backButton=button('← Назад к списку',back,'trainer-audit-back'),toolbar=el('div','','trainer-audit-toolbar');toolbar.append(backButton);delete detail.dataset.trainerAuditReady;detail.replaceChildren(toolbar,record);detail.hidden=false;layout.classList.add('has-audit-detail');n.classList.add('audit-card-open');for(const row of list.querySelectorAll('[aria-current]'))row.removeAttribute('aria-current');b.setAttribute('aria-current','true');record.scrollTop=0;
    detail.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();backButton.click()}};
    try{
     const focus=x.route.type==='schedule'?{action:x.can_conduct?'plan-audit':null,onSaved:back,back,auditQueue:{rev:x.rev,lesson_id:x.lesson?.id??null,session_id:x.lesson?.session_id??null}}:null;
     const opened=await openLinked(record,x.route,focus);
     if(id!==seq||!current()||!n.isConnected)return;
     if(!opened){record.replaceChildren(empty('Не удалось открыть выбранную запись. Вернитесь к списку.'));return}
+    record.scrollTop=0;
+    if(!window.matchMedia('(max-width: 850px)').matches){
+     const rowBox=b.getBoundingClientRect(),listBox=list.getBoundingClientRect();
+     if(rowBox.bottom>listBox.bottom)list.scrollTop+=rowBox.bottom-listBox.bottom+2;
+     else if(rowBox.top<listBox.top)list.scrollTop-=listBox.top-rowBox.top+2;
+     detail.scrollIntoView({block:'nearest'});
+    }
     detail.dataset.trainerAuditReady=x.key;backButton.focus({preventScroll:true});
    }catch(e){if(id===seq&&current())record.replaceChildren(empty('Запись недоступна или изменилась. Вернитесь к списку.'));throw e}
   }
