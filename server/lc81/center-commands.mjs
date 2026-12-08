@@ -192,7 +192,7 @@ export function auditNoticeState(db,a,s){
   else if(l?.state==='needs_lesson'){pending=!!d.cap.bind_lesson;state='Требуется уточнить занятие';}
   else state='Закреплённое занятие недоступно';
  }
- return {state,pending,due_on:d.date,overdue:!!(pending&&d.date<a.day),route,audit_notice:{action,lesson:l?.label??null,lesson_id:l?.id??null,operation:l?.operation??null,sop:l?.sop??null,due_label:auditCivilDate(d.date),open:live,can_conduct:!!d.cap.conduct_audit},title:l?.operation||d.title};
+ return {state,pending,due_on:d.date,overdue:!!(pending&&d.date<a.day),route,audit_notice:{action,lesson:l?.label??null,lesson_id:l?.id??null,operation:l?.operation??null,sop:l?.sop??null,due_label:auditCivilDate(d.date),open:live&&['held','planned','needs_lesson'].includes(l?.state),can_conduct:!!d.cap.conduct_audit},title:l?.operation||d.title};
 }
 const makePlan=(type,source,owner,due)=>({kind:type==='audit'?'audit':'assessment',source_type:type==='audit'?'training_assignment':'practical_assignment',source_id:source,owner_id:owner,due_on:due,state:'planned'});
 function planResource(db,a,type,source,owner,due){return scheduleResource(db,makePlan(type,source,owner,due),a.day)}

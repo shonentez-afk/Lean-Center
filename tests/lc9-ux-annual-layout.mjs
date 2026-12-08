@@ -110,8 +110,38 @@ try{
    const chief=auth('demo.chief-engineer'),chiefOptions=store.centerOptions(...chief.args,'analytics.read');
    assert.equal(chiefOptions.default_unit,byUnit('ENG'));assert.equal(chiefOptions.profile_scope.profile,'LC81_TWI_CHIEF_ENGINEER');
    const chiefScope={grant_id:chiefOptions.profile_scope.grant_id,unit_id:'',from:'2026-01-01',to:'2026-12-02'};
-   const chiefModel=store.roleDashboardView(...chief.args,chiefScope).period_analytics;
-   assert.deepEqual(sorted(chiefModel.scope.unit_ids),sorted(['ENG','MECH','ENERGY','ELECTRO'].map(byUnit)));
+   const chiefView=store.roleDashboardView(...chief.args,chiefScope),chiefModel=chiefView.period_analytics;
+   const departments=['MECH','ENERGY','ELECTRO'].map(byUnit);
+   assert.equal(chiefView.choice.unit_id,byUnit('ENG'));
+   assert.deepEqual(sorted(chiefView.choice.units.map(x=>x.id)),sorted(departments));
+   assert.deepEqual(sorted(chiefModel.scope.unit_ids),sorted(departments));
+   // Reconcile the chart with independent published revisions and operations
+   // without one, from the isolated persisted annual checkpoint.
+   const chiefOps=sqlRows(db,'SELECT id,unit_id FROM operation WHERE archived=0').filter(o=>departments.includes(o.unit_id));
+   const effective=sqlRows(db,"SELECT r.id,d.operation_id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.kind='sop' AND d.archived=0 AND r.state='effective'").filter(r=>chiefOps.some(o=>o.id===r.operation_id));
+   const expectedKeys=[...effective.map(r=>r.id),...chiefOps.filter(o=>!effective.some(r=>r.operation_id===o.id)).map(o=>'operation:'+o.id)];
+   const chiefSop=chiefView.sections.find(x=>x.id==='sop');
+   assert.equal(chiefSop.total,expectedKeys.length);
+   assert.deepEqual(sorted(chiefSop.unit_breakdown.map(u=>u.id)),sorted(departments));
+   assert.equal(chiefSop.unit_breakdown.reduce((n,u)=>n+u.total,0),expectedKeys.length);
+   let chiefEvidence=[],chiefOffset=0;
+   do{const e=store.roleDashboardEvidence(...chief.args,chiefScope,'sop','','',chiefOffset);assert.equal(e.total,expectedKeys.length);chiefEvidence.push(...e.items);chiefOffset+=e.limit}while(chiefOffset<expectedKeys.length);
+   assert.deepEqual(sorted(chiefEvidence.map(x=>x.key)),sorted(expectedKeys));assert(chiefEvidence.every(x=>departments.includes(x.unit_id)));
+   for(const u of chiefSop.unit_breakdown)for(const state of u.statuses){
+    const e=store.roleDashboardEvidence(...chief.args,chiefScope,'sop',state.key,'',0,u.id);
+    assert.equal(e.total,state.count);assert(e.items.every(x=>x.unit_id===u.id&&x.status===state.key));
+   }
+   for(const outside of ['SHOP','WASTE'].map(byUnit)){
+    assert.throws(()=>store.roleDashboardView(...chief.args,{...chiefScope,unit_id:outside}),e=>e.status===403);
+    assert.throws(()=>store.roleDashboardEvidence(...chief.args,chiefScope,'sop','','',0,outside),e=>e.status===403);
+   }
+   const director=auth('demo.director'),production=auth('demo.shop');
+   for(const [a,profile] of [[director,'LC81_TWI_DIRECTOR'],[production,'LC81_TWI_PRODUCTION_HEAD']]){
+    const choice=store.roleDashboardOptions(...a.args).choices.find(x=>x.profile===profile);assert(choice);
+    assert(choice.units.some(x=>x.id===byUnit('SHOP'))&&choice.units.some(x=>x.id===byUnit('WASTE')),profile+' own production scope preserved');
+   }
+   await fs.writeFile(path.join(dir,'chief-service-sop-readback.json'),JSON.stringify({departments:chiefSop.unit_breakdown.map(u=>({name:u.name,total:u.total})),total:expectedKeys.length,effective:effective.length,missing:expectedKeys.length-effective.length,outside_denied:['SHOP','WASTE'],director_and_production_scope_preserved:true},null,2)+'\n');
+   console.log('LC9_CHIEF_SERVICE_INDEPENDENT_SOP_READBACK_OK',expectedKeys.length,effective.length);
    const periodChecks=[];
    for(const x of cases.filter(x=>['CHIEF_ENGINEER','INTERNAL_TRAINER','PRODUCTION_HEAD','PRODUCTION_DIRECTOR','COMMERCIAL_DIRECTOR','TWI_PORTAL_HEAD'].includes(x.profile))){
     const a=auth(x.login),choice=store.roleDashboardOptions(...a.args).choices.find(v=>v.profile==='LC81_TWI_'+x.profile);assert(choice);

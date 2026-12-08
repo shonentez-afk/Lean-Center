@@ -1961,6 +1961,17 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
       }
       if(x.profile==='CHIEF_ENGINEER'){
        for(const title of ['Сводка главного инженера','СОП по подразделениям','Сроки пересмотра СОП'])assert.equal(await content.getByRole('heading',{name:title,exact:true}).count(),1);
+       const departments=['Отдел главного механика','Отдел главного энергетика','Отдел главного электронщика'].sort();
+       assert.deepEqual(view.choice.units.map(x=>x.name).sort(),departments);
+       const filter=content.locator('select[name=role_unit_id]');
+       assert.equal(await filter.inputValue(),'');
+       assert.deepEqual((await filter.locator('option').allTextContents()).slice(1).sort(),departments);
+       const sop=view.sections.find(x=>x.id==='sop');assert.deepEqual(sop.unit_breakdown.map(x=>x.name).sort(),departments);
+       const chart=content.locator('[data-lc9-role-section="sop"]');
+       assert.deepEqual(await chart.locator('[data-lc9-ux-unit]').evaluateAll(ns=>[...new Set(ns.map(n=>n.dataset.lc9UxUnit))].sort()),view.choice.units.map(u=>u.id).sort());
+       await chart.scrollIntoViewIfNeeded();await ready(page);
+       await page.screenshot({path:path.join(dir,'chief-service-sop-'+width+'.png'),animations:'disabled'});
+       console.log('LC9_CHIEF_BROWSER_FILTER_CHART_OK',width);
       }
       const watch=view.sections.find(v=>v.id==='trainer_audit_watch');
       if(watch){
@@ -2472,6 +2483,49 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
 
  // RELEASE-1B: real author sessions and the actual isolated document editor.
  // The fixtures are synthetic; use only the authorized document workflow.
+ async function inspectAuditNotice({login,password,notice,lesson,tag}){
+  for(const width of [1440,390])await withLibraryProfile({login,password,width},async({page,content})=>{
+   const [first]=await Promise.all([wait(page,'notifications','GET',{limit:'30'}),page.locator('#lc82-bell').click()]);
+   let feed=await checked(first),row=page.locator('[data-notice-id="'+notice.id+'"]');
+   for(let i=0;!feed.items.some(n=>n.id===notice.id)&&i<15&&feed.next_cursor;i++){
+    const [next]=await Promise.all([wait(page,'notifications','GET',{cursor:feed.next_cursor}),page.getByRole('button',{name:'Следующая страница',exact:true}).click()]);
+    feed=await checked(next);
+   }
+   await row.waitFor({state:'visible'});
+   assert.equal(await row.getAttribute('data-audit-notice-state'),notice.state);
+   assert.equal(await row.getAttribute('data-notice-pending'),String(notice.pending));
+   const words=await row.innerText();
+   assert(words.includes(lesson.label)&&words.includes(notice.state)&&words.includes('Срок аудита: '+notice.audit_notice.due_label));
+   assert.equal(words.includes('Требуется действие'),notice.pending);
+   await captureReleaseCard(page,row,evidenceDir,'l1-notice-'+tag+'-'+width);
+   if(tag==='open'&&width===1440){
+    const readButton=row.getByRole('button',{name:'Прочитать',exact:true});assert.equal(await readButton.count(),1);
+    const [read,refresh]=await Promise.all([wait(page,'notifications/read','POST'),wait(page,'notifications','GET',{limit:'30'}),readButton.click()]);
+    assert.deepEqual(read.request().postDataJSON(),{id:notice.id});await checked(read);
+    const readNotice=(await checked(refresh)).items.find(n=>n.id===notice.id);
+    assert(readNotice?.read_at&&readNotice.pending);assert.equal(await row.getAttribute('data-notice-pending'),'true');
+   }
+   const fact=notice.route.type==='audit',target=fact?'quality/detail':'calendar/detail',params=fact?{kind:'audit',id:notice.route.id}:{id:notice.route.id};
+   const [resolved,opened,read]=await Promise.all([wait(page,'notifications/resolve','GET',{id:notice.id}),wait(page,target,'GET',params),wait(page,'notifications/read','POST'),row.getByRole('button',{name:notice.audit_notice.action,exact:true}).click()]);
+   assert.deepEqual((await checked(resolved)).route,notice.route);await checked(read);
+   const detail=await checked(opened);assert.equal(detail.id,notice.route.id);assert.equal(detail.lesson.id,lesson.id);
+   const card=content.locator('[data-audit-lesson="'+lesson.id+'"]');await card.waitFor();
+   const cardText=await card.innerText();assert(cardText.includes(lesson.label)&&cardText.includes('Инструктор: '+lesson.instructor)&&cardText.includes('Операция: '+lesson.operation)&&cardText.includes('ред. '+lesson.sop.version_no));
+   assert.equal(await card.getAttribute('data-audit-sop-revision'),lesson.sop.revision_id);
+   if(lesson.session_id)assert.equal(await card.getAttribute('data-audit-session'),lesson.session_id);
+   assert.equal(await content.locator('[name=lesson_id],[name=session_id]').count(),0);
+   if(fact||!notice.pending)assert.equal(await content.getByRole('button',{name:'Провести аудит первого уровня',exact:true}).count(),0);
+   if(tag==='open'){
+    const [form]=await Promise.all([wait(page,'quality/planned-audit','GET',{id:notice.route.id}),content.getByRole('button',{name:'Провести аудит первого уровня',exact:true}).click()]);
+    const v=await checked(form);assert.equal(v.lesson.id,lesson.id);assert.equal(v.lesson.session_id,lesson.session_id);
+    assert.equal(v.method.criteria.length,20);
+    await content.locator('[name=observed_on]').waitFor();assert.equal(await content.locator('[name=lesson_id],[name=session_id]').count(),0);
+    assert.equal(await content.locator('[data-lc95-audit-question]').count(),20);
+   }
+   await ready(page);await captureReleaseCard(page,card,evidenceDir,'l1-notice-card-'+tag+'-'+width);
+   console.log('LC9_AUDIT_NOTICE_BROWSER_OK',tag,width);
+  });
+ }
  async function withLibraryProfile({login,password,width},fn){
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width,height:width===390?844:900}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',err=>errors.push(String(err)));page.on('dialog',d=>d.dismiss());
@@ -3438,5 +3492,5 @@ export async function createNativeWorkBrowser(root,getServer,fixtureSecret=secre
    console.log('LC95_CLEAN6N_SOP_BROWSER_PRINT_XLSX_OK',width);
   });
  }
- return {origin,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
+ return {origin,inspectAuditNotice,inspectUx16Competency,inspectUx16MenuCycle,inspectUx15TwiRoutes,inspectUx7RepeatChain,inspectUx7CombinedAccounts,inspectUx6AnnualMatrix,inspectUx6AnnualAudit,inspectUx6SopFields,inspectUx6RecipientForms,inspectUx6Calendar,inspectUxAnnualDashboards,reviewSopFromPlan,inspectRemarkIntake,resolveNativeRemark,approveNativePlan,changeLeadershipResult,inspectBlockedSigner,restartSigner,publishSigner,submitMoneyFact,submitAuditTask,changeOwnAuditTask,inspectAuditTaskVerification,submitSopEvaluation,inspectSopEvaluation,saveImportedLibraryDraft,saveAuthorPassport,editAuthorSop,finalizeAuthorFrv,createSopFromAuthorFrv,createManualFrv,changeManualFrv,prepareMatrixDraft,selectMatrixDraft,confirmMatrixDraft,saveMatrixTemplate,applyMatrixTemplate,inspectMonthlyMatrix,inspectNavigation,inspectContextSwitch,inspectNativeMenu,inspectReportLink,changeTemporary,inspectRoleMatrix,inspectReleaseNavigation(cases){return inspectReleaseNavigationMatrix({browser,origin,wait,checked,ready,fixtureSecret,evidenceDir,cases})},async submit(options){if(options.kind==='audit')await inspectBoundAuditWorkplace(options);await run(options,'plan',false);return run(options,'calendar',true)},inspectDashboard,inspectLeadership,manageLeadership,requestArea,inspectEffect,inspectOwnTask,async close(){await browser.close();await close(proxy)}};
 }
