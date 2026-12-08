@@ -847,8 +847,8 @@ test('LC9 first setup: fresh owner gate, distinct live approval, native first re
   assert.equal((await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie)).date,auditMove.fields.due_on);
   const movedSignal=await auditNotice(auditOwner,n=>n.route?.id===cancelPlan.id&&n.audit_notice?.lesson_id===auditSecondLessonId&&n.label==='Срок аудита перенесён');
   assert.equal(movedSignal.due_on,auditMove.fields.due_on);
-  const movedDetail=await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie);
-  await checkAuditNotice(movedSignal,'Перенесено',movedDetail.lesson,{type:'schedule',id:cancelPlan.id},true,'audit-moved');
+  const movedAuditDetail=await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie);
+  await checkAuditNotice(movedSignal,'Перенесено',movedAuditDetail.lesson,{type:'schedule',id:cancelPlan.id},true,'audit-moved');
   const cancelledAudit=await ok('calendar/change',auditOwner.cookie,{id:cancelPlan.id,expected_revision:movedAudit.rev,command:'cancel',fields:{}});
   const cancelledDetail=await ok('calendar/detail?id='+cancelPlan.id,auditOwner.cookie);
   assert.equal(cancelledDetail.lesson.id,auditSecondLessonId);assert.equal(cancelledDetail.state,'cancelled');assert.equal(cancelledDetail.rev,cancelledAudit.rev);assert.equal(cancelledDetail.moves.length,1);assert(!cancelledDetail.cap.reschedule);
